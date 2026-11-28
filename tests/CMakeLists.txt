@@ -864,6 +864,20 @@ target_compile_definitions(snapshot_format_v1_test PRIVATE
 )
 gtest_discover_tests(snapshot_format_v1_test)
 
+add_executable(snapshot_store_sections_test
+  storage/snapshot_store_sections_test.cpp
+)
+target_link_libraries(snapshot_store_sections_test
+  nvecd_storage
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(snapshot_store_sections_test)
+
 add_executable(wal_record_corruption_test
   storage/wal_record_corruption_test.cpp
 )
