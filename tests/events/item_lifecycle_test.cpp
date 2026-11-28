@@ -5,7 +5,9 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -255,6 +257,79 @@ TEST(ItemLifecycleTest, WeightedNeighborSumsCoverEverySeedRow) {
   EXPECT_EQ(a_parts[1].seed_id, "s2");
   EXPECT_DOUBLE_EQ(a_parts[1].value, 0.5);
   EXPECT_EQ(detailed.contributions.count("c"), 0U);
+}
+
+TEST(ItemLifecycleTest, ConcurrentDeleteItemAndIngest) {
+  constexpr int kWriters = 4;
+  constexpr int kWritesPerWriter = 2000;
+  constexpr int kContexts = 128;
+  constexpr uint64_t kFirstTimestamp = 1000;
+  const std::string target = "x";
+  const std::vector<std::string> items{target, "y", "z"};
+  EventStore store(MakeConfig());
+
+  ASSERT_TRUE(store.AddEvent("before", target, 10, EventType::ADD, kFirstTimestamp));
+  ASSERT_TRUE(store.AddEvent("before", target, 20, EventType::ADD, kFirstTimestamp));
+  ASSERT_EQ(ItemIds(store.GetEvents("before")), (std::vector<std::string>{target, target}));
+
+  std::atomic<int> writers_started{0};
+  std::atomic<bool> deletion_finished{false};
+  std::atomic<bool> ingest_failed{false};
+  std::vector<std::thread> writers;
+  writers.reserve(kWriters);
+  for (int writer = 0; writer < kWriters; ++writer) {
+    writers.emplace_back([&, writer]() {
+      for (int i = 0; i < kWritesPerWriter; ++i) {
+        const std::string ctx = "ctx_" + std::to_string((i + writer) % kContexts);
+        const auto& item = items[static_cast<size_t>(i) % items.size()];
+        const auto timestamp = kFirstTimestamp + static_cast<uint64_t>(writer * kWritesPerWriter + i);
+        if (!store.AddEvent(ctx, item, 10, EventType::ADD, timestamp)) {
+          ingest_failed.store(true);
+        }
+        if (i == 0) {
+          writers_started.fetch_add(1);
+          while (writers_started.load() != kWriters) {
+            std::this_thread::yield();
+          }
+        }
+      }
+
+      // Attempt another target write even if all mixed writes finished first.
+      while (!deletion_finished.load()) {
+        std::this_thread::yield();
+      }
+      if (!store.AddEvent("after_" + std::to_string(writer), target, 10, EventType::ADD,
+                          kFirstTimestamp + kWriters * kWritesPerWriter)) {
+        ingest_failed.store(true);
+      }
+    });
+  }
+
+  std::thread deleter([&]() {
+    while (writers_started.load() != kWriters) {
+      std::this_thread::yield();
+    }
+    store.DeleteItem(target);
+    deletion_finished.store(true);
+  });
+  for (auto& writer : writers) {
+    writer.join();
+  }
+  deleter.join();
+
+  EXPECT_FALSE(ingest_failed.load());
+  EXPECT_TRUE(store.IsItemDeleted(target));
+  // Every writer's post-delete target write went through the dropped path.
+  EXPECT_GE(store.GetStatistics().deleted_item_events_dropped, static_cast<uint64_t>(kWriters));
+  EXPECT_TRUE(store.GetEvents("before").empty());
+  bool found_live_event = false;
+  for (const auto& ctx : store.GetAllContexts()) {
+    for (const auto& event : store.GetEvents(ctx)) {
+      EXPECT_NE(event.item_id, target) << ctx;
+      found_live_event |= event.item_id == "y" || event.item_id == "z";
+    }
+  }
+  EXPECT_TRUE(found_live_event);
 }
 
 }  // namespace
