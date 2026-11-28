@@ -103,6 +103,7 @@ nvecd_add_simd_kernels(nvecd_vectors)
 # Similarity library
 add_library(nvecd_similarity STATIC
   similarity/ann_index_maintenance.cpp
+  similarity/recommendation.cpp
   similarity/seed_selection.cpp
   similarity/similarity_engine.cpp
 )

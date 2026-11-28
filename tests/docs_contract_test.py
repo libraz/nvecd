@@ -104,6 +104,7 @@ WIRE_ERROR_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("src/events/event_store.cpp", None),
     ("src/vectors/vector_store.cpp", None),
     ("src/similarity/similarity_engine.cpp", None),
+    ("src/similarity/recommendation.cpp", None),
     ("src/storage/snapshot_fork.cpp", None),
     ("src/utils/path_utils.h", "ValidateDumpPath"),
 )
