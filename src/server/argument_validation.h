@@ -30,6 +30,9 @@ inline constexpr std::string_view kSearchModeEvents = "events";
 inline constexpr std::string_view kSearchModeVectors = "vectors";
 inline constexpr std::string_view kSearchModeFusion = "fusion";
 
+/// Mode TOP reports in DEBUG and the HTTP /top response; a label, not a SIM mode.
+inline constexpr std::string_view kSearchModePopularity = "popularity";
+
 /// True for exactly the spellings above (case-sensitive).
 bool IsValidSearchMode(std::string_view mode);
 

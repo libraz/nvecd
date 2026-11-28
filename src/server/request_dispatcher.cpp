@@ -918,7 +918,12 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
     response += FormatExplainBlock(outcome->results, outcome->explain);
   }
   if (conn_ctx.debug_mode) {
-    const std::string mode = cmd.type == CommandType::kSimv ? "vector" : cmd.mode;
+    std::string mode = cmd.mode;
+    if (cmd.type == CommandType::kSimv) {
+      mode = "vector";
+    } else if (cmd.type == CommandType::kTop) {
+      mode = std::string(kSearchModePopularity);
+    }
     response += handlers::FormatSimDebugBlock(mode, outcome->elapsed_ms, static_cast<int>(outcome->candidate_count),
                                               static_cast<int>(outcome->results.size()));
   }

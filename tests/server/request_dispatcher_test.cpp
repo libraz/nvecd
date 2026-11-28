@@ -1357,6 +1357,13 @@ TEST_F(RequestDispatcherTest, TopReturnsPopularityOrder) {
 
   EXPECT_EQ(Dispatch("TOP 3\r\n"), "OK RESULTS 3\r\nhigh 10.0000\r\nmid 5.0000\r\nlow 1.0000\r\n");
   EXPECT_EQ(Dispatch("TOP 3 exclude=high\r\n"), "OK RESULTS 2\r\nmid 5.0000\r\nlow 1.0000\r\n");
+
+  // DEBUG names the mode TOP actually ran, the label HTTP /top reports.
+  ConnectionContext conn_ctx;
+  conn_ctx.authenticated = true;
+  ASSERT_EQ(Dispatch("DEBUG ON\r\n", conn_ctx), "OK DEBUG_ON\r\n");
+  const std::string debug_response = Dispatch("TOP 3\r\n", conn_ctx);
+  EXPECT_NE(debug_response.find("mode: popularity\r\n"), std::string::npos) << debug_response;
 }
 
 TEST_F(RequestDispatcherTest, ExcludeBypassesCache) {

@@ -2162,7 +2162,7 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
     json response;
     response["status"] = "ok";
     response["count"] = outcome->results.size();
-    response["mode"] = "popularity";
+    response["mode"] = kSearchModePopularity;
     response["results"] = SearchResultsJson(outcome->results);
     SendJson(res, kHttpOk, response);
 
