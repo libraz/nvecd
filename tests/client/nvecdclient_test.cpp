@@ -1741,6 +1741,10 @@ TEST_F(NvecdClientTest, InfoParsesRealKeysToNonZero) {
   // id_count becomes non-zero.
   ASSERT_TRUE(client.Event("ctxA", "ADD", "metric_item", 50));   // NOLINT
   ASSERT_TRUE(client.Event("ctxA", "ADD", "metric_item2", 60));  // NOLINT
+  // A deleted item, and one event the server drops because of it.
+  ASSERT_TRUE(client.Event("ctxB", "ADD", "metric_doomed", 40));  // NOLINT
+  ASSERT_TRUE(client.Itemdel("metric_doomed"));
+  ASSERT_TRUE(client.Event("ctxB", "ADD", "metric_doomed", 40));  // NOLINT
 
   auto result = client.Info();
   ASSERT_TRUE(result) << "Info failed: " << result.error().message();
@@ -1748,6 +1752,8 @@ TEST_F(NvecdClientTest, InfoParsesRealKeysToNonZero) {
   EXPECT_GT(result->total_commands_processed, 0U) << "total_commands_processed should be parsed from INFO";
   EXPECT_GT(result->vector_count, 0U) << "vector_count should reflect the registered vector";
   EXPECT_GT(result->id_count, 0U) << "id_count should reflect co-occurrence IDs";
+  EXPECT_EQ(result->deleted_items, 1U) << "deleted_items should be parsed from INFO";
+  EXPECT_EQ(result->deleted_item_events_dropped, 1U) << "deleted_item_events_dropped should be parsed from INFO";
 }
 
 //

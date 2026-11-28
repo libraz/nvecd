@@ -449,6 +449,10 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   ASSERT_EQ(nvecdclient_vecset(client, "metric_item", vec, 3), 0);
   ASSERT_EQ(nvecdclient_event(client, "ctxA", "ADD", "metric_item", 50), 0);   // NOLINT
   ASSERT_EQ(nvecdclient_event(client, "ctxA", "ADD", "metric_item2", 60), 0);  // NOLINT
+  // A deleted item, and one event the server drops because of it.
+  ASSERT_EQ(nvecdclient_event(client, "ctxB", "ADD", "metric_doomed", 40), 0);  // NOLINT
+  ASSERT_EQ(nvecdclient_itemdel(client, "metric_doomed"), 0);
+  ASSERT_EQ(nvecdclient_event(client, "ctxB", "ADD", "metric_doomed", 40), 0);  // NOLINT
 
   NvecdServerInfo_C* info = nullptr;
   int result = nvecdclient_info(client, &info);
@@ -461,6 +465,8 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   EXPECT_GT(info->total_commands_processed, 0U);
   EXPECT_GT(info->vector_count, 0U);
   EXPECT_GT(info->id_count, 0U);
+  EXPECT_EQ(info->deleted_items, 1U);
+  EXPECT_EQ(info->deleted_item_events_dropped, 1U);
 
   nvecdclient_free_server_info(info);
   nvecdclient_destroy(client);

@@ -672,6 +672,10 @@ class NvecdClient::Impl {
         info.id_count = ParseUint64(value);
       } else if (key == "ctx_count") {
         info.ctx_count = ParseUint64(value);
+      } else if (key == "deleted_items") {
+        info.deleted_items = ParseUint64(value);
+      } else if (key == "deleted_item_events_dropped") {
+        info.deleted_item_events_dropped = ParseUint64(value);
       }
     }
 

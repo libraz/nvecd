@@ -156,6 +156,9 @@ struct ServerInfo {
   uint64_t vector_count = 0;              ///< Total vectors stored (INFO key: vector_count)
   uint64_t id_count = 0;                  ///< Distinct co-occurrence IDs (INFO key: id_count)
   uint64_t ctx_count = 0;                 ///< Distinct event contexts (INFO key: ctx_count)
+  uint64_t deleted_items = 0;             ///< IDs on the deleted list (INFO key: deleted_items)
+  uint64_t deleted_item_events_dropped =
+      0;  ///< Events dropped for deleted items (INFO key: deleted_item_events_dropped)
 };
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers) - Default nvecd client

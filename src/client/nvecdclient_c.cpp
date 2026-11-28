@@ -563,6 +563,8 @@ int nvecdclient_info(NvecdClient_C* client, NvecdServerInfo_C** info) {
   c_info->vector_count = cpp_result->vector_count;
   c_info->id_count = cpp_result->id_count;
   c_info->ctx_count = cpp_result->ctx_count;
+  c_info->deleted_items = cpp_result->deleted_items;
+  c_info->deleted_item_events_dropped = cpp_result->deleted_item_events_dropped;
 
   *info = c_info;
   return 0;
