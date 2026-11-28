@@ -6,18 +6,31 @@
  * SIM (events, vectors, fusion) and SIMV commands through the full
  * TCP server pipeline.
  */
+// Model: using{omitted,events,vectors,fusion} x filter{none,all_match,some_match,none_match} x
+// exclude{none,outside_candidates,includes_top} x diversify{none,cap_1,cap_ge_candidates} x explain{omitted,on}
 
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "../test_server_fixture.h"
 #include "../test_tcp_client.h"
+#include "client/protocol_transport.h"
 
 /**
  * @brief Fixture for similarity search E2E tests with 3-dimensional vectors
@@ -458,4 +471,330 @@ TEST(AnnRestartRecoveryE2ETest, HnswIndexCoversSnapshotAndWalTailAfterRestart) {
 
 TEST(AnnRestartRecoveryE2ETest, IvfIndexCoversSnapshotAndWalTailAfterRestart) {
   ExpectAnnCoversRecoveredVectors("ivf");
+}
+
+namespace {
+
+constexpr int kMatrixTopK = 3;
+constexpr int kMatrixCandidateCount = 12;
+constexpr double kWireScoreTolerance = 0.00011;
+// Above 1024, this tolerance is below one float step, so those scores must match exactly.
+constexpr int kSeedEventValue = 10;
+
+struct MatrixCandidate {
+  std::string id;
+  int seed_event_value = 0;
+  int item_event_value = 0;
+  double vector_x = 0.0;
+  double vector_y = 0.0;
+  std::string segment;
+  std::string group;
+  bool published = false;
+};
+
+struct ExpectedMatrixRow {
+  std::string id;
+  double score = 0.0;
+};
+
+std::vector<MatrixCandidate> MakeMatrixCandidates() {
+  std::vector<MatrixCandidate> candidates;
+  const std::array<std::string, 4> groups = {"group_a", "group_b", "group_c", "group_d"};
+  for (int index = 0; index < kMatrixCandidateCount; ++index) {
+    const double x = static_cast<double>(kMatrixCandidateCount - index);
+    const double y = static_cast<double>(index + 1);
+    const std::string id = index < 10 ? "cand_0" + std::to_string(index) : "cand_" + std::to_string(index);
+    candidates.push_back({id, kSeedEventValue, index + 1, x, y,
+                          index % 3 == 0 ? "green" : (index % 3 == 1 ? "red" : "blue"),
+                          groups[static_cast<size_t>(index / 3)], true});
+  }
+  return candidates;
+}
+
+bool MatchesMatrixFilter(const MatrixCandidate& candidate, std::string_view filter) {
+  if (filter == "all_match") {
+    return candidate.published;
+  }
+  if (filter == "some_match") {
+    return candidate.segment != "red" && candidate.segment != "blue";
+  }
+  if (filter == "none_match") {
+    return !candidate.published;
+  }
+  return true;
+}
+
+std::vector<std::pair<std::string, double>> MatrixSourceScores(const std::vector<MatrixCandidate>& candidates,
+                                                               std::string_view filter,
+                                                               const std::unordered_set<std::string>& excluded,
+                                                               bool events, size_t fetch_limit) {
+  std::vector<std::pair<std::string, double>> scores;
+  for (const auto& candidate : candidates) {
+    if (MatchesMatrixFilter(candidate, filter) && excluded.count(candidate.id) == 0) {
+      const double score = events ? static_cast<double>(candidate.seed_event_value * candidate.item_event_value)
+                                  : candidate.vector_x / std::sqrt(candidate.vector_x * candidate.vector_x +
+                                                                   candidate.vector_y * candidate.vector_y);
+      scores.emplace_back(candidate.id, score);
+    }
+  }
+  std::sort(scores.begin(), scores.end(), [](const auto& lhs, const auto& rhs) {
+    if (lhs.second != rhs.second) {
+      return lhs.second > rhs.second;
+    }
+    return lhs.first < rhs.first;
+  });
+  if (scores.size() > fetch_limit) {
+    scores.resize(fetch_limit);
+  }
+  return scores;
+}
+
+std::map<std::string, double> NormalizeMatrixScores(const std::vector<std::pair<std::string, double>>& scores) {
+  std::map<std::string, double> normalized;
+  if (scores.empty()) {
+    return normalized;
+  }
+  const auto limits = std::minmax_element(scores.begin(), scores.end(),
+                                          [](const auto& lhs, const auto& rhs) { return lhs.second < rhs.second; });
+  const double minimum = limits.first->second;
+  const double maximum = limits.second->second;
+  for (const auto& [id, score] : scores) {
+    if (scores.size() <= 1 || maximum - minimum <= 1.0e-4) {
+      normalized[id] = std::clamp(score, 0.0, 1.0);
+    } else {
+      normalized[id] = (score - minimum) / (maximum - minimum);
+    }
+  }
+  return normalized;
+}
+
+std::vector<ExpectedMatrixRow> ReferenceMatrixSearch(const nvecd::config::Config& config,
+                                                     const std::vector<MatrixCandidate>& candidates,
+                                                     std::string_view using_mode, std::string_view filter,
+                                                     const std::unordered_set<std::string>& excluded,
+                                                     std::string_view diversify) {
+  const bool events = using_mode == "events" || using_mode == "fusion" || using_mode == "omitted";
+  const bool vectors = using_mode == "vectors" || using_mode == "fusion" || using_mode == "omitted";
+  const size_t fetch_limit = using_mode == "fusion" || using_mode == "omitted"
+                                 ? std::min<size_t>(kMatrixTopK * 3, config.similarity.max_top_k)
+                                 : candidates.size();
+  const auto event_scores = events ? MatrixSourceScores(candidates, filter, excluded, true, fetch_limit)
+                                   : std::vector<std::pair<std::string, double>>{};
+  const auto vector_scores = vectors ? MatrixSourceScores(candidates, filter, excluded, false, fetch_limit)
+                                     : std::vector<std::pair<std::string, double>>{};
+
+  std::vector<ExpectedMatrixRow> ranked;
+  if (using_mode == "events") {
+    for (const auto& [id, score] : event_scores) {
+      ranked.push_back({id, score});
+    }
+  } else if (using_mode == "vectors") {
+    for (const auto& [id, score] : vector_scores) {
+      ranked.push_back({id, score});
+    }
+  } else if (event_scores.empty()) {
+    for (const auto& [id, score] : vector_scores) {
+      ranked.push_back({id, score});
+    }
+  } else if (vector_scores.empty()) {
+    for (const auto& [id, score] : event_scores) {
+      ranked.push_back({id, score});
+    }
+  } else {
+    struct Components {
+      std::optional<double> event;
+      std::optional<double> vector;
+    };
+    const auto normalized_events = NormalizeMatrixScores(event_scores);
+    const auto normalized_vectors = NormalizeMatrixScores(vector_scores);
+    std::map<std::string, Components> merged;
+    for (const auto& [id, score] : normalized_events) {
+      merged[id].event = score;
+    }
+    for (const auto& [id, score] : normalized_vectors) {
+      merged[id].vector = score;
+    }
+    double event_weight = config.similarity.fusion_beta;
+    double vector_weight = config.similarity.fusion_alpha;
+    const double weight_sum = event_weight + vector_weight;
+    if (weight_sum > 0.0) {
+      event_weight /= weight_sum;
+      vector_weight /= weight_sum;
+    } else {
+      return {};
+    }
+    for (const auto& [id, components] : merged) {
+      ranked.push_back(
+          {id, event_weight * components.event.value_or(0.0) + vector_weight * components.vector.value_or(0.0)});
+    }
+    std::sort(ranked.begin(), ranked.end(), [](const auto& lhs, const auto& rhs) {
+      if (lhs.score != rhs.score) {
+        return lhs.score > rhs.score;
+      }
+      return lhs.id < rhs.id;
+    });
+  }
+
+  const int cap = diversify == "cap_1" ? 1 : (diversify == "cap_ge_candidates" ? kMatrixCandidateCount : 0);
+  std::map<std::string, int> group_counts;
+  std::vector<ExpectedMatrixRow> results;
+  for (const auto& row : ranked) {
+    if (cap > 0) {
+      const auto candidate = std::find_if(candidates.begin(), candidates.end(),
+                                          [&row](const MatrixCandidate& item) { return item.id == row.id; });
+      if (candidate != candidates.end() && group_counts[candidate->group] >= cap) {
+        continue;
+      }
+      if (candidate != candidates.end()) {
+        ++group_counts[candidate->group];
+      }
+    }
+    results.push_back(row);
+    if (results.size() == kMatrixTopK) {
+      break;
+    }
+  }
+  return results;
+}
+
+std::string MatrixFilterOption(std::string_view filter) {
+  if (filter == "all_match") {
+    return " filter=published:true";
+  }
+  if (filter == "some_match") {
+    return " filter=segment=nin(red|blue)";
+  }
+  if (filter == "none_match") {
+    return " filter=published:false";
+  }
+  return {};
+}
+
+}  // namespace
+
+TEST_F(SimilarityE2ETest, SimOptionMatrix) {
+  TcpClient setup("127.0.0.1", port_);
+  ASSERT_TRUE(ContainsOK(setup.SendCommand("VECSET seed 1.0 0.0 0.0")));
+
+  const auto candidates = MakeMatrixCandidates();
+  for (size_t index = 0; index < candidates.size(); ++index) {
+    const auto& candidate = candidates[index];
+    const std::string context = "event_" + std::to_string(index);
+    ASSERT_TRUE(
+        ContainsOK(setup.SendCommand("EVENT " + context + " ADD seed " + std::to_string(candidate.seed_event_value))));
+    ASSERT_TRUE(ContainsOK(setup.SendCommand("EVENT " + context + " ADD " + candidate.id + " " +
+                                             std::to_string(candidate.item_event_value))));
+    ASSERT_TRUE(ContainsOK(setup.SendCommand("VECSET " + candidate.id + " " + std::to_string(candidate.vector_x) + " " +
+                                             std::to_string(candidate.vector_y) + " 0")));
+    ASSERT_TRUE(ContainsOK(setup.SendCommand("METASET " + candidate.id + " group:" + candidate.group +
+                                             ",segment:" + candidate.segment + ",published:true")));
+  }
+  ASSERT_TRUE(ContainsOK(setup.SendCommand("METASET outside group:outside,segment:green,published:false")));
+
+  TcpClient wire("127.0.0.1", port_);
+  const auto debug_reply = wire.SendCommand("DEBUG ON");
+  ASSERT_EQ(debug_reply, "OK DEBUG_ON\r\n");
+
+  struct MatrixCase {
+    std::string_view using_mode;
+    std::string_view filter;
+    std::string_view exclude;
+    std::string_view diversify;
+    std::string_view explain;
+  };
+  const MatrixCase cases[] = {
+      {"omitted", "some_match", "none", "cap_1", "omitted"},
+      {"vectors", "none_match", "outside_candidates", "cap_ge_candidates", "omitted"},
+      {"omitted", "all_match", "includes_top", "none", "on"},
+      {"events", "all_match", "outside_candidates", "cap_1", "omitted"},
+      {"events", "none", "none", "cap_ge_candidates", "on"},
+      {"events", "some_match", "includes_top", "none", "omitted"},
+      {"fusion", "some_match", "outside_candidates", "cap_ge_candidates", "on"},
+      {"fusion", "none", "includes_top", "cap_1", "omitted"},
+      {"fusion", "none_match", "none", "none", "on"},
+      {"vectors", "all_match", "none", "none", "on"},
+      {"omitted", "none", "outside_candidates", "none", "omitted"},
+      {"fusion", "all_match", "includes_top", "none", "omitted"},
+      {"vectors", "none_match", "includes_top", "cap_1", "on"},
+      {"vectors", "some_match", "includes_top", "cap_ge_candidates", "on"},
+      {"vectors", "none", "outside_candidates", "cap_1", "omitted"},
+      {"omitted", "none_match", "includes_top", "cap_ge_candidates", "on"},
+      {"vectors", "all_match", "outside_candidates", "cap_ge_candidates", "on"},
+      {"events", "none_match", "outside_candidates", "cap_1", "omitted"},
+  };
+
+  for (const auto& matrix_case : cases) {
+    std::unordered_set<std::string> excluded;
+    if (matrix_case.exclude == "outside_candidates") {
+      excluded.insert("outside");
+    } else if (matrix_case.exclude == "includes_top") {
+      std::string_view top_filter = matrix_case.filter;
+      auto top_rows = ReferenceMatrixSearch(config_, candidates, matrix_case.using_mode, top_filter, {}, "none");
+      if (top_rows.empty()) {
+        top_filter = "none";
+        top_rows = ReferenceMatrixSearch(config_, candidates, matrix_case.using_mode, top_filter, {}, "none");
+      }
+      ASSERT_FALSE(top_rows.empty());
+      excluded.insert(top_rows.front().id);
+    }
+
+    const auto expected = ReferenceMatrixSearch(config_, candidates, matrix_case.using_mode, matrix_case.filter,
+                                                excluded, matrix_case.diversify);
+    std::string command = "SIM seed " + std::to_string(kMatrixTopK);
+    if (matrix_case.using_mode != "omitted") {
+      command += " using=" + std::string(matrix_case.using_mode);
+    }
+    command += MatrixFilterOption(matrix_case.filter);
+    if (matrix_case.exclude == "outside_candidates") {
+      command += " exclude=outside";
+    } else if (matrix_case.exclude == "includes_top") {
+      command += " exclude=" + *excluded.begin();
+    }
+    if (matrix_case.diversify == "cap_1") {
+      command += " diversify=group:1";
+    } else if (matrix_case.diversify == "cap_ge_candidates") {
+      command += " diversify=group:" + std::to_string(kMatrixCandidateCount);
+    }
+    if (matrix_case.explain == "on") {
+      command += " explain=" + std::string(matrix_case.explain);
+    }
+
+    const auto response = wire.SendCommand(command);
+    const auto parsed = nvecd::client::transport::ParseSearchResponse(response);
+    ASSERT_TRUE(parsed.has_value()) << command << ": " << response;
+    ASSERT_EQ(parsed->results.size(), expected.size()) << command << ": " << response;
+    ASSERT_EQ(response.compare(0, std::string("OK RESULTS ").size(), "OK RESULTS "), 0);
+    for (size_t index = 0; index < expected.size(); ++index) {
+      EXPECT_EQ(parsed->results[index].id, expected[index].id) << command;
+      EXPECT_NEAR(parsed->results[index].score, expected[index].score, kWireScoreTolerance)
+          << command << " " << expected[index].id;
+    }
+
+    size_t trailer = response.find('\n') + 1;
+    for (size_t index = 0; index < expected.size(); ++index) {
+      const size_t newline = response.find('\n', trailer);
+      ASSERT_NE(newline, std::string::npos) << command << ": " << response;
+      trailer = newline + 1;
+    }
+    if (matrix_case.explain == "on") {
+      const std::string header = "# EXPLAIN " + std::to_string(expected.size()) + "\r\n";
+      ASSERT_EQ(response.compare(trailer, header.size(), header), 0) << command << ": " << response;
+      ASSERT_FALSE(parsed->explain_block.empty()) << command;
+      ASSERT_EQ(parsed->explain.size(), expected.size()) << command;
+      trailer += header.size();
+      for (size_t index = 0; index < expected.size(); ++index) {
+        std::string_view explanation = parsed->explain[index];
+        EXPECT_EQ(nvecd::client::transport::NextToken(explanation), expected[index].id) << command;
+        const size_t newline = response.find('\n', trailer);
+        ASSERT_NE(newline, std::string::npos) << command << ": " << response;
+        trailer = newline + 1;
+      }
+    } else {
+      EXPECT_TRUE(parsed->explain.empty()) << command;
+      EXPECT_EQ(response.find("# EXPLAIN"), std::string::npos) << command;
+    }
+    ASSERT_EQ(response.compare(trailer, std::string("# DEBUG ").size(), "# DEBUG "), 0)
+        << command << ": DEBUG must follow the expected response trailer: " << response;
+    EXPECT_EQ(parsed->debug_block, std::string_view(response).substr(trailer)) << command;
+  }
 }
