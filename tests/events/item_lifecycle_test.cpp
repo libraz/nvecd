@@ -21,6 +21,8 @@
 namespace nvecd::events {
 namespace {
 
+constexpr size_t kCapacity = kTopItemsCacheCapacity;
+
 config::EventsConfig MakeConfig() {
   config::EventsConfig config;
   config.ctx_buffer_size = 8;
@@ -363,7 +365,6 @@ TEST(ItemLifecycleTest, ConcurrentDeleteItemAndIngest) {
 }
 
 TEST(ItemLifecycleTest, TopItemsTrackIncrementsAcrossTheCachedBoundary) {
-  constexpr size_t kCapacity = kTopItemsCacheCapacity;
   CoOccurrenceIndex index;
   FillDistinct(index, kCapacity + 5, 10.0);  // item0..item4 sit below the cached worst, item5 = 60
 
@@ -414,7 +415,6 @@ TEST(ItemLifecycleTest, TopItemsOrderTiesCreatedByDecayById) {
 }
 
 TEST(ItemLifecycleTest, TopItemsRefillAfterRemoveItem) {
-  constexpr size_t kCapacity = kTopItemsCacheCapacity;
   CoOccurrenceIndex index;
   FillDistinct(index, kCapacity + 2, 10.0);  // item0 = 10 and item1 = 20 sit below the cache
 
@@ -428,7 +428,6 @@ TEST(ItemLifecycleTest, TopItemsRefillAfterRemoveItem) {
 }
 
 TEST(ItemLifecycleTest, TopItemsBeyondTheCacheFallBackToTheScan) {
-  constexpr size_t kCapacity = kTopItemsCacheCapacity;
   CoOccurrenceIndex index;
   FillDistinct(index, kCapacity + 3, 1.0);
 
@@ -439,7 +438,6 @@ TEST(ItemLifecycleTest, TopItemsBeyondTheCacheFallBackToTheScan) {
 }
 
 TEST(ItemLifecycleTest, TopItemsFollowRestoreItemScoreDecrease) {
-  constexpr size_t kCapacity = kTopItemsCacheCapacity;
   CoOccurrenceIndex index;
   FillDistinct(index, kCapacity + 1, 10.0);  // item0 = 10 sits below the cache
 
@@ -482,7 +480,6 @@ TEST(ItemLifecycleTest, ClearAndSwapStateCarryTopItems) {
 }
 
 TEST(ItemLifecycleTest, TopItemsMatchFullSortReference) {
-  constexpr size_t kCapacity = kTopItemsCacheCapacity;
   constexpr size_t kUniverse = kCapacity + 300;
   constexpr int kSteps = 20000;
   constexpr int kCheckEvery = 500;

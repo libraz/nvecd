@@ -13,26 +13,15 @@
 
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <filesystem>
-#include <memory>
 #include <string>
 #include <variant>
 
-#include "cache/similarity_cache.h"
 #include "config/config.h"
-#include "config/runtime_variable_manager.h"
-#include "events/co_occurrence_index.h"
-#include "events/event_store.h"
-#include "server/request_dispatcher.h"
-#include "server/server_types.h"
-#include "similarity/similarity_engine.h"
+#include "recovery_instance.h"
 #include "storage/snapshot_format_v1.h"
 #include "storage/snapshot_lock.h"
-#include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
-#include "vectors/metadata_store.h"
-#include "vectors/vector_store.h"
 
 namespace fs = std::filesystem;
 
@@ -41,122 +30,10 @@ using namespace nvecd::server;
 
 namespace {
 
-/**
- * @brief A self-contained server-like instance (stores + dispatcher + WAL).
- *
- * Mirrors the wiring NvecdServer performs in InitializeComponents so the
- * recovery ordering (Open -> Replay with wal=null -> publish wal) can be
- * exercised directly without a TCP server.
- */
-struct Instance {
-  ServerStats stats;
-  std::atomic<bool> loading{false};
-  std::atomic<bool> read_only{false};
-  std::unique_ptr<config::Config> config;
-  std::unique_ptr<events::EventStore> event_store;
-  std::unique_ptr<events::CoOccurrenceIndex> co_index;
-  std::unique_ptr<vectors::VectorStore> vector_store;
-  std::unique_ptr<vectors::MetadataStore> metadata_store;
-  std::unique_ptr<similarity::SimilarityEngine> similarity_engine;
-  std::unique_ptr<cache::SimilarityCache> cache;
-  std::unique_ptr<config::RuntimeVariableManager> variable_manager;
-  storage::WriteAheadLog wal;
+using nvecd::test::RecoveryInstance;
 
-  alignas(HandlerContext) char ctx_storage[sizeof(HandlerContext)]{};  // NOLINT(modernize-avoid-c-arrays)
-  HandlerContext* ctx = nullptr;
-  std::unique_ptr<RequestDispatcher> dispatcher;
-
-  explicit Instance(const std::string& dump_dir) {
-    config = std::make_unique<config::Config>();
-    config->snapshot.mode = "lock";  // synchronous save so the test is deterministic
-
-    config::EventsConfig events_cfg;
-    event_store = std::make_unique<events::EventStore>(events_cfg);
-    co_index = std::make_unique<events::CoOccurrenceIndex>();
-
-    config::VectorsConfig vectors_cfg;
-    vector_store = std::make_unique<vectors::VectorStore>(vectors_cfg);
-    metadata_store = std::make_unique<vectors::MetadataStore>();
-
-    config::SimilarityConfig sim_cfg;
-    similarity_engine = std::make_unique<similarity::SimilarityEngine>(
-        event_store.get(), co_index.get(), vector_store.get(), sim_cfg, vectors_cfg, metadata_store.get());
-
-    cache = std::make_unique<cache::SimilarityCache>(1024 * 1024, 0, 0);
-
-    auto manager_result = config::RuntimeVariableManager::Create(*config);
-    variable_manager = std::move(*manager_result);
-
-    ctx = new (ctx_storage) HandlerContext{/*.event_store=*/event_store.get(),
-                                           /*.co_index=*/co_index.get(),
-                                           /*.vector_store=*/vector_store.get(),
-                                           /*.metadata_store=*/metadata_store.get(),
-                                           /*.similarity_engine=*/similarity_engine.get(),
-                                           /*.cache=*/{},
-                                           /*.variable_manager=*/variable_manager.get(),
-                                           /*.stats=*/stats,
-                                           /*.config=*/config.get(),
-                                           /*.loading=*/loading,
-                                           /*.read_only=*/read_only,
-                                           /*.dump_dir=*/dump_dir,
-                                           /*.requirepass=*/""};
-    ctx->cache.store(cache.get(), std::memory_order_release);
-
-    dispatcher = std::make_unique<RequestDispatcher>(*ctx);
-  }
-
-  ~Instance() {
-    dispatcher.reset();
-    if (wal.IsOpen()) {
-      wal.Close();
-    }
-    if (ctx != nullptr) {
-      ctx->~HandlerContext();
-      ctx = nullptr;
-    }
-  }
-
-  /// Open the WAL in @p wal_dir (publishes nothing; replay happens separately).
-  void OpenWal(const std::string& wal_dir) {
-    storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = wal_dir;
-    wal_config.sync_on_write = true;  // deterministic durability for the test
-    auto opened = wal.Open(wal_config);
-    ASSERT_TRUE(opened.has_value()) << opened.error().message();
-  }
-
-  /// Publish the WAL so live dispatch appends records.
-  void EnableWalForLiveWrites() { ctx->wal = &wal; }
-
-  /// Replay records >= @p from while the WAL is NOT published (no re-append).
-  ///
-  /// The callback result is propagated exactly as NvecdServer propagates it, so
-  /// a record the dispatcher refuses stops recovery here too.
-  utils::Expected<uint64_t, utils::Error> TryReplay(uint64_t from) {
-    ctx->wal = nullptr;  // ensure no re-append during replay
-    return wal.Replay(from, [this](const storage::WalRecord& r) { return dispatcher->ReplayRecord(r); });
-  }
-
-  uint64_t Replay(uint64_t from) {
-    auto replayed = TryReplay(from);
-    EXPECT_TRUE(replayed.has_value()) << replayed.error().message();
-    return replayed ? *replayed : 0;
-  }
-
-  std::string Dispatch(const std::string& request) {
-    ConnectionContext conn_ctx;
-    conn_ctx.authenticated = true;
-    return dispatcher->Dispatch(request + "\r\n", conn_ctx);
-  }
-};
-
-/// Create a unique temporary working directory for a test case.
 std::string MakeTempDir(const std::string& tag) {
-  auto base = fs::temp_directory_path() /
-              ("nvecd_wal_recovery_" + tag + "_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
-               "_" + std::to_string(reinterpret_cast<uintptr_t>(&tag)));
-  fs::create_directories(base);
-  return base.string();
+  return nvecd::test::MakeTempDir("nvecd_wal_recovery", tag, false);
 }
 
 }  // namespace
@@ -172,7 +49,7 @@ TEST(WalRecoveryIntegration, RecoversStateFromWalReplay) {
 
   // --- Original instance: ingest with the WAL wired for live writes. ---
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     a.OpenWal(wal_dir);
     a.EnableWalForLiveWrites();
 
@@ -191,7 +68,7 @@ TEST(WalRecoveryIntegration, RecoversStateFromWalReplay) {
     a.wal.Close();
 
     // --- Recovery instance: fresh stores, replay the entire WAL. ---
-    Instance b(root);
+    RecoveryInstance b(root);
     b.OpenWal(wal_dir);
     const uint64_t replayed = b.Replay(/*from=*/0);
     EXPECT_GE(replayed, 5U);  // 2 events + 2 vectors + 1 metaset
@@ -219,7 +96,7 @@ TEST(WalRecoveryIntegration, VecdelReplayKeepsMetadata) {
   fs::create_directories(wal_dir);
 
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     a.OpenWal(wal_dir);
     a.EnableWalForLiveWrites();
 
@@ -228,7 +105,7 @@ TEST(WalRecoveryIntegration, VecdelReplayKeepsMetadata) {
     ASSERT_NE(a.Dispatch("VECDEL removed").find("OK VECDEL"), std::string::npos);
     a.wal.Close();
 
-    Instance b(root);
+    RecoveryInstance b(root);
     b.OpenWal(wal_dir);
     EXPECT_GE(b.Replay(/*from=*/0), 3U);
     EXPECT_FALSE(b.vector_store->HasVector("removed"));
@@ -248,7 +125,7 @@ TEST(WalRecoveryIntegration, ReplayAppliesMetadataWhoseVectorTheConfigOmitted) {
   fs::create_directories(wal_dir);
 
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     // A documented configuration: vectors live only in snapshots, while events
     // and metadata still go through the WAL.
     a.config->wal.include_vectors = false;
@@ -263,7 +140,7 @@ TEST(WalRecoveryIntegration, ReplayAppliesMetadataWhoseVectorTheConfigOmitted) {
     // No snapshot was taken, so nothing restores "orphan": the VECSET was
     // deliberately left out of the log. Recovery must still reach a servable
     // state instead of stopping on the first unreplayable record.
-    Instance b(root);
+    RecoveryInstance b(root);
     b.config->wal.include_vectors = false;
     b.OpenWal(wal_dir);
     auto replayed = b.TryReplay(/*from=*/0);
@@ -283,7 +160,7 @@ TEST(WalRecoveryIntegration, InlineVecsetMetadataSurvivesReplayWithoutVectorPayl
   fs::create_directories(wal_dir);
 
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     a.config->wal.include_vectors = false;
     // The vector itself is in the snapshot; only the later write is logged.
     ASSERT_TRUE(a.vector_store->SetVector("kept", {1.0F, 0.0F}).has_value());
@@ -299,7 +176,7 @@ TEST(WalRecoveryIntegration, InlineVecsetMetadataSurvivesReplayWithoutVectorPayl
     ASSERT_TRUE(ApplyWrite(*a.ctx, vecset).has_value());
     a.wal.Close();
 
-    Instance b(root);
+    RecoveryInstance b(root);
     b.config->wal.include_vectors = false;
     ASSERT_TRUE(b.vector_store->SetVector("kept", {1.0F, 0.0F}).has_value());
     b.OpenWal(wal_dir);
@@ -321,7 +198,7 @@ TEST(WalRecoveryIntegration, ReplayStillStopsOnACorruptRecord) {
   fs::create_directories(wal_dir);
 
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     a.config->wal.include_vectors = false;
     a.OpenWal(wal_dir);
     a.EnableWalForLiveWrites();
@@ -336,7 +213,7 @@ TEST(WalRecoveryIntegration, ReplayStillStopsOnACorruptRecord) {
     ASSERT_NE(a.Dispatch("EVENT ctx1 ADD item_after 70").find("OK"), std::string::npos);
     a.wal.Close();
 
-    Instance b(root);
+    RecoveryInstance b(root);
     b.config->wal.include_vectors = false;
     b.OpenWal(wal_dir);
     auto replayed = b.TryReplay(/*from=*/0);
@@ -356,14 +233,14 @@ TEST(WalRecoveryIntegration, ReplayStopsAtTheFirstFailingCallback) {
   fs::create_directories(wal_dir);
 
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     a.OpenWal(wal_dir);
     a.EnableWalForLiveWrites();
     ASSERT_NE(a.Dispatch("EVENT ctx1 ADD item_a 90").find("OK"), std::string::npos);
     ASSERT_NE(a.Dispatch("EVENT ctx1 ADD item_b 80").find("OK"), std::string::npos);
     a.wal.Close();
 
-    Instance b(root);
+    RecoveryInstance b(root);
     b.OpenWal(wal_dir);
     int invoked = 0;
     auto replayed =
@@ -391,7 +268,7 @@ TEST(WalRecoveryIntegration, SnapshotBoundaryNoDoubleCount) {
 
   float pre_snapshot_score = 0.0F;
   {
-    Instance a(root);
+    RecoveryInstance a(root);
     a.OpenWal(wal_dir);
     a.EnableWalForLiveWrites();
 
@@ -425,7 +302,7 @@ TEST(WalRecoveryIntegration, SnapshotBoundaryNoDoubleCount) {
 
   // --- Recovery: load snapshot, then replay WAL from checkpoint + 1. ---
   {
-    Instance b(root);
+    RecoveryInstance b(root);
 
     // Load the snapshot (pre-snapshot state).
     config::Config loaded_config;

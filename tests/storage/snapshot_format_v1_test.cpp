@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -38,6 +39,32 @@ namespace fs = std::filesystem;
 using namespace nvecd;
 using namespace nvecd::storage;
 using namespace nvecd::storage::snapshot_v1;
+
+namespace {
+
+constexpr size_t kSnapshotTimestampOffset = 8;
+constexpr size_t kFileSizeOffset = 16;
+constexpr size_t kFileCrcOffset = 24;
+constexpr size_t kReservedStringOffset = 28;
+
+struct LoadedStores {
+  config::EventsConfig events_config;
+  config::VectorsConfig vectors_config;
+  events::EventStore loaded_events{events_config};
+  events::CoOccurrenceIndex loaded_co;
+  vectors::VectorStore loaded_vectors{vectors_config};
+  vectors::MetadataStore loaded_metadata;
+  config::Config loaded_config;
+
+  utils::Expected<void, utils::Error> Load(const std::string& path, vectors::MetadataStore* metadata = nullptr) {
+    return ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors, nullptr, nullptr, nullptr,
+                          metadata);
+  }
+
+  utils::Expected<void, utils::Error> LoadWithMetadata(const std::string& path) { return Load(path, &loaded_metadata); }
+};
+
+}  // namespace
 
 class SnapshotFormatV1Test : public ::testing::Test {
  protected:
@@ -455,19 +482,11 @@ TEST_F(SnapshotFormatV1Test, RoundTripsVectorlessMetadata) {
       WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_, nullptr, nullptr, metadata_store_.get())
           .has_value());
 
-  config::EventsConfig events_cfg;
-  config::VectorsConfig vectors_cfg;
-  events::EventStore loaded_events(events_cfg);
-  events::CoOccurrenceIndex loaded_co;
-  vectors::VectorStore loaded_vectors(vectors_cfg);
-  vectors::MetadataStore loaded_metadata;
-  config::Config loaded_config;
-
-  auto result = ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors, nullptr, nullptr, nullptr,
-                               &loaded_metadata);
+  LoadedStores loaded;
+  auto result = loaded.LoadWithMetadata(path);
   ASSERT_TRUE(result.has_value()) << result.error().message();
-  EXPECT_FALSE(loaded_vectors.HasVector("no-vector"));
-  const auto metadata = loaded_metadata.Get("no-vector");
+  EXPECT_FALSE(loaded.loaded_vectors.HasVector("no-vector"));
+  const auto metadata = loaded.loaded_metadata.Get("no-vector");
   ASSERT_TRUE(metadata.has_value());
   EXPECT_EQ(std::get<std::string>(metadata->at("category")), "books");
 }
@@ -965,7 +984,7 @@ TEST_F(SnapshotFormatV1Test, RequiredWholeFileCrcCannotBeZero) {
   // Fixed header (8) + HeaderV1 file_crc32 offset (24).
   std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
   ASSERT_TRUE(file.is_open());
-  file.seekp(static_cast<std::streamoff>(snapshot_format::kFixedHeaderSize + 24));
+  file.seekp(static_cast<std::streamoff>(snapshot_format::kFixedHeaderSize + kFileCrcOffset));
   const uint32_t zero = 0;
   file.write(reinterpret_cast<const char*>(&zero), sizeof(zero));
   file.close();
@@ -988,8 +1007,8 @@ TEST_F(SnapshotFormatV1Test, SnapshotWhoseWholeFileCrcIsZeroLoads) {
   }
   // The CRC is computed with its own field zeroed; snapshot_timestamp (header
   // offset 8) is free to change, so four of its bytes are solved to force 0.
-  const size_t crc_offset = snapshot_format::kFixedHeaderSize + 24;
-  const size_t patch_offset = snapshot_format::kFixedHeaderSize + 8;
+  const size_t crc_offset = snapshot_format::kFixedHeaderSize + kFileCrcOffset;
+  const size_t patch_offset = snapshot_format::kFixedHeaderSize + kSnapshotTimestampOffset;
   std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(crc_offset), 4, 0);
   const auto crc_of = [&bytes] { return static_cast<uint32_t>(crc32(0L, bytes.data(), bytes.size())); };
 
@@ -1065,7 +1084,7 @@ TEST_F(SnapshotFormatV1Test, DeclaredFileAboveTotalCapIsRejected) {
   // Fixed header (8) + HeaderV1 total_file_size offset (16).
   std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
   ASSERT_TRUE(file.is_open());
-  file.seekp(static_cast<std::streamoff>(snapshot_format::kFixedHeaderSize + 16));
+  file.seekp(static_cast<std::streamoff>(snapshot_format::kFixedHeaderSize + kFileSizeOffset));
   const uint64_t oversized = 4ULL * 1024ULL * 1024ULL * 1024ULL;
   file.write(reinterpret_cast<const char*>(&oversized), sizeof(oversized));
   file.close();
@@ -1292,8 +1311,8 @@ void WriteCraftedSnapshot(const std::string& path, uint32_t version, const std::
     bytes += store.payload;
   }
 
-  const size_t size_offset = snapshot_format::kFixedHeaderSize + 16;
-  const size_t crc_offset = snapshot_format::kFixedHeaderSize + 24;
+  const size_t size_offset = snapshot_format::kFixedHeaderSize + kFileSizeOffset;
+  const size_t crc_offset = snapshot_format::kFixedHeaderSize + kFileCrcOffset;
   const uint64_t total_size = bytes.size();
   std::memcpy(bytes.data() + size_offset, &total_size, sizeof(total_size));
   const uint32_t file_crc = CalculateCRC32(bytes);
@@ -1313,15 +1332,8 @@ void WriteCraftedSnapshot(const std::string& path, uint32_t version, const std::
 
 /// Load @p path into fresh stores, including a metadata store.
 utils::Expected<void, utils::Error> LoadSnapshot(const std::string& path) {
-  config::EventsConfig events_cfg;
-  config::VectorsConfig vectors_cfg;
-  events::EventStore loaded_events(events_cfg);
-  events::CoOccurrenceIndex loaded_co;
-  vectors::VectorStore loaded_vectors(vectors_cfg);
-  vectors::MetadataStore loaded_metadata;
-  config::Config loaded_config;
-  return ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors, nullptr, nullptr, nullptr,
-                        &loaded_metadata);
+  LoadedStores loaded;
+  return loaded.LoadWithMetadata(path);
 }
 
 /// The message of a load that must fail with kStorageDumpReadError, or a marker when it loaded.
@@ -1352,8 +1364,8 @@ std::vector<CraftedStore> ReadStoreSections(const std::string& path) {
     offset += length;
     return text;
   };
-  offset = snapshot_format::kFixedHeaderSize + 28;  // header fields before the reserved string
-  read_bytes(read_u32());                           // reserved
+  offset = snapshot_format::kFixedHeaderSize + kReservedStringOffset;  // header fields before the reserved string
+  read_bytes(read_u32());                                              // reserved
   const uint32_t config_size = read_u32();
   read_u32();  // config CRC32
   read_bytes(config_size);
@@ -1447,24 +1459,19 @@ TEST_F(SnapshotFormatV1Test, RoundTripsDeletedItemsAndItemScores) {
   const std::string path = TestFilePath("deleted_and_scores_round_trip.dmp");
   ASSERT_TRUE(WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_).has_value());
 
-  config::EventsConfig events_cfg;
-  config::VectorsConfig vectors_cfg;
-  events::EventStore loaded_events(events_cfg);
-  events::CoOccurrenceIndex loaded_co;
-  vectors::VectorStore loaded_vectors(vectors_cfg);
-  config::Config loaded_config;
+  LoadedStores loaded;
   // State already in the target is replaced, not merged.
-  ASSERT_TRUE(loaded_events.RestoreDeletedItem("stale").has_value());
-  loaded_co.RestoreItemScore("stale", 9.0);
+  ASSERT_TRUE(loaded.loaded_events.RestoreDeletedItem("stale").has_value());
+  loaded.loaded_co.RestoreItemScore("stale", 9.0);
 
-  auto read_result = ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors);
+  auto read_result = loaded.Load(path);
   ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
 
-  EXPECT_EQ(loaded_events.GetDeletedItems(), (std::vector<std::string>{"banned", "retired"}));
-  EXPECT_TRUE(loaded_events.IsItemDeleted("retired"));
-  EXPECT_FALSE(loaded_events.IsItemDeleted("stale"));
+  EXPECT_EQ(loaded.loaded_events.GetDeletedItems(), (std::vector<std::string>{"banned", "retired"}));
+  EXPECT_TRUE(loaded.loaded_events.IsItemDeleted("retired"));
+  EXPECT_FALSE(loaded.loaded_events.IsItemDeleted("stale"));
 
-  const auto scores = loaded_co.GetAllItemScores();
+  const auto scores = loaded.loaded_co.GetAllItemScores();
   ASSERT_EQ(scores.size(), 3U);
   EXPECT_EQ(scores[0].first, "item1");
   EXPECT_EQ(std::memcmp(&scores[0].second, &third, sizeof(double)), 0);
@@ -1472,7 +1479,7 @@ TEST_F(SnapshotFormatV1Test, RoundTripsDeletedItemsAndItemScores) {
   EXPECT_EQ(scores[1].second, 1e300);
   EXPECT_EQ(scores[2].first, "item3");
   EXPECT_EQ(std::memcmp(&scores[2].second, &tiny, sizeof(double)), 0);
-  EXPECT_EQ(loaded_co.GetItemScoreCount(), 3U);
+  EXPECT_EQ(loaded.loaded_co.GetItemScoreCount(), 3U);
 }
 
 TEST_F(SnapshotFormatV1Test, RejectsNonFiniteItemScore) {
@@ -1551,15 +1558,10 @@ TEST_F(SnapshotFormatV1Test, Version2RejectsDuplicateOrLiveDeletedItems) {
   isolated.deleted = {"gone"};
   WriteCraftedSnapshot(path, 2, Version2Stores(isolated));
   {
-    config::EventsConfig events_cfg;
-    config::VectorsConfig vectors_cfg;
-    events::EventStore loaded_events(events_cfg);
-    events::CoOccurrenceIndex loaded_co;
-    vectors::VectorStore loaded_vectors(vectors_cfg);
-    config::Config loaded_config;
-    auto loaded = ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors);
-    ASSERT_TRUE(loaded.has_value()) << loaded.error().message();
-    EXPECT_TRUE(loaded_events.IsItemDeleted("gone"));
+    LoadedStores loaded;
+    auto read_result = loaded.Load(path);
+    ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
+    EXPECT_TRUE(loaded.loaded_events.IsItemDeleted("gone"));
   }
 
   CraftedContents duplicate_deleted;
@@ -1660,18 +1662,11 @@ TEST_F(SnapshotFormatV1Test, DISABLED_RegenerateVersion2Fixture) {
 TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
   ASSERT_TRUE(fs::exists(NVECD_SNAPSHOT_V2_FIXTURE)) << "version 2 compatibility fixture is missing";
 
-  config::EventsConfig events_cfg;
-  config::VectorsConfig vectors_cfg;
-  events::EventStore loaded_events(events_cfg);
-  events::CoOccurrenceIndex loaded_co;
-  vectors::VectorStore loaded_vectors(vectors_cfg);
-  vectors::MetadataStore loaded_metadata;
-  config::Config loaded_config;
-  auto read_result = ReadSnapshotV1(NVECD_SNAPSHOT_V2_FIXTURE, loaded_config, loaded_events, loaded_co, loaded_vectors,
-                                    nullptr, nullptr, nullptr, &loaded_metadata);
+  LoadedStores loaded;
+  auto read_result = loaded.LoadWithMetadata(NVECD_SNAPSHOT_V2_FIXTURE);
   ASSERT_TRUE(read_result.has_value()) << "stored snapshot no longer opens: " << read_result.error().message();
 
-  const auto ctx_a = loaded_events.GetEvents("ctx_a");
+  const auto ctx_a = loaded.loaded_events.GetEvents("ctx_a");
   ASSERT_EQ(ctx_a.size(), 2U);
   EXPECT_EQ(ctx_a[0].item_id, "alpha");
   EXPECT_EQ(ctx_a[0].score, 100);
@@ -1680,33 +1675,33 @@ TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
   EXPECT_EQ(ctx_a[1].item_id, "beta");
   EXPECT_EQ(ctx_a[1].score, 50);
   EXPECT_EQ(ctx_a[1].timestamp, 1'700'000'060U);
-  const auto ctx_b = loaded_events.GetEvents("ctx_b");
+  const auto ctx_b = loaded.loaded_events.GetEvents("ctx_b");
   ASSERT_EQ(ctx_b.size(), 1U);
   EXPECT_EQ(ctx_b[0].item_id, "beta");
   EXPECT_EQ(ctx_b[0].score, 30);
   EXPECT_EQ(ctx_b[0].type, events::EventType::SET);
   EXPECT_EQ(ctx_b[0].timestamp, 1'700'000'120U);
 
-  EXPECT_EQ(loaded_co.GetScore("alpha", "beta"), 1.5F);
-  EXPECT_EQ(loaded_co.GetScore("beta", "alpha"), 1.5F);
+  EXPECT_EQ(loaded.loaded_co.GetScore("alpha", "beta"), 1.5F);
+  EXPECT_EQ(loaded.loaded_co.GetScore("beta", "alpha"), 1.5F);
 
-  EXPECT_EQ(loaded_vectors.GetDimension(), 3U);
-  EXPECT_EQ(loaded_vectors.GetVectorCount(), 2U);
-  const auto alpha = loaded_vectors.GetVector("alpha");
+  EXPECT_EQ(loaded.loaded_vectors.GetDimension(), 3U);
+  EXPECT_EQ(loaded.loaded_vectors.GetVectorCount(), 2U);
+  const auto alpha = loaded.loaded_vectors.GetVector("alpha");
   ASSERT_TRUE(alpha.has_value());
   EXPECT_EQ(alpha->data, (std::vector<float>{0.25F, 0.5F, 0.75F}));
-  const auto beta = loaded_vectors.GetVector("beta");
+  const auto beta = loaded.loaded_vectors.GetVector("beta");
   ASSERT_TRUE(beta.has_value());
   EXPECT_EQ(beta->data, (std::vector<float>{1.0F, 0.0F, 0.0F}));
 
-  const auto metadata = loaded_metadata.Get("alpha");
+  const auto metadata = loaded.loaded_metadata.Get("alpha");
   ASSERT_TRUE(metadata.has_value());
   ASSERT_EQ(metadata->size(), 2U);
   EXPECT_EQ(std::get<std::string>(metadata->at("genre")), "jazz");
   EXPECT_EQ(std::get<int64_t>(metadata->at("year")), 1999);
 
-  EXPECT_EQ(loaded_events.GetDeletedItems(), (std::vector<std::string>{"delta", "gamma"}));
-  EXPECT_EQ(loaded_co.GetAllItemScores(),
+  EXPECT_EQ(loaded.loaded_events.GetDeletedItems(), (std::vector<std::string>{"delta", "gamma"}));
+  EXPECT_EQ(loaded.loaded_co.GetAllItemScores(),
             (std::vector<std::pair<std::string, double>>{{"alpha", 150.0}, {"beta", 80.5}}));
 
   SnapshotInfo info;

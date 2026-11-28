@@ -11,7 +11,6 @@
 #include <unistd.h>
 
 #include <csignal>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -110,29 +109,13 @@ class TcpClient {
  */
 inline std::vector<std::pair<std::string, float>> ParseSimResults(const std::string& response) {
   std::vector<std::pair<std::string, float>> results;
-  std::istringstream stream(response);
-  std::string line;
-
-  // Skip "OK RESULTS N" header line
-  if (!std::getline(stream, line)) {
+  auto parsed = nvecd::client::transport::ParseSearchResponse(response);
+  if (!parsed) {
     return results;
   }
-
-  // Parse "id score" lines
-  while (std::getline(stream, line)) {
-    // Remove \r if present
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
-    if (line.empty()) {
-      continue;
-    }
-    auto space_pos = line.find(' ');
-    if (space_pos != std::string::npos) {
-      std::string id = line.substr(0, space_pos);
-      float score = std::stof(line.substr(space_pos + 1));
-      results.emplace_back(id, score);
-    }
+  results.reserve(parsed->results.size());
+  for (auto& row : parsed->results) {
+    results.emplace_back(std::move(row.id), row.score);
   }
   return results;
 }
@@ -141,20 +124,8 @@ inline std::vector<std::pair<std::string, float>> ParseSimResults(const std::str
  * @brief Get result count from SIM response
  */
 inline int GetResultCount(const std::string& response) {
-  // Format: "OK RESULTS N\r\n..."
-  auto pos = response.find("RESULTS ");
-  if (pos == std::string::npos) {
-    return -1;
-  }
-  pos += 8;  // Skip "RESULTS "
-  auto end_pos = response.find('\r', pos);
-  if (end_pos == std::string::npos) {
-    end_pos = response.find('\n', pos);
-  }
-  if (end_pos == std::string::npos) {
-    return -1;
-  }
-  return std::stoi(response.substr(pos, end_pos - pos));
+  const auto parsed = nvecd::client::transport::ParseSearchResponse(response);
+  return parsed ? static_cast<int>(parsed->results.size()) : -1;
 }
 
 /**

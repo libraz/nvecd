@@ -22,12 +22,12 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -36,15 +36,18 @@
 
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
+#include "client/protocol_transport.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "server/request_dispatcher.h"
+#include "server/score_format.h"
 #include "server/server_types.h"
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
+#include "utils/wire_limits.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 
@@ -1523,21 +1526,15 @@ struct SearchRow {
 };
 
 /// Rows of a TCP "OK RESULTS n" reply, ignoring any trailing block.
-std::vector<SearchRow> TcpRows(const std::string& response) {
-  std::vector<SearchRow> rows;
-  size_t start = response.find("\r\n");
-  if (start == std::string::npos) {
-    return rows;
+std::optional<std::vector<SearchRow>> TcpRows(const std::string& response) {
+  auto parsed = nvecd::client::transport::ParseSearchResponse(response);
+  if (!parsed) {
+    return std::nullopt;
   }
-  size_t expected = 0;
-  std::sscanf(response.c_str(), "OK RESULTS %zu", &expected);
-  start += 2;
-  while (rows.size() < expected && start < response.size()) {
-    const size_t end = response.find("\r\n", start);
-    const std::string line = response.substr(start, end - start);
-    const size_t space = line.rfind(' ');
-    rows.push_back({line.substr(0, space), std::stod(line.substr(space + 1))});
-    start = end + 2;
+  std::vector<SearchRow> rows;
+  rows.reserve(parsed->results.size());
+  for (auto& row : parsed->results) {
+    rows.push_back({std::move(row.id), row.score});
   }
   return rows;
 }
@@ -1551,7 +1548,19 @@ std::vector<SearchRow> HttpRows(const json& body) {
   return rows;
 }
 
-void ExpectSameRows(const std::vector<SearchRow>& tcp, const std::vector<SearchRow>& http, const std::string& what) {
+/// Ids of an HTTP search response body, in rank order.
+std::vector<std::string> HttpIds(const json& body) {
+  std::vector<std::string> ids;
+  for (const auto& item : body["results"]) {
+    ids.push_back(item["id"].get<std::string>());
+  }
+  return ids;
+}
+
+void ExpectSameRows(const std::optional<std::vector<SearchRow>>& parsed_tcp, const std::vector<SearchRow>& http,
+                    const std::string& what) {
+  ASSERT_TRUE(parsed_tcp.has_value()) << what;
+  const auto& tcp = *parsed_tcp;
   ASSERT_EQ(tcp.size(), http.size()) << what;
   for (size_t i = 0; i < tcp.size(); ++i) {
     EXPECT_EQ(tcp[i].id, http[i].id) << what << " row " << i;
@@ -1594,7 +1603,8 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
   EXPECT_EQ(rec_body["mode"], "events");
   EXPECT_EQ(rec_body["count"], rec_body["results"].size());
   const auto tcp_rec = TcpRows(dispatcher.Dispatch("REC u 5 using=events\r\n", conn));
-  ASSERT_FALSE(tcp_rec.empty());
+  ASSERT_TRUE(tcp_rec.has_value());
+  ASSERT_FALSE(tcp_rec->empty());
   ExpectSameRows(tcp_rec, HttpRows(rec_body), "REC");
 
   auto rec_excl =
@@ -1610,7 +1620,8 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
   auto top_body = json::parse(top->body);
   EXPECT_EQ(top_body["mode"], "popularity");
   const auto tcp_top = TcpRows(dispatcher.Dispatch("TOP 3\r\n", conn));
-  ASSERT_FALSE(tcp_top.empty());
+  ASSERT_TRUE(tcp_top.has_value());
+  ASSERT_FALSE(tcp_top->empty());
   ExpectSameRows(tcp_top, HttpRows(top_body), "TOP");
 
   auto top_excl = client_->Post("/top", R"({"top_k":3,"exclude":["pop_a"]})", "application/json");
@@ -1664,7 +1675,8 @@ TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
   const uint32_t max_top_k = config_->similarity.max_top_k;
 
   expect_400("/rec", with(rec, "seeds", 0), server::ValidateSeeds(0).error().message());
-  expect_400("/rec", with(rec, "seeds", 10001), server::ValidateSeeds(10001).error().message());
+  const int too_many_seeds = utils::kMaxRecSeeds + 1;
+  expect_400("/rec", with(rec, "seeds", too_many_seeds), server::ValidateSeeds(too_many_seeds).error().message());
   expect_400("/rec", with(rec, "seeds", 1.5), server::ParseSeeds("1.5").error().message());
   expect_400("/rec", with(rec, "seeds", "x"), "Field 'seeds' must be an integer");
 
@@ -1723,24 +1735,16 @@ TEST_F(HttpServerTest, SimAcceptsExcludeDiversifyExplain) {
   metadata_store_->Set("n2", {{"color", std::string("red")}});
   metadata_store_->Set("n3", {{"color", std::string("blue")}});
 
-  const auto ids_of = [](const json& body) {
-    std::vector<std::string> ids;
-    for (const auto& item : body["results"]) {
-      ids.push_back(item["id"].get<std::string>());
-    }
-    return ids;
-  };
-
   auto excluded = client_->Post("/sim", R"({"id":"query","mode":"events","exclude":["n1"]})", "application/json");
   ASSERT_TRUE(excluded);
   ASSERT_EQ(excluded->status, 200) << excluded->body;
-  EXPECT_EQ(ids_of(json::parse(excluded->body)), (std::vector<std::string>{"n2", "n3"}));
+  EXPECT_EQ(HttpIds(json::parse(excluded->body)), (std::vector<std::string>{"n2", "n3"}));
 
   auto diversified = client_->Post("/sim", R"({"id":"query","mode":"events","diversify":{"field":"color","limit":1}})",
                                    "application/json");
   ASSERT_TRUE(diversified);
   ASSERT_EQ(diversified->status, 200) << diversified->body;
-  EXPECT_EQ(ids_of(json::parse(diversified->body)), (std::vector<std::string>{"n1", "n3"}));
+  EXPECT_EQ(HttpIds(json::parse(diversified->body)), (std::vector<std::string>{"n1", "n3"}));
 
   auto plain = client_->Post("/sim", R"({"id":"query","mode":"events"})", "application/json");
   ASSERT_TRUE(plain);
@@ -1762,7 +1766,7 @@ TEST_F(HttpServerTest, SimAcceptsExcludeDiversifyExplain) {
   auto simv = client_->Post("/simv", R"({"vector":[1,0,0,0],"top_k":5,"exclude":["v1"]})", "application/json");
   ASSERT_TRUE(simv);
   ASSERT_EQ(simv->status, 200) << simv->body;
-  EXPECT_EQ(ids_of(json::parse(simv->body)), (std::vector<std::string>{"v2"}));
+  EXPECT_EQ(HttpIds(json::parse(simv->body)), (std::vector<std::string>{"v2"}));
 }
 
 TEST_F(HttpServerTest, ExplainObjectOmitsAbsentComponents) {
@@ -1809,10 +1813,11 @@ TEST_F(HttpServerTest, ExplainNumbersUseTheSharedScorePrecision) {
   ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD query 5\r\n", conn), "OK EVENT\r\n");
 
   const auto expect_rounded = [](const json& explain) {
+    const double scale = std::pow(10.0, server::kScorePrecision);
     for (const auto& [key, value] : explain.items()) {
       if (value.is_number()) {
         const double number = value.get<double>();
-        EXPECT_EQ(number, std::round(number * 10000.0) / 10000.0) << key << " in " << explain.dump();
+        EXPECT_EQ(number, std::round(number * scale) / scale) << key << " in " << explain.dump();
       }
     }
   };

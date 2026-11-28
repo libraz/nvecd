@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "../search_reference.h"
 #include "../test_server_fixture.h"
 #include "../test_tcp_client.h"
 #include "client/protocol_transport.h"
@@ -36,8 +37,10 @@ constexpr size_t kSeedCount = 4;
 constexpr size_t kCandidateCount = 60;
 constexpr int kTopK = 10;
 constexpr uint64_t kTimestampEpoch = 1730000000;
-constexpr float kWireScoreTolerance = 0.00011F;
-// Above 1024, this tolerance is below one float step, so scores must match exactly.
+constexpr std::string_view kFeedContext = "feed_context";
+constexpr char kOutsideCandidateId[] = "absent_outside_candidate";
+
+using ScoredCandidate = nvecd::test::ScoredRow<float>;
 
 struct SeedSpec {
   std::string id;
@@ -78,11 +81,6 @@ struct MatrixRow {
   const char* seed_vectors;
 };
 
-struct ScoredCandidate {
-  std::string id;
-  float score = 0.0F;
-};
-
 const std::array<Vec3, kSeedCount>& SeedVectors() {
   static const std::array<Vec3, kSeedCount> vectors = {
       {{1.0, 0.15, 0.1}, {0.15, 1.0, 0.2}, {0.1, 0.2, 1.0}, {0.65, 0.55, 0.5}}};
@@ -104,26 +102,12 @@ std::string CandidateId(size_t index) {
   return stream.str();
 }
 
-std::string SeedScenario(std::string_view seed_vectors) {
-  if (seed_vectors == "all") {
-    return "all";
-  }
-  if (seed_vectors == "some") {
-    return "some";
-  }
-  return "none";
-}
-
 std::string SeedId(size_t index) {
   return "feed_seed_" + std::to_string(index);
 }
 
 std::string TimestampArgument(uint64_t timestamp) {
   return "timestamp=" + std::to_string(timestamp);
-}
-
-std::string FeedContext() {
-  return "feed_context";
 }
 
 bool HasSeedVector(std::string_view scenario, size_t index) {
@@ -156,7 +140,7 @@ bool SendExpected(TcpClient& client, const std::string& command, const std::stri
 bool PopulateMatrixCorpus(TcpClient& client, MatrixCorpus& corpus) {
   constexpr std::array<int, kSeedCount> kSeedScores = {19, 37, 58, 83};
   constexpr std::array<uint64_t, kSeedCount> kSeedTimestampOffsets = {60, 0, 70, 10};
-  const std::string feed_context = FeedContext();
+  const std::string feed_context(kFeedContext);
   for (size_t seed_index = 0; seed_index < kSeedCount; ++seed_index) {
     const uint64_t timestamp = kTimestampEpoch + kSeedTimestampOffsets[seed_index];
     SeedSpec seed{SeedId(seed_index), kSeedScores[seed_index], SeedVectors()[seed_index]};
@@ -222,7 +206,7 @@ bool PopulateMatrixCorpus(TcpClient& client, MatrixCorpus& corpus) {
     }
     corpus.candidates.push_back(std::move(candidate));
   }
-  if (!SendExpected(client, "METASET absent_outside_candidate eligible:true,group:outside,class:keep",
+  if (!SendExpected(client, "METASET " + std::string(kOutsideCandidateId) + " eligible:true,group:outside,class:keep",
                     "OK METASET\r\n")) {
     return false;
   }
@@ -391,16 +375,9 @@ std::unordered_set<std::string> ExcludedIds(const MatrixRow& row, const MatrixCo
     excluded.insert(*explicit_exclude);
   }
   if (std::string_view(row.exclude) == "outside_candidates") {
-    excluded.insert("absent_outside_candidate");
+    excluded.insert(kOutsideCandidateId);
   }
   return excluded;
-}
-
-bool ScoreOrder(const ScoredCandidate& left, const ScoredCandidate& right) {
-  if (left.score != right.score) {
-    return left.score > right.score;
-  }
-  return left.id < right.id;
 }
 
 std::optional<int> GroupForId(const std::string& id, const MatrixCorpus& corpus) {
@@ -419,26 +396,10 @@ std::optional<int> GroupForId(const std::string& id, const MatrixCorpus& corpus)
 
 std::vector<ScoredCandidate> ApplyDiversify(std::vector<ScoredCandidate> ordered, const MatrixRow& row,
                                             const MatrixCorpus& corpus) {
-  std::vector<ScoredCandidate> selected;
-  selected.reserve(kTopK);
-  std::unordered_map<int, int> counts;
-  const bool cap_one = std::string_view(row.diversify) == "cap_1";
-  for (const auto& candidate : ordered) {
-    if (cap_one) {
-      const auto group = GroupForId(candidate.id, corpus);
-      if (group && counts[*group] >= 1) {
-        continue;
-      }
-      if (group) {
-        ++counts[*group];
-      }
-    }
-    selected.push_back(candidate);
-    if (selected.size() == kTopK) {
-      break;
-    }
-  }
-  return selected;
+  const std::string_view diversify = row.diversify;
+  const size_t group_limit = diversify == "cap_1" ? 1 : (diversify == "cap_ge_candidates" ? kCandidateCount : 0);
+  return nvecd::test::ApplyGroupCap(std::move(ordered), kTopK, group_limit,
+                                    [&corpus](const std::string& id) { return GroupForId(id, corpus); });
 }
 
 std::vector<ScoredCandidate> EventSource(const MatrixRow& row, const MatrixCorpus& corpus,
@@ -478,7 +439,7 @@ std::vector<ScoredCandidate> EventSource(const MatrixRow& row, const MatrixCorpu
       source.push_back({id, static_cast<float>(raw_score)});
     }
   }
-  std::sort(source.begin(), source.end(), ScoreOrder);
+  std::sort(source.begin(), source.end(), nvecd::test::ScoreOrder<float>);
   return source;
 }
 
@@ -533,33 +494,8 @@ std::vector<ScoredCandidate> VectorSource(const MatrixRow& row, const MatrixCorp
       source.push_back({id, static_cast<float>(score)});
     }
   }
-  std::sort(source.begin(), source.end(), ScoreOrder);
+  std::sort(source.begin(), source.end(), nvecd::test::ScoreOrder<float>);
   return source;
-}
-
-std::vector<ScoredCandidate> NormalizeSource(const std::vector<ScoredCandidate>& source) {
-  if (source.empty()) {
-    return {};
-  }
-  float minimum = source.front().score;
-  float maximum = source.front().score;
-  for (const auto& candidate : source) {
-    minimum = std::min(minimum, candidate.score);
-    maximum = std::max(maximum, candidate.score);
-  }
-  std::vector<ScoredCandidate> normalized;
-  normalized.reserve(source.size());
-  if (source.size() <= 1 || maximum - minimum < 1.0e-4F) {
-    for (const auto& candidate : source) {
-      normalized.push_back({candidate.id, std::clamp(candidate.score, 0.0F, 1.0F)});
-    }
-    return normalized;
-  }
-  const double range = static_cast<double>(maximum - minimum);
-  for (const auto& candidate : source) {
-    normalized.push_back({candidate.id, static_cast<float>((static_cast<double>(candidate.score - minimum)) / range)});
-  }
-  return normalized;
 }
 
 std::vector<ScoredCandidate> ReferenceResults(const MatrixRow& row, const MatrixCorpus& corpus,
@@ -589,8 +525,8 @@ std::vector<ScoredCandidate> ReferenceResults(const MatrixRow& row, const Matrix
     vectors.resize(fusion_fetch);
   }
   const bool both_sources = !events.empty() && !vectors.empty();
-  const auto normalized_events = both_sources ? NormalizeSource(events) : events;
-  const auto normalized_vectors = both_sources ? NormalizeSource(vectors) : vectors;
+  const auto normalized_events = both_sources ? nvecd::test::NormalizeScores(events) : events;
+  const auto normalized_vectors = both_sources ? nvecd::test::NormalizeScores(vectors) : vectors;
   std::unordered_map<std::string, float> event_scores;
   std::unordered_map<std::string, float> vector_scores;
   for (const auto& candidate : normalized_events) {
@@ -646,13 +582,14 @@ std::vector<ScoredCandidate> ReferenceResults(const MatrixRow& row, const Matrix
     const float vector_score = from_vectors ? vector->second : 0.0F;
     fused.push_back({id, static_cast<float>(event_weight * event_score + vector_weight * vector_score)});
   }
-  std::sort(fused.begin(), fused.end(), ScoreOrder);
+  std::sort(fused.begin(), fused.end(), nvecd::test::ScoreOrder<float>);
   return ApplyDiversify(std::move(fused), row, corpus);
 }
 
-std::string BuildRecCommand(const MatrixRow& row, const std::optional<std::string>& explicit_exclude) {
+std::string BuildRecCommand(const MatrixRow& row, const std::optional<std::string>& explicit_exclude,
+                            uint32_t context_buffer_size) {
   std::ostringstream command;
-  command << "REC " << FeedContext() << " " << kTopK;
+  command << "REC " << kFeedContext << " " << kTopK;
   if (std::string_view(row.using_mode) != "omitted") {
     command << " using=" << row.using_mode;
   }
@@ -672,17 +609,17 @@ std::string BuildRecCommand(const MatrixRow& row, const std::optional<std::strin
   if (explicit_exclude) {
     command << " exclude=" << *explicit_exclude;
   } else if (std::string_view(row.exclude) == "outside_candidates") {
-    command << " exclude=absent_outside_candidate";
+    command << " exclude=" << kOutsideCandidateId;
   }
   if (std::string_view(row.seeds) == "1") {
     command << " seeds=1";
   } else if (std::string_view(row.seeds) == "over_buffer") {
-    command << " seeds=101";
+    command << " seeds=" << context_buffer_size + 1;
   }
   if (std::string_view(row.diversify) == "cap_1") {
     command << " diversify=group:1";
   } else if (std::string_view(row.diversify) == "cap_ge_candidates") {
-    command << " diversify=group:100";
+    command << " diversify=group:" << kCandidateCount;
   }
   if (std::string_view(row.explain) == "on") {
     command << " explain=on";
@@ -784,7 +721,7 @@ TEST_F(FeedE2E, RecOptionMatrix) {
 
   for (size_t row_index = 0; row_index < kRows.size(); ++row_index) {
     const MatrixRow& row = kRows[row_index];
-    const std::string scenario = SeedScenario(row.seed_vectors);
+    const std::string_view scenario = row.seed_vectors;
     ASSERT_TRUE(SetSeedVectors(client, corpus, scenario, current_seed_vectors)) << "row " << row_index;
     std::optional<std::string> explicit_exclude;
     if (std::string_view(row.exclude) == "includes_top") {
@@ -798,10 +735,9 @@ TEST_F(FeedE2E, RecOptionMatrix) {
       ASSERT_FALSE(baseline.empty()) << "row " << row_index;
       explicit_exclude = baseline.front().id;
     }
-    ASSERT_TRUE(!explicit_exclude || !explicit_exclude->empty()) << "row " << row_index;
     const auto expected = ReferenceResults(row, corpus, scenario, config_, explicit_exclude);
 
-    const std::string command = BuildRecCommand(row, explicit_exclude);
+    const std::string command = BuildRecCommand(row, explicit_exclude, config_.events.ctx_buffer_size);
     const std::string response = client.SendCommand(command);
     ASSERT_FALSE(response.empty()) << " row " << row_index;
     if (std::string_view(row.explain) == "on") {
@@ -818,7 +754,8 @@ TEST_F(FeedE2E, RecOptionMatrix) {
     for (size_t result_index = 0; result_index < expected.size(); ++result_index) {
       EXPECT_EQ(parsed->results[result_index].id, expected[result_index].id)
           << "row " << row_index << " result " << result_index;
-      EXPECT_NEAR(parsed->results[result_index].score, expected[result_index].score, kWireScoreTolerance)
+      EXPECT_NEAR(parsed->results[result_index].score, expected[result_index].score,
+                  static_cast<float>(nvecd::test::kWireScoreTolerance))
           << "row " << row_index << " result " << result_index;
     }
 

@@ -40,8 +40,7 @@ add_executable(feed_benchmark
 )
 
 target_link_libraries(feed_benchmark
-  nvecd_server
-  nvecd_storage
+  nvecd_events
   gtest_main
 )
 

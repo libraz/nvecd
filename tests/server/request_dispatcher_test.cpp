@@ -25,6 +25,7 @@
 #include <variant>
 #include <vector>
 
+#include "../utils/item_store_probes.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
@@ -1143,20 +1144,6 @@ TEST_F(RequestDispatcherTest, ConfigShowReportsTheRunningValueAfterSet) {
 // ITEMDEL
 // ============================================================================
 
-namespace {
-
-bool HasItemScore(const nvecd::events::CoOccurrenceIndex& index, const std::string& id) {
-  const auto scores = index.GetAllItemScores();
-  return std::any_of(scores.begin(), scores.end(), [&id](const auto& entry) { return entry.first == id; });
-}
-
-bool BufferHolds(const nvecd::events::EventStore& store, const std::string& ctx, const std::string& id) {
-  const auto events = store.GetEvents(ctx);
-  return std::any_of(events.begin(), events.end(), [&id](const auto& event) { return event.item_id == id; });
-}
-
-}  // namespace
-
 TEST_F(RequestDispatcherTest, ItemdelRemovesItemFromEveryStore) {
   ASSERT_EQ(Dispatch("EVENT u1 ADD gone 10\r\n"), "OK EVENT\r\n");
   ASSERT_EQ(Dispatch("EVENT u1 ADD keep 10\r\n"), "OK EVENT\r\n");
@@ -1165,7 +1152,7 @@ TEST_F(RequestDispatcherTest, ItemdelRemovesItemFromEveryStore) {
   ASSERT_EQ(Dispatch("VECSET keep 0 1\r\n"), "OK VECSET\r\n");
   ASSERT_EQ(Dispatch("METASET gone state:active\r\n"), "OK METASET\r\n");
   ASSERT_GT(co_index_->GetScore("gone", "keep"), 0.0F);
-  ASSERT_TRUE(HasItemScore(*co_index_, "gone"));
+  ASSERT_TRUE(nvecd::test::HasItemScore(*co_index_, "gone"));
   ASSERT_EQ(event_store_->GetContextCount(), 2U);
   const auto vector_before = ctx_->vector_generation.load();
   const auto metadata_before = ctx_->metadata_generation.load();
@@ -1173,16 +1160,16 @@ TEST_F(RequestDispatcherTest, ItemdelRemovesItemFromEveryStore) {
   EXPECT_EQ(Dispatch("ITEMDEL gone\r\n"), "OK ITEMDEL\r\n");
 
   EXPECT_TRUE(event_store_->IsItemDeleted("gone"));
-  EXPECT_FALSE(BufferHolds(*event_store_, "u1", "gone"));
-  EXPECT_TRUE(BufferHolds(*event_store_, "u1", "keep"));
+  EXPECT_FALSE(nvecd::test::BufferHolds(*event_store_, "u1", "gone"));
+  EXPECT_TRUE(nvecd::test::BufferHolds(*event_store_, "u1", "keep"));
   EXPECT_TRUE(event_store_->GetEvents("u2").empty());
   EXPECT_EQ(event_store_->GetContextCount(), 1U);
   EXPECT_FLOAT_EQ(co_index_->GetScore("gone", "keep"), 0.0F);
   EXPECT_FLOAT_EQ(co_index_->GetScore("keep", "gone"), 0.0F);
   EXPECT_EQ(co_index_->GetNeighborCount("gone"), 0U);
   EXPECT_EQ(co_index_->GetNeighborCount("keep"), 0U);
-  EXPECT_FALSE(HasItemScore(*co_index_, "gone"));
-  EXPECT_TRUE(HasItemScore(*co_index_, "keep"));
+  EXPECT_FALSE(nvecd::test::HasItemScore(*co_index_, "gone"));
+  EXPECT_TRUE(nvecd::test::HasItemScore(*co_index_, "keep"));
   EXPECT_FALSE(vector_store_->HasVector("gone"));
   EXPECT_TRUE(vector_store_->HasVector("keep"));
   EXPECT_FALSE(metadata_store_->Get("gone").has_value());
@@ -1278,9 +1265,9 @@ TEST_F(RequestDispatcherTest, LateEventCannotResurrectEdges) {
   EXPECT_FLOAT_EQ(co_index_->GetScore("b", "c"), 0.0F);
   EXPECT_EQ(co_index_->GetNeighborCount("b"), 0U);
   EXPECT_GT(co_index_->GetScore("a", "c"), 0.0F);
-  EXPECT_FALSE(BufferHolds(*event_store_, "u1", "b"));
-  EXPECT_FALSE(BufferHolds(*event_store_, "u2", "b"));
-  EXPECT_FALSE(HasItemScore(*co_index_, "b"));
+  EXPECT_FALSE(nvecd::test::BufferHolds(*event_store_, "u1", "b"));
+  EXPECT_FALSE(nvecd::test::BufferHolds(*event_store_, "u2", "b"));
+  EXPECT_FALSE(nvecd::test::HasItemScore(*co_index_, "b"));
 }
 
 TEST_F(RequestDispatcherTest, LateEventDoesNotLatchDurabilityFailure) {

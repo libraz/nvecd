@@ -59,6 +59,13 @@ class GlobalLocaleGuard {
   std::locale previous_;
 };
 
+ClientConfig CannedConfig(const nvecd::testing::CannedResponseServer& server) {
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  return config;
+}
+
 /**
  * @brief Test fixture with embedded server
  */
@@ -267,9 +274,7 @@ TEST(NvecdClientFramingTest, InfoWithAnArgumentStaysAlignedWithTheNextReply) {
   nvecd::testing::CannedResponseServer server({"OK INFO\r\n\r\n# Server\r\nversion: 1\r\nEND\r\n", "OK\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 2000;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -298,9 +303,7 @@ TEST(NvecdClientFramingTest, DumpInfoLeavesTheStreamAlignedForTheNextCommand) {
       {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 2000;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -319,9 +322,7 @@ TEST(NvecdClientValidationTest, SendCommandPutsExactlyOneLineOnTheWire) {
   nvecd::testing::CannedResponseServer server({"OK first\r\n", "OK second\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 2000;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -347,9 +348,7 @@ TEST(NvecdClientConfigTest, ZeroTimeoutAndBufferSizeFallBackToDefaults) {
   nvecd::testing::CannedResponseServer server({"OK pong\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 0;
   config.recv_buffer_size = 0;
   NvecdClient client(config);
@@ -711,9 +710,7 @@ TEST(NvecdClientDebugModeTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
   nvecd::testing::CannedResponseServer server({"(error) debug refused\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 500;
 
   NvecdClient client(config);
@@ -739,9 +736,7 @@ TEST(NvecdClientDebugModeTest, DebugStateFollowsExactRepliesAcrossWhitespaceVari
   });
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 500;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -767,9 +762,7 @@ TEST(NvecdClientDebugModeTest, SuccessfulLookingButNonExactDebugReplyDoesNotLatc
   nvecd::testing::CannedResponseServer server({"OK DEBUG_ON extra\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 500;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -787,9 +780,7 @@ TEST(NvecdClientDebugModeTest, DebugTogglesFailUnlessTheReplyConfirmsTheNewState
       {"OK DEBUG_ON extra\r\n", "OK\r\n", "OK DEBUG_ON\r\n", "OK DEBUG_OFF\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 500;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -817,9 +808,7 @@ TEST(NvecdClientSimProtocolTest, RejectsMalformedCountsRowsAndNonFiniteScores) {
     nvecd::testing::CannedResponseServer server({reply}, close_after_script);
     ASSERT_GT(server.Port(), 0);
 
-    ClientConfig config;
-    config.host = "127.0.0.1";
-    config.port = server.Port();
+    ClientConfig config = CannedConfig(server);
     config.timeout_ms = 1000;
     NvecdClient client(config);
     ASSERT_TRUE(client.Connect());
@@ -847,9 +836,7 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
       {"OK RESULTS 1\r\nitem 0.75\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -884,9 +871,7 @@ TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
       {"OK RESULTS 1\r\npopular 12.5\r\n", "ERROR explain option is not supported\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -918,9 +903,7 @@ TEST(NvecdClientSimProtocolTest, ItemdelBuildsTheWireCommand) {
   nvecd::testing::CannedResponseServer server({"OK ITEMDEL\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -936,9 +919,7 @@ TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) 
   nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -998,9 +979,7 @@ TEST(NvecdClientFramingTest, ParsesExplainBlock) {
 
   nvecd::testing::CannedResponseServer server({"OK DEBUG_ON\r\n", response});
   ASSERT_GT(server.Port(), 0);
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
   ASSERT_TRUE(client.EnableDebug());
@@ -1022,9 +1001,7 @@ TEST(NvecdClientSimProtocolTest, ExplainOffDoesNotWaitForABlock) {
   const std::string response = "OK RESULTS 1\r\nitem 0.9\r\n";
   nvecd::testing::CannedResponseServer server({response, response});
   ASSERT_GT(server.Port(), 0);
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -1054,9 +1031,7 @@ TEST(NvecdClientFramingTest, RecAndTopAreFramedAsSearches) {
       "OK RESULTS 0\r\n# DEBUG 1\r\nmode: popularity\r\n",
   });
   ASSERT_GT(server.Port(), 0);
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
   ASSERT_TRUE(client.EnableDebug());
@@ -1094,9 +1069,7 @@ TEST(NvecdClientConfigTest, NumericWireAndResponseParsingIgnoreGlobalDecimalLoca
   nvecd::testing::CannedResponseServer server({"OK VECSET\r\n", "OK RESULTS 1\r\nitem 0.75\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -1123,9 +1096,7 @@ TEST(NvecdClientSaveTest, KeepsStartedSaveDistinctFromCompletedSave) {
       {"OK DUMP_SAVED /tmp/nvecd-complete.dmp\r\n", "OK DUMP_SAVE_STARTED /tmp/nvecd-pending.dmp\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 2000;
 
   NvecdClient client(config);
@@ -1151,9 +1122,7 @@ TEST(NvecdClientSaveTest, SnapshotCommandsOutlastTheConfiguredTimeoutAndRestoreI
                                               /*close_after_script=*/false, std::chrono::milliseconds(600));
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 200;
 
   NvecdClient client(config);
@@ -1204,9 +1173,7 @@ TEST(NvecdClientErrorParsingTest, EveryMethodSurvivesTheDocumentedErrorShapes) {
       {"ERROR\r\n", "-ERR unauthorized\r\n", "(error) broken\r\n", "ERROR\r\n", "ERROR Item not found\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  ClientConfig config;
-  config.host = "127.0.0.1";
-  config.port = server.Port();
+  ClientConfig config = CannedConfig(server);
   config.timeout_ms = 2000;
 
   NvecdClient client(config);
@@ -1608,9 +1575,7 @@ TEST(NvecdClientSimpleResponseTest, SuccessStatusRequiresATokenBoundary) {
     nvecd::testing::CannedResponseServer server({reply});
     ASSERT_GT(server.Port(), 0);
 
-    ClientConfig config;
-    config.host = "127.0.0.1";
-    config.port = server.Port();
+    ClientConfig config = CannedConfig(server);
     NvecdClient client(config);
     ASSERT_TRUE(client.Connect());
 
