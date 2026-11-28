@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -40,6 +41,21 @@
 namespace nvecd::similarity {
 
 /**
+ * @brief Options shared by every public search
+ *
+ * Candidates are admitted by exclusion first, then by the metadata filter,
+ * while they are gathered, so excluded or filtered-out items never take a
+ * result slot. @c diversify caps how many returned items share one value of a
+ * metadata field; it changes which rows survive, never their scores.
+ */
+struct SearchOptions {
+  vectors::MetadataFilter filter;                ///< Metadata filter (empty = none)
+  std::unordered_set<std::string> excluded_ids;  ///< Items never returned
+  std::optional<vectors::FieldCap> diversify;    ///< Per-value cap on one metadata field
+  bool explain = false;                          ///< Fill SearchResults::breakdown
+};
+
+/**
  * @brief Similarity search engine
  *
  * Coordinates between EventStore, CoOccurrenceIndex, and VectorStore
@@ -59,7 +75,7 @@ namespace nvecd::similarity {
  * SimilarityEngine engine(&event_store, &co_index, &vector_store, config);
  * auto results = engine.SearchByIdFusion("item123", 10);
  * if (results) {
- *   for (const auto& result : *results) {
+ *   for (const auto& result : results->results) {
  *     std::cout << result.item_id << ": " << result.score << std::endl;
  *   }
  * }
@@ -99,10 +115,11 @@ class SimilarityEngine {
    *
    * @param item_id Query item ID
    * @param top_k Maximum number of results
-   * @return Expected<vector<SimilarityResult>, Error> Results or error
+   * @param options Exclusion, filter, diversification and explain options
+   * @return Results or error
    */
-  utils::Expected<std::vector<SimilarityResult>, utils::Error> SearchByIdEvents(
-      const std::string& item_id, int top_k, const vectors::MetadataFilter& filter = {});
+  utils::Expected<SearchResults, utils::Error> SearchByIdEvents(const std::string& item_id, int top_k,
+                                                                const SearchOptions& options = {});
 
   /**
    * @brief Search similar items using vectors (distance)
@@ -112,11 +129,11 @@ class SimilarityEngine {
    *
    * @param item_id Query item ID
    * @param top_k Maximum number of results
-   * @param filter Optional metadata filter (empty = no filtering)
-   * @return Expected<vector<SimilarityResult>, Error> Results or error
+   * @param options Exclusion, filter, diversification and explain options
+   * @return Results or error
    */
-  utils::Expected<std::vector<SimilarityResult>, utils::Error> SearchByIdVectors(
-      const std::string& item_id, int top_k, const vectors::MetadataFilter& filter = {});
+  utils::Expected<SearchResults, utils::Error> SearchByIdVectors(const std::string& item_id, int top_k,
+                                                                 const SearchOptions& options = {});
 
   /**
    * @brief Search similar items using fusion (events + vectors)
@@ -124,13 +141,18 @@ class SimilarityEngine {
    * Combines events-based and vectors-based scores using weighted sum:
    * score = alpha * vector_score + beta * event_score
    *
+   * Diversification draws from the fused candidates without widening the
+   * fetch, since widening would move the normalization range and the scores.
+   *
    * @param item_id Query item ID
    * @param top_k Maximum number of results
-   * @return Expected<vector<SimilarityResult>, Error> Results or error
+   * @param adaptive Per-query override of adaptive weighting
+   * @param options Exclusion, filter, diversification and explain options
+   * @return Results or error
    */
-  utils::Expected<std::vector<SimilarityResult>, utils::Error> SearchByIdFusion(
-      const std::string& item_id, int top_k, std::optional<bool> adaptive = std::nullopt,
-      const vectors::MetadataFilter& filter = {});
+  utils::Expected<SearchResults, utils::Error> SearchByIdFusion(const std::string& item_id, int top_k,
+                                                                std::optional<bool> adaptive = std::nullopt,
+                                                                const SearchOptions& options = {});
 
   /**
    * @brief Search similar items using vector query (SIMV)
@@ -140,10 +162,11 @@ class SimilarityEngine {
    *
    * @param query_vector Query vector
    * @param top_k Maximum number of results
-   * @return Expected<vector<SimilarityResult>, Error> Results or error
+   * @param options Exclusion, filter, diversification and explain options
+   * @return Results or error
    */
-  utils::Expected<std::vector<SimilarityResult>, utils::Error> SearchByVector(
-      const std::vector<float>& query_vector, int top_k, const vectors::MetadataFilter& filter = {});
+  utils::Expected<SearchResults, utils::Error> SearchByVector(const std::vector<float>& query_vector, int top_k,
+                                                              const SearchOptions& options = {});
 
   /**
    * @brief Notify the engine that a vector was added or updated
@@ -279,14 +302,52 @@ class SimilarityEngine {
    */
   static void NormalizeScores(std::vector<SimilarityResult>& results);
 
+  /// Candidate fetch of a single-source search: score-ordered, already admitted.
+  using CandidateFetch = std::function<utils::Expected<std::vector<SimilarityResult>, utils::Error>(int fetch_k)>;
+
+  /// @brief Exclusion first, then the metadata filter
+  /// @param metadata_locked True when the caller holds MetadataStore::AcquireReadLock()
+  bool Admits(const std::string& item_id, const SearchOptions& options, bool metadata_locked = false) const;
+
+  /// @brief True when candidates can be rejected, so a short fetch must be widened
+  bool Filtering(const SearchOptions& options) const;
+
+  /// @brief Co-occurrence candidates for @p item_id, admitted, at most @p top_k
+  utils::Expected<std::vector<SimilarityResult>, utils::Error> EventCandidates(const std::string& item_id, int top_k,
+                                                                               const SearchOptions& options) const;
+
   /**
-   * @brief Merge and sort results from multiple sources
+   * @brief Run a single-source search, diversified when requested
    *
-   * @param results Results to merge and sort
-   * @param top_k Maximum number of results to return
-   * @return Top-k results sorted by score descending
+   * Without diversify this is fetch(top_k). With it, fetches
+   * min(top_k * 3, max_top_k) candidates and keeps the capped rows, doubling the
+   * fetch until top_k rows survive, the source runs dry, or max_top_k is reached.
    */
-  static std::vector<SimilarityResult> MergeAndSelectTopK(std::vector<SimilarityResult> results, int top_k);
+  utils::Expected<std::vector<SimilarityResult>, utils::Error> RunSingleSource(int top_k, const SearchOptions& options,
+                                                                               const CandidateFetch& fetch) const;
+
+  /**
+   * @brief Indices of the score-ordered candidates that survive the cap, at most top_k
+   *
+   * Items lacking the field are never counted or skipped. Values are grouped by
+   * the filter's equality rule.
+   */
+  std::vector<size_t> SelectCapped(const std::vector<SimilarityResult>& candidates, int top_k,
+                                   const vectors::FieldCap& cap) const;
+
+  /**
+   * @brief Normalize, weight and sum two candidate lists
+   *
+   * @param event_results Event candidates (raw scores)
+   * @param vector_results Vector candidates (raw scores)
+   * @param alpha Configured vector weight
+   * @param beta Configured event weight
+   * @param explain Record a breakdown for every fused candidate
+   * @return Every fused candidate, sorted, with the aligned breakdown when explain
+   */
+  static SearchResults FuseCandidates(std::vector<SimilarityResult> event_results,
+                                      std::vector<SimilarityResult> vector_results, float alpha, float beta,
+                                      bool explain);
 
   /// Query handed to SearchByQuery. @p data must outlive the call.
   struct QueryVector {
@@ -304,12 +365,12 @@ class SimilarityEngine {
    * the snapshot it scans and fails with kVectorNotFound if it is gone.
    *
    * @param query Query vector
-   * @param top_k Validated result count
-   * @param filter Metadata filter (may be empty)
+   * @param top_k Result count, at most max_top_k
+   * @param options Exclusion and filter applied while gathering
    * @return Results sorted by score descending, or an error
    */
   utils::Expected<std::vector<SimilarityResult>, utils::Error> SearchByQuery(const QueryVector& query, int top_k,
-                                                                             const vectors::MetadataFilter& filter);
+                                                                             const SearchOptions& options);
 
   /// @brief Sample unique indices uniformly from [0, total).
   std::vector<size_t> SampleIndices(size_t total, size_t sample_size) const;

@@ -68,15 +68,15 @@ TEST_P(SimilarityEngineCompactionTest, NotifyAfterCompactingDeleteRebuildsFromSt
   auto results = engine_->SearchByVector({1.0F, 6.0F, 3.0F}, 8);
   ASSERT_TRUE(results.has_value());
   std::unordered_set<std::string> ids;
-  for (const auto& result : *results) {
+  for (const auto& result : results->results) {
     ids.insert(result.item_id);
   }
   EXPECT_EQ(ids.count("item1"), 0U);
   EXPECT_EQ(ids.count("item3"), 0U);
   EXPECT_EQ(ids.count("item5"), 0U);
-  ASSERT_FALSE(results->empty());
-  EXPECT_EQ(results->front().item_id, "item6");
-  EXPECT_NEAR(results->front().score, 1.0F, 1e-4F);
+  ASSERT_FALSE(results->results.empty());
+  EXPECT_EQ(results->results.front().item_id, "item6");
+  EXPECT_NEAR(results->results.front().score, 1.0F, 1e-4F);
 }
 
 INSTANTIATE_TEST_SUITE_P(AnnIndexTypes, SimilarityEngineCompactionTest, ::testing::Values("hnsw", "ivf"));

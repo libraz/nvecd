@@ -106,12 +106,12 @@ void ExpectSettledIndexMatchesStore(SimilarityEngine& engine, vectors::VectorSto
   for (int q = 0; q < kSettledQueries; ++q) {
     auto results = engine.SearchByVector(MakeVector(rng, kDim), static_cast<int>(kIdSpace), {});
     ASSERT_TRUE(results.has_value()) << results.error().message();
-    EXPECT_LE(results->size(), live.size());
-    for (const auto& result : *results) {
+    EXPECT_LE(results->results.size(), live.size());
+    for (const auto& result : results->results) {
       EXPECT_TRUE(live.count(result.item_id) == 1) << "search returned deleted id " << result.item_id;
     }
     if (index_type == "flat") {
-      EXPECT_EQ(results->size(), live.size());
+      EXPECT_EQ(results->results.size(), live.size());
     }
   }
 }
@@ -195,10 +195,10 @@ void RunStress(const std::string& index_type, bool exercise_dispatcher_path, int
         auto by_vec = engine.SearchByVector(query, 10, {});
         if (by_vec.has_value()) {
           // Self-consistency: results sorted by score descending.
-          for (size_t i = 1; i < by_vec->size(); ++i) {
-            EXPECT_GE((*by_vec)[i - 1].score, (*by_vec)[i].score);
+          for (size_t i = 1; i < by_vec->results.size(); ++i) {
+            EXPECT_GE(by_vec->results[i - 1].score, by_vec->results[i].score);
           }
-          for (const auto& result : *by_vec) {
+          for (const auto& result : by_vec->results) {
             EXPECT_TRUE(IsKnownId(result.item_id)) << result.item_id;
           }
         }
@@ -208,7 +208,7 @@ void RunStress(const std::string& index_type, bool exercise_dispatcher_path, int
         auto by_id = engine.SearchByIdVectors(id, 10, {});
         // Either found-with-results or a clean not-found error.
         if (by_id.has_value()) {
-          for (const auto& result : *by_id) {
+          for (const auto& result : by_id->results) {
             EXPECT_TRUE(IsKnownId(result.item_id)) << result.item_id;
             EXPECT_NE(result.item_id, id);
           }
@@ -307,8 +307,8 @@ void RunDimensionMismatchRace(const std::string& index_type, int cycles) {
       const std::vector<float> short_query = MakeVector(rng, kRaceQueryDim);
       while (!stop.load(std::memory_order_relaxed)) {
         auto result = engine.SearchByVector(short_query, 10, {});
-        if (result.has_value() && !result->empty()) {
-          scored_results.fetch_add(result->size(), std::memory_order_relaxed);
+        if (result.has_value() && !result->results.empty()) {
+          scored_results.fetch_add(result->results.size(), std::memory_order_relaxed);
         }
         read_ops.fetch_add(1, std::memory_order_relaxed);
       }

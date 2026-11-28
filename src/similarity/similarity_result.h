@@ -8,7 +8,9 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace nvecd::similarity {
 
@@ -34,6 +36,33 @@ struct SimilarityResult {
     }
     return item_id < other.item_id;  // Secondary: ascending id for stable order
   }
+};
+
+/**
+ * @brief How one returned score was assembled from its sources
+ *
+ * A source that produced no candidate for the row leaves its fields unset.
+ * The *_norm values are the ones the score was summed from (equal to the raw
+ * score when only one source contributed), and the weights are the effective
+ * ones after resolution, so score == event_weight * event_norm +
+ * vector_weight * vector_norm over the fields that are set.
+ */
+struct ScoreBreakdown {
+  std::optional<float> event_score;   ///< Raw event (co-occurrence) score
+  std::optional<float> event_norm;    ///< Event score as summed into the result
+  std::optional<float> vector_score;  ///< Raw vector similarity
+  std::optional<float> vector_norm;   ///< Vector score as summed into the result
+  float event_weight = 0.0F;          ///< Effective event weight
+  float vector_weight = 0.0F;         ///< Effective vector weight
+  std::vector<std::string> seeds;     ///< Context searches only: contributing seeds, largest contribution first
+};
+
+/**
+ * @brief Results of a search, with an optional per-row breakdown
+ */
+struct SearchResults {
+  std::vector<SimilarityResult> results;  ///< Sorted by score descending, then id ascending
+  std::vector<ScoreBreakdown> breakdown;  ///< Aligned with results when explain was requested, else empty
 };
 
 }  // namespace nvecd::similarity

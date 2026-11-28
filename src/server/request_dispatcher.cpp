@@ -480,19 +480,22 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
 
   auto start = std::chrono::steady_clock::now();
 
-  utils::Expected<std::vector<similarity::SimilarityResult>, utils::Error> result;
+  similarity::SearchOptions search_options;
+  search_options.filter = cmd.filter;
+  utils::Expected<similarity::SearchResults, utils::Error> searched;
   if (by_vector) {
-    result = ctx.similarity_engine->SearchByVector(cmd.vector, cmd.top_k, cmd.filter);
+    searched = ctx.similarity_engine->SearchByVector(cmd.vector, cmd.top_k, search_options);
   } else if (cmd.mode == kSearchModeEvents) {
-    result = ctx.similarity_engine->SearchByIdEvents(cmd.id, cmd.top_k, cmd.filter);
+    searched = ctx.similarity_engine->SearchByIdEvents(cmd.id, cmd.top_k, search_options);
   } else if (cmd.mode == kSearchModeVectors) {
-    result = ctx.similarity_engine->SearchByIdVectors(cmd.id, cmd.top_k, cmd.filter);
+    searched = ctx.similarity_engine->SearchByIdVectors(cmd.id, cmd.top_k, search_options);
   } else {  // fusion (default)
-    result = ctx.similarity_engine->SearchByIdFusion(cmd.id, cmd.top_k, cmd.adaptive, cmd.filter);
+    searched = ctx.similarity_engine->SearchByIdFusion(cmd.id, cmd.top_k, cmd.adaptive, search_options);
   }
-  if (!result) {
-    return utils::MakeUnexpected(result.error());
+  if (!searched) {
+    return utils::MakeUnexpected(searched.error());
   }
+  const std::vector<similarity::SimilarityResult>* result = &searched->results;
   // Measured before the gate below, so lock waits never count as query cost.
   const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 

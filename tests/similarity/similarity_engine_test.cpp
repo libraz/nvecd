@@ -92,6 +92,12 @@ TEST(RandomSamplingTest, WidePopulationUsesBoundedRngDrawsAndHandlesEmptyOrFullS
   EXPECT_LT(rng.calls, CountingRandomEngine::kDrawLimit);
 }
 
+SearchOptions WithFilter(vectors::MetadataFilter filter) {
+  SearchOptions options;
+  options.filter = std::move(filter);
+  return options;
+}
+
 // Helper to create configs
 config::EventsConfig MakeEventsConfig() {
   config::EventsConfig config;
@@ -150,7 +156,7 @@ class SimilarityEngineTest : public ::testing::Test {
 TEST_F(SimilarityEngineTest, SearchByIdEvents_Empty) {
   auto results = engine_->SearchByIdEvents("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_TRUE(results->empty());
+  EXPECT_TRUE(results->results.empty());
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdEvents_WithCoOccurrence) {
@@ -161,10 +167,10 @@ TEST_F(SimilarityEngineTest, SearchByIdEvents_WithCoOccurrence) {
 
   auto results = engine_->SearchByIdEvents("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // Should have item2 and item3 as similar items
-  EXPECT_EQ(results->size(), 2);
+  EXPECT_EQ(results->results.size(), 2);
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdEvents_TopK) {
@@ -178,7 +184,7 @@ TEST_F(SimilarityEngineTest, SearchByIdEvents_TopK) {
 
   auto results = engine_->SearchByIdEvents("item1", 5);
   ASSERT_TRUE(results.has_value());
-  EXPECT_LE(results->size(), 5);
+  EXPECT_LE(results->results.size(), 5);
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdEvents_InvalidTopK) {
@@ -213,11 +219,11 @@ TEST_F(SimilarityEngineTest, SearchByIdVectors_WithVectors) {
 
   auto results = engine_->SearchByIdVectors("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // item2 should be more similar than item3
-  if (results->size() >= 2) {
-    EXPECT_EQ((*results)[0].item_id, "item2");
+  if (results->results.size() >= 2) {
+    EXPECT_EQ(results->results[0].item_id, "item2");
   }
 }
 
@@ -230,15 +236,15 @@ TEST_F(SimilarityEngineTest, SearchByIdVectors_SortedByScore) {
 
   auto results = engine_->SearchByIdVectors("item1", 10);
   ASSERT_TRUE(results.has_value());
-  ASSERT_GE(results->size(), 3);
+  ASSERT_GE(results->results.size(), 3);
 
   // Results should be sorted by score descending
-  for (size_t i = 1; i < results->size(); ++i) {
-    EXPECT_GE((*results)[i - 1].score, (*results)[i].score);
+  for (size_t i = 1; i < results->results.size(); ++i) {
+    EXPECT_GE(results->results[i - 1].score, results->results[i].score);
   }
 
   // item2 should be most similar
-  EXPECT_EQ((*results)[0].item_id, "item2");
+  EXPECT_EQ(results->results[0].item_id, "item2");
 }
 
 // ============================================================================
@@ -258,7 +264,7 @@ TEST_F(SimilarityEngineTest, SearchByIdFusion_OnlyEvents) {
 
   auto results = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdFusion_OnlyVectors) {
@@ -268,7 +274,7 @@ TEST_F(SimilarityEngineTest, SearchByIdFusion_OnlyVectors) {
 
   auto results = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdFusion_BothSources) {
@@ -283,10 +289,10 @@ TEST_F(SimilarityEngineTest, SearchByIdFusion_BothSources) {
 
   auto results = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // Should combine both sources
-  EXPECT_GE(results->size(), 2);
+  EXPECT_GE(results->results.size(), 2);
 }
 
 // ============================================================================
@@ -330,14 +336,14 @@ TEST_F(SimilarityEngineTest, SearchByVector_ValidQuery) {
   std::vector<float> query = {0.12f, 0.22f, 0.32f};
   auto results = engine_->SearchByVector(query, 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // Should find all items
-  EXPECT_EQ(results->size(), 3);
+  EXPECT_EQ(results->results.size(), 3);
 
   // Results should be sorted
-  for (size_t i = 1; i < results->size(); ++i) {
-    EXPECT_GE((*results)[i - 1].score, (*results)[i].score);
+  for (size_t i = 1; i < results->results.size(); ++i) {
+    EXPECT_GE(results->results[i - 1].score, results->results[i].score);
   }
 }
 
@@ -351,7 +357,7 @@ TEST_F(SimilarityEngineTest, SearchByVector_TopK) {
   std::vector<float> query = {0.5f, 0.5f, 0.5f};
   auto results = engine_->SearchByVector(query, 5);
   ASSERT_TRUE(results.has_value());
-  EXPECT_LE(results->size(), 5);
+  EXPECT_LE(results->results.size(), 5);
 }
 
 // A public VECDEL compacts VectorStore then rebuilds ANN indexes because their
@@ -387,7 +393,7 @@ TEST(SimilarityEngineAnnDeleteTest, HnswRebuildAfterDefragmentDoesNotReturnDelet
   auto results = engine.SearchByVector({1.0F, 0.0F, 0.0F}, 10);
   ASSERT_TRUE(results.has_value());
   std::unordered_set<std::string> ids;
-  for (const auto& result : *results) {
+  for (const auto& result : results->results) {
     ids.insert(result.item_id);
   }
   EXPECT_NE(ids.find("first"), ids.end());
@@ -420,8 +426,8 @@ TEST(SimilarityEngineAnnDeleteTest, StaleAnnGenerationFallsBackWithoutWrongIdSco
 
   auto results = engine.SearchByVector({0.0F, 1.0F, 0.0F}, 2);
   ASSERT_TRUE(results.has_value());
-  ASSERT_EQ(results->size(), 2U);
-  for (const auto& result : *results) {
+  ASSERT_EQ(results->results.size(), 2U);
+  for (const auto& result : results->results) {
     EXPECT_NEAR(result.score, 0.0F, 0.0001F) << result.item_id;
   }
 }
@@ -471,7 +477,7 @@ class SimilarityEngineAnnSyncTest : public ::testing::Test {
     EXPECT_TRUE(results.has_value());
     std::unordered_set<std::string> ids;
     if (results.has_value()) {
-      for (const auto& result : *results) {
+      for (const auto& result : results->results) {
         ids.insert(result.item_id);
       }
     }
@@ -604,7 +610,7 @@ TEST(SimilarityEngineSamplingTest, TombstonesDoNotTriggerSampling) {
 
   auto results = engine.SearchByVector({1.0F, 0.0F, 0.0F}, static_cast<int>(kSlots));
   ASSERT_TRUE(results.has_value());
-  EXPECT_EQ(results->size(), 20U);  // 20 live rows == 2 * sample_size: exact scan
+  EXPECT_EQ(results->results.size(), 20U);  // 20 live rows == 2 * sample_size: exact scan
 }
 
 // An IVF index trains only through the background trainer, and only once the
@@ -687,7 +693,7 @@ class SimilarityEngineIndexSelectionTest : public ::testing::Test {
   void ExpectSearchCoversStore() {
     auto results = engine_->SearchByVector({1.0F, 0.0F, 0.0F}, 10);
     ASSERT_TRUE(results.has_value());
-    EXPECT_EQ(results->size(), 2U);
+    EXPECT_EQ(results->results.size(), 2U);
   }
 
   config::VectorsConfig vectors_config_;
@@ -931,7 +937,7 @@ TEST(SimilarityEngineIvfDrainTest, RetrainKeepsEveryVectorReachable) {
 
   auto results = harness.engine().SearchByVector(IvfRow(7, IvfIngestHarness::kDim), 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_FALSE(results->empty());
+  EXPECT_FALSE(results->results.empty());
 }
 
 // ============================================================================
@@ -947,7 +953,7 @@ TEST_F(SimilarityEngineTest, TopKLargerThanResults) {
   // Request more than available
   auto results = engine_->SearchByIdVectors("item1", 100);
   ASSERT_TRUE(results.has_value());
-  EXPECT_EQ(results->size(), 2);  // Excludes self
+  EXPECT_EQ(results->results.size(), 2);  // Excludes self
 }
 
 TEST_F(SimilarityEngineTest, ScoresAreDescending) {
@@ -961,8 +967,9 @@ TEST_F(SimilarityEngineTest, ScoresAreDescending) {
   ASSERT_TRUE(results.has_value());
 
   // Verify descending order
-  for (size_t i = 1; i < results->size(); ++i) {
-    EXPECT_GE((*results)[i - 1].score, (*results)[i].score) << "Results not in descending order at index " << i;
+  for (size_t i = 1; i < results->results.size(); ++i) {
+    EXPECT_GE(results->results[i - 1].score, results->results[i].score)
+        << "Results not in descending order at index " << i;
   }
 }
 
@@ -980,7 +987,7 @@ TEST_F(SimilarityEngineTest, NoDuplicatesInFusion) {
 
   // Check for duplicates
   std::unordered_set<std::string> seen_ids;
-  for (const auto& result : *results) {
+  for (const auto& result : results->results) {
     EXPECT_EQ(seen_ids.count(result.item_id), 0) << "Duplicate ID: " << result.item_id;
     seen_ids.insert(result.item_id);
   }
@@ -1009,15 +1016,15 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaOnly) {
 
   auto results = engine.SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // With alpha=1.0, beta=0.0, results should match vectors-only search
   auto vector_results = engine.SearchByIdVectors("item1", 10);
   ASSERT_TRUE(vector_results.has_value());
 
   // First result should prioritize vector similarity (item3 is most similar)
-  if (!vector_results->empty() && !results->empty()) {
-    EXPECT_EQ((*results)[0].item_id, (*vector_results)[0].item_id);
+  if (!vector_results->results.empty() && !results->results.empty()) {
+    EXPECT_EQ(results->results[0].item_id, vector_results->results[0].item_id);
   }
 }
 
@@ -1030,9 +1037,9 @@ TEST_F(SimilarityEngineTest, EventOnlyFallbackUsesUnitWeightWhenConfiguredEventW
 
   auto results = engine.SearchByIdFusion("query", 10);
   ASSERT_TRUE(results.has_value()) << results.error().message();
-  ASSERT_EQ(results->size(), 1U);
+  ASSERT_EQ(results->results.size(), 1U);
   // The lone source is taken at weight one and keeps its own score scale.
-  EXPECT_FLOAT_EQ(results->front().score, 42.0F);
+  EXPECT_FLOAT_EQ(results->results.front().score, 42.0F);
 }
 
 TEST_F(SimilarityEngineTest, FusionParameters_BetaOnly) {
@@ -1054,15 +1061,15 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaOnly) {
 
   auto results = engine.SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // With alpha=0.0, beta=1.0, results should match events-only search (beta weights events)
   auto event_results = engine.SearchByIdEvents("item1", 10);
   ASSERT_TRUE(event_results.has_value());
 
   // First result should prioritize event score (item2 has highest event score: 50)
-  if (!event_results->empty() && !results->empty()) {
-    EXPECT_EQ((*results)[0].item_id, (*event_results)[0].item_id);
+  if (!event_results->results.empty() && !results->results.empty()) {
+    EXPECT_EQ(results->results[0].item_id, event_results->results[0].item_id);
   }
 }
 
@@ -1087,10 +1094,10 @@ TEST_F(SimilarityEngineTest, FusionParameters_Balanced) {
 
   auto results = engine.SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // All results should have combined scores
-  for (const auto& result : *results) {
+  for (const auto& result : results->results) {
     EXPECT_GT(result.score, 0.0f);
   }
 }
@@ -1115,7 +1122,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaDominant) {
 
   auto results = engine.SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  ASSERT_GE(results->size(), 2);
+  ASSERT_GE(results->results.size(), 2);
 
   // With alpha=0.8, item_high_vector should rank higher despite poor event score
   bool high_event_found = false;
@@ -1123,12 +1130,12 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaDominant) {
   size_t high_event_pos = 0;
   size_t high_vector_pos = 0;
 
-  for (size_t i = 0; i < results->size(); ++i) {
-    if ((*results)[i].item_id == "item_high_event") {
+  for (size_t i = 0; i < results->results.size(); ++i) {
+    if (results->results[i].item_id == "item_high_event") {
       high_event_found = true;
       high_event_pos = i;
     }
-    if ((*results)[i].item_id == "item_high_vector") {
+    if (results->results[i].item_id == "item_high_vector") {
       high_vector_found = true;
       high_vector_pos = i;
     }
@@ -1159,7 +1166,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaDominant) {
 
   auto results = engine.SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  ASSERT_GE(results->size(), 2);
+  ASSERT_GE(results->results.size(), 2);
 
   // With beta=0.8, item_high_event should rank higher despite poor vector similarity
   bool high_event_found = false;
@@ -1167,12 +1174,12 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaDominant) {
   size_t high_event_pos = 0;
   size_t high_vector_pos = 0;
 
-  for (size_t i = 0; i < results->size(); ++i) {
-    if ((*results)[i].item_id == "item_high_event") {
+  for (size_t i = 0; i < results->results.size(); ++i) {
+    if (results->results[i].item_id == "item_high_event") {
       high_event_found = true;
       high_event_pos = i;
     }
-    if ((*results)[i].item_id == "item_high_vector") {
+    if (results->results[i].item_id == "item_high_vector") {
       high_vector_found = true;
       high_vector_pos = i;
     }
@@ -1194,8 +1201,8 @@ TEST_F(SimilarityEngineTest, DistanceMetric_Cosine) {
 
   auto results = engine_->SearchByIdVectors("item1", 10);
   ASSERT_TRUE(results.has_value());
-  ASSERT_EQ(results->size(), 1);
-  EXPECT_NEAR((*results)[0].score, 1.0f, 1e-5f);  // Cosine of identical = 1.0
+  ASSERT_EQ(results->results.size(), 1);
+  EXPECT_NEAR(results->results[0].score, 1.0f, 1e-5f);  // Cosine of identical = 1.0
 }
 
 TEST_F(SimilarityEngineTest, DistanceMetric_DotProduct) {
@@ -1211,9 +1218,9 @@ TEST_F(SimilarityEngineTest, DistanceMetric_DotProduct) {
 
   auto results = engine.SearchByIdVectors("item1", 10);
   ASSERT_TRUE(results.has_value());
-  ASSERT_EQ(results->size(), 1);
+  ASSERT_EQ(results->results.size(), 1);
   // Dot product: 1*4 + 2*5 + 3*6 = 32
-  EXPECT_NEAR((*results)[0].score, 32.0f, 1e-3f);
+  EXPECT_NEAR(results->results[0].score, 32.0f, 1e-3f);
 }
 
 TEST_F(SimilarityEngineTest, DistanceMetric_L2) {
@@ -1230,15 +1237,15 @@ TEST_F(SimilarityEngineTest, DistanceMetric_L2) {
 
   auto results = engine.SearchByIdVectors("item1", 10);
   ASSERT_TRUE(results.has_value());
-  ASSERT_EQ(results->size(), 2);
+  ASSERT_EQ(results->results.size(), 2);
 
   // L2 metric: score = 1/(1+distance), closer items have higher scores
   // item2 is closer to item1 than item3
-  EXPECT_EQ((*results)[0].item_id, "item2");
-  EXPECT_GT((*results)[0].score, (*results)[1].score);
+  EXPECT_EQ(results->results[0].item_id, "item2");
+  EXPECT_GT(results->results[0].score, results->results[1].score);
 
   // item2: 1/(1+1.0) = 0.5
-  EXPECT_NEAR((*results)[0].score, 0.5f, 1e-5f);
+  EXPECT_NEAR(results->results[0].score, 0.5f, 1e-5f);
 }
 
 TEST_F(SimilarityEngineTest, DotAndL2RawSearchesRespectMetadataFilter) {
@@ -1267,19 +1274,19 @@ TEST_F(SimilarityEngineTest, DotAndL2RawSearchesRespectMetadataFilter) {
     condition.value = std::string("keep");
     filter.conditions.push_back(condition);
 
-    auto by_id = engine.SearchByIdVectors("query", 10, filter);
+    auto by_id = engine.SearchByIdVectors("query", 10, WithFilter(filter));
     ASSERT_TRUE(by_id.has_value());
-    ASSERT_EQ(by_id->size(), 1U) << metric;
-    EXPECT_EQ((*by_id)[0].item_id, "kept") << metric;
+    ASSERT_EQ(by_id->results.size(), 1U) << metric;
+    EXPECT_EQ(by_id->results[0].item_id, "kept") << metric;
 
-    auto by_vector = engine.SearchByVector({1.0f, 0.0f, 0.0f}, 10, filter);
+    auto by_vector = engine.SearchByVector({1.0f, 0.0f, 0.0f}, 10, WithFilter(filter));
     ASSERT_TRUE(by_vector.has_value());
-    ASSERT_EQ(by_vector->size(), 1U) << metric;
-    EXPECT_EQ((*by_vector)[0].item_id, "kept") << metric;
+    ASSERT_EQ(by_vector->results.size(), 1U) << metric;
+    EXPECT_EQ(by_vector->results[0].item_id, "kept") << metric;
 
     const float expected_score = metric == "dot" ? 2.0f : 0.5f;
-    EXPECT_NEAR((*by_id)[0].score, expected_score, 1e-5f) << metric;
-    EXPECT_NEAR((*by_vector)[0].score, expected_score, 1e-5f) << metric;
+    EXPECT_NEAR(by_id->results[0].score, expected_score, 1e-5f) << metric;
+    EXPECT_NEAR(by_vector->results[0].score, expected_score, 1e-5f) << metric;
   }
 }
 
@@ -1300,10 +1307,10 @@ TEST_F(SimilarityEngineTest, FusionNormalization_SingleResult) {
 
   auto results = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
-  EXPECT_GT(results->size(), 0);
+  EXPECT_GT(results->results.size(), 0);
 
   // All fusion scores should be non-negative
-  for (const auto& r : *results) {
+  for (const auto& r : results->results) {
     EXPECT_GE(r.score, 0.0f);
   }
 }
@@ -1368,10 +1375,10 @@ TEST_F(MetadataDesyncTest, SlotReuseDoesNotLeakDeletedMetadata) {
 
   // Sanity: querying owner=alice returns only alice_item.
   {
-    auto results = engine_->SearchByVector({1.0f, 1.0f, 1.0f}, 10, OwnerFilter("alice"));
+    auto results = engine_->SearchByVector({1.0f, 1.0f, 1.0f}, 10, WithFilter(OwnerFilter("alice")));
     ASSERT_TRUE(results.has_value());
-    ASSERT_EQ(results->size(), 1U);
-    EXPECT_EQ((*results)[0].item_id, "alice_item");
+    ASSERT_EQ(results->results.size(), 1U);
+    EXPECT_EQ(results->results[0].item_id, "alice_item");
   }
 
   // Delete alice_item from the vector store and, as a delete handler must,
@@ -1397,21 +1404,21 @@ TEST_F(MetadataDesyncTest, SlotReuseDoesNotLeakDeletedMetadata) {
   // if metadata Delete were skipped, because the leaked entry is keyed by a
   // now-dead id that no live vector references.
   {
-    auto results = engine_->SearchByVector({1.0f, 1.0f, 1.0f}, 10, OwnerFilter("alice"));
+    auto results = engine_->SearchByVector({1.0f, 1.0f, 1.0f}, 10, WithFilter(OwnerFilter("alice")));
     ASSERT_TRUE(results.has_value());
-    for (const auto& r : *results) {
+    for (const auto& r : results->results) {
       EXPECT_NE(r.item_id, "alice_item");
       EXPECT_NE(r.item_id, "dave_item");
     }
-    EXPECT_TRUE(results->empty());
+    EXPECT_TRUE(results->results.empty());
   }
 
   // bob_item's metadata must still be intact and correctly associated.
   {
-    auto results = engine_->SearchByVector({1.0f, 1.0f, 1.0f}, 10, OwnerFilter("bob"));
+    auto results = engine_->SearchByVector({1.0f, 1.0f, 1.0f}, 10, WithFilter(OwnerFilter("bob")));
     ASSERT_TRUE(results.has_value());
-    ASSERT_EQ(results->size(), 1U);
-    EXPECT_EQ((*results)[0].item_id, "bob_item");
+    ASSERT_EQ(results->results.size(), 1U);
+    EXPECT_EQ(results->results[0].item_id, "bob_item");
   }
 }
 
@@ -1433,13 +1440,14 @@ TEST_F(MetadataDesyncTest, SparseFilterFillsTopKWhenCorpusExceedsSampleSize) {
     }
   }
 
-  auto by_vector = engine_->SearchByVector({1.0F, 0.0F, 0.5F}, static_cast<int>(kMatching), OwnerFilter("alice"));
+  auto by_vector =
+      engine_->SearchByVector({1.0F, 0.0F, 0.5F}, static_cast<int>(kMatching), WithFilter(OwnerFilter("alice")));
   ASSERT_TRUE(by_vector.has_value());
-  EXPECT_EQ(by_vector->size(), kMatching);
+  EXPECT_EQ(by_vector->results.size(), kMatching);
 
-  auto by_id = engine_->SearchByIdVectors("item1", static_cast<int>(kMatching), OwnerFilter("alice"));
+  auto by_id = engine_->SearchByIdVectors("item1", static_cast<int>(kMatching), WithFilter(OwnerFilter("alice")));
   ASSERT_TRUE(by_id.has_value());
-  EXPECT_EQ(by_id->size(), kMatching);
+  EXPECT_EQ(by_id->results.size(), kMatching);
 }
 
 // Equal scores are ordered by ascending item id, and so is the set kept at the
@@ -1452,10 +1460,10 @@ TEST_F(SimilarityEngineTest, TiedScoresSelectLowestIdsAtTopKBoundary) {
 
   auto results = engine_->SearchByVector({0.6F, 0.8F, 0.0F}, 3);
   ASSERT_TRUE(results.has_value());
-  ASSERT_EQ(results->size(), 3U);
-  EXPECT_EQ((*results)[0].item_id, "a");
-  EXPECT_EQ((*results)[1].item_id, "b");
-  EXPECT_EQ((*results)[2].item_id, "c");
+  ASSERT_EQ(results->results.size(), 3U);
+  EXPECT_EQ(results->results[0].item_id, "a");
+  EXPECT_EQ(results->results[1].item_id, "b");
+  EXPECT_EQ(results->results[2].item_id, "c");
 }
 
 // With no event neighbours the vector source is alone, and fusion reports its
@@ -1470,10 +1478,10 @@ TEST_F(SimilarityEngineTest, FusionWithoutEventsKeepsVectorScoreScale) {
   auto fusion = engine_->SearchByIdFusion("q", 10);
   ASSERT_TRUE(vectors_only.has_value());
   ASSERT_TRUE(fusion.has_value());
-  ASSERT_EQ(fusion->size(), vectors_only->size());
-  for (size_t i = 0; i < fusion->size(); ++i) {
-    EXPECT_EQ((*fusion)[i].item_id, (*vectors_only)[i].item_id);
-    EXPECT_FLOAT_EQ((*fusion)[i].score, (*vectors_only)[i].score);
+  ASSERT_EQ(fusion->results.size(), vectors_only->results.size());
+  for (size_t i = 0; i < fusion->results.size(); ++i) {
+    EXPECT_EQ(fusion->results[i].item_id, vectors_only->results[i].item_id);
+    EXPECT_FLOAT_EQ(fusion->results[i].score, vectors_only->results[i].score);
   }
 }
 
@@ -1500,7 +1508,7 @@ TEST_F(SimilarityEngineTest, FusionSurfacesContentSimilarNonNeighbor) {
   // Sanity: "content" is NOT an event neighbor of "q".
   auto event_results = engine_->SearchByIdEvents("q", 10);
   ASSERT_TRUE(event_results.has_value());
-  for (const auto& r : *event_results) {
+  for (const auto& r : event_results->results) {
     EXPECT_NE(r.item_id, "content") << "content must not be a co-occurrence neighbor";
   }
 
@@ -1508,7 +1516,7 @@ TEST_F(SimilarityEngineTest, FusionSurfacesContentSimilarNonNeighbor) {
   auto results = engine_->SearchByIdFusion("q", 10);
   ASSERT_TRUE(results.has_value());
   bool found_content = false;
-  for (const auto& r : *results) {
+  for (const auto& r : results->results) {
     if (r.item_id == "content") {
       found_content = true;
     }
@@ -1529,11 +1537,11 @@ TEST_F(SimilarityEngineTest, NormalizeSingleResultPreservesAbsoluteConfidence) {
   ASSERT_TRUE(vector_store_->SetVector("near", {1.0f, 0.0f, 0.0f}).has_value());
   auto strong = engine_->SearchByIdVectors("query_strong", 1);
   ASSERT_TRUE(strong.has_value());
-  ASSERT_EQ(strong->size(), 1U);
+  ASSERT_EQ(strong->results.size(), 1U);
   // The raw cosine here is ~1.0; the single-result fusion path would later
   // normalize it. Verify the engine reports a high absolute score rather than
   // a flattened mid value.
-  EXPECT_GT((*strong)[0].score, 0.9f);
+  EXPECT_GT(strong->results[0].score, 0.9f);
 
   // One weak query: orthogonal to every vector already in the store, so its
   // best single neighbor has cosine ~0.0. (Using a {1,0,0} query here would
@@ -1546,8 +1554,8 @@ TEST_F(SimilarityEngineTest, NormalizeSingleResultPreservesAbsoluteConfidence) {
   // A strong single match (cosine ~1.0) and a weak single match (cosine ~0.0)
   // must report their true absolute confidence, not both collapse to the same
   // value the way a fixed 0.5 or min-max single-result fallback would.
-  if (!weak->empty()) {
-    EXPECT_LT((*weak)[0].score, (*strong)[0].score);
+  if (!weak->results.empty()) {
+    EXPECT_LT(weak->results[0].score, strong->results[0].score);
   }
 }
 
@@ -1565,8 +1573,8 @@ TEST_F(SimilarityEngineTest, FusionAllEqualScoresStayHigh) {
   // (clamped ~1.0) the fused scores must stay clearly above the old 0.5 floor.
   auto results = engine_->SearchByIdFusion("q", 10, /*adaptive=*/false);
   ASSERT_TRUE(results.has_value());
-  ASSERT_FALSE(results->empty());
-  for (const auto& r : *results) {
+  ASSERT_FALSE(results->results.empty());
+  for (const auto& r : results->results) {
     // fusion_alpha (0.6) * clamped(~1.0) == ~0.6 > the 0.5 collapse value.
     EXPECT_GT(r.score, 0.5f) << "all-equal high-similarity cluster must retain confidence";
   }
@@ -1590,7 +1598,7 @@ TEST_F(SimilarityEngineTest, IdenticalScoresAreDeterministicallyOrdered) {
   {
     auto results = engine_->SearchByIdVectors("query", 10);
     ASSERT_TRUE(results.has_value());
-    for (const auto& r : *results) {
+    for (const auto& r : results->results) {
       first_order.push_back(r.item_id);
     }
   }
@@ -1605,10 +1613,276 @@ TEST_F(SimilarityEngineTest, IdenticalScoresAreDeterministicallyOrdered) {
     auto results = engine_->SearchByIdVectors("query", 10);
     ASSERT_TRUE(results.has_value());
     std::vector<std::string> order;
-    for (const auto& r : *results) {
+    for (const auto& r : results->results) {
       order.push_back(r.item_id);
     }
     EXPECT_EQ(order, first_order) << "ordering must be deterministic across runs";
+  }
+}
+
+// ============================================================================
+// Search options: exclusion, diversification, explain
+// ============================================================================
+
+// Twenty items i00..i19 ranked identically by both sources: i00 is the
+// strongest co-occurrence neighbor of "q" and the closest vector.
+class SearchOptionsTest : public ::testing::Test {
+ protected:
+  static constexpr int kItems = 20;
+
+  static std::string Id(int index) { return (index < 10 ? "i0" : "i") + std::to_string(index); }
+
+  void SetUp() override { Build("flat"); }
+
+  void Build(const std::string& index_type) {
+    events_config_ = MakeEventsConfig();
+    vectors_config_ = MakeVectorsConfig();
+    similarity_config_ = MakeSimilarityConfig();
+    similarity_config_.sample_size = 0;
+    similarity_config_.index_type = index_type;
+    similarity_config_.hnsw_m = 8;
+    similarity_config_.hnsw_ef_construction = 64;
+    similarity_config_.hnsw_ef_search = 64;
+
+    event_store_ = std::make_unique<events::EventStore>(events_config_);
+    co_index_ = std::make_unique<events::CoOccurrenceIndex>();
+    vector_store_ = std::make_unique<vectors::VectorStore>(vectors_config_);
+    metadata_store_ = std::make_unique<vectors::MetadataStore>();
+    engine_ = std::make_unique<SimilarityEngine>(event_store_.get(), co_index_.get(), vector_store_.get(),
+                                                 similarity_config_, vectors_config_, metadata_store_.get());
+
+    std::vector<events::Event> events = {{"q", 1, 1000}};
+    ASSERT_TRUE(vector_store_->SetVector("q", {1.0F, 0.0F, 0.0F}).has_value());
+    for (int index = 0; index < kItems; ++index) {
+      events.push_back({Id(index), 100 - index, static_cast<uint64_t>(1001 + index)});
+      const float angle = 0.05F * static_cast<float>(index + 1);
+      ASSERT_TRUE(vector_store_->SetVector(Id(index), {std::cos(angle), std::sin(angle), 0.0F}).has_value());
+    }
+    co_index_->UpdateFromEvents("ctx1", events);
+    engine_->RebuildAnnFromStore();
+  }
+
+  enum class Mode { kEvents, kVectors, kSimv, kFusion };
+  static constexpr Mode kModes[] = {Mode::kEvents, Mode::kVectors, Mode::kSimv, Mode::kFusion};
+
+  static const char* Name(Mode mode) {
+    switch (mode) {
+      case Mode::kEvents:
+        return "events";
+      case Mode::kVectors:
+        return "vectors";
+      case Mode::kSimv:
+        return "simv";
+      case Mode::kFusion:
+        return "fusion";
+    }
+    return "";
+  }
+
+  utils::Expected<SearchResults, utils::Error> Search(Mode mode, int top_k, const SearchOptions& options = {}) {
+    switch (mode) {
+      case Mode::kEvents:
+        return engine_->SearchByIdEvents("q", top_k, options);
+      case Mode::kVectors:
+        return engine_->SearchByIdVectors("q", top_k, options);
+      case Mode::kSimv: {
+        // The query vector is q's own, so q is excluded as a by-id search excludes it.
+        SearchOptions simv_options = options;
+        simv_options.excluded_ids.insert("q");
+        return engine_->SearchByVector({1.0F, 0.0F, 0.0F}, top_k, simv_options);
+      }
+      case Mode::kFusion:
+        break;
+    }
+    return engine_->SearchByIdFusion("q", top_k, false, options);
+  }
+
+  static std::vector<std::string> Ids(const SearchResults& searched) {
+    std::vector<std::string> ids;
+    for (const auto& result : searched.results) {
+      ids.push_back(result.item_id);
+    }
+    return ids;
+  }
+
+  void SetGroup(int index, vectors::MetadataValue value) { metadata_store_->Set(Id(index), {{"group", value}}); }
+
+  /// Groups in blocks of five: i00-i04 "a", i05-i09 "b", i10-i14 "c", i15-i19 "d".
+  void SetBlockGroups() {
+    for (int index = 0; index < kItems; ++index) {
+      SetGroup(index, std::string(1, static_cast<char>('a' + index / 5)));
+    }
+  }
+
+  static SearchOptions Diversify(int limit) {
+    SearchOptions options;
+    options.diversify = vectors::FieldCap{"group", limit};
+    return options;
+  }
+
+  config::EventsConfig events_config_;
+  config::VectorsConfig vectors_config_;
+  config::SimilarityConfig similarity_config_;
+  std::unique_ptr<events::EventStore> event_store_;
+  std::unique_ptr<events::CoOccurrenceIndex> co_index_;
+  std::unique_ptr<vectors::VectorStore> vector_store_;
+  std::unique_ptr<vectors::MetadataStore> metadata_store_;
+  std::unique_ptr<SimilarityEngine> engine_;
+};
+
+TEST_F(SearchOptionsTest, ExcludedIdsNeverReturnedAndTopKStillFilled) {
+  SearchOptions options;
+  options.excluded_ids = {Id(0), Id(1), Id(2), "unknown"};
+  const std::vector<std::string> expected = {Id(3), Id(4), Id(5), Id(6), Id(7)};
+
+  for (const std::string index_type : {"flat", "hnsw"}) {
+    Build(index_type);
+    for (Mode mode : kModes) {
+      auto searched = Search(mode, 5, options);
+      ASSERT_TRUE(searched.has_value()) << index_type << " " << Name(mode);
+      EXPECT_EQ(Ids(*searched), expected) << index_type << " " << Name(mode);
+    }
+  }
+  EXPECT_TRUE(engine_->IsAnnIndexReady());
+}
+
+TEST_F(SearchOptionsTest, DiversifyCapsEachValue) {
+  SetBlockGroups();
+  const std::vector<std::string> expected = {Id(0), Id(1), Id(5), Id(6), Id(10), Id(11)};
+  for (Mode mode : kModes) {
+    auto searched = Search(mode, 6, Diversify(2));
+    ASSERT_TRUE(searched.has_value()) << Name(mode);
+    EXPECT_EQ(Ids(*searched), expected) << Name(mode);
+  }
+}
+
+TEST_F(SearchOptionsTest, DiversifyLeavesFieldlessItemsUncapped) {
+  for (int index = 5; index < kItems; ++index) {
+    SetGroup(index, std::string("a"));
+  }
+  const std::vector<std::string> expected = {Id(0), Id(1), Id(2), Id(3), Id(4), Id(5)};
+  for (Mode mode : kModes) {
+    auto searched = Search(mode, 6, Diversify(1));
+    ASSERT_TRUE(searched.has_value()) << Name(mode);
+    EXPECT_EQ(Ids(*searched), expected) << Name(mode);
+  }
+}
+
+// The first fetch of min(top_k * 3, max_top_k) holds only group "a"; a
+// single-source search doubles it to reach "b", then runs dry short of top_k.
+// Fusion never widens, so it stays inside its first candidates.
+TEST_F(SearchOptionsTest, DiversifyWidensThenReturnsShort) {
+  for (int index = 0; index < kItems; ++index) {
+    SetGroup(index, std::string(index < 10 ? "a" : "b"));
+  }
+  for (Mode mode : {Mode::kEvents, Mode::kVectors, Mode::kSimv}) {
+    auto widened = Search(mode, 2, Diversify(1));
+    ASSERT_TRUE(widened.has_value()) << Name(mode);
+    EXPECT_EQ(Ids(*widened), (std::vector<std::string>{Id(0), Id(10)})) << Name(mode);
+
+    auto short_result = Search(mode, 3, Diversify(1));
+    ASSERT_TRUE(short_result.has_value()) << Name(mode);
+    EXPECT_EQ(Ids(*short_result), (std::vector<std::string>{Id(0), Id(10)})) << Name(mode);
+  }
+
+  auto fused = Search(Mode::kFusion, 2, Diversify(1));
+  ASSERT_TRUE(fused.has_value());
+  EXPECT_EQ(Ids(*fused), (std::vector<std::string>{Id(0)}));
+}
+
+TEST_F(SearchOptionsTest, DiversifyGroupsValuesByFilterEquality) {
+  SetGroup(0, int64_t{1});
+  SetGroup(1, 1.0);  // equals int64 1
+  SetGroup(2, std::string("1"));
+  SetGroup(3, true);
+  SetGroup(4, int64_t{2});
+  SetGroup(5, true);  // equals the earlier bool
+  const std::vector<std::string> expected = {Id(0), Id(2), Id(3), Id(4), Id(6), Id(7)};
+  for (Mode mode : kModes) {
+    auto searched = Search(mode, 6, Diversify(1));
+    ASSERT_TRUE(searched.has_value()) << Name(mode);
+    EXPECT_EQ(Ids(*searched), expected) << Name(mode);
+  }
+}
+
+// top_k 7 already fetches every candidate (7 * 3 >= 20), so the undiversified
+// top_k 20 search ranks the same candidate pool and must agree on every score.
+TEST_F(SearchOptionsTest, DiversifyNeverChangesScores) {
+  SetBlockGroups();
+  for (Mode mode : kModes) {
+    auto diversified = Search(mode, 7, Diversify(2));
+    auto plain = Search(mode, kItems);
+    auto plain_top = Search(mode, 7);
+    ASSERT_TRUE(diversified.has_value() && plain.has_value() && plain_top.has_value()) << Name(mode);
+    EXPECT_NE(Ids(*diversified), Ids(*plain_top)) << Name(mode);
+    ASSERT_EQ(diversified->results.size(), 7U) << Name(mode);
+    for (const auto& row : diversified->results) {
+      auto match = std::find_if(plain->results.begin(), plain->results.end(),
+                                [&row](const SimilarityResult& other) { return other.item_id == row.item_id; });
+      ASSERT_NE(match, plain->results.end()) << Name(mode) << " " << row.item_id;
+      EXPECT_EQ(row.score, match->score) << Name(mode) << " " << row.item_id;
+    }
+  }
+}
+
+TEST_F(SearchOptionsTest, ExplainReconstructsFusionScore) {
+  // A vector neighbor with no co-occurrence contributes the vector side only.
+  ASSERT_TRUE(vector_store_->SetVector("v_only", {0.999F, 0.01F, 0.0F}).has_value());
+  engine_->RebuildAnnFromStore();
+
+  auto plain = Search(Mode::kFusion, kItems + 1);
+  ASSERT_TRUE(plain.has_value());
+  EXPECT_TRUE(plain->breakdown.empty());
+
+  SearchOptions options;
+  options.explain = true;
+  auto explained = Search(Mode::kFusion, kItems + 1, options);
+  ASSERT_TRUE(explained.has_value());
+  EXPECT_EQ(Ids(*explained), Ids(*plain));
+  ASSERT_EQ(explained->breakdown.size(), explained->results.size());
+
+  const auto raw_events = co_index_->GetSimilar("q", kItems);
+  bool saw_vector_only = false;
+  for (size_t row = 0; row < explained->results.size(); ++row) {
+    const auto& result = explained->results[row];
+    const auto& parts = explained->breakdown[row];
+    EXPECT_FLOAT_EQ(parts.event_weight, 0.4F);
+    EXPECT_FLOAT_EQ(parts.vector_weight, 0.6F);
+    EXPECT_TRUE(parts.seeds.empty());
+    ASSERT_EQ(parts.event_score.has_value(), parts.event_norm.has_value());
+    ASSERT_EQ(parts.vector_score.has_value(), parts.vector_norm.has_value());
+    float rebuilt = 0.0F;
+    if (parts.event_norm.has_value()) {
+      rebuilt += parts.event_weight * *parts.event_norm;
+      auto raw = std::find_if(raw_events.begin(), raw_events.end(),
+                              [&result](const auto& entry) { return entry.first == result.item_id; });
+      ASSERT_NE(raw, raw_events.end());
+      EXPECT_FLOAT_EQ(*parts.event_score, raw->second);
+    }
+    if (parts.vector_norm.has_value()) {
+      rebuilt += parts.vector_weight * *parts.vector_norm;
+    }
+    EXPECT_FLOAT_EQ(rebuilt, result.score) << result.item_id;
+    if (result.item_id == "v_only") {
+      saw_vector_only = true;
+      EXPECT_FALSE(parts.event_score.has_value());
+      ASSERT_TRUE(parts.vector_score.has_value());
+    }
+  }
+  EXPECT_TRUE(saw_vector_only);
+
+  // A lone source keeps its raw scale at weight one.
+  ASSERT_TRUE(vector_store_->DeleteVector("q"));
+  auto events_only = Search(Mode::kFusion, 3, options);
+  ASSERT_TRUE(events_only.has_value());
+  ASSERT_EQ(events_only->breakdown.size(), 3U);
+  for (size_t row = 0; row < 3; ++row) {
+    const auto& parts = events_only->breakdown[row];
+    EXPECT_EQ(parts.event_weight, 1.0F);
+    EXPECT_EQ(parts.vector_weight, 0.0F);
+    EXPECT_EQ(parts.event_norm, parts.event_score);
+    EXPECT_EQ(*parts.event_norm, events_only->results[row].score);
+    EXPECT_FALSE(parts.vector_score.has_value());
   }
 }
 

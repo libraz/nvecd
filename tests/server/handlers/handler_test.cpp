@@ -196,7 +196,7 @@ class HandlerAnnTest : public HandlerTest, public ::testing::WithParamInterface<
     EXPECT_TRUE(results.has_value());
     std::unordered_set<std::string> ids;
     if (results.has_value()) {
-      for (const auto& result : *results) {
+      for (const auto& result : results->results) {
         ids.insert(result.item_id);
       }
     }

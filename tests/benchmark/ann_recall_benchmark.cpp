@@ -640,8 +640,8 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
 
         ASSERT_TRUE(results.has_value()) << results.error().to_string();
         std::vector<uint32_t> ids;
-        ids.reserve(results->size());
-        for (const auto& result : *results) {
+        ids.reserve(results->results.size());
+        for (const auto& result : results->results) {
           ids.push_back(RowIndex(result.item_id));
         }
         recall_sum += RecallAt(ids, truth[q]);

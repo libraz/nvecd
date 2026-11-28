@@ -80,7 +80,7 @@ TEST_F(AdaptiveFusionTest, AdaptiveDisabledByDefault) {
   auto result = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(result.has_value());
   // Just verify it returns results without error
-  EXPECT_FALSE(result->empty());
+  EXPECT_FALSE(result->results.empty());
 }
 
 TEST_F(AdaptiveFusionTest, StaticFusionUsesConfiguredWeightedNormalizedScores) {
@@ -97,14 +97,14 @@ TEST_F(AdaptiveFusionTest, StaticFusionUsesConfiguredWeightedNormalizedScores) {
 
   auto results = engine_->SearchByIdFusion("query", 2, false);
   ASSERT_TRUE(results.has_value());
-  ASSERT_EQ(results->size(), 2U);
+  ASSERT_EQ(results->results.size(), 2U);
 
-  const auto event_winner = std::find_if(results->begin(), results->end(),
+  const auto event_winner = std::find_if(results->results.begin(), results->results.end(),
                                          [](const auto& result) { return result.item_id == "event_winner"; });
-  const auto vector_winner = std::find_if(results->begin(), results->end(),
+  const auto vector_winner = std::find_if(results->results.begin(), results->results.end(),
                                           [](const auto& result) { return result.item_id == "vector_winner"; });
-  ASSERT_NE(event_winner, results->end());
-  ASSERT_NE(vector_winner, results->end());
+  ASSERT_NE(event_winner, results->results.end());
+  ASSERT_NE(vector_winner, results->results.end());
   EXPECT_NEAR(event_winner->score, 0.75F, 1e-5F);
   EXPECT_NEAR(vector_winner->score, 0.25F, 1e-5F);
 }
@@ -135,12 +135,12 @@ TEST_F(AdaptiveFusionTest, PerQueryOverride) {
   // Both should succeed, and the mature item must use different weights when
   // adaptive fusion is explicitly enabled. This checks the observable score
   // rather than merely exercising the optional parameter.
-  EXPECT_FALSE(result_adaptive->empty());
-  EXPECT_FALSE(result_static->empty());
+  EXPECT_FALSE(result_adaptive->results.empty());
+  EXPECT_FALSE(result_static->results.empty());
 
   bool saw_changed_score = false;
-  for (const auto& static_result : *result_static) {
-    for (const auto& adaptive_result : *result_adaptive) {
+  for (const auto& static_result : result_static->results) {
+    for (const auto& adaptive_result : result_adaptive->results) {
       if (static_result.item_id == adaptive_result.item_id &&
           std::abs(static_result.score - adaptive_result.score) > 0.0001F) {
         saw_changed_score = true;

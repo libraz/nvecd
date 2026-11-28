@@ -338,7 +338,7 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByIdVectors) {
       auto end = std::chrono::high_resolution_clock::now();
 
       ASSERT_TRUE(result.has_value()) << result.error().message();
-      ASSERT_LE(result->size(), static_cast<size_t>(kTopK));
+      ASSERT_LE(result->results.size(), static_cast<size_t>(kTopK));
 
       double us = std::chrono::duration<double, std::micro>(end - start).count();
       samples.push_back(us);
@@ -386,7 +386,7 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByVector) {
       auto end = std::chrono::high_resolution_clock::now();
 
       ASSERT_TRUE(result.has_value()) << result.error().message();
-      ASSERT_LE(result->size(), static_cast<size_t>(kTopK));
+      ASSERT_LE(result->results.size(), static_cast<size_t>(kTopK));
 
       double us = std::chrono::duration<double, std::micro>(end - start).count();
       samples.push_back(us);
