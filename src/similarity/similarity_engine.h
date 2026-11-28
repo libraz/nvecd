@@ -55,6 +55,20 @@ struct SearchOptions {
   bool explain = false;                          ///< Fill SearchResults::breakdown
 };
 
+/// @brief Signal used to generate context recommendations
+enum class RecMode { kEvents, kVectors, kFusion };
+
+/**
+ * @brief Options for a context recommendation search
+ */
+struct ContextQuery {
+  RecMode mode = RecMode::kFusion;  ///< Recommendation source
+  std::optional<bool> adaptive;     ///< Adaptive fusion weight override
+  std::optional<int> max_seeds;     ///< Maximum seeds to use
+  bool exclude_seen = true;         ///< Exclude every item in the context buffer
+  double half_life_sec = 0.0;       ///< Seed event decay half-life
+};
+
 /**
  * @brief Similarity search engine
  *
@@ -167,6 +181,28 @@ class SimilarityEngine {
    */
   utils::Expected<SearchResults, utils::Error> SearchByVector(const std::vector<float>& query_vector, int top_k,
                                                               const SearchOptions& options = {});
+
+  /**
+   * @brief Recommend items from a context's event history
+   *
+   * @param ctx Context identifier
+   * @param top_k Maximum number of results
+   * @param query Recommendation mode, seed selection and exclusion options
+   * @param options Exclusion, filter, diversification and explain options
+   * @return Results or error
+   */
+  utils::Expected<SearchResults, utils::Error> SearchByContext(const std::string& ctx, int top_k,
+                                                               const ContextQuery& query,
+                                                               const SearchOptions& options = {});
+
+  /**
+   * @brief Search items by accumulated popularity
+   *
+   * @param top_k Maximum number of results
+   * @param options Exclusion, filter and diversification options
+   * @return Results or error
+   */
+  utils::Expected<SearchResults, utils::Error> SearchByPopularity(int top_k, const SearchOptions& options = {});
 
   /**
    * @brief Notify the engine that a vector was added or updated
@@ -348,6 +384,12 @@ class SimilarityEngine {
   static SearchResults FuseCandidates(std::vector<SimilarityResult> event_results,
                                       std::vector<SimilarityResult> vector_results, float alpha, float beta,
                                       bool explain);
+
+  /// @brief Keep the top-k fused rows and their aligned explanations
+  SearchResults SelectFusionResults(SearchResults fused, int top_k, const SearchOptions& options) const;
+
+  /// @brief Candidate count used by fusion searches before merging sources
+  int FusionFetchCount(int top_k) const;
 
   /// Query handed to SearchByQuery. @p data must outlive the call.
   struct QueryVector {
