@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <string>
 
@@ -31,6 +32,21 @@ namespace nvecd::server {
  */
 inline constexpr int kScorePrecision = 4;
 
+namespace detail {
+
+// Sign, every integer digit of the largest finite float, point, decimals, NUL.
+inline constexpr size_t kScoreBufferSize =
+    1 + (std::numeric_limits<float>::max_exponent10 + 1) + 1 + kScorePrecision + 1;
+
+/// Render @p score into a fixed-size buffer; the single source of the score text.
+inline std::array<char, kScoreBufferSize> RenderScore(float score) {
+  std::array<char, kScoreBufferSize> buffer{};
+  std::snprintf(buffer.data(), buffer.size(), "%.*f", kScorePrecision, static_cast<double>(score));
+  return buffer;
+}
+
+}  // namespace detail
+
 /**
  * @brief Format a similarity score with the shared fixed-precision policy.
  *
@@ -41,26 +57,24 @@ inline constexpr int kScorePrecision = 4;
  * @return Fixed-point decimal string (e.g. "0.9245")
  */
 inline std::string FormatScore(float score) {
-  // Sign, every integer digit of the largest finite float, point, decimals, NUL.
-  constexpr size_t kBufferSize = 1 + (std::numeric_limits<float>::max_exponent10 + 1) + 1 + kScorePrecision + 1;
-  std::array<char, kBufferSize> buffer{};
-  std::snprintf(buffer.data(), buffer.size(), "%.*f", kScorePrecision, static_cast<double>(score));
-  return std::string(buffer.data());
+  return std::string(detail::RenderScore(score).data());
 }
 
 /**
  * @brief Round a similarity score to the shared fixed precision.
  *
- * Returns @p score rounded to ::kScorePrecision decimal places. JSON surfaces
- * use this so a numeric score serializes to the same value the TCP text surface
- * renders (e.g. 0.9245), keeping scores consistent across surfaces.
+ * Returns the value FormatScore's text denotes, parsed back from the same
+ * rendering, so a JSON score always equals the TCP text, midpoints included
+ * (0.03125 is 0.0312 on both). A non-finite score is returned unchanged.
  *
  * @param score Similarity score to round
  * @return Score rounded to the shared precision
  */
 inline double RoundScore(float score) {
-  const double scale = std::pow(10.0, kScorePrecision);
-  return std::round(static_cast<double>(score) * scale) / scale;
+  if (!std::isfinite(score)) {
+    return static_cast<double>(score);
+  }
+  return std::strtod(detail::RenderScore(score).data(), nullptr);
 }
 
 /// Visit the numeric explain components in wire order.

@@ -1769,6 +1769,27 @@ TEST_F(HttpServerTest, SimAcceptsExcludeDiversifyExplain) {
   EXPECT_EQ(HttpIds(json::parse(simv->body)), (std::vector<std::string>{"v2"}));
 }
 
+TEST_F(HttpServerTest, MidpointScoresRenderTheSameDigitsOnTcpAndHttp) {
+  // Exact binary midpoints at the fourth decimal: the TCP text rounds them to even.
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 0.15625F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "n2", 0.03125F).has_value());
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  const std::string tcp = dispatcher.Dispatch("SIM query 2 using=events\r\n", conn);
+  EXPECT_NE(tcp.find("\r\nn1 0.1562\r\n"), std::string::npos) << tcp;
+  EXPECT_NE(tcp.find("\r\nn2 0.0312\r\n"), std::string::npos) << tcp;
+
+  auto http = client_->Post("/sim", R"({"id":"query","top_k":2,"mode":"events"})", "application/json");
+  ASSERT_TRUE(http);
+  ASSERT_EQ(http->status, 200) << http->body;
+  const auto body = json::parse(http->body);
+  ASSERT_EQ(body["results"].size(), 2U) << http->body;
+  EXPECT_EQ(body["results"][0]["id"], "n1");
+  EXPECT_EQ(body["results"][0]["score"].dump(), "0.1562") << http->body;
+  EXPECT_EQ(body["results"][1]["id"], "n2");
+  EXPECT_EQ(body["results"][1]["score"].dump(), "0.0312") << http->body;
+}
+
 TEST_F(HttpServerTest, ExplainObjectOmitsAbsentComponents) {
   ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
   server::RequestDispatcher dispatcher(handler_ctx_);
