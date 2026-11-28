@@ -52,7 +52,8 @@ bool IsSnapshotProtectedWrite(CommandType type) {
 }
 
 bool IsSnapshotProtectedCommand(CommandType type) {
-  return IsSnapshotProtectedWrite(type) || type == CommandType::kSim || type == CommandType::kSimv;
+  return IsSnapshotProtectedWrite(type) || type == CommandType::kSim || type == CommandType::kSimv ||
+         type == CommandType::kRec || type == CommandType::kTop;
 }
 
 /// Latch the fail-stop state after a durability step failed for an admitted
@@ -432,6 +433,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
     // Not writes: these never mutate a store and must not reach this function.
     case CommandType::kSim:
     case CommandType::kSimv:
+    case CommandType::kRec:
+    case CommandType::kTop:
     case CommandType::kInfo:
     case CommandType::kConfigHelp:
     case CommandType::kConfigShow:
@@ -511,13 +514,29 @@ SearchGenerations CaptureGenerations(const HandlerContext& ctx, bool by_vector, 
 }  // namespace
 
 utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, const Command& cmd) {
-  if (cmd.type != CommandType::kSim && cmd.type != CommandType::kSimv) {
+  if (cmd.type != CommandType::kSim && cmd.type != CommandType::kSimv && cmd.type != CommandType::kRec &&
+      cmd.type != CommandType::kTop) {
     return utils::MakeUnexpected(utils::MakeError(
         utils::ErrorCode::kCommandUnknown, "Not a search command: " + std::string(CommandTypeToString(cmd.type))));
   }
   if (ctx.similarity_engine == nullptr) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInternalError, "SimilarityEngine not initialized"));
+  }
+  // REC and TOP bypass the result cache.
+  if (cmd.type == CommandType::kRec || cmd.type == CommandType::kTop) {
+    const auto start = std::chrono::steady_clock::now();
+    auto searched = cmd.type == CommandType::kRec
+                        ? ctx.similarity_engine->SearchByContext(cmd.ctx, cmd.top_k, similarity::ContextQuery{})
+                        : ctx.similarity_engine->SearchByPopularity(cmd.top_k);
+    if (!searched) {
+      return utils::MakeUnexpected(searched.error());
+    }
+    SearchOutcome outcome;
+    outcome.results = ApplyMinScore(searched->results, cmd.min_score);
+    outcome.candidate_count = searched->results.size();
+    outcome.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    return outcome;
   }
   const bool by_vector = cmd.type == CommandType::kSimv;
 
@@ -677,6 +696,8 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
 
     case CommandType::kSim:
     case CommandType::kSimv:
+    case CommandType::kRec:
+    case CommandType::kTop:
       result = HandleSearch(*cmd, conn_ctx);
       break;
 

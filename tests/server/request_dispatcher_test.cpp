@@ -232,10 +232,10 @@ constexpr std::array<CommandType, 9> kWriteCommands = {
 constexpr std::array<CommandType, 6> kAdminCommands = {CommandType::kDumpSave,   CommandType::kDumpLoad,
                                                        CommandType::kDumpVerify, CommandType::kDumpInfo,
                                                        CommandType::kDumpStatus, CommandType::kConfigVerify};
-constexpr std::array<CommandType, 10> kReadCommands = {
-    CommandType::kSim,        CommandType::kSimv,         CommandType::kInfo,     CommandType::kConfigHelp,
-    CommandType::kConfigShow, CommandType::kDebugOn,      CommandType::kDebugOff, CommandType::kCacheStats,
-    CommandType::kGet,        CommandType::kShowVariables};
+constexpr std::array<CommandType, 12> kReadCommands = {
+    CommandType::kSim,      CommandType::kSimv,       CommandType::kRec,        CommandType::kTop,
+    CommandType::kInfo,     CommandType::kConfigHelp, CommandType::kConfigShow, CommandType::kDebugOn,
+    CommandType::kDebugOff, CommandType::kCacheStats, CommandType::kGet,        CommandType::kShowVariables};
 /// Not reachable as a gated command: AUTH is answered before the gate, an
 /// unparsed request never reaches a handler, and kCount is the sentinel. They
 /// must nonetheless be classified fail-closed.

@@ -22,6 +22,8 @@ namespace nvecd::server {
  * - ITEMDEL: Permanently delete an item from every store
  * - SIM: Similarity search by ID
  * - SIMV: Similarity search by vector
+ * - REC: Recommendation from a context's recent events
+ * - TOP: Most popular items
  *
  * Admin commands (MygramDB-compatible):
  * - INFO: Server statistics
@@ -38,6 +40,8 @@ enum class CommandType : std::uint8_t {
   kItemdel,
   kSim,
   kSimv,
+  kRec,
+  kTop,
 
   // Admin commands
   kInfo,
@@ -92,6 +96,10 @@ inline const char* CommandTypeToString(CommandType type) {
       return "SIM";
     case CommandType::kSimv:
       return "SIMV";
+    case CommandType::kRec:
+      return "REC";
+    case CommandType::kTop:
+      return "TOP";
     case CommandType::kInfo:
       return "INFO";
     case CommandType::kConfigHelp:
@@ -179,6 +187,8 @@ inline CommandPrivilege GetCommandPrivilege(CommandType type) {
 
     case CommandType::kSim:
     case CommandType::kSimv:
+    case CommandType::kRec:
+    case CommandType::kTop:
     case CommandType::kInfo:
     case CommandType::kConfigHelp:
     case CommandType::kConfigShow:

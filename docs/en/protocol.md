@@ -633,14 +633,22 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Metadata keys must be non-empty with no whitespace, control character, ',' or filter operator (: = < > !)` | `METASET` key that a `filter=` condition could not address |
 | `SIM requires at least 2 arguments: <id> <top_k>` | `SIM` arity |
 | `SIMV requires at least 2 arguments: <top_k> <floats>` | `SIMV` arity |
+| `REC requires at least 2 arguments: <ctx> <top_k>` | `REC` arity |
+| `TOP requires at least 1 argument: <top_k>` | `TOP` arity |
 | `SIMV requires at least one vector float` | `SIMV` whose tokens were all options |
 | `top_k must be positive, got <n>` | non-positive `top_k` |
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` above `similarity.max_top_k`, however large |
 | `Invalid using value: <v> (must be events, vectors, or fusion)` | unknown mode |
-| `Invalid adaptive value: <v> (must be on or off)` | unknown `adaptive=` value |
-| `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` | unknown option token |
+| `Invalid <name> value: <v> (must be on or off)` | `adaptive=`, `exclude_seen=` or `explain=` value other than `on` or `off` |
+| `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `using=` and `adaptive=` on `TOP`; `seeds=` and `exclude_seen=` outside `REC`) |
+| `exclude requires at least one ID` | empty `exclude=` list |
+| `exclude contains an empty ID` | `exclude=` list with an empty entry such as `a\|\|b` |
+| `exclude accepts at most 1000 IDs, got <n>` | `exclude=` list longer than 1000 entries (counted before duplicates are collapsed) |
+| `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` without a `:`, with an empty field, a field containing `,`, `:`, `=`, `<`, `>` or `!`, or a non-integer limit |
+| `diversify limit <n> is out of range (1 to <m>)` | `diversify=` limit below 1 or above `similarity.max_top_k` |
+| `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` that is not an integer from 1 to 10000 |
 | `candidate_limit option is not supported` | `candidate_limit=` |
-| `explain option is not supported` | `explain=` |
+| `explain option is not supported` | `explain=` on `SIMV` or `TOP` |
 | `Invalid filter condition: '<pair>'` | malformed `filter=` condition |
 | `Query vector not found: <id>` | `SIM` on an ID with no vector |
 | `INFO takes no arguments` | `INFO` followed by any token |

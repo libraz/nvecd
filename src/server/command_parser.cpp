@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cmath>
 #include <string_view>
+#include <utility>
 
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
@@ -22,11 +23,8 @@ namespace nvecd::server {
 
 namespace {
 
-constexpr size_t kUsingPrefixLength = 6;       // Length of "using=" prefix
 constexpr size_t kTimestampPrefixLength = 10;  // Length of "timestamp=" prefix
-constexpr size_t kAdaptivePrefixLength = 9;    // Length of "adaptive=" prefix
 constexpr size_t kFilterPrefixLength = 7;      // Length of "filter=" prefix
-constexpr size_t kMinScorePrefixLength = 10;   // Length of "min_score=" prefix
 
 constexpr int kMinEventScore = 0;    // Minimum valid event score (inclusive)
 constexpr int kMaxEventScore = 100;  // Maximum valid event score (inclusive)
@@ -123,6 +121,130 @@ utils::Expected<void, utils::Error> ParseFilterOption(const std::string& token, 
   }
   cmd.filter = std::move(*filter);
   return {};
+}
+
+/// Search options a command may carry; a command's allow-set is a bitwise or of these.
+enum SearchOptionBit : unsigned {
+  kOptUsing = 1U << 0,
+  kOptAdaptive = 1U << 1,
+  kOptFilter = 1U << 2,
+  kOptMinScore = 1U << 3,
+  kOptSeeds = 1U << 4,
+  kOptExcludeSeen = 1U << 5,
+  kOptExclude = 1U << 6,
+  kOptDiversify = 1U << 7,
+  kOptExplain = 1U << 8,
+};
+
+constexpr unsigned kSimOptions =
+    kOptUsing | kOptAdaptive | kOptFilter | kOptMinScore | kOptExclude | kOptDiversify | kOptExplain;
+constexpr unsigned kSimvOptions = kOptFilter | kOptMinScore | kOptExclude | kOptDiversify;
+constexpr unsigned kRecOptions = kSimOptions | kOptSeeds | kOptExcludeSeen;
+constexpr unsigned kTopOptions = kOptFilter | kOptExclude | kOptDiversify;
+
+/// Option bit for a name, 0 when the name is not a search option.
+unsigned SearchOptionOf(std::string_view name) {
+  static constexpr std::array<std::pair<std::string_view, unsigned>, 9> kOptions = {{
+      {"using", kOptUsing},
+      {"adaptive", kOptAdaptive},
+      {"filter", kOptFilter},
+      {"min_score", kOptMinScore},
+      {"seeds", kOptSeeds},
+      {"exclude_seen", kOptExcludeSeen},
+      {"exclude", kOptExclude},
+      {"diversify", kOptDiversify},
+      {"explain", kOptExplain},
+  }};
+  for (const auto& [option_name, bit] : kOptions) {
+    if (option_name == name) {
+      return bit;
+    }
+  }
+  return 0;
+}
+
+/**
+ * @brief Parse the "name=value" search options of SIM, SIMV, REC and TOP
+ *
+ * Repeated options keep the last value. A name outside @p allowed, or a token
+ * without '=', is an unsupported option. With @p stop_at_non_option the scan
+ * ends at the first token without '=' (where SIMV's vector starts).
+ *
+ * @param first Index of the first option token
+ * @return Index of the first token not consumed
+ */
+utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::string>& tokens, size_t first,
+                                                         std::string_view command, unsigned allowed,
+                                                         bool stop_at_non_option, uint32_t max_top_k, Command& cmd) {
+  size_t i = first;
+  for (; i < tokens.size(); ++i) {
+    const std::string& token = tokens[i];
+    if (stop_at_non_option && token.find('=') == std::string::npos) {
+      break;
+    }
+    const std::string_view name = OptionName(token);
+    const unsigned bit = SearchOptionOf(name);
+    if (bit == 0 || (allowed & bit) == 0 || name.size() == token.size()) {
+      return utils::MakeUnexpected(UnsupportedSearchOption(command, name, token));
+    }
+    const std::string_view value = std::string_view(token).substr(name.size() + 1);
+
+    if (bit == kOptUsing) {
+      cmd.mode = std::string(value);
+      if (!IsValidSearchMode(cmd.mode)) {
+        return utils::MakeUnexpected(
+            utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                             "Invalid using value: " + cmd.mode + " (must be events, vectors, or fusion)"));
+      }
+    } else if (bit == kOptAdaptive) {
+      auto flag = ParseOnOff(name, value);
+      if (!flag) {
+        return utils::MakeUnexpected(flag.error());
+      }
+      cmd.adaptive = *flag;
+    } else if (bit == kOptFilter) {
+      if (auto filter = ParseFilterOption(token, cmd); !filter) {
+        return utils::MakeUnexpected(filter.error());
+      }
+    } else if (bit == kOptMinScore) {
+      auto score = ParseFloatToken(value);
+      if (!score) {
+        return utils::MakeUnexpected(score.error());
+      }
+      cmd.min_score = *score;
+    } else if (bit == kOptSeeds) {
+      auto seeds = ParseSeeds(value);
+      if (!seeds) {
+        return utils::MakeUnexpected(seeds.error());
+      }
+      cmd.seeds = *seeds;
+    } else if (bit == kOptExcludeSeen) {
+      auto flag = ParseOnOff(name, value);
+      if (!flag) {
+        return utils::MakeUnexpected(flag.error());
+      }
+      cmd.exclude_seen = *flag;
+    } else if (bit == kOptExclude) {
+      auto ids = ParseExcludeList(value);
+      if (!ids) {
+        return utils::MakeUnexpected(ids.error());
+      }
+      cmd.exclude_ids = std::move(*ids);
+    } else if (bit == kOptDiversify) {
+      auto cap = ParseDiversify(value, max_top_k);
+      if (!cap) {
+        return utils::MakeUnexpected(cap.error());
+      }
+      cmd.diversify = std::move(*cap);
+    } else {
+      auto flag = ParseOnOff(name, value);
+      if (!flag) {
+        return utils::MakeUnexpected(flag.error());
+      }
+      cmd.explain = *flag;
+    }
+  }
+  return i;
 }
 
 /**
@@ -364,39 +486,9 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     }
     cmd.top_k = *top_k_result;
 
-    // Parse optional options
-    for (size_t i = 3; i < tokens.size(); ++i) {
-      if (tokens[i].rfind("using=", 0) == 0) {
-        cmd.mode = tokens[i].substr(kUsingPrefixLength);
-        if (!IsValidSearchMode(cmd.mode)) {
-          return utils::MakeUnexpected(
-              utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                               "Invalid using value: " + cmd.mode + " (must be events, vectors, or fusion)"));
-        }
-      } else if (tokens[i].rfind("adaptive=", 0) == 0) {
-        std::string val = tokens[i].substr(kAdaptivePrefixLength);
-        if (val == "on") {
-          cmd.adaptive = true;
-        } else if (val == "off") {
-          cmd.adaptive = false;
-        } else {
-          return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                                                        "Invalid adaptive value: " + val + " (must be on or off)"));
-        }
-      } else if (tokens[i].rfind("filter=", 0) == 0) {
-        auto filter = ParseFilterOption(tokens[i], cmd);
-        if (!filter) {
-          return utils::MakeUnexpected(filter.error());
-        }
-      } else if (tokens[i].rfind("min_score=", 0) == 0) {
-        auto val = ParseFloatToken(std::string_view(tokens[i]).substr(kMinScorePrefixLength));
-        if (!val) {
-          return utils::MakeUnexpected(val.error());
-        }
-        cmd.min_score = *val;
-      } else {
-        return utils::MakeUnexpected(UnsupportedSearchOption("SIM", OptionName(tokens[i]), tokens[i]));
-      }
+    auto next = ParseSearchOptions(tokens, 3, "SIM", kSimOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
+    if (!next) {
+      return utils::MakeUnexpected(next.error());
     }
 
   } else if (cmd_name == "SIMV") {
@@ -413,29 +505,13 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     }
     cmd.top_k = *top_k_result;
 
-    // Parse optional options (tokens containing '=') then vector floats
-    size_t vec_start = 2;
-    for (size_t i = 2; i < tokens.size(); ++i) {
-      if (tokens[i].find('=') == std::string::npos) {
-        vec_start = i;
-        break;
-      }
-      if (tokens[i].rfind("filter=", 0) == 0) {
-        auto filter = ParseFilterOption(tokens[i], cmd);
-        if (!filter) {
-          return utils::MakeUnexpected(filter.error());
-        }
-      } else if (tokens[i].rfind("min_score=", 0) == 0) {
-        auto val = ParseFloatToken(std::string_view(tokens[i]).substr(kMinScorePrefixLength));
-        if (!val) {
-          return utils::MakeUnexpected(val.error());
-        }
-        cmd.min_score = *val;
-      } else {
-        return utils::MakeUnexpected(UnsupportedSearchOption("SIMV", OptionName(tokens[i]), tokens[i]));
-      }
-      vec_start = i + 1;
+    // Options are the leading tokens containing '='; the vector starts at the first other token.
+    auto vec_start_result =
+        ParseSearchOptions(tokens, 2, "SIMV", kSimvOptions, /*stop_at_non_option=*/true, max_top_k, cmd);
+    if (!vec_start_result) {
+      return utils::MakeUnexpected(vec_start_result.error());
     }
+    const size_t vec_start = *vec_start_result;
 
     // Parse vector from remaining tokens
     std::vector<float> vec;
@@ -455,6 +531,48 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
 
     cmd.dimension = static_cast<int>(vec.size());
     cmd.vector = std::move(vec);
+
+  } else if (cmd_name == "REC") {
+    // REC <ctx> <top_k> [options]
+    if (tokens.size() < 3) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "REC requires at least 2 arguments: <ctx> <top_k>"));
+    }
+    cmd.type = CommandType::kRec;
+    cmd.ctx = tokens[1];
+    if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
+      return utils::MakeUnexpected(ctx_check.error());
+    }
+
+    auto top_k_result = ParseTopK(tokens[2], max_top_k);
+    if (!top_k_result) {
+      return utils::MakeUnexpected(top_k_result.error());
+    }
+    cmd.top_k = *top_k_result;
+
+    auto next = ParseSearchOptions(tokens, 3, "REC", kRecOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
+    if (!next) {
+      return utils::MakeUnexpected(next.error());
+    }
+
+  } else if (cmd_name == "TOP") {
+    // TOP <top_k> [options]
+    if (tokens.size() < 2) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "TOP requires at least 1 argument: <top_k>"));
+    }
+    cmd.type = CommandType::kTop;
+
+    auto top_k_result = ParseTopK(tokens[1], max_top_k);
+    if (!top_k_result) {
+      return utils::MakeUnexpected(top_k_result.error());
+    }
+    cmd.top_k = *top_k_result;
+
+    auto next = ParseSearchOptions(tokens, 2, "TOP", kTopOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
+    if (!next) {
+      return utils::MakeUnexpected(next.error());
+    }
 
   } else if (cmd_name == "INFO") {
     if (tokens.size() != 1) {
@@ -627,7 +745,7 @@ CommandType ClassifyRequest(const std::string& request) {
     CommandType type;
   };
   // Subcommand verbs map to one member of their family; only the group is used.
-  static constexpr std::array<VerbType, 16> kVerbs = {{
+  static constexpr std::array<VerbType, 18> kVerbs = {{
       {"EVENT", CommandType::kEvent},
       {"VECSET", CommandType::kVecset},
       {"VECDEL", CommandType::kVecdel},
@@ -635,6 +753,8 @@ CommandType ClassifyRequest(const std::string& request) {
       {"ITEMDEL", CommandType::kItemdel},
       {"SIM", CommandType::kSim},
       {"SIMV", CommandType::kSimv},
+      {"REC", CommandType::kRec},
+      {"TOP", CommandType::kTop},
       {"INFO", CommandType::kInfo},
       {"CONFIG", CommandType::kConfigShow},
       {"DUMP", CommandType::kDumpStatus},

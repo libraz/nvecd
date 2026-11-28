@@ -56,6 +56,13 @@ struct Command {
   std::optional<vectors::Metadata> metadata;
   float min_score = 0.0F;  // Minimum score threshold
 
+  // SIM/SIMV/REC/TOP search options
+  std::vector<std::string> exclude_ids;        // exclude= IDs, deduplicated in first-occurrence order
+  std::optional<vectors::FieldCap> diversify;  // diversify=<field>:<n>
+  bool explain = false;                        // explain=on (SIM, REC)
+  std::optional<int> seeds;                    // seeds=<n> (REC)
+  bool exclude_seen = true;                    // exclude_seen=on|off (REC)
+
   // VECSET/SIMV fields
   int dimension = 0;          // Vector dimension
   std::vector<float> vector;  // Vector data
@@ -80,15 +87,20 @@ struct Command {
  * - VECDEL <id>
  * - METASET <id> <key:value[,key:value...]>
  * - ITEMDEL <id>
- * - SIM <id> <top_k> [using=mode] [adaptive=on|off]
- * - SIMV <top_k> [filter=<expr>] [min_score=<float>] <f1> <f2> ... <fN>
+ * - SIM <id> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+ *   [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off]
+ * - SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|...] [diversify=<field>:<n>]
+ *   <f1> <f2> ... <fN>
+ * - REC <ctx> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>] [seeds=<n>]
+ *   [exclude_seen=on|off] [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off]
+ * - TOP <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * - INFO
  * - CONFIG HELP|SHOW|VERIFY [path]
  * - DUMP SAVE|LOAD|VERIFY|INFO [filepath]
  * - DEBUG ON|OFF
  *
  * @param request Raw single-line request string (an optional final CRLF is accepted)
- * @param max_top_k Maximum allowed top_k for SIM/SIMV (0 = no upper-bound check)
+ * @param max_top_k Maximum allowed top_k for SIM/SIMV/REC/TOP (0 = no upper-bound check)
  * @return Expected<Command, Error> Parsed command or error
  */
 utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, uint32_t max_top_k = 0);

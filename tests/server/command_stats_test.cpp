@@ -69,6 +69,11 @@ TEST(CommandStatsTest, InfoReportsEveryGroupAndWalReplayGap) {
     CommandStatsScope ok(stats, CommandType::kItemdel);
     ok.MarkSucceeded();
   }
+  { CommandStatsScope failed(stats, CommandType::kRec); }
+  {
+    CommandStatsScope ok(stats, CommandType::kTop);
+    ok.MarkSucceeded();
+  }
   stats.wal_replay_records_skipped.store(7);
 
   auto info = handlers::HandleInfo(ctx);
@@ -80,6 +85,8 @@ TEST(CommandStatsTest, InfoReportsEveryGroupAndWalReplayGap) {
   }
   EXPECT_NE(info->find("cmdstat_metaset: calls=1,failed=1"), std::string::npos);
   EXPECT_NE(info->find("cmdstat_itemdel: calls=1,failed=0"), std::string::npos);
+  EXPECT_NE(info->find("cmdstat_rec: calls=1,failed=1"), std::string::npos);
+  EXPECT_NE(info->find("cmdstat_top: calls=1,failed=0"), std::string::npos);
   EXPECT_NE(info->find("wal_replay_records_skipped: 7"), std::string::npos);
 }
 

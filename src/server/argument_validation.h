@@ -15,10 +15,12 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "events/event_store.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "vectors/metadata_filter.h"
 
 namespace nvecd::server {
 
@@ -29,6 +31,12 @@ inline constexpr std::string_view kSearchModeFusion = "fusion";
 
 /// True for exactly the spellings above (case-sensitive).
 bool IsValidSearchMode(std::string_view mode);
+
+/// Most IDs one exclude list may name.
+inline constexpr size_t kMaxExcludeIds = 1000;
+
+/// Largest seeds= value of REC.
+inline constexpr int kMaxRecSeeds = 10000;
 
 /**
  * @brief Check the item id of SIM, METASET or VECDEL
@@ -47,11 +55,69 @@ utils::Expected<void, utils::Error> ValidateItemId(const std::string& id);
  * candidate_limit and explain have their own messages; anything else is
  * "Invalid <command> option: <spelling>".
  *
- * @param command "SIM" or "SIMV"
+ * @param command "SIM", "SIMV", "REC" or "TOP"
  * @param name Option name (the TCP token before '=', or the JSON field)
  * @param spelling What the client sent, echoed in the message
  */
 utils::Error UnsupportedSearchOption(std::string_view command, std::string_view name, std::string_view spelling);
+
+/**
+ * @brief Check a context ID of REC
+ *
+ * The identifier rule EVENT enforces, reported as kCommandInvalidArgument.
+ */
+utils::Expected<void, utils::Error> ValidateContextId(const std::string& ctx);
+
+/**
+ * @brief Parse an on/off option value
+ *
+ * Only the exact lowercase spellings "on" and "off" are accepted.
+ *
+ * @param name Option name used in the error message
+ * @return The flag, or kCommandSyntaxError
+ */
+utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::string_view text);
+
+/**
+ * @brief Check an exclude list and collapse duplicates
+ *
+ * The list must hold 1 to kMaxExcludeIds entries (counted before collapsing),
+ * none empty, each a valid item ID.
+ *
+ * @return The IDs in first-occurrence order, or kCommandInvalidArgument
+ */
+utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const std::vector<std::string>& ids);
+
+/**
+ * @brief Parse a '|'-separated exclude list (TCP) and validate it
+ */
+utils::Expected<std::vector<std::string>, utils::Error> ParseExcludeList(std::string_view text);
+
+/**
+ * @brief Check a diversify field and per-value limit
+ *
+ * @param max_top_k Configured top_k maximum bounding the limit (0 = no upper bound)
+ * @return The cap, or kCommandInvalidArgument
+ */
+utils::Expected<vectors::FieldCap, utils::Error> ValidateDiversify(const std::string& field, int64_t limit,
+                                                                   uint32_t max_top_k);
+
+/**
+ * @brief Parse a "<field>:<n>" diversify value, splitting at the last ':'
+ */
+utils::Expected<vectors::FieldCap, utils::Error> ParseDiversify(std::string_view text, uint32_t max_top_k);
+
+/**
+ * @brief Check a REC seeds value against [1, kMaxRecSeeds]
+ *
+ * @return The value, or kCommandInvalidArgument
+ */
+utils::Expected<int, utils::Error> ValidateSeeds(int64_t value);
+
+/**
+ * @brief Parse a decimal integer token as a seeds value
+ */
+utils::Expected<int, utils::Error> ParseSeeds(std::string_view text);
 
 /**
  * @brief Parse an EVENT type word (ADD, SET or DEL), case-insensitive

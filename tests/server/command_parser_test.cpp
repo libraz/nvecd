@@ -636,3 +636,159 @@ TEST(CommandParserTest, UnsupportedSearchOptionsKeepTheirMessages) {
   EXPECT_EQ(ParseCommand("SIM a 5 bogus=1").error().message(), "Invalid SIM option: bogus=1");
   EXPECT_EQ(ParseCommand("SIMV 5 using=events 1 0").error().message(), "Invalid SIMV option: using=events");
 }
+
+// REC / TOP and the shared search options
+TEST(CommandParserTest, ParseRecWithEveryOption) {
+  auto result = ParseCommand(
+      "REC user1 7 using=events adaptive=off filter=category=books min_score=0.25 seeds=12 exclude_seen=off "
+      "exclude=a|b|a diversify=brand:2 explain=on");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kRec);
+  EXPECT_EQ(result->ctx, "user1");
+  EXPECT_EQ(result->top_k, 7);
+  EXPECT_EQ(result->mode, "events");
+  ASSERT_TRUE(result->adaptive.has_value());
+  EXPECT_FALSE(*result->adaptive);
+  EXPECT_EQ(result->filter_expr, "category=books");
+  EXPECT_EQ(result->filter.conditions.size(), 1U);
+  EXPECT_FLOAT_EQ(result->min_score, 0.25F);
+  ASSERT_TRUE(result->seeds.has_value());
+  EXPECT_EQ(*result->seeds, 12);
+  EXPECT_FALSE(result->exclude_seen);
+  EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
+  ASSERT_TRUE(result->diversify.has_value());
+  EXPECT_EQ(result->diversify->field, "brand");
+  EXPECT_EQ(result->diversify->limit, 2);
+  EXPECT_TRUE(result->explain);
+
+  auto bare = ParseCommand("REC user1 3");
+  ASSERT_TRUE(bare.has_value());
+  EXPECT_EQ(bare->type, CommandType::kRec);
+  EXPECT_FALSE(bare->seeds.has_value());
+  EXPECT_TRUE(bare->exclude_seen);
+  EXPECT_TRUE(bare->exclude_ids.empty());
+  EXPECT_FALSE(bare->diversify.has_value());
+  EXPECT_FALSE(bare->explain);
+  EXPECT_EQ(ClassifyRequest("rec user1"), CommandType::kRec);
+}
+
+TEST(CommandParserTest, ParseTopWithEveryOption) {
+  auto result = ParseCommand("TOP 5 filter=category=books exclude=x|y diversify=brand:3");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kTop);
+  EXPECT_EQ(result->top_k, 5);
+  EXPECT_EQ(result->filter_expr, "category=books");
+  EXPECT_EQ(result->filter.conditions.size(), 1U);
+  EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"x", "y"}));
+  ASSERT_TRUE(result->diversify.has_value());
+  EXPECT_EQ(result->diversify->limit, 3);
+
+  auto bare = ParseCommand("TOP 10");
+  ASSERT_TRUE(bare.has_value());
+  EXPECT_EQ(bare->top_k, 10);
+  EXPECT_EQ(ClassifyRequest("TOP"), CommandType::kTop);
+}
+
+TEST(CommandParserTest, ParseRecRejectsWrongArity) {
+  for (const char* request : {"REC", "REC user1"}) {
+    auto result = ParseCommand(request);
+    ASSERT_FALSE(result.has_value()) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(), "REC requires at least 2 arguments: <ctx> <top_k>");
+  }
+  EXPECT_EQ(ParseCommand("REC user1 0").error().code(), ErrorCode::kCommandInvalidTopK);
+  EXPECT_EQ(ParseCommand("REC user1 abc").error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(ParseCommand("REC user1 11", 10).error().code(), ErrorCode::kCommandInvalidTopK);
+  EXPECT_EQ(ParseCommand("REC user1 5 stray").error().message(), "Invalid REC option: stray");
+}
+
+TEST(CommandParserTest, ParseTopRejectsWrongArity) {
+  auto result = ParseCommand("TOP");
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(result.error().message(), "TOP requires at least 1 argument: <top_k>");
+  EXPECT_EQ(ParseCommand("TOP 0").error().code(), ErrorCode::kCommandInvalidTopK);
+  EXPECT_EQ(ParseCommand("TOP 11", 10).error().code(), ErrorCode::kCommandInvalidTopK);
+  EXPECT_EQ(ParseCommand("TOP 5 stray").error().message(), "Invalid TOP option: stray");
+}
+
+TEST(CommandParserTest, TopRefusesMinScoreUsingAdaptiveAndExplain) {
+  for (const char* option : {"min_score=0.5", "using=events", "adaptive=on"}) {
+    auto result = ParseCommand(std::string("TOP 5 ") + option);
+    ASSERT_FALSE(result.has_value()) << option;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(), std::string("Invalid TOP option: ") + option);
+  }
+  auto explain = ParseCommand("TOP 5 explain=on");
+  ASSERT_FALSE(explain.has_value());
+  EXPECT_EQ(explain.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(explain.error().message(), "explain option is not supported");
+}
+
+TEST(CommandParserTest, SimAcceptsExcludeDiversifyExplain) {
+  auto result = ParseCommand("SIM item1 10 exclude=a|b diversify=group:2 explain=on");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
+  ASSERT_TRUE(result->diversify.has_value());
+  EXPECT_EQ(result->diversify->field, "group");
+  EXPECT_EQ(result->diversify->limit, 2);
+  EXPECT_TRUE(result->explain);
+
+  auto off = ParseCommand("SIM item1 10 explain=off");
+  ASSERT_TRUE(off.has_value());
+  EXPECT_FALSE(off->explain);
+
+  auto bad = ParseCommand("SIM item1 10 explain=maybe");
+  ASSERT_FALSE(bad.has_value());
+  EXPECT_EQ(bad.error().message(), "Invalid explain value: maybe (must be on or off)");
+  EXPECT_EQ(ParseCommand("SIM item1 10 diversify=group:0").error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(ParseCommand("SIM item1 10 exclude=").error().message(), "exclude requires at least one ID");
+}
+
+TEST(CommandParserTest, SimvAcceptsExcludeAndDiversifyButRefusesExplain) {
+  auto result = ParseCommand("SIMV 5 exclude=a|b diversify=group:2 0.1 0.2");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
+  ASSERT_TRUE(result->diversify.has_value());
+  EXPECT_EQ(result->diversify->limit, 2);
+  EXPECT_EQ(result->dimension, 2);
+
+  auto explain = ParseCommand("SIMV 5 explain=off 0.1 0.2");
+  ASSERT_FALSE(explain.has_value());
+  EXPECT_EQ(explain.error().message(), "explain option is not supported");
+}
+
+TEST(CommandParserTest, SeedsAndExcludeSeenBelongToRecOnly) {
+  EXPECT_EQ(ParseCommand("SIM a 5 seeds=3").error().message(), "Invalid SIM option: seeds=3");
+  EXPECT_EQ(ParseCommand("SIM a 5 exclude_seen=on").error().message(), "Invalid SIM option: exclude_seen=on");
+  EXPECT_EQ(ParseCommand("SIMV 5 seeds=3 1 0").error().message(), "Invalid SIMV option: seeds=3");
+  EXPECT_EQ(ParseCommand("SIMV 5 exclude_seen=off 1 0").error().message(), "Invalid SIMV option: exclude_seen=off");
+  EXPECT_EQ(ParseCommand("TOP 5 seeds=3").error().message(), "Invalid TOP option: seeds=3");
+  EXPECT_EQ(ParseCommand("TOP 5 exclude_seen=on").error().message(), "Invalid TOP option: exclude_seen=on");
+
+  auto bad_seeds = ParseCommand("REC u 5 seeds=0");
+  ASSERT_FALSE(bad_seeds.has_value());
+  EXPECT_EQ(bad_seeds.error().message(), "Invalid seeds value: 0 (must be between 1 and 10000)");
+  auto bad_seen = ParseCommand("REC u 5 exclude_seen=ON");
+  ASSERT_FALSE(bad_seen.has_value());
+  EXPECT_EQ(bad_seen.error().message(), "Invalid exclude_seen value: ON (must be on or off)");
+}
+
+TEST(CommandParserTest, RepeatedOptionLastWins) {
+  auto rec = ParseCommand(
+      "REC u 5 seeds=3 seeds=9 exclude_seen=off exclude_seen=on exclude=a exclude=b|c diversify=x:1 diversify=y:4 "
+      "explain=on explain=off min_score=0.1 min_score=0.7");
+  ASSERT_TRUE(rec.has_value()) << rec.error().message();
+  EXPECT_EQ(*rec->seeds, 9);
+  EXPECT_TRUE(rec->exclude_seen);
+  EXPECT_EQ(rec->exclude_ids, (std::vector<std::string>{"b", "c"}));
+  EXPECT_EQ(rec->diversify->field, "y");
+  EXPECT_EQ(rec->diversify->limit, 4);
+  EXPECT_FALSE(rec->explain);
+  EXPECT_FLOAT_EQ(rec->min_score, 0.7F);
+
+  auto sim = ParseCommand("SIM a 5 using=events using=vectors adaptive=on adaptive=off");
+  ASSERT_TRUE(sim.has_value());
+  EXPECT_EQ(sim->mode, "vectors");
+  EXPECT_FALSE(*sim->adaptive);
+}

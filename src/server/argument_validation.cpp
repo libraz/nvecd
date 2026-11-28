@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <limits>
 #include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
 
 #include "events/id_validation.h"
 
@@ -105,7 +108,141 @@ utils::Expected<int, utils::Error> CheckTopK(int64_t value, uint32_t max_top_k, 
   return static_cast<int>(value);
 }
 
+/// Characters a diversify field may not contain: they would be read as filter syntax.
+constexpr std::string_view kDiversifyFieldForbidden = ",:=<>!";
+
+utils::Error InvalidDiversify(std::string_view spelling) {
+  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                          "Invalid diversify value: " + std::string(spelling) + " (expected <field>:<n>)");
+}
+
+utils::Expected<vectors::FieldCap, utils::Error> CheckDiversify(const std::string& field, int64_t value,
+                                                                uint32_t max_top_k, std::string_view spelling) {
+  const int64_t limit = max_top_k > 0 ? static_cast<int64_t>(max_top_k) : std::numeric_limits<int>::max();
+  if (value < 1 || value > limit) {
+    return utils::MakeUnexpected(utils::MakeError(
+        utils::ErrorCode::kCommandInvalidArgument,
+        "diversify limit " + std::string(spelling) + " is out of range (1 to " + std::to_string(limit) + ")"));
+  }
+  return vectors::FieldCap{field, static_cast<int>(value)};
+}
+
+utils::Error InvalidSeeds(std::string_view spelling) {
+  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid seeds value: " + std::string(spelling) +
+                                                                         " (must be between 1 and " +
+                                                                         std::to_string(kMaxRecSeeds) + ")");
+}
+
+utils::Expected<int, utils::Error> CheckSeeds(int64_t value, std::string_view spelling) {
+  if (value < 1 || value > kMaxRecSeeds) {
+    return utils::MakeUnexpected(InvalidSeeds(spelling));
+  }
+  return static_cast<int>(value);
+}
+
 }  // namespace
+
+utils::Expected<void, utils::Error> ValidateContextId(const std::string& ctx) {
+  if (auto id_check = events::ValidateIdentifier("Context", ctx); !id_check) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, id_check.error().message()));
+  }
+  return {};
+}
+
+utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::string_view text) {
+  if (text == "on") {
+    return true;
+  }
+  if (text == "off") {
+    return false;
+  }
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                       "Invalid " + std::string(name) + " value: " + std::string(text) + " (must be on or off)"));
+}
+
+utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const std::vector<std::string>& ids) {
+  if (ids.empty()) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "exclude requires at least one ID"));
+  }
+  if (ids.size() > kMaxExcludeIds) {
+    return utils::MakeUnexpected(utils::MakeError(
+        utils::ErrorCode::kCommandInvalidArgument,
+        "exclude accepts at most " + std::to_string(kMaxExcludeIds) + " IDs, got " + std::to_string(ids.size())));
+  }
+  std::vector<std::string> unique;
+  unique.reserve(ids.size());
+  std::unordered_set<std::string_view> seen;
+  for (const auto& id : ids) {
+    if (id.empty()) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "exclude contains an empty ID"));
+    }
+    if (auto id_check = ValidateItemId(id); !id_check) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, id_check.error().message()));
+    }
+    if (seen.insert(id).second) {
+      unique.push_back(id);
+    }
+  }
+  return unique;
+}
+
+utils::Expected<std::vector<std::string>, utils::Error> ParseExcludeList(std::string_view text) {
+  std::vector<std::string> ids;
+  if (!text.empty()) {
+    size_t start = 0;
+    while (true) {
+      const size_t end = text.find('|', start);
+      ids.emplace_back(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
+      if (end == std::string_view::npos) {
+        break;
+      }
+      start = end + 1;
+    }
+  }
+  return ValidateExcludeIds(ids);
+}
+
+utils::Expected<vectors::FieldCap, utils::Error> ValidateDiversify(const std::string& field, int64_t limit,
+                                                                   uint32_t max_top_k) {
+  if (field.empty() || field.find_first_of(kDiversifyFieldForbidden) != std::string::npos) {
+    return utils::MakeUnexpected(InvalidDiversify(field + ":" + std::to_string(limit)));
+  }
+  return CheckDiversify(field, limit, max_top_k, std::to_string(limit));
+}
+
+utils::Expected<vectors::FieldCap, utils::Error> ParseDiversify(std::string_view text, uint32_t max_top_k) {
+  const size_t colon = text.rfind(':');
+  if (colon == std::string_view::npos) {
+    return utils::MakeUnexpected(InvalidDiversify(text));
+  }
+  const std::string field(text.substr(0, colon));
+  if (field.empty() || field.find_first_of(kDiversifyFieldForbidden) != std::string::npos) {
+    return utils::MakeUnexpected(InvalidDiversify(text));
+  }
+  const auto limit_text = text.substr(colon + 1);
+  const auto limit = ParseSaturatedInteger(limit_text);
+  if (!limit) {
+    return utils::MakeUnexpected(InvalidDiversify(text));
+  }
+  return CheckDiversify(field, *limit, max_top_k, limit_text);
+}
+
+utils::Expected<int, utils::Error> ValidateSeeds(int64_t value) {
+  return CheckSeeds(value, std::to_string(value));
+}
+
+utils::Expected<int, utils::Error> ParseSeeds(std::string_view text) {
+  const auto value = ParseDecimalInteger(text);
+  if (!value) {
+    return utils::MakeUnexpected(InvalidSeeds(text));
+  }
+  return CheckSeeds(*value, text);
+}
 
 utils::Expected<void, utils::Error> ValidateItemId(const std::string& id) {
   if (auto id_check = events::ValidateIdentifier("ID", id); !id_check) {

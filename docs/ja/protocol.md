@@ -633,14 +633,22 @@ cache.ttl_seconds=600 (mutable)
 | `Metadata keys must be non-empty with no whitespace, control character, ',' or filter operator (: = < > !)` | `filter=` の条件で指定できない `METASET` のキー |
 | `SIM requires at least 2 arguments: <id> <top_k>` | `SIM` の引数個数 |
 | `SIMV requires at least 2 arguments: <top_k> <floats>` | `SIMV` の引数個数 |
+| `REC requires at least 2 arguments: <ctx> <top_k>` | `REC` の引数個数 |
+| `TOP requires at least 1 argument: <top_k>` | `TOP` の引数個数 |
 | `SIMV requires at least one vector float` | トークンがすべてオプションだった `SIMV` |
 | `top_k must be positive, got <n>` | `top_k` が正でない |
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` が `similarity.max_top_k` 超過（値の大きさを問わない） |
 | `Invalid using value: <v> (must be events, vectors, or fusion)` | モードが未知 |
-| `Invalid adaptive value: <v> (must be on or off)` | `adaptive=` の値が未知 |
-| `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` | オプショントークンが未知 |
+| `Invalid <name> value: <v> (must be on or off)` | `adaptive=`、`exclude_seen=`、`explain=` の値が `on` でも `off` でもない |
+| `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`using=`・`adaptive=`、`REC` 以外の `seeds=`・`exclude_seen=`） |
+| `exclude requires at least one ID` | `exclude=` のリストが空 |
+| `exclude contains an empty ID` | `a\|\|b` のように空の要素を含む `exclude=` のリスト |
+| `exclude accepts at most 1000 IDs, got <n>` | 1000 件を超える `exclude=` のリスト（重複を畳む前の件数で数える） |
+| `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` に `:` がない、フィールドが空、フィールドに `,`・`:`・`=`・`<`・`>`・`!` を含む、または上限が整数でない |
+| `diversify limit <n> is out of range (1 to <m>)` | `diversify=` の上限が 1 未満、または `similarity.max_top_k` 超過 |
+| `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` が 1 から 10000 の整数でない |
 | `candidate_limit option is not supported` | `candidate_limit=` |
-| `explain option is not supported` | `explain=` |
+| `explain option is not supported` | `SIMV` または `TOP` の `explain=` |
 | `Invalid filter condition: '<pair>'` | `filter=` の条件が不正 |
 | `Query vector not found: <id>` | ベクトルのない ID への `SIM` |
 | `INFO takes no arguments` | 後ろにトークンが続く `INFO` |
