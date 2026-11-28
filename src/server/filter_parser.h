@@ -41,7 +41,7 @@ utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(const s
  * @brief Parse a METASET pair list into metadata
  *
  * Uses the filter grammar with values typed the same way, but accepts only
- * equality pairs (`key:value` / `key=value`): a comparison, an in(...) list or
+ * equality pairs (`key:value` / `key=value`): a comparison, an in(...) / nin(...) list or
  * an empty list is rejected so nothing but the written values is ever stored.
  *
  * @param expr Pair list, e.g. "category:books,price:12"

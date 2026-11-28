@@ -123,6 +123,54 @@ TEST(FilterParserTest, ComparisonAndInOperators) {
   EXPECT_EQ(std::get<std::string>(result->conditions[3].values[1]), "music");
 }
 
+TEST(FilterParserTest, ParsesNin) {
+  auto result = ParseSimpleFilter("a=nin(x|2|true),b:nin(y),c!=nin(z),d>nin(w)");
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->conditions.size(), 4U);
+  EXPECT_EQ(result->conditions[0].field, "a");
+  EXPECT_EQ(result->conditions[0].op, vectors::FilterOp::kNotIn);
+  ASSERT_EQ(result->conditions[0].values.size(), 3U);
+  EXPECT_EQ(std::get<std::string>(result->conditions[0].values[0]), "x");
+  EXPECT_EQ(std::get<int64_t>(result->conditions[0].values[1]), 2);
+  EXPECT_TRUE(std::get<bool>(result->conditions[0].values[2]));
+  EXPECT_EQ(result->conditions[1].op, vectors::FilterOp::kNotIn);
+  ASSERT_EQ(result->conditions[1].values.size(), 1U);
+  EXPECT_EQ(std::get<std::string>(result->conditions[1].values[0]), "y");
+  // After a comparison operator the text stays a literal string.
+  EXPECT_EQ(result->conditions[2].op, vectors::FilterOp::kNe);
+  EXPECT_EQ(std::get<std::string>(result->conditions[2].value), "nin(z)");
+  EXPECT_EQ(result->conditions[3].op, vectors::FilterOp::kGt);
+  EXPECT_EQ(std::get<std::string>(result->conditions[3].value), "nin(w)");
+}
+
+TEST(FilterParserTest, NinRejectsEmptyMember) {
+  for (const char* expr : {"a=nin(|x)", "a=nin(x|)", "a:nin(x||y)"}) {
+    auto result = ParseSimpleFilter(expr);
+    ASSERT_FALSE(result.has_value()) << expr;
+    EXPECT_EQ(result.error().message(), std::string("Invalid filter condition: '") + expr + "'");
+  }
+}
+
+TEST(FilterParserTest, NinWithNoMemberIsALiteral) {
+  auto result = ParseSimpleFilter("a=nin()");
+  ASSERT_TRUE(result.has_value());
+  ASSERT_EQ(result->conditions.size(), 1U);
+  EXPECT_EQ(result->conditions[0].op, vectors::FilterOp::kEq);
+  EXPECT_EQ(std::get<std::string>(result->conditions[0].value), "nin()");
+  EXPECT_TRUE(result->conditions[0].values.empty());
+}
+
+TEST(FilterParserTest, MetasetRejectsNinValue) {
+  auto metadata = ParseMetadataPairs("k=nin(a|b)");
+  ASSERT_FALSE(metadata.has_value());
+  EXPECT_EQ(metadata.error().code(), utils::ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(metadata.error().message(),
+            "METASET accepts only key:value pairs, got 'k' with a comparison or in(...) value");
+  auto in_case = ParseMetadataPairs("k=in(a|b)");
+  ASSERT_FALSE(in_case.has_value());
+  EXPECT_EQ(metadata.error().message(), in_case.error().message());
+}
+
 TEST(FilterParserTest, OnlyFiniteDecimalLiteralsBecomeNumbers) {
   auto result = ParseSimpleFilter("a:nan,b:inf,c:-infinity,d:0x10,e:1e400,f:2.5e-3,g:99999999999999999999");
   ASSERT_TRUE(result.has_value());

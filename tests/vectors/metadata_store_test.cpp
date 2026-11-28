@@ -27,6 +27,22 @@ TEST_F(MetadataStoreTest, SetAndGet) {
   EXPECT_EQ(std::get<int64_t>(result->at("count")), 42);
 }
 
+TEST_F(MetadataStoreTest, GetFieldReturnsOneValueOrNullopt) {
+  store_.Set("item0", {{"status", std::string("active")}, {"count", int64_t(42)}});
+  store_.Set("empty", {});
+
+  const auto status = store_.GetField("item0", "status");
+  ASSERT_TRUE(status.has_value());
+  EXPECT_EQ(std::get<std::string>(*status), "active");
+  const auto count = store_.GetField("item0", "count");
+  ASSERT_TRUE(count.has_value());
+  EXPECT_EQ(std::get<int64_t>(*count), 42);
+
+  EXPECT_FALSE(store_.GetField("item0", "missing").has_value());
+  EXPECT_FALSE(store_.GetField("empty", "status").has_value());
+  EXPECT_FALSE(store_.GetField("unknown", "status").has_value());
+}
+
 TEST_F(MetadataStoreTest, GetResultOutlivesLaterWrites) {
   store_.Set("item0", {{"status", std::string("before")}});
   const auto copy = store_.Get("item0");

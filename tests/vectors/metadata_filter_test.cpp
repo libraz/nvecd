@@ -10,6 +10,8 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <vector>
 
 namespace nvecd::vectors {
 namespace {
@@ -120,6 +122,7 @@ TEST(FilterConditionTest, MixedInt64AndDoubleComparisonsCoverIntegerBoundaries) 
       case FilterOp::kLe:
         return comparison <= 0;
       case FilterOp::kIn:
+      case FilterOp::kNotIn:
         return false;
     }
     return false;
@@ -204,6 +207,62 @@ TEST(FilterConditionTest, InString) {
   EXPECT_TRUE(cond.Match(MetadataValue(std::string("news"))));
   EXPECT_TRUE(cond.Match(MetadataValue(std::string("blog"))));
   EXPECT_FALSE(cond.Match(MetadataValue(std::string("video"))));
+}
+
+TEST(FilterConditionTest, NotInEqualsChainedNe) {
+  struct Row {
+    const char* description;
+    std::optional<MetadataValue> stored;
+    MetadataValue first;
+    MetadataValue second;
+    bool expected;
+  };
+  const std::vector<Row> rows = {
+      {"string absent from members", MetadataValue(std::string("c")), MetadataValue(std::string("a")),
+       MetadataValue(std::string("b")), true},
+      {"string equal to a member", MetadataValue(std::string("a")), MetadataValue(std::string("a")),
+       MetadataValue(std::string("b")), false},
+      {"int64 absent from members", MetadataValue(int64_t(5)), MetadataValue(int64_t(1)), MetadataValue(int64_t(2)),
+       true},
+      {"int64 equal to a member", MetadataValue(int64_t(2)), MetadataValue(int64_t(1)), MetadataValue(int64_t(2)),
+       false},
+      {"double absent from members", MetadataValue(1.5), MetadataValue(2.5), MetadataValue(3.0), true},
+      {"double equal to a member", MetadataValue(2.5), MetadataValue(2.5), MetadataValue(3.0), false},
+      {"int64 equal to a double member", MetadataValue(int64_t(3)), MetadataValue(2.5), MetadataValue(3.0), false},
+      {"bool absent from members", MetadataValue(true), MetadataValue(false), MetadataValue(false), true},
+      {"bool equal to a member", MetadataValue(true), MetadataValue(false), MetadataValue(true), false},
+      {"incomparable member type", MetadataValue(std::string("c")), MetadataValue(std::string("a")),
+       MetadataValue(int64_t(1)), false},
+      {"field absent", std::nullopt, MetadataValue(std::string("a")), MetadataValue(std::string("b")), true},
+      {"field absent with incomparable member", std::nullopt, MetadataValue(std::string("a")),
+       MetadataValue(int64_t(1)), true},
+  };
+
+  for (const auto& row : rows) {
+    Metadata meta;
+    if (row.stored.has_value()) {
+      meta["f"] = *row.stored;
+    }
+
+    FilterCondition nin;
+    nin.field = "f";
+    nin.op = FilterOp::kNotIn;
+    nin.values = {row.first, row.second};
+    MetadataFilter nin_filter;
+    nin_filter.conditions = {nin};
+
+    FilterCondition ne_first;
+    ne_first.field = "f";
+    ne_first.op = FilterOp::kNe;
+    ne_first.value = row.first;
+    FilterCondition ne_second = ne_first;
+    ne_second.value = row.second;
+    MetadataFilter chained;
+    chained.conditions = {ne_first, ne_second};
+
+    EXPECT_EQ(nin_filter.Match(meta), chained.Match(meta)) << row.description;
+    EXPECT_EQ(nin_filter.Match(meta), row.expected) << row.description;
+  }
 }
 
 TEST(FilterConditionTest, NumericPromotion_IntVsDouble) {

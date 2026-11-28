@@ -17,13 +17,14 @@ namespace nvecd::vectors {
 
 /// Filter comparison operators
 enum class FilterOp {
-  kEq,  ///< field == value
-  kNe,  ///< field != value
-  kGt,  ///< field > value
-  kGe,  ///< field >= value
-  kLt,  ///< field < value
-  kLe,  ///< field <= value
-  kIn,  ///< field IN (values...)
+  kEq,     ///< field == value
+  kNe,     ///< field != value
+  kGt,     ///< field > value
+  kGe,     ///< field >= value
+  kLt,     ///< field < value
+  kLe,     ///< field <= value
+  kIn,     ///< field IN (values...)
+  kNotIn,  ///< field != every one of (values...)
 };
 
 /**
@@ -33,7 +34,7 @@ struct FilterCondition {
   std::string field;                  ///< Metadata field name
   FilterOp op;                        ///< Comparison operator
   MetadataValue value;                ///< Value for Eq, Ne, Gt, Ge, Lt, Le
-  std::vector<MetadataValue> values;  ///< Values for In operator
+  std::vector<MetadataValue> values;  ///< Values for In and NotIn operators
 
   /**
    * @brief Check if a single metadata value matches this condition
@@ -41,6 +42,14 @@ struct FilterCondition {
    * @return True if the condition is satisfied
    */
   bool Match(const MetadataValue& meta_value) const;
+};
+
+/**
+ * @brief A metadata field paired with a per-value count limit
+ */
+struct FieldCap {
+  std::string field;  ///< Metadata field name
+  int limit = 0;      ///< Maximum number of items per distinct value
 };
 
 /**

@@ -36,6 +36,19 @@ std::optional<Metadata> MetadataStore::Get(const std::string& id) const {
   return it->second;
 }
 
+std::optional<MetadataValue> MetadataStore::GetField(const std::string& id, const std::string& field) const {
+  std::shared_lock lock(mutex_);
+  auto item = metadata_.find(id);
+  if (item == metadata_.end()) {
+    return std::nullopt;
+  }
+  auto value = item->second.find(field);
+  if (value == item->second.end()) {
+    return std::nullopt;
+  }
+  return value->second;
+}
+
 void MetadataStore::Delete(const std::string& id) {
   std::unique_lock lock(mutex_);
   metadata_.erase(id);

@@ -57,6 +57,14 @@ class MetadataStore {
   std::optional<Metadata> Get(const std::string& id) const;
 
   /**
+   * @brief Get a single metadata field of an item without copying the map
+   * @param id Item's stable external ID
+   * @param field Metadata field name
+   * @return The field's value (nullopt if the item or the field is missing)
+   */
+  std::optional<MetadataValue> GetField(const std::string& id, const std::string& field) const;
+
+  /**
    * @brief Delete metadata for an item
    * @param id Item's stable external ID
    */

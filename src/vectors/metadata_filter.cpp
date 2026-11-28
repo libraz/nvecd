@@ -132,6 +132,13 @@ bool FilterCondition::Match(const MetadataValue& meta_value) const {
       return std::any_of(values.begin(), values.end(),
                          [&meta_value](const MetadataValue& v) { return CompareValues(meta_value, v) == 0; });
     }
+    case FilterOp::kNotIn: {
+      // Logical AND of per-member kNe
+      return std::all_of(values.begin(), values.end(), [&meta_value](const MetadataValue& v) {
+        const int cmp = CompareValues(meta_value, v);
+        return cmp != 0 && cmp != -2;
+      });
+    }
   }
   return false;
 }
@@ -140,8 +147,8 @@ bool MetadataFilter::Match(const Metadata& meta) const {
   for (const auto& condition : conditions) {
     auto it = meta.find(condition.field);
     if (it == meta.end()) {
-      // Field not present: condition fails (unless kNe)
-      if (condition.op == FilterOp::kNe) {
+      // Field not present: condition fails (unless kNe / kNotIn)
+      if (condition.op == FilterOp::kNe || condition.op == FilterOp::kNotIn) {
         continue;  // Missing field != value is true
       }
       return false;

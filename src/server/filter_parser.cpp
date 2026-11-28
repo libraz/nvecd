@@ -63,10 +63,12 @@ bool ParseCondition(const std::string& pair, vectors::FilterCondition* condition
   }
 
   condition->op = selected->op;
-  if (selected->op == vectors::FilterOp::kEq && value.size() >= 5 && value.rfind("in(", 0) == 0 &&
-      value.back() == ')') {
-    condition->op = vectors::FilterOp::kIn;
-    const std::string list = value.substr(3, value.size() - 4);
+  const bool is_in = value.size() >= 5 && value.rfind("in(", 0) == 0;
+  const bool is_nin = value.size() >= 6 && value.rfind("nin(", 0) == 0;
+  if (selected->op == vectors::FilterOp::kEq && (is_in || is_nin) && value.back() == ')') {
+    const size_t prefix = is_nin ? 4 : 3;
+    condition->op = is_nin ? vectors::FilterOp::kNotIn : vectors::FilterOp::kIn;
+    const std::string list = value.substr(prefix, value.size() - prefix - 1);
     size_t start = 0;
     while (start <= list.size()) {
       const size_t separator = list.find('|', start);
@@ -149,7 +151,7 @@ utils::Expected<vectors::Metadata, utils::Error> ParseMetadataPairs(const std::s
   }
   vectors::Metadata metadata;
   for (auto& condition : parsed->conditions) {
-    // A stored value is a single value: comparisons and in(...) lists have no
+    // A stored value is a single value: comparisons and in(...) / nin(...) lists have no
     // metadata meaning, so they are rejected rather than reduced to one.
     if (condition.op != vectors::FilterOp::kEq) {
       return utils::MakeUnexpected(utils::MakeError(
