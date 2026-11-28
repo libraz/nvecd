@@ -18,23 +18,22 @@ def assert_status(resp: str | None, status: str) -> None:
     assert resp == status, resp
 
 
+def _reply_lines(resp: str | None) -> list[str]:
+    assert resp is not None
+    return resp.replace("\r\n", "\n").split("\n")
+
+
 def block_header(resp: str) -> str:
     """First line of a reply, without its line terminator."""
-    return resp.replace("\r\n", "\n").split("\n", 1)[0]
+    return _reply_lines(resp)[0]
 
 
 def assert_block(resp: str | None, header: str) -> list[str]:
     """Assert an END-terminated block opened by ``header``; return its body lines."""
-    assert resp is not None
-    lines = resp.replace("\r\n", "\n").split("\n")
+    lines = _reply_lines(resp)
     assert lines[0] == header, resp
     assert lines[-1] == "END", resp
     return lines[1:-1]
-
-
-def _reply_lines(resp: str | None) -> list[str]:
-    assert resp is not None
-    return resp.replace("\r\n", "\n").split("\n")
 
 
 def parse_results(resp: str | None) -> list[tuple[str, float]]:

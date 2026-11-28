@@ -61,6 +61,15 @@ def _complete_value_length(data: bytes, start: int = 0, depth: int = 0) -> int |
 # Positional operands before the options: SIM/REC take <id|ctx> <top_k>, SIMV/TOP take <top_k>.
 _SEARCH_OPERANDS = {"SIM": 2, "REC": 2, "SIMV": 1, "TOP": 1}
 
+_EXPLAIN_OPTION = "explain="
+_EXPLAIN_PREFIX = b"# EXPLAIN "
+_DEBUG_PREFIX = b"# DEBUG "
+
+
+def _on_off(flag: bool) -> str:
+    """Wire spelling of a boolean option value."""
+    return "on" if flag else "off"
+
 
 def _explain_requested(command: str) -> bool:
     """Whether the server will append an EXPLAIN block, read with the server's option rules.
@@ -79,8 +88,8 @@ def _explain_requested(command: str) -> bool:
         return False
     value = None
     for token in tokens[1 + operands :]:
-        if token.startswith("explain="):
-            value = token[len("explain=") :]
+        if token.startswith(_EXPLAIN_OPTION):
+            value = token[len(_EXPLAIN_OPTION) :]
     return value == "on"
 
 
@@ -118,7 +127,7 @@ def _search_options(
     if diversify is not None:
         parts.append(f"diversify={diversify}")
     if explain is not None:
-        parts.append(f"explain={'on' if explain else 'off'}")
+        parts.append(f"{_EXPLAIN_OPTION}{_on_off(explain)}")
     return "".join(f" {part}" for part in parts)
 
 
@@ -148,11 +157,11 @@ def _complete_response_length(data: bytes, command: str, debug_mode: bool = Fals
             if cursor is None:
                 return None
         if _explain_requested(command):
-            cursor = _counted_block_end(data, cursor, b"# EXPLAIN ")
+            cursor = _counted_block_end(data, cursor, _EXPLAIN_PREFIX)
             if cursor is None:
                 return None
         if debug_mode:
-            cursor = _counted_block_end(data, cursor, b"# DEBUG ")
+            cursor = _counted_block_end(data, cursor, _DEBUG_PREFIX)
         return cursor
     return _complete_value_length(data)
 
@@ -303,7 +312,7 @@ class NvecdClient:
         if seeds is not None:
             command += f" seeds={seeds}"
         if exclude_seen is not None:
-            command += f" exclude_seen={'on' if exclude_seen else 'off'}"
+            command += f" exclude_seen={_on_off(exclude_seen)}"
         return self.tcp_command(command)
 
     def top(

@@ -166,6 +166,11 @@ struct ServerInfo {
 inline constexpr std::string_view kDefaultHost = "127.0.0.1";  ///< Default server address
 inline constexpr uint16_t kDefaultPort = 11017;                ///< Default port for nvecd protocol
 
+/// Search mode labels as the server spells them.
+inline constexpr std::string_view kModeFusion = "fusion";
+inline constexpr std::string_view kModeVectors = "vectors";
+inline constexpr std::string_view kModePopularity = "popularity";
+
 /**
  * @brief Client configuration
  */
@@ -333,7 +338,7 @@ class NvecdClient {
       const std::string& id,
       uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
                             // - Default result limit
-      const std::string& mode = "fusion", const SearchOptions& options = {}) const;
+      const std::string& mode = std::string(kModeFusion), const SearchOptions& options = {}) const;
 
   /**
    * @brief Similarity search by vector (SIMV command)
@@ -348,7 +353,7 @@ class NvecdClient {
       const std::vector<float>& vector,
       uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
                             // - Default result limit
-      const std::string& mode = "vectors", const SearchOptions& options = {}) const;
+      const std::string& mode = std::string(kModeVectors), const SearchOptions& options = {}) const;
 
   /**
    * @brief Recommend items from a context's event history (REC command).
@@ -363,7 +368,7 @@ class NvecdClient {
       const std::string& ctx,
       uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
                             // - Default result limit
-      const std::string& mode = "fusion", const RecOptions& options = {}) const;
+      const std::string& mode = std::string(kModeFusion), const RecOptions& options = {}) const;
 
   /**
    * @brief Search items by popularity (TOP command).

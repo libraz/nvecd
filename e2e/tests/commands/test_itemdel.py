@@ -4,26 +4,20 @@ Deletion is permanent and the suite shares one server, so every id this module
 deletes is minted inside the test that deletes it and used nowhere else.
 """
 
-from uuid import uuid4
-
 import pytest
 
 from lib.assertions import assert_error, result_ids
-
-
-def doomed_id() -> str:
-    return f"itemdel_{uuid4().hex}"
+from lib.ids import unique_id
 
 
 @pytest.mark.commands
 class TestItemdel:
     @pytest.fixture
-    def scene(self, nvecd, created_items):
+    def scene(self, nvecd, new_item):
         """A doomed item with events, a vector and metadata, next to a live neighbour."""
-        tag = uuid4().hex
-        doomed, neighbour = doomed_id(), f"itemdel_peer_{tag}"
-        created_items.extend((doomed, neighbour))
-        ctx = f"itemdel_ctx_{tag}"
+        tag = unique_id("itemdel_suite")
+        doomed, neighbour = new_item("itemdel"), new_item("itemdel_peer")
+        ctx = unique_id("itemdel_ctx")
         assert nvecd.event(ctx, doomed, 100) == "OK EVENT"
         assert nvecd.event(ctx, neighbour, 90) == "OK EVENT"
         assert nvecd.vecset(doomed, [1.0, 0.0, 0.0]) == "OK VECSET"
@@ -37,7 +31,7 @@ class TestItemdel:
         assert nvecd.itemdel(scene["doomed"]) == "OK ITEMDEL"
 
     def test_unknown_id_is_accepted(self, nvecd):
-        assert nvecd.itemdel(doomed_id()) == "OK ITEMDEL"
+        assert nvecd.itemdel(unique_id("itemdel")) == "OK ITEMDEL"
 
     def test_item_disappears_from_every_query(self, nvecd, scene):
         doomed, neighbour = scene["doomed"], scene["neighbour"]
@@ -71,6 +65,6 @@ class TestItemdel:
     def test_requires_exactly_one_id(self, nvecd):
         assert_error(nvecd.tcp_command("ITEMDEL"), "ITEMDEL requires 1 argument: <id>")
         assert_error(
-            nvecd.tcp_command(f"ITEMDEL {doomed_id()} {doomed_id()}"),
+            nvecd.tcp_command(f"ITEMDEL {unique_id('itemdel')} {unique_id('itemdel')}"),
             "ITEMDEL requires 1 argument: <id>",
         )

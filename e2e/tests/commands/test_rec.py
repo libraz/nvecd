@@ -1,18 +1,16 @@
 """Tests for REC, the context-seeded recommendation command."""
 
-from uuid import uuid4
-
 import pytest
 
 from lib.assertions import assert_error, explain_rows, parse_results, result_ids
+from lib.ids import unique_id
 
 
 @pytest.fixture
-def ids(created_items):
+def ids(new_item):
     """Ids unique to one test, so the shared server's earlier state never leaks in."""
-    tag = uuid4().hex
-    names = {name: f"rec_{name}_{tag}" for name in ("a", "b", "c", "novec", "ctx", "user")}
-    created_items.extend(names[item] for item in ("a", "b", "c", "novec"))
+    names = {name: new_item(f"rec_{name}") for name in ("a", "b", "c", "novec")}
+    names.update({name: unique_id(f"rec_{name}") for name in ("ctx", "user")})
     return names
 
 
@@ -34,7 +32,7 @@ class TestRec:
         assert nvecd.rec(ids["user"], 100, mode=mode) == nvecd.sim(ids["a"], 100, mode=mode)
 
     def test_unknown_context_is_empty(self, nvecd, ids):
-        assert nvecd.rec(f"rec_unknown_{uuid4().hex}", 10) == "OK RESULTS 0"
+        assert nvecd.rec(unique_id("rec_unknown"), 10) == "OK RESULTS 0"
 
     def test_seen_items_are_excluded_by_default(self, nvecd, ids):
         assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
@@ -77,7 +75,7 @@ class TestRec:
             assert keys["seeds"] == ids["a"], line
 
     def test_explain_on_an_empty_result_is_an_empty_block(self, nvecd, ids):
-        resp = nvecd.rec(f"rec_unknown_{uuid4().hex}", 10, explain=True)
+        resp = nvecd.rec(unique_id("rec_unknown"), 10, explain=True)
         assert resp is not None
         assert resp.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLAIN 0", resp
 
@@ -91,15 +89,13 @@ class TestRec:
         assert nvecd.tcp_command("REC explain=on 1") == "OK RESULTS 0"
         assert nvecd.tcp_command("SIM explain=on 1 using=events") == "OK RESULTS 0"
 
-    def test_seeds_limits_the_seed_count(self, nvecd, ids, created_items):
+    def test_seeds_limits_the_seed_count(self, nvecd, ids, new_item):
         """seeds=1 keeps only the latest arrival, so only its neighbours score."""
-        tag = uuid4().hex
-        early, early_peer = f"rec_early_{tag}", f"rec_early_peer_{tag}"
-        late, late_peer = f"rec_late_{tag}", f"rec_late_peer_{tag}"
-        created_items.extend((early, early_peer, late, late_peer))
+        early, early_peer = new_item("rec_early"), new_item("rec_early_peer")
+        late, late_peer = new_item("rec_late"), new_item("rec_late_peer")
         for ctx, pair in (
-            (f"rec_ctx_early_{tag}", (early, early_peer)),
-            (f"rec_ctx_late_{tag}", (late, late_peer)),
+            (unique_id("rec_ctx_early"), (early, early_peer)),
+            (unique_id("rec_ctx_late"), (late, late_peer)),
         ):
             for item in pair:
                 assert nvecd.event(ctx, item, 100) == "OK EVENT"

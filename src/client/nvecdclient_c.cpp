@@ -16,6 +16,7 @@
 #include "client/nvecdclient_c.h"
 
 #include <atomic>
+#include <cassert>
 #include <cstring>
 #include <initializer_list>
 #include <memory>
@@ -170,7 +171,10 @@ static RecOptions to_cpp_rec_options(const NvecdRecOptions_C* options) {
   return cpp_options;
 }
 
-static void free_sim_response_fields(NvecdSimResponse_C* result) {
+static void free_sim_response(NvecdSimResponse_C* result) {
+  if (result == nullptr) {
+    return;
+  }
   if (result->results != nullptr) {
     for (size_t i = 0; i < result->count; ++i) {
       free(result->results[i].id);
@@ -192,11 +196,8 @@ static void free_sim_response_fields(NvecdSimResponse_C* result) {
 // set, *out is left untouched, and -1 is returned. Ownership of the returned
 // struct transfers to the caller (free via nvecdclient_free_sim_response).
 static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, NvecdClient_C* client) {
-  if (!src.explain.empty() && src.explain.size() != src.results.size()) {
-    set_last_error(client, nvecd::utils::Error(nvecd::utils::ErrorCode::kClientProtocolError,
-                                               "Explanation count does not match search result count"));
-    return -1;
-  }
+  // The response parser accepts an EXPLAIN block only when it has one line per result.
+  assert(src.explain.empty() || src.explain.size() == src.results.size());
 
   auto* c_result = static_cast<NvecdSimResponse_C*>(calloc(1, sizeof(NvecdSimResponse_C)));
   if (c_result == nullptr) {
@@ -207,7 +208,7 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
   c_result->count = src.results.size();
   c_result->mode = strdup_safe(src.mode);
   if (c_result->mode == nullptr) {
-    free_sim_response_fields(c_result);
+    free_sim_response(c_result);
     set_allocation_failed(client);
     return -1;
   }
@@ -215,7 +216,7 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
   if (c_result->count > 0) {
     c_result->results = static_cast<NvecdSimResultItem_C*>(calloc(c_result->count, sizeof(NvecdSimResultItem_C)));
     if (c_result->results == nullptr) {
-      free_sim_response_fields(c_result);
+      free_sim_response(c_result);
       set_allocation_failed(client);
       return -1;
     }
@@ -223,7 +224,7 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
     for (size_t i = 0; i < c_result->count; ++i) {
       c_result->results[i].id = strdup_safe(src.results[i].id);
       if (c_result->results[i].id == nullptr) {
-        free_sim_response_fields(c_result);
+        free_sim_response(c_result);
         set_allocation_failed(client);
         return -1;
       }
@@ -234,14 +235,14 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
   if (!src.explain.empty()) {
     c_result->explain = static_cast<char**>(calloc(c_result->count, sizeof(char*)));
     if (c_result->explain == nullptr) {
-      free_sim_response_fields(c_result);
+      free_sim_response(c_result);
       set_allocation_failed(client);
       return -1;
     }
     for (size_t i = 0; i < c_result->count; ++i) {
       c_result->explain[i] = strdup_safe(src.explain[i]);
       if (c_result->explain[i] == nullptr) {
-        free_sim_response_fields(c_result);
+        free_sim_response(c_result);
         set_allocation_failed(client);
         return -1;
       }
@@ -249,6 +250,32 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
   }
 
   *out = c_result;
+  return 0;
+}
+
+// Helper: Report a failed search through last_error, or marshal a successful one into *out.
+static int finish_search(NvecdClient_C* client, const nvecd::utils::Expected<SimResponse, nvecd::utils::Error>& search,
+                         NvecdSimResponse_C** out) {
+  if (!search) {
+    set_last_error(client, search.error());
+    return -1;
+  }
+  return build_sim_response(*search, out, client);
+}
+
+// Helper: Run a client method whose only operand is an id.
+static int run_id_command(NvecdClient_C* client, const char* id,
+                          nvecd::utils::Expected<void, nvecd::utils::Error> (NvecdClient::*method)(const std::string&)
+                              const) {
+  if (!args_usable(client, {id})) {
+    return -1;
+  }
+
+  auto result = ((*client->client).*method)(id);
+  if (!result) {
+    set_last_error(client, result.error());
+    return -1;
+  }
   return 0;
 }
 
@@ -399,29 +426,11 @@ int nvecdclient_vecset(NvecdClient_C* client, const char* id, const float* vecto
 }
 
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id) {
-  if (!args_usable(client, {id})) {
-    return -1;
-  }
-
-  auto result = client->client->Vecdel(id);
-  if (!result) {
-    set_last_error(client, result.error());
-    return -1;
-  }
-  return 0;
+  return run_id_command(client, id, &NvecdClient::Vecdel);
 }
 
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id) {
-  if (!args_usable(client, {id})) {
-    return -1;
-  }
-
-  auto result = client->client->Itemdel(id);
-  if (!result) {
-    set_last_error(client, result.error());
-    return -1;
-  }
-  return 0;
+  return run_id_command(client, id, &NvecdClient::Itemdel);
 }
 
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata) {
@@ -449,14 +458,8 @@ int nvecdclient_sim_ex(NvecdClient_C* client, const char* id, uint32_t top_k, co
     return -1;
   }
 
-  std::string mode_str = (mode != nullptr) ? mode : "fusion";
-  auto cpp_result = client->client->Sim(id, top_k, mode_str, to_cpp_options(options));
-  if (!cpp_result) {
-    set_last_error(client, cpp_result.error());
-    return -1;
-  }
-
-  return build_sim_response(*cpp_result, result, client);
+  std::string mode_str = (mode != nullptr) ? std::string(mode) : std::string(kModeFusion);
+  return finish_search(client, client->client->Sim(id, top_k, mode_str, to_cpp_options(options)), result);
 }
 
 int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
@@ -471,14 +474,8 @@ int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimen
   }
 
   std::vector<float> vec(vector, vector + dimension);
-  std::string mode_str = (mode != nullptr) ? mode : "vectors";
-  auto cpp_result = client->client->Simv(vec, top_k, mode_str, to_cpp_options(options));
-  if (!cpp_result) {
-    set_last_error(client, cpp_result.error());
-    return -1;
-  }
-
-  return build_sim_response(*cpp_result, result, client);
+  std::string mode_str = (mode != nullptr) ? std::string(mode) : std::string(kModeVectors);
+  return finish_search(client, client->client->Simv(vec, top_k, mode_str, to_cpp_options(options)), result);
 }
 
 int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
@@ -487,14 +484,8 @@ int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, cons
     return -1;
   }
 
-  std::string mode_str = (mode != nullptr) ? mode : "fusion";
-  auto cpp_result = client->client->Rec(ctx, top_k, mode_str, to_cpp_rec_options(options));
-  if (!cpp_result) {
-    set_last_error(client, cpp_result.error());
-    return -1;
-  }
-
-  return build_sim_response(*cpp_result, result, client);
+  std::string mode_str = (mode != nullptr) ? std::string(mode) : std::string(kModeFusion);
+  return finish_search(client, client->client->Rec(ctx, top_k, mode_str, to_cpp_rec_options(options)), result);
 }
 
 int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
@@ -503,13 +494,7 @@ int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOpti
     return -1;
   }
 
-  auto cpp_result = client->client->Top(top_k, to_cpp_options(options));
-  if (!cpp_result) {
-    set_last_error(client, cpp_result.error());
-    return -1;
-  }
-
-  return build_sim_response(*cpp_result, result, client);
+  return finish_search(client, client->client->Top(top_k, to_cpp_options(options)), result);
 }
 
 //
@@ -767,10 +752,7 @@ const char* nvecdclient_get_last_error(const NvecdClient_C* client) {
 //
 
 void nvecdclient_free_sim_response(NvecdSimResponse_C* result) {
-  if (result == nullptr) {
-    return;
-  }
-  free_sim_response_fields(result);
+  free_sim_response(result);
 }
 
 void nvecdclient_free_server_info(NvecdServerInfo_C* info) {
@@ -857,6 +839,19 @@ void nvecdclient_destroy(NvecdClient_C* client) {
   }
 }
 
+#define NVECD_C_OUT_BARRIER(name, signature, arguments, out_name) \
+  int name signature {                                            \
+    if (out_name != nullptr) {                                    \
+      *out_name = nullptr;                                        \
+    }                                                             \
+    try {                                                         \
+      return name##_impl arguments;                               \
+    } catch (...) {                                               \
+      record_c_api_exception(client);                             \
+      return -1;                                                  \
+    }                                                             \
+  }
+
 NVECD_C_INT_BARRIER(nvecdclient_connect, (NvecdClient_C * client), (client), client)
 
 void nvecdclient_disconnect(NvecdClient_C* client) {
@@ -885,125 +880,48 @@ NVECD_C_INT_BARRIER(nvecdclient_itemdel, (NvecdClient_C * client, const char* id
 NVECD_C_INT_BARRIER(nvecdclient_metaset, (NvecdClient_C * client, const char* id, const char* metadata),
                     (client, id, metadata), client)
 
-int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k, const char* mode,
-                    NvecdSimResponse_C** result) {
-  if (result != nullptr) {
-    *result = nullptr;
-  }
-  try {
-    return nvecdclient_sim_impl(client, id, top_k, mode, result);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
-
-int nvecdclient_sim_ex(NvecdClient_C* client, const char* id, uint32_t top_k, const char* mode,
-                       const NvecdSearchOptions_C* options, NvecdSimResponse_C** result) {
-  if (result != nullptr) {
-    *result = nullptr;
-  }
-  try {
-    return nvecdclient_sim_ex_impl(client, id, top_k, mode, options, result);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
-
-int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
-                     NvecdSimResponse_C** result) {
-  if (result != nullptr) {
-    *result = nullptr;
-  }
-  try {
-    return nvecdclient_simv_impl(client, vector, dimension, top_k, mode, result);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
-
-int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
-                        const NvecdSearchOptions_C* options, NvecdSimResponse_C** result) {
-  if (result != nullptr) {
-    *result = nullptr;
-  }
-  try {
-    return nvecdclient_simv_ex_impl(client, vector, dimension, top_k, mode, options, result);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
-
-int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
-                    const NvecdRecOptions_C* options, NvecdSimResponse_C** result) {
-  if (result != nullptr) {
-    *result = nullptr;
-  }
-  try {
-    return nvecdclient_rec_impl(client, ctx, top_k, mode, options, result);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
-
-int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
-                    NvecdSimResponse_C** result) {
-  if (result != nullptr) {
-    *result = nullptr;
-  }
-  try {
-    return nvecdclient_top_impl(client, top_k, options, result);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
+NVECD_C_OUT_BARRIER(nvecdclient_sim,
+                    (NvecdClient_C * client, const char* id, uint32_t top_k, const char* mode,
+                     NvecdSimResponse_C** result),
+                    (client, id, top_k, mode, result), result)
+NVECD_C_OUT_BARRIER(nvecdclient_sim_ex,
+                    (NvecdClient_C * client, const char* id, uint32_t top_k, const char* mode,
+                     const NvecdSearchOptions_C* options, NvecdSimResponse_C** result),
+                    (client, id, top_k, mode, options, result), result)
+NVECD_C_OUT_BARRIER(nvecdclient_simv,
+                    (NvecdClient_C * client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
+                     NvecdSimResponse_C** result),
+                    (client, vector, dimension, top_k, mode, result), result)
+NVECD_C_OUT_BARRIER(nvecdclient_simv_ex,
+                    (NvecdClient_C * client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
+                     const NvecdSearchOptions_C* options, NvecdSimResponse_C** result),
+                    (client, vector, dimension, top_k, mode, options, result), result)
+NVECD_C_OUT_BARRIER(nvecdclient_rec,
+                    (NvecdClient_C * client, const char* ctx, uint32_t top_k, const char* mode,
+                     const NvecdRecOptions_C* options, NvecdSimResponse_C** result),
+                    (client, ctx, top_k, mode, options, result), result)
+NVECD_C_OUT_BARRIER(nvecdclient_top,
+                    (NvecdClient_C * client, uint32_t top_k, const NvecdSearchOptions_C* options,
+                     NvecdSimResponse_C** result),
+                    (client, top_k, options, result), result)
 
 NVECD_C_INT_BARRIER(nvecdclient_auth, (NvecdClient_C * client, const char* password), (client, password), client)
 
-int nvecdclient_info(NvecdClient_C* client, NvecdServerInfo_C** info) {
-  if (info != nullptr) {
-    *info = nullptr;
-  }
-  try {
-    return nvecdclient_info_impl(client, info);
-  } catch (...) {
-    record_c_api_exception(client);
-    return -1;
-  }
-}
+NVECD_C_OUT_BARRIER(nvecdclient_info, (NvecdClient_C * client, NvecdServerInfo_C** info), (client, info), info)
 
-#define NVECD_C_STRING_OUT_BARRIER(name, signature, arguments, out_name) \
-  int name signature {                                                   \
-    if (out_name != nullptr) {                                           \
-      *out_name = nullptr;                                               \
-    }                                                                    \
-    try {                                                                \
-      return name##_impl arguments;                                      \
-    } catch (...) {                                                      \
-      record_c_api_exception(client);                                    \
-      return -1;                                                         \
-    }                                                                    \
-  }
-
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_get_config, (NvecdClient_C * client, char** config_str), (client, config_str),
-                           config_str)
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_save, (NvecdClient_C * client, const char* filepath, char** saved_path),
-                           (client, filepath, saved_path), saved_path)
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_load, (NvecdClient_C * client, const char* filepath, char** loaded_path),
-                           (client, filepath, loaded_path), loaded_path)
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_verify, (NvecdClient_C * client, const char* filepath, char** result_str),
-                           (client, filepath, result_str), result_str)
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_dump_info, (NvecdClient_C * client, const char* filepath, char** info_str),
-                           (client, filepath, info_str), info_str)
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_dump_status, (NvecdClient_C * client, char** status_str), (client, status_str),
-                           status_str)
-NVECD_C_STRING_OUT_BARRIER(nvecdclient_cache_stats, (NvecdClient_C * client, char** stats_str), (client, stats_str),
-                           stats_str)
+NVECD_C_OUT_BARRIER(nvecdclient_get_config, (NvecdClient_C * client, char** config_str), (client, config_str),
+                    config_str)
+NVECD_C_OUT_BARRIER(nvecdclient_save, (NvecdClient_C * client, const char* filepath, char** saved_path),
+                    (client, filepath, saved_path), saved_path)
+NVECD_C_OUT_BARRIER(nvecdclient_load, (NvecdClient_C * client, const char* filepath, char** loaded_path),
+                    (client, filepath, loaded_path), loaded_path)
+NVECD_C_OUT_BARRIER(nvecdclient_verify, (NvecdClient_C * client, const char* filepath, char** result_str),
+                    (client, filepath, result_str), result_str)
+NVECD_C_OUT_BARRIER(nvecdclient_dump_info, (NvecdClient_C * client, const char* filepath, char** info_str),
+                    (client, filepath, info_str), info_str)
+NVECD_C_OUT_BARRIER(nvecdclient_dump_status, (NvecdClient_C * client, char** status_str), (client, status_str),
+                    status_str)
+NVECD_C_OUT_BARRIER(nvecdclient_cache_stats, (NvecdClient_C * client, char** stats_str), (client, stats_str), stats_str)
 
 NVECD_C_INT_BARRIER(nvecdclient_cache_clear, (NvecdClient_C * client), (client), client)
 NVECD_C_INT_BARRIER(nvecdclient_cache_enable, (NvecdClient_C * client), (client), client)
@@ -1041,7 +959,7 @@ void nvecdclient_free_string(char* str) {
 }
 
 #undef NVECD_C_INT_BARRIER
-#undef NVECD_C_STRING_OUT_BARRIER
+#undef NVECD_C_OUT_BARRIER
 
 // NOLINTEND(readability-identifier-naming, cppcoreguidelines-owning-memory,
 // cppcoreguidelines-no-malloc, readability-implicit-bool-conversion)

@@ -132,6 +132,11 @@ inline bool EqualsAsciiIgnoreCase(std::string_view lhs, std::string_view rhs) {
   return true;
 }
 
+/// Line prefixes of a search reply: the result header and the blocks that may follow the rows.
+inline constexpr std::string_view kResultsPrefix = "OK RESULTS ";
+inline constexpr std::string_view kExplainPrefix = "# EXPLAIN ";
+inline constexpr std::string_view kDebugPrefix = "# DEBUG ";
+
 inline std::string_view NextToken(std::string_view& input) {
   while (!input.empty() && std::isspace(static_cast<unsigned char>(input.front())) != 0) {
     input.remove_prefix(1);
@@ -374,11 +379,10 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     return std::nullopt;
   }
   size_t field_count = 0;
-  if (line.rfind("# EXPLAIN ", 0) == 0) {
+  if (line.rfind(kExplainPrefix, 0) == 0) {
     if (!parse_block_count(line, "EXPLAIN", field_count) || field_count != count) {
       return std::nullopt;
     }
-    const size_t explain_start = first_block_start;
     cursor = next;
     parsed.explain.reserve(field_count);
     for (size_t field = 0; field < field_count; ++field) {
@@ -388,7 +392,7 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
       parsed.explain.push_back(line);
       cursor = next;
     }
-    parsed.explain_block = response.substr(explain_start, cursor - explain_start);
+    parsed.explain_block = response.substr(first_block_start, cursor - first_block_start);
     if (cursor == response.size()) {
       return parsed;
     }
@@ -548,9 +552,15 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
     return scanner.completed_length;
   }
 
-  constexpr std::string_view kResultsPrefix = "OK RESULTS ";
-  constexpr std::string_view kExplainPrefix = "# EXPLAIN ";
-  constexpr std::string_view kDebugPrefix = "# DEBUG ";
+  // Mode after the explain block, or kDone when nothing follows it.
+  const auto after_explain = [&scanner]() {
+    return scanner.frame.debug_similarity ? ResponseScanner::Mode::kDebugHeader : ResponseScanner::Mode::kDone;
+  };
+  // Mode after the result rows, or kDone when nothing follows them.
+  const auto after_results = [&scanner, &after_explain]() {
+    return scanner.frame.explain ? ResponseScanner::Mode::kExplainHeader : after_explain();
+  };
+
   while (true) {
     std::string_view line;
     switch (scanner.mode) {
@@ -573,9 +583,7 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
           }
           scanner.lines_remaining = static_cast<size_t>(*count);
           if (scanner.lines_remaining == 0) {
-            scanner.mode = scanner.frame.explain ? ResponseScanner::Mode::kExplainHeader
-                                                 : (scanner.frame.debug_similarity ? ResponseScanner::Mode::kDebugHeader
-                                                                                   : ResponseScanner::Mode::kDone);
+            scanner.mode = after_results();
             if (scanner.mode == ResponseScanner::Mode::kDone) {
               return finish(*line_end);
             }
@@ -606,11 +614,8 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
         }
         --scanner.lines_remaining;
         if (scanner.lines_remaining == 0) {
-          if (scanner.frame.explain) {
-            scanner.mode = ResponseScanner::Mode::kExplainHeader;
-          } else if (scanner.frame.debug_similarity) {
-            scanner.mode = ResponseScanner::Mode::kDebugHeader;
-          } else {
+          scanner.mode = after_results();
+          if (scanner.mode == ResponseScanner::Mode::kDone) {
             return finish(*line_end);
           }
         }
@@ -630,9 +635,8 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
         }
         scanner.lines_remaining = static_cast<size_t>(*field_count);
         if (scanner.lines_remaining == 0) {
-          if (scanner.frame.debug_similarity) {
-            scanner.mode = ResponseScanner::Mode::kDebugHeader;
-          } else {
+          scanner.mode = after_explain();
+          if (scanner.mode == ResponseScanner::Mode::kDone) {
             return finish(*line_end);
           }
         } else {
@@ -647,9 +651,8 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
         }
         --scanner.lines_remaining;
         if (scanner.lines_remaining == 0) {
-          if (scanner.frame.debug_similarity) {
-            scanner.mode = ResponseScanner::Mode::kDebugHeader;
-          } else {
+          scanner.mode = after_explain();
+          if (scanner.mode == ResponseScanner::Mode::kDone) {
             return finish(*line_end);
           }
         }

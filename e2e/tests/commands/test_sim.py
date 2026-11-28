@@ -1,10 +1,9 @@
 """Tests for SIM command."""
 
-from uuid import uuid4
-
 import pytest
 
 from lib.assertions import assert_error, explain_rows, parse_results, result_ids
+from lib.ids import unique_id
 
 
 @pytest.mark.commands
@@ -72,13 +71,11 @@ class TestSim:
             nvecd.tcp_command("SIMV 10 explain=on 1 0 0"), "explain option is not supported"
         )
 
-    def test_sim_diversify_caps_each_value(self, nvecd, created_items):
-        tag = uuid4().hex
+    def test_sim_diversify_caps_each_value(self, nvecd, new_item):
         query, top, second, other = (
-            f"sim_div_{name}_{tag}" for name in ("q", "top", "second", "other")
+            new_item(f"sim_div_{name}") for name in ("q", "top", "second", "other")
         )
-        created_items.extend((query, top, second, other))
-        ctx = f"sim_div_ctx_{tag}"
+        ctx = unique_id("sim_div_ctx")
         for item, score in ((query, 100), (top, 90), (second, 80), (other, 70)):
             assert nvecd.event(ctx, item, score) == "OK EVENT"
         for item, group in ((top, "x"), (second, "x"), (other, "y")):

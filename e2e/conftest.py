@@ -7,10 +7,11 @@ import signal
 import socket
 import subprocess
 from pathlib import Path
-from typing import Generator
+from typing import Callable, Generator
 
 import pytest
 
+from lib.ids import unique_id
 from lib.nvecd_client import NvecdClient
 from lib.wait import wait_until
 
@@ -95,3 +96,15 @@ def created_items(nvecd: NvecdClient) -> Generator[list[str], None, None]:
     yield items
     for item in dict.fromkeys(items):
         assert nvecd.itemdel(item) == "OK ITEMDEL", item
+
+
+@pytest.fixture
+def new_item(created_items: list[str]) -> Callable[[str], str]:
+    """Mint a unique item id from a prefix and register it for removal at teardown."""
+
+    def mint(prefix: str) -> str:
+        item = unique_id(prefix)
+        created_items.append(item)
+        return item
+
+    return mint

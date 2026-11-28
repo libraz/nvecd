@@ -80,10 +80,19 @@ std::ostringstream MakeCommandStream() {
 }
 
 /**
+ * @brief Append an on/off option token when the option is set.
+ */
+void AppendOnOff(std::ostringstream& cmd, std::string_view name, const std::optional<bool>& value) {
+  if (value.has_value()) {
+    cmd << ' ' << name << '=' << (*value ? "on" : "off");
+  }
+}
+
+/**
  * @brief Append filter and score-threshold tokens to a search command.
  *
- * @c adaptive is intentionally not handled here because its position differs
- * by command; callers append it explicitly where supported.
+ * @c adaptive is not handled here because SIMV does not send it; Sim, Rec and
+ * Top append it themselves.
  */
 void AppendSearchOptions(std::ostringstream& cmd, const SearchOptions& options) {
   if (!options.filter.empty()) {
@@ -196,10 +205,7 @@ Expected<SimResponse, Error> ParseSimResponse(std::string_view response, std::st
   for (auto& item : parsed->results) {
     result.results.emplace_back(std::move(item.id), item.score);
   }
-  result.explain.reserve(parsed->explain.size());
-  for (const auto line : parsed->explain) {
-    result.explain.emplace_back(line);
-  }
+  result.explain.assign(parsed->explain.begin(), parsed->explain.end());
   return result;
 }
 
@@ -466,29 +472,9 @@ class NvecdClient::Impl {
     return CheckOkResponse(*result);
   }
 
-  Expected<void, Error> Vecdel(const std::string& id) const {
-    if (auto err = ValidateIdToken(id, "vector ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
-    }
+  Expected<void, Error> Vecdel(const std::string& id) const { return SendIdCommand("VECDEL", id, "vector ID"); }
 
-    auto result = SendCommand("VECDEL " + id);
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-    return CheckOkResponse(*result);
-  }
-
-  Expected<void, Error> Itemdel(const std::string& id) const {
-    if (auto err = ValidateIdToken(id, "item ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
-    }
-
-    auto result = SendCommand("ITEMDEL " + id);
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-    return CheckOkResponse(*result);
-  }
+  Expected<void, Error> Itemdel(const std::string& id) const { return SendIdCommand("ITEMDEL", id, "item ID"); }
 
   Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const {
     if (auto err = ValidateIdToken(id, "item ID")) {
@@ -530,12 +516,10 @@ class NvecdClient::Impl {
       cmd << " using=" << mode;
     }
     AppendSearchOptions(cmd, options);
-    if (options.adaptive.has_value()) {
-      cmd << " adaptive=" << (*options.adaptive ? "on" : "off");
-    }
+    AppendOnOff(cmd, "adaptive", options.adaptive);
     AppendExtendedSearchOptions(cmd, options);
 
-    return SendSearchCommand(cmd.str(), mode.empty() ? "fusion" : mode);
+    return SendSearchCommand(cmd.str(), mode.empty() ? std::string(kModeFusion) : mode);
   }
 
   Expected<SimResponse, Error> Simv(const std::vector<float>& vector, uint32_t top_k, const std::string& mode,
@@ -547,7 +531,7 @@ class NvecdClient::Impl {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
     // SIMV has no mode token on the wire; any other mode would be echoed back as a label it never ran.
-    if (!mode.empty() && mode != "vectors") {
+    if (!mode.empty() && mode != kModeVectors) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "SIMV supports only the vectors search mode"));
     }
     if (auto err = ValidateSearchOptions(options)) {
@@ -563,7 +547,7 @@ class NvecdClient::Impl {
       cmd << " " << val;
     }
 
-    return SendSearchCommand(cmd.str(), "vectors");
+    return SendSearchCommand(cmd.str(), std::string(kModeVectors));
   }
 
   Expected<SimResponse, Error> Rec(const std::string& ctx, uint32_t top_k, const std::string& mode,
@@ -583,19 +567,15 @@ class NvecdClient::Impl {
     if (!mode.empty()) {
       cmd << " using=" << mode;
     }
-    if (options.search.adaptive.has_value()) {
-      cmd << " adaptive=" << (*options.search.adaptive ? "on" : "off");
-    }
+    AppendOnOff(cmd, "adaptive", options.search.adaptive);
     AppendSearchOptions(cmd, options.search);
     if (options.seeds.has_value()) {
       cmd << " seeds=" << *options.seeds;
     }
-    if (options.exclude_seen.has_value()) {
-      cmd << " exclude_seen=" << (*options.exclude_seen ? "on" : "off");
-    }
+    AppendOnOff(cmd, "exclude_seen", options.exclude_seen);
     AppendExtendedSearchOptions(cmd, options.search);
 
-    return SendSearchCommand(cmd.str(), mode.empty() ? "fusion" : mode);
+    return SendSearchCommand(cmd.str(), mode.empty() ? std::string(kModeFusion) : mode);
   }
 
   Expected<SimResponse, Error> Top(uint32_t top_k, const SearchOptions& options) const {
@@ -606,12 +586,10 @@ class NvecdClient::Impl {
     std::ostringstream cmd = MakeCommandStream();
     cmd << "TOP " << top_k;
     AppendSearchOptions(cmd, options);
-    if (options.adaptive.has_value()) {
-      cmd << " adaptive=" << (*options.adaptive ? "on" : "off");
-    }
+    AppendOnOff(cmd, "adaptive", options.adaptive);
     AppendExtendedSearchOptions(cmd, options);
 
-    return SendSearchCommand(cmd.str(), "popularity");
+    return SendSearchCommand(cmd.str(), std::string(kModePopularity));
   }
 
   //
@@ -835,6 +813,19 @@ class NvecdClient::Impl {
   Expected<void, Error> CacheDisable() const { return SimpleCacheCommand("CACHE DISABLE"); }
 
  private:
+  // Send a verb whose only operand is an id, and expect a plain OK reply.
+  Expected<void, Error> SendIdCommand(std::string_view verb, const std::string& id, const char* label) const {
+    if (auto err = ValidateIdToken(id, label)) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+    }
+
+    auto result = SendCommand(std::string(verb) + " " + id);
+    if (!result) {
+      return MakeUnexpected(result.error());
+    }
+    return CheckOkResponse(*result);
+  }
+
   // Send a search command, map server errors consistently and parse its rows.
   Expected<SimResponse, Error> SendSearchCommand(const std::string& command, const std::string& mode) const {
     auto result = SendCommand(command);
