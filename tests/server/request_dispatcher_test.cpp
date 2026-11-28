@@ -385,14 +385,14 @@ TEST_F(RequestDispatcherTest, WriteSerializationGateCoversMutationUntilWalAppend
   EXPECT_TRUE(vector_store_->HasVector("item"));
 }
 
-TEST_F(RequestDispatcherTest, VecdelRemovesVectorAndMetadata) {
+TEST_F(RequestDispatcherTest, VecdelKeepsMetadata) {
   ASSERT_NE(Dispatch("VECSET item 1 0\r\n").find("OK VECSET"), std::string::npos);
   ASSERT_NE(Dispatch("METASET item state:active\r\n").find("OK METASET"), std::string::npos);
 
   const auto response = Dispatch("VECDEL item\r\n");
   EXPECT_NE(response.find("OK VECDEL"), std::string::npos);
   EXPECT_FALSE(vector_store_->HasVector("item"));
-  EXPECT_FALSE(metadata_store_->Get("item").has_value());
+  EXPECT_TRUE(metadata_store_->Get("item").has_value());
   EXPECT_NE(Dispatch("VECDEL item\r\n").find("Vector not found"), std::string::npos);
 }
 
@@ -621,10 +621,25 @@ TEST_F(RequestDispatcherTest, MetasetStoresMetadataForFiltering) {
   EXPECT_EQ(response.find("item2"), std::string::npos);
 }
 
-TEST_F(RequestDispatcherTest, MetasetRequiresExistingVector) {
-  auto response = Dispatch("METASET missing status:active\r\n");
-  EXPECT_NE(response.find("ERROR"), std::string::npos);
-  EXPECT_NE(response.find("Vector not found"), std::string::npos);
+TEST_F(RequestDispatcherTest, MetasetSucceedsWithoutAVector) {
+  EXPECT_NE(Dispatch("METASET missing status:active\r\n").find("OK METASET"), std::string::npos);
+  EXPECT_FALSE(vector_store_->HasVector("missing"));
+  EXPECT_TRUE(metadata_store_->Get("missing").has_value());
+}
+
+TEST_F(RequestDispatcherTest, EventsFilterMatchesVectorlessItemMetadata) {
+  ASSERT_NE(Dispatch("EVENT ctx1 ADD query 50\r\n").find("OK"), std::string::npos);
+  ASSERT_NE(Dispatch("EVENT ctx1 ADD keep 50\r\n").find("OK"), std::string::npos);
+  ASSERT_NE(Dispatch("EVENT ctx1 ADD drop 50\r\n").find("OK"), std::string::npos);
+  ASSERT_NE(Dispatch("METASET keep status:active\r\n").find("OK METASET"), std::string::npos);
+  ASSERT_NE(Dispatch("METASET drop status:draft\r\n").find("OK METASET"), std::string::npos);
+  ASSERT_FALSE(vector_store_->HasVector("keep"));
+  ASSERT_FALSE(vector_store_->HasVector("drop"));
+
+  auto response = Dispatch("SIM query 10 using=events filter=status:active\r\n");
+  EXPECT_NE(response.find("OK RESULTS 1"), std::string::npos);
+  EXPECT_NE(response.find("keep"), std::string::npos);
+  EXPECT_EQ(response.find("drop"), std::string::npos);
 }
 
 TEST_F(RequestDispatcherTest, MutationsAdvanceVectorAndMetadataGenerations) {
@@ -639,7 +654,7 @@ TEST_F(RequestDispatcherTest, MutationsAdvanceVectorAndMetadataGenerations) {
 
   ASSERT_NE(Dispatch("VECDEL item\r\n").find("OK"), std::string::npos);
   EXPECT_EQ(ctx_->vector_generation.load(), vector_before + 2);
-  EXPECT_EQ(ctx_->metadata_generation.load(), metadata_before + 2);
+  EXPECT_EQ(ctx_->metadata_generation.load(), metadata_before + 1);
 }
 
 TEST_F(RequestDispatcherTest, MetadataCommitPreventsInflightFilteredResultReadmission) {

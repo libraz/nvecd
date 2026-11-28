@@ -383,10 +383,10 @@ TEST(WalCheckpointTest, RejectsMalformedUnboundAndUnsafeFrames) {
 }
 
 TEST(WalCodecTest, OnlyOmittableVectorSubjectsCountAsAnIntendedReplayGap) {
-  // `include_vectors: false` omits VECSET payloads, so exactly these two
-  // operations can name a vector nothing will ever restore.
+  // `include_vectors: false` omits VECSET payloads, so only VECDEL can name a
+  // vector nothing will ever restore; metadata belongs to the item and applies.
   EXPECT_TRUE(IsIntendedReplayGap(WalOpType::kVecDel, utils::ErrorCode::kVectorNotFound));
-  EXPECT_TRUE(IsIntendedReplayGap(WalOpType::kMetaSet, utils::ErrorCode::kVectorNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaSet, utils::ErrorCode::kVectorNotFound));
 
   // Everything else stays fail-closed even for the same error.
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecSet, utils::ErrorCode::kVectorNotFound));

@@ -1497,7 +1497,7 @@ TEST_F(NvecdClientTest, MetasetSuccess) {
   EXPECT_TRUE(result) << "Metaset failed: " << result.error().message();
 }
 
-TEST_F(NvecdClientTest, MetasetUnknownItemFails) {
+TEST_F(NvecdClientTest, MetasetWithoutVectorSucceeds) {
   ClientConfig config;
   config.host = "127.0.0.1";
   config.port = port_;
@@ -1505,9 +1505,9 @@ TEST_F(NvecdClientTest, MetasetUnknownItemFails) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  // No VECSET for this ID — server must reject the metadata.
+  // Metadata belongs to the item, so no VECSET is required first.
   auto result = client.Metaset("ghost", "category:electronics");
-  EXPECT_FALSE(result);
+  EXPECT_TRUE(result) << "Metaset failed: " << result.error().message();
 }
 
 TEST_F(NvecdClientTest, MetasetEnablesFilteredSim) {

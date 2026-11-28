@@ -282,10 +282,9 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
       // the log. The record is unreplayable by design, not corrupt.
       return code == utils::ErrorCode::kVectorNotFound;
     case WalOpType::kMetaSet:
-      // Same omission, plus a legacy text record whose pairs the METASET
-      // grammar now rejects (a comparison or in(...) value).
-      return code == utils::ErrorCode::kVectorNotFound || code == utils::ErrorCode::kCommandInvalidArgument ||
-             code == utils::ErrorCode::kCommandParseError;
+      // A legacy text record whose pairs the METASET grammar now rejects (a
+      // comparison or in(...) value).
+      return code == utils::ErrorCode::kCommandInvalidArgument || code == utils::ErrorCode::kCommandParseError;
     case WalOpType::kVecSet:
       // VECSET carries its own payload, so a missing vector means the handler
       // rejected the record rather than that the log omitted it. An id or

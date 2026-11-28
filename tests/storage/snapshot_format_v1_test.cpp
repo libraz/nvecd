@@ -445,6 +445,33 @@ TEST_F(SnapshotFormatV1Test, WriteAndRead_MetadataRoundTrip) {
   EXPECT_EQ(info.store_count, 6u);
 }
 
+TEST_F(SnapshotFormatV1Test, RoundTripsVectorlessMetadata) {
+  PopulateStores();
+  metadata_store_->Set("no-vector", {{"category", std::string("books")}});
+  ASSERT_FALSE(vector_store_->HasVector("no-vector"));
+
+  const std::string path = TestFilePath("vectorless_metadata.dmp");
+  ASSERT_TRUE(
+      WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_, nullptr, nullptr, metadata_store_.get())
+          .has_value());
+
+  config::EventsConfig events_cfg;
+  config::VectorsConfig vectors_cfg;
+  events::EventStore loaded_events(events_cfg);
+  events::CoOccurrenceIndex loaded_co;
+  vectors::VectorStore loaded_vectors(vectors_cfg);
+  vectors::MetadataStore loaded_metadata;
+  config::Config loaded_config;
+
+  auto result = ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors, nullptr, nullptr, nullptr,
+                               &loaded_metadata);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_FALSE(loaded_vectors.HasVector("no-vector"));
+  const auto metadata = loaded_metadata.Get("no-vector");
+  ASSERT_TRUE(metadata.has_value());
+  EXPECT_EQ(std::get<std::string>(metadata->at("category")), "books");
+}
+
 TEST_F(SnapshotFormatV1Test, ReadConsumesOptionalSectionsWhenOutputsAreOmitted) {
   PopulateStores();
   metadata_store_->Set("item1", {{"category", std::string("test")}});
@@ -1568,9 +1595,7 @@ TEST_F(SnapshotFormatV1Test, Version2RejectsDuplicateOrLiveDeletedItems) {
   WriteCraftedSnapshot(path, 2, Version2Stores(in_vectors));
   EXPECT_EQ(LoadError(path), "Deleted item 'gone' has live state") << "vectors";
 
-  // The metadata reader still requires a vector, so this case overlaps the vectors one.
   CraftedContents in_metadata;
-  in_metadata.vectors = {"gone"};
   in_metadata.metadata = {"gone"};
   in_metadata.deleted = {"gone"};
   WriteCraftedSnapshot(path, 2, Version2Stores(in_metadata));

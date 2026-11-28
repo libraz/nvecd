@@ -625,7 +625,6 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Query vector dimension mismatch: expected <n>, got <m>` | `SIMV` dimension |
 | `VECDEL requires 1 argument: <id>` | `VECDEL` arity |
 | `Vector not found: <id>` | `VECDEL` on an unknown ID |
-| `Vector not found for metadata: <id>` | `METASET` on an item with no vector |
 | `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` arity |
 | `METASET requires at least one key:value pair` | `METASET` whose pair list is empty |
 | `METASET accepts only key:value pairs, got '<key>' with a comparison or in(...) value` | `METASET` pair using `>`, `<`, `>=`, `<=`, `!=` or `in(...)` |

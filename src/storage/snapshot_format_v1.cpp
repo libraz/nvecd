@@ -2006,16 +2006,6 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
             MakeError(ErrorCode::kStorageDumpReadError, "Missing required store: '" + required_store + "'"));
       }
     }
-    if (seen_stores.count(kMetadataStoreName) > 0) {
-      const auto* validated_metadata = metadata_store != nullptr ? metadata_store : &discarded_metadata_store;
-      auto metadata_lock = validated_metadata->AcquireReadLock();
-      for (const auto& [item_id, _] : validated_metadata->GetAll()) {
-        if (!vector_store.HasVector(item_id)) {
-          return MakeUnexpected(
-              MakeError(ErrorCode::kStorageDumpReadError, "Metadata references missing vector: '" + item_id + "'"));
-        }
-      }
-    }
     auto live_state_result = CheckDeletedItemsHaveNoLiveState(
         event_store, co_index, vector_store, metadata_store != nullptr ? *metadata_store : discarded_metadata_store);
     if (!live_state_result) {

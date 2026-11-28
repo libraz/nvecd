@@ -290,8 +290,9 @@ TEST_F(NvecdClientCTest, MetasetCommand) {
   EXPECT_EQ(nvecdclient_metaset(client, "item1", "category:books,active:true"), 0)
       << "Metaset failed: " << nvecdclient_get_last_error(client);
 
-  // Unknown item must fail.
-  EXPECT_EQ(nvecdclient_metaset(client, "ghost", "category:books"), -1);
+  // An item without a vector accepts metadata too.
+  EXPECT_EQ(nvecdclient_metaset(client, "ghost", "category:books"), 0)
+      << "Metaset failed: " << nvecdclient_get_last_error(client);
 
   nvecdclient_destroy(client);
 }

@@ -264,11 +264,10 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
   return WriteOutcome{CommandType::kVecset, cmd.vector.size()};
 }
 
-utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, const Command& cmd) {
-  if (ctx.vector_store == nullptr) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
-  }
-
+/**
+ * @brief Removes a vector and its ANN entry; metadata belongs to the item and stays.
+ */
+utils::Expected<WriteOutcome, utils::Error> RemoveVector(HandlerContext& ctx, const Command& cmd) {
   // Capture the compact index before deletion; the engine decides from the
   // store generation whether it can retire that one label or must rebuild.
   const auto compact_index = ctx.vector_store->GetCompactIndex(cmd.id);
@@ -284,38 +283,37 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
   }
 
-  if (ctx.metadata_store != nullptr) {
-    ctx.metadata_store->Delete(cmd.id);
-  }
   if (ctx.similarity_engine != nullptr) {
     // A delete that left a tombstone in place moved no other row. When the
     // store compacted, its generation advanced past the single step the engine
     // expects and NotifyVectorRemoved rebuilds the index from the store.
     ctx.similarity_engine->NotifyVectorRemoved(*compact_index);
   }
+  return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
+}
+
+utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, const Command& cmd) {
+  if (ctx.vector_store == nullptr) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
+  }
+
+  auto outcome = RemoveVector(ctx, cmd);
+  if (!outcome) {
+    return outcome;
+  }
 
   ctx.vector_generation.fetch_add(1, std::memory_order_acq_rel);
-  ctx.metadata_generation.fetch_add(1, std::memory_order_acq_rel);
   auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
   if (cache_ptr != nullptr) {
     cache_ptr->InvalidateByItemId(cmd.id);
   }
 
-  return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
+  return outcome;
 }
 
 utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, const Command& cmd) {
-  if (ctx.vector_store == nullptr) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
-  }
   if (ctx.metadata_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "MetadataStore not initialized"));
-  }
-
-  // Validate that the target vector exists; METASET must fail for unknown IDs.
-  if (!ctx.vector_store->GetCompactIndex(cmd.id).has_value()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found for metadata: " + cmd.id));
   }
 
   // Every surface types the pairs before the command reaches here.

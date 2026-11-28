@@ -357,7 +357,7 @@ TEST_F(HttpServerTest, VecsetMissingFields) {
   EXPECT_TRUE(body.contains("error"));
 }
 
-TEST_F(HttpServerTest, VecdelRemovesVectorAndMetadata) {
+TEST_F(HttpServerTest, VecdelKeepsMetadata) {
   auto vecset = client_->Post("/vecset", R"({"id":"delete_me","vector":[1,0,0,0]})", "application/json");
   ASSERT_TRUE(vecset);
   ASSERT_EQ(vecset->status, 200);
@@ -369,7 +369,7 @@ TEST_F(HttpServerTest, VecdelRemovesVectorAndMetadata) {
   ASSERT_TRUE(deleted);
   EXPECT_EQ(deleted->status, 200);
   EXPECT_FALSE(vector_store_->HasVector("delete_me"));
-  EXPECT_FALSE(metadata_store_->Get("delete_me").has_value());
+  EXPECT_TRUE(metadata_store_->Get("delete_me").has_value());
 
   auto missing = client_->Delete("/vecset", R"({"id":"delete_me"})", "application/json");
   ASSERT_TRUE(missing);
@@ -827,14 +827,15 @@ TEST_F(HttpServerTest, MetasetAffectsFilteredSearch) {
   EXPECT_EQ(body["results"][0]["id"], "item_b");
 }
 
-// METASET on an unknown id returns 404
-TEST_F(HttpServerTest, MetasetUnknownIdReturns404) {
+// METASET on an id without a vector stores the metadata
+TEST_F(HttpServerTest, MetasetSucceedsWithoutAVector) {
   json meta;
   meta["id"] = "does_not_exist";
   meta["metadata"] = {{"status", "draft"}};
   auto res = client_->Post("/metaset", meta.dump(), "application/json");
   ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 404);
+  EXPECT_EQ(res->status, 200);
+  EXPECT_TRUE(metadata_store_->Get("does_not_exist").has_value());
 }
 
 // /info exposes the documented cache block keys

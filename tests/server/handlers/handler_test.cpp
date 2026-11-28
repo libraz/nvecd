@@ -881,7 +881,9 @@ TEST_F(HandlerTest, DumpLoadSemanticFailureIsAtomic) {
   nvecd::vectors::VectorStore snapshot_vectors(config_->vectors);
   nvecd::vectors::MetadataStore invalid_metadata;
   ASSERT_TRUE(snapshot_vectors.SetVector("snapshot-item", {0.4f, 0.5f, 0.6f}).has_value());
-  invalid_metadata.Set("orphan-item", {{"state", std::string("invalid")}});
+  // A deleted item that still carries metadata fails the version 2 consistency check.
+  snapshot_events.DeleteItem("deleted-item");
+  invalid_metadata.Set("deleted-item", {{"state", std::string("invalid")}});
   const std::string dump_path = (dump_dir_ / "semantic_invalid.dmp").string();
   ASSERT_TRUE(nvecd::storage::snapshot_v1::WriteSnapshotV1(dump_path, *config_, snapshot_events, snapshot_co,
                                                            snapshot_vectors, nullptr, nullptr, &invalid_metadata)
@@ -890,6 +892,7 @@ TEST_F(HandlerTest, DumpLoadSemanticFailureIsAtomic) {
   auto result = HandleDumpLoad(*ctx_, dump_path);
 
   ASSERT_FALSE(result.has_value());
+  EXPECT_NE(result.error().message().find("Deleted item 'deleted-item' has live state"), std::string::npos);
   EXPECT_TRUE(vector_store_->HasVector("live-item"));
   EXPECT_FALSE(vector_store_->HasVector("snapshot-item"));
   ASSERT_TRUE(metadata_store_->Get("live-item").has_value());
