@@ -33,7 +33,6 @@
 #include "server/handlers/variable_handler.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
-#include "server/similarity_result_utils.h"
 #include "server/wal_codec.h"
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
@@ -528,7 +527,7 @@ bool DependsOnMetadata(const Command& cmd) {
   return !cmd.filter_expr.empty() || cmd.diversify.has_value();
 }
 
-/// Copy engine rows into the outcome, dropping rows below min_score together
+/// Copy engine or cached rows into the outcome, dropping rows below min_score together
 /// with their breakdowns so the two stay aligned.
 void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& searched, float min_score) {
   const bool explained = searched.breakdown.size() == searched.results.size();
@@ -624,9 +623,10 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
                                                         captured.metadata, captured.dataset, cmd.diversify});
     auto cached = cache_ptr->Lookup(cache_key, search_type);
     if (cached.has_value()) {
+      similarity::SearchResults hit;
+      hit.results = std::move(*cached);
       SearchOutcome outcome;
-      outcome.results = ApplyMinScore(*cached, cmd.min_score);
-      outcome.candidate_count = cached->size();
+      FillOutcome(outcome, hit, cmd.min_score);
       return outcome;
     }
   }
