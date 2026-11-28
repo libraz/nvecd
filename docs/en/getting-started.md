@@ -176,7 +176,7 @@ Metadata is attached per item. The item needs no vector, so an item known only f
 ./build/bin/nvecd-cli -p 11017 METASET bolt   category:tools
 ```
 
-`filter=` drops any candidate whose metadata does not match. It accepts `=`, `:`, `!=`, `>`, `<`, `>=`, `<=` and `in(a|b|c)`, and several conditions separated by commas are combined with AND:
+`filter=` drops any candidate whose metadata does not match. It accepts `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)`, and several conditions separated by commas are combined with AND:
 
 ```bash
 ./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors filter=category:tools
@@ -212,7 +212,7 @@ A threshold means different things in different modes: it is a cosine similarity
 INFO
 
 # Server
-version: 0.4.0
+version: 0.5.0
 uptime_seconds: 0
 
 # Stats

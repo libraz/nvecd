@@ -14,22 +14,23 @@ described alongside its range in [configuration.md](./configuration.md).
 Complete `SIM` and `SIMV` result lists, as returned by the engine — the IDs and
 their scores, before `min_score` is applied. Nothing else is cached: writes,
 `INFO`, `CONFIG` and the snapshot commands never consult it, and neither do
-`REC` and `TOP`. A `SIM` or `SIMV` with a non-empty `exclude=`, or with
-`explain=on`, neither reads nor fills the cache.
+`REC` and `TOP`. A `SIM` or `SIMV` with a non-empty `exclude=`, or a `SIM`
+with `explain=on`, neither reads nor fills the cache.
 
 Each entry is classified into one of three search types, which carry independent
 policies:
 
 | Search type | Query | Enabled | TTL |
 |---|---|---|---|
-| item search | `SIM` without `filter=` | yes | `cache.ttl_seconds` |
-| vector search | `SIMV` without `filter=` | no | — |
-| filtered search | either command with `filter=` | yes | 60 seconds |
+| item search | `SIM` without `filter=` or `diversify=` | yes | `cache.ttl_seconds` |
+| vector search | `SIMV` without `filter=` or `diversify=` | no | — |
+| filtered search | either command with `filter=` or `diversify=` | yes | 60 seconds |
 
 Vector search is not cached. A `SIMV` query carries its query vector inline, so
 an exact repeat of the same vector is rare enough that caching it would spend
-memory without earning hits — but a `SIMV` that carries a `filter=` is a filtered
-search and *is* cached. These policies are compiled in, not configuration keys.
+memory without earning hits — but a `SIMV` that carries a `filter=` or
+`diversify=` is a filtered search and *is* cached. These policies are compiled
+in, not configuration keys.
 
 ## The cache key
 
@@ -62,11 +63,13 @@ matter of checking whether any component differs:
   `filter=a=1,b=2` and `filter=b=2,a=1` are different keys for the same filter.
 - A `diversify=` cap is part of the key, field and limit together; a query
   without one has no `:x` part.
-- Four generation counters are in the key. `co_occurrence_gen` advances on any
-  event that changes a co-occurrence score, and on each decay cycle;
-  `vector_gen` on any `VECSET` or `VECDEL`; `metadata_gen` on any `METASET` and
-  on any write that carries metadata; `dataset_gen` on a `DUMP LOAD` and on
-  startup recovery.
+- Four generation counters are in the key, each recorded only when the query
+  depends on that store and `0` otherwise. `co_occurrence_gen` (events and
+  fusion `SIM`) advances on any event that changes a co-occurrence score, and
+  on each decay cycle; `vector_gen` (vectors and fusion `SIM`, every `SIMV`) on
+  any `VECSET` or `VECDEL`; `metadata_gen` (a query with `filter=` or
+  `diversify=`) on any `METASET` and on any write that carries metadata;
+  `dataset_gen` (every query) on a `DUMP LOAD` and on startup recovery.
 
 Each free-form field is written as its byte length, a colon, and the bytes, so
 no ID, mode or filter text can run into the field after it.
@@ -124,8 +127,10 @@ than the whole bound is refused outright.
 `cache.ttl_seconds` (default 3600) expires entries by age. An entry stores the
 absolute expiry computed from the TTL in force when it was inserted, and a
 lookup also re-checks the age against the current global TTL, so lowering the TTL
-at runtime takes effect on entries already resident. A TTL of 0 disables
-expiration.
+at runtime takes effect on entries already resident. A `cache.ttl_seconds` of
+0 gives entries inserted under the global TTL no expiry; filtered searches keep
+their 60-second TTL, and entries already resident keep the deadline they were
+stored with.
 
 Expiry is lazy: an entry is removed when a lookup finds it expired, not by a
 background sweep. An expired entry that is never looked up again holds its memory
@@ -136,10 +141,11 @@ until LRU pressure evicts it.
 Two mechanisms work together, and neither is a full clear.
 
 The generation counters in the key make stale entries unreachable. Any `VECSET`
-advances `vector_gen`, which appears in every `SIM` and `SIMV` key, so no query
-issued afterwards can hash to an entry computed before it. This is what
-guarantees correctness — including for a brand-new item, which no existing entry
-references and which a per-item scheme would therefore miss.
+advances `vector_gen`, which every `SIMV` key and every vectors or fusion `SIM`
+key records, so no such query issued afterwards can hash to an entry computed
+before it. This is what guarantees correctness — including for a brand-new
+item, which no existing entry references and which a per-item scheme would
+therefore miss.
 
 The reverse index reclaims the memory. Each entry records the item IDs it
 involves — the query ID plus the result IDs, up to 50 per entry — and a write to
@@ -148,11 +154,12 @@ them to age out. `EVENT`, `VECSET` and `VECDEL` all invalidate this way, on the
 mutated ID only.
 
 Selective invalidation reclaims memory; it does not keep the cache warm under a
-live event stream. Every `SIM` key carries the co-occurrence generation, so any
-event that changes a score makes every cached `SIM` entry unreachable, whatever
-its mode. A vector write does the same to `SIM` and `SIMV` entries through the
-vector generation. What a workload that writes continuously can still hit is
-limited to repeats of a query issued between two such writes.
+live event stream. Every events or fusion `SIM` key records the co-occurrence
+generation, so any event that changes a score makes every such cached entry
+unreachable. A vector write does the same to `SIMV` entries and to vectors and
+fusion `SIM` entries through the vector generation. What a workload that writes
+continuously can still hit is limited to repeats of a query issued between two
+such writes.
 
 Two writes are broader. `METASET`, and a `VECSET` that carries metadata, clear
 the cache outright: a metadata change alters which items *any* filtered query
@@ -226,8 +233,8 @@ END
 `total_queries`, `cache_hits`, `cache_misses`, `cache_misses_invalidated`,
 `cache_misses_not_found`, `hit_rate`, `current_entries`, `current_memory_bytes`,
 `current_memory_mb`, `min_query_cost_ms`, `ttl_seconds`, `compression_enabled`,
-`eviction_batch_size`, `evictions`, `avg_hit_latency_ms`, `avg_miss_latency_ms`
-and `time_saved_ms`.
+`eviction_batch_size`, `evictions`, `ttl_expirations`, `avg_hit_latency_ms`,
+`avg_miss_latency_ms` and `time_saved_ms`.
 
 Whether the cache is earning its memory is one comparison: `total_time_saved_ms`
 is the sum of the original cost of every query a hit replaced, and it is what the
@@ -235,9 +242,10 @@ cache bought. Weigh it against `cache_memory_bytes`. A cache holding 32 MB and
 saving minutes of query time per hour is earning its keep; one saving
 milliseconds is not.
 
-`cache_misses_not_found` means the key was not present — a genuinely new query,
-or one whose generation component had moved on. A high not-found count with a low
-hit rate usually means the query mix has little repetition, or that writes are
+`cache_misses_not_found` counts lookups that found no usable entry: the key was
+not present (a genuinely new query, or one whose generation component had moved
+on), the entry had expired, or the stored result could not be decoded. A high
+not-found count with a low hit rate usually means the query mix has little repetition, or that writes are
 advancing a generation counter faster than queries repeat; neither is fixed by
 giving the cache more memory. `cache_misses_invalidated` counts lookups that
 found an entry already flagged stale, but the write paths erase entries rather

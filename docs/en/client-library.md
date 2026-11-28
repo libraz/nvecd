@@ -119,7 +119,7 @@ client.Metaset("item1", "category:books,active:true");
 
 This is the shape TCP `METASET` accepts, and it is not the shape the HTTP `/metaset` route accepts — that route takes a JSON object under a `metadata` key. Code ported from the HTTP surface has to convert its map into `key:value,key:value` before calling this method. The expression must contain no whitespace, and an empty expression is rejected locally.
 
-Every string argument is checked for bytes the line protocol cannot carry — NUL, CR and LF — plus whitespace where the command is whitespace-delimited. Context, item and vector IDs follow the server's identifier rule: they must be non-empty and free of whitespace and control characters, so an empty ID is rejected locally instead of silently shifting the arguments after it. Nothing else is filtered, so the client accepts exactly the bytes the server does.
+Every string argument is checked for bytes the line protocol cannot carry — NUL, CR and LF — plus whitespace where the command is whitespace-delimited. Context, item and vector IDs follow the server's identifier rule: they must be non-empty and free of whitespace and control characters, so an empty ID is rejected locally instead of silently shifting the arguments after it. Nothing else is filtered. The whitespace check rejects every whitespace byte, so a tab inside a metadata value or filter, which raw TCP carries as part of the token, is rejected locally.
 
 ### Search
 
@@ -218,7 +218,7 @@ Under the default `snapshot.mode: fork`, `completed` is false and `filepath` is 
 
 `SendCommand` is the escape hatch for commands the class does not wrap, such as `SET`, `GET` and `SHOW VARIABLES`. It returns the response with the trailing CRLF stripped and does not classify it, so a caller checks for an `ERROR` prefix itself. A command containing NUL, CR or LF is rejected locally with `kClientInvalidArgument` before any byte is sent, so one call always puts exactly one command line on the wire.
 
-`EnableDebug` and `DisableDebug` toggle the connection's debug mode, which appends a `# DEBUG` block to every subsequent `SIM` and `SIMV` response. The parsers in `Sim` and `Simv` read the leading result set and stop, so the block is discarded rather than mis-parsed.
+`EnableDebug` and `DisableDebug` toggle the connection's debug mode, which appends a `# DEBUG` block to every subsequent successful `SIM`, `SIMV`, `REC` and `TOP` response, after the `# EXPLAIN` block when there is one. The typed search methods return the results and the EXPLAIN lines and discard the DEBUG block; read its fields through `SendCommand`.
 
 ### Error handling
 
@@ -559,14 +559,17 @@ class NvecdSimResponse(ctypes.Structure):
         ("results", ctypes.POINTER(NvecdSimResultItem)),
         ("count", ctypes.c_size_t),
         ("mode", ctypes.c_char_p),
+        ("explain", ctypes.POINTER(ctypes.c_char_p)),
     ]
 
 
 lib.nvecdclient_create.restype = ctypes.c_void_p
 lib.nvecdclient_create.argtypes = [ctypes.POINTER(NvecdClientConfig)]
 lib.nvecdclient_destroy.argtypes = [ctypes.c_void_p]
+lib.nvecdclient_destroy.restype = None
 lib.nvecdclient_connect.argtypes = [ctypes.c_void_p]
 lib.nvecdclient_disconnect.argtypes = [ctypes.c_void_p]
+lib.nvecdclient_disconnect.restype = None
 lib.nvecdclient_auth.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 lib.nvecdclient_vecset.argtypes = [
     ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t
@@ -577,6 +580,7 @@ lib.nvecdclient_sim.argtypes = [
     ctypes.POINTER(ctypes.POINTER(NvecdSimResponse)),
 ]
 lib.nvecdclient_free_sim_response.argtypes = [ctypes.POINTER(NvecdSimResponse)]
+lib.nvecdclient_free_sim_response.restype = None
 lib.nvecdclient_get_last_error.argtypes = [ctypes.c_void_p]
 lib.nvecdclient_get_last_error.restype = ctypes.c_char_p
 

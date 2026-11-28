@@ -35,7 +35,7 @@ Send the explicit form whenever the event is replayed from a queue or a log, so 
 
 ## Negative signals
 
-A skip, a dismissal or an unfollow is information, and scoring it as a weak positive keeps it in the graph as a weak positive. `EVENT <ctx> DEL <id>` is the removal form: it is stored with score `0` whatever the request asked for, so it contributes no association of its own.
+A skip, a dismissal or an unfollow is information, and scoring it as a weak positive keeps it in the graph as a weak positive. `EVENT <ctx> DEL <id>` is the removal form: it takes no score and is stored with score `0`, so it contributes no association of its own.
 
 With `events.negative_signals` enabled it does more. The removed item's edges to everything else still in that context are reduced by `other_event_score × events.negative_weight`. The reduction is symmetric and applies once per prior event of the other item in the buffer.
 
@@ -51,7 +51,7 @@ Set `events.dedup_window_sec: 0` to count every repeat. Leave `events.dedup_cach
 
 ## Bounding memory
 
-Nothing in a continuous write stream stops the index growing. These five keys are what bound it.
+Nothing in a continuous write stream stops the index growing. These five keys bound the event buffers and the co-occurrence edges. They do not bound the deleted list, which keeps one ID per item passed to `ITEMDEL`, or the popularity table, which keeps one entry per item that drew a positive score until decay or `ITEMDEL` removes it.
 
 | Key | Bounds |
 |---|---|
@@ -131,7 +131,7 @@ nvecd-cli -p 11017 SIM clip_sunset 5 using=events
 
 ## Limits
 
-The write-ahead log is disabled by default, and a feed generating writes continuously loses everything since the last snapshot on an unclean stop. Enabling `wal.enabled` puts every accepted write on disk before it is acknowledged; `wal.sync_on_write` and `wal.sync_interval_ms` set how much of that is traded back for throughput.
+The write-ahead log is disabled by default, and a feed generating writes continuously loses everything since the last snapshot on an unclean stop. Enabling `wal.enabled` appends every accepted write to the log before it is acknowledged (a `VECSET` without its vector when `wal.include_vectors` is off); `wal.sync_on_write` and `wal.sync_interval_ms` set how much of that is traded back for throughput.
 
 There is no replication and no sharding: one dataset, one process, one node. An operator can build a read-only copy by scripting `DUMP SAVE`, copying the file, then `DUMP LOAD` on the target instance, but that is a point-in-time procedure with nothing continuous behind it, and writes arriving on the source after the save are not in the copy.
 

@@ -176,7 +176,7 @@ gasket 8000.0000\r\n
 ./build/bin/nvecd-cli -p 11017 METASET bolt   category:tools
 ```
 
-`filter=` はメタデータが一致しない候補を落とします。使える演算子は `=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)` で、カンマで区切った複数の条件は AND で結ばれます。
+`filter=` はメタデータが一致しない候補を落とします。使える演算子は `=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)` で、カンマで区切った複数の条件は AND で結ばれます。
 
 ```bash
 ./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors filter=category:tools
@@ -212,7 +212,7 @@ gasket 8000.0000\r\n
 INFO
 
 # Server
-version: 0.4.0
+version: 0.5.0
 uptime_seconds: 0
 
 # Stats

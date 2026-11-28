@@ -97,7 +97,7 @@ is scored against the whole buffer.
 ### Deduplication
 
 `ADD` uses a bounded LRU cache of `dedup_cache_size` entries (default 10000) keyed
-by `(context, item, score)`, holding the timestamp last seen for that triple.
+by `(context, item, score)`, holding the latest timestamp among the accepted events for that triple; a deduplicated repeat does not refresh it, so a burst of repeats cannot extend the window.
 `SET` and `DEL` use a separate state cache of the same size keyed by
 `(context, item)`, holding the last score or a deleted flag.
 

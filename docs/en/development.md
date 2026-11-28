@@ -6,7 +6,7 @@ Building the project for the first time is covered in [Installation](./installat
 
 ## Repository layout
 
-Source is split by concern under `src/`, and each subdirectory becomes one static library.
+Source is split by concern under `src/`. Each subdirectory becomes one static library, except `src/client/`, which builds the shared client library, and `src/cli/`, which builds `nvecd-cli`.
 
 | Directory | Contents |
 |---|---|
@@ -83,7 +83,7 @@ Three variables override defaults: `PREFIX` for the install prefix, `CLANG_FORMA
 
 ## Test tiers
 
-Three tiers exist, and only the first runs by default.
+Three tiers exist. A default `ctest` run covers the first two; the Python end-to-end suite runs only when invoked explicitly.
 
 ### CTest unit tests
 
@@ -129,7 +129,7 @@ The suite needs a Python 3 interpreter with `pytest` and `pytest-timeout` instal
 
 ### Benchmarks
 
-`tests/benchmark/` holds two measurement binaries. Their tests are prefixed `DISABLED_`, so a normal run skips them and they cost nothing. [Benchmarks](./benchmarks.md) covers what they measure and how to run them.
+`tests/benchmark/` holds three measurement binaries: `similarity_benchmark`, `ann_recall_benchmark` and `feed_benchmark`. Their tests are prefixed `DISABLED_`, so a normal run skips them and they cost nothing. [Benchmarks](./benchmarks.md) covers what they measure and how to run them.
 
 ## Sanitizer builds
 

@@ -1,14 +1,16 @@
 # Benchmarks
 
-This page documents the two benchmark binaries in the repository, what each of them measures, and the figures they have produced. Every number here comes from one of those binaries; nothing is estimated unless the text says so. For guidance on acting on these figures, see [Performance](./performance.md).
+This page documents the three benchmark binaries in the repository, what each of them measures, and the figures they have produced. Every number here comes from one of those binaries; nothing is estimated unless the text says so. For guidance on acting on these figures, see [Performance](./performance.md).
 
-## The two benchmark binaries
+## The three benchmark binaries
 
-Both live in `tests/benchmark/`, are built with the rest of the tests, and register with CTest under the `benchmark` label. Their test cases are prefixed `DISABLED_`, so an ordinary test run skips them: they take minutes, and a shared machine under load produces a timing that means nothing.
+All three live in `tests/benchmark/`, are built with the rest of the tests, and register with CTest under the `benchmark` label. Their test cases are prefixed `DISABLED_`, so an ordinary test run skips them: they take minutes, and a shared machine under load produces a timing that means nothing.
 
 `similarity_benchmark` profiles the components of the search pipeline directly, with no server and no TCP in the path. It measures eight things: the rebuild time of the vector store's defragmentation pass, a brute-force cosine scan with pre-computed norms, the top-k selection that follows it, uniform random sampling, the two end-to-end engine entry points for search by item and search by vector, query cache lookup latency for a hit and for a miss, and query cache mutation cost under the exclusive lock.
 
 `ann_recall_benchmark` measures the only figure that decides whether an approximate index is usable: the trade-off between recall and latency. Any ANN structure can be made arbitrarily fast by returning worse answers, so a latency for `hnsw` or `ivf` on its own says nothing. It sweeps the knob that controls the trade-off — `hnsw_ef_search` for HNSW, `ivf_nprobe` for IVF — and reports recall next to latency at every point on the curve. Ground truth is an exhaustive scan over the same vectors with the same distance function, so the result is reproducible anywhere the binary builds, with no dataset to fetch.
+
+`feed_benchmark` times three event-side operations directly on the stores, with no server in the path: removing one item from an event store holding one million contexts (the work behind `ITEMDEL`), selecting the top 100 of one million popularity scores (`TOP`), and summing the co-occurrence neighbours of fifty seeds with a thousand neighbours each (`REC`). No figures from it are published here.
 
 ## Running them
 
@@ -18,6 +20,7 @@ cmake --build build --parallel
 
 ./build/bin/similarity_benchmark --gtest_also_run_disabled_tests
 ./build/bin/ann_recall_benchmark --gtest_also_run_disabled_tests
+./build/bin/feed_benchmark --gtest_also_run_disabled_tests
 ```
 
 A single measurement:
@@ -28,6 +31,9 @@ A single measurement:
 
 ./build/bin/ann_recall_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*HnswRecallVsEfSearch*"
+
+./build/bin/feed_benchmark --gtest_also_run_disabled_tests \
+  --gtest_filter="*TopScanAtOneMillionItems*"
 ```
 
 Build in `Release`. A plain `make` selects no build type and therefore no optimisation level, which makes every figure below several times worse and comparable to nothing.
@@ -123,4 +129,4 @@ Three things readers ask for that no benchmark here produces, and which therefor
 
 - **Per-operation SIMD timings.** The scalar, NEON and AVX2 distance kernels are covered by correctness tests, not by a timing harness. The only SIMD figure available is the whole-scan cost above, on NEON.
 - **Recall of the sampling path.** `sample_size` trades accuracy for speed, and the recall benchmark measures the ANN indexes rather than the sample. To find the value for your corpus, run the same queries with `sample_size: 0` and with the value you are considering, and compare the result sets.
-- **Behaviour beyond 100,000 vectors, and snapshot save times and file sizes.** No benchmark loads a larger corpus or times a snapshot. [Performance](./performance.md) gives a method for measuring both on your own data.
+- **Behaviour beyond 100,000 vectors, and snapshot save times and file sizes.** No benchmark loads a larger vector corpus or times a snapshot. [Performance](./performance.md) gives a method for measuring both on your own data.

@@ -2,9 +2,9 @@
 
 Terms as nvecd uses them. Where general machine-learning usage is broader, the definition here is the one the code implements.
 
-**adaptive fusion** — A fusion search whose blend weight is derived from the query item's co-occurrence neighbour count instead of the configured constants. The vector weight runs from `adaptive_max_alpha` for an item with no neighbours down to `adaptive_min_alpha` at `adaptive_maturity_threshold` neighbours. Enabled per query with `adaptive=on` or globally with `similarity.adaptive_fusion`. See [Fusion](./fusion.md).
+**adaptive fusion** — A fusion search whose blend weight is derived from co-occurrence neighbour counts instead of the configured constants: the query item's for `SIM`, the seed-weighted sum over the context's seeds for `REC`. The vector weight runs from `adaptive_max_alpha` for an item with no neighbours down to `adaptive_min_alpha` at `adaptive_maturity_threshold` neighbours. Enabled per query with `adaptive=on` or globally with `similarity.adaptive_fusion`. See [Fusion](./fusion.md).
 
-**ANN index** — The approximate-nearest-neighbour structure a vector search runs against, owned by the similarity engine and selected by `similarity.index_type`: `flat`, `hnsw` or `ivf`. See [Vector search](./vector-search.md).
+**ANN index** — The approximate-nearest-neighbour structure a vector search runs against, owned by the similarity engine and selected by `similarity.index_type`: `hnsw` or `ivf`. The default `flat` builds none and scans the stored vectors. See [Vector search](./vector-search.md).
 
 **blend weight** — The pair of weights a fusion search applies to the two normalized score lists: `similarity.fusion_alpha` for the vector side and `similarity.fusion_beta` for the event side. When only one source produced candidates, its weight is set to one. See [Fusion](./fusion.md).
 
@@ -28,7 +28,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **dot** — The dot-product metric. The score is the raw dot product, so it is unbounded and sensitive to vector magnitude. See [Vector search](./vector-search.md).
 
-**event** — One reported interaction: `EVENT <context> <ADD|SET|DEL> <item> [<score>]`. All three forms append to the context's ring buffer and differ in how they are deduplicated: `ADD` against the dedup window, `SET` against the last score recorded for that context and item, `DEL` against a deletion mark that an accepted `ADD` or `SET` for the same pair clears. A `DEL` is stored with score 0, so it forms no new co-occurrence contribution. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**event** — One reported interaction: `EVENT <context> <ADD|SET> <item> <score> [timestamp=<epoch_sec>]` or `EVENT <context> DEL <item> [timestamp=<epoch_sec>]`. An event for an item `ITEMDEL` deleted is dropped; otherwise all three forms append to the context's ring buffer unless deduplicated, and differ in how they are deduplicated: `ADD` against the dedup window, `SET` against the last score recorded for that context and item, `DEL` against a deletion mark that an accepted `ADD` or `SET` for the same pair clears. A `DEL` is stored with score 0, so it forms no new co-occurrence contribution. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **flat index** — The default `similarity.index_type`. No index structure exists; a query scans the stored vectors directly, which is exact unless sampling engages. See [Vector search](./vector-search.md).
 
@@ -42,11 +42,11 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **L2** — The Euclidean-distance metric. The reported score is `1 / (1 + distance)`, so higher is closer, as with the other metrics. See [Vector search](./vector-search.md).
 
-**metadata filter** — The `filter=` option on `SIM` and `SIMV`. Conditions are `key<op>value` with `=`, `:`, `!=`, `>`, `<`, `>=`, `<=` or `in(a|b|c)`; several conditions separated by commas must all match. Values are typed as bool, integer, float or string by their form. See [TCP protocol](./protocol.md).
+**metadata filter** — The `filter=` option on `SIM`, `SIMV`, `REC` and `TOP`. Conditions are `key<op>value` with `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` or `nin(a|b|c)`; several conditions separated by commas must all match. Values are typed as bool, integer, float or string by their form. See [TCP protocol](./protocol.md).
 
 **min score** — The `min_score=` option. Results scoring below it are dropped after scoring. The scale it refers to differs per mode: a similarity in `using=vectors`, a normalized blend in `using=fusion`, a raw co-occurrence sum in `using=events`. See [TCP protocol](./protocol.md).
 
-**negative signal** — With `events.negative_signals` enabled, a `DEL` event subtracts from the removed item's co-occurrence scores against the items still in the context, by each of their scores times `events.negative_weight`. A pair driven to zero or below stops appearing in results. Disabled by default, in which case a `DEL` only ends the item's contribution to new pairs. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**negative signal** — With `events.negative_signals` enabled, a `DEL` event subtracts from the removed item's co-occurrence scores against the items still in the context, by each of their scores times `events.negative_weight`. A pair driven to zero or below stops appearing in results. Disabled by default, in which case a `DEL` adds nothing itself, and the item's earlier `ADD` and `SET` events still in the buffer keep pairing with later events until they are overwritten. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **normalization (scores)** — The min–max rescaling a fusion search applies to each source's candidate list before blending, which puts an unbounded co-occurrence sum and a bounded similarity on the same range. It is relative to the candidates at hand: the weakest candidate of a source contributes zero from that source. A single candidate, or a list whose scores are all within 1e-4 of each other, is clamped into [0, 1] instead. See [Fusion](./fusion.md).
 
@@ -58,7 +58,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **ring buffer** — The fixed-size per-context event buffer, sized by `events.ctx_buffer_size`. A new event overwrites the oldest one, and only the events still in the buffer take part in the co-occurrence pairs a later event forms. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**sampling** — Approximate scanning controlled by `similarity.sample_size`: once the live vectors exceed twice that value, an unfiltered vector search scores a random sample rather than every vector; a query with `filter=` always scans every row. Setting it to 0 makes every search exact. See [Vector search](./vector-search.md).
+**sampling** — Approximate scanning controlled by `similarity.sample_size`: once the live vectors exceed twice that value, an unfiltered flat scan scores a random sample rather than every vector; a flat scan with `filter=` covers every row. Setting it to 0 makes the flat path exact; a ready `hnsw` or `ivf` index stays approximate. See [Vector search](./vector-search.md).
 
 **score** — Two distinct things. On an `EVENT`, an integer weight in the range 0 to 100 that a client assigns to an interaction. In a `SIM` or `SIMV` result, the ranking value the search produced, rendered on the wire with four decimal places. See [TCP protocol](./protocol.md).
 
@@ -72,4 +72,4 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **vector search** — `SIM <item> <k> using=vectors`, or `SIMV <k> <floats>` for a query vector that need not belong to a stored item. Ranks by the configured distance metric and ignores events entirely. See [Vector search](./vector-search.md).
 
-**WAL** — The write-ahead log. Every accepted write is appended to it before it is applied, so a restart can replay whatever a snapshot does not already contain. Disabled by default (`wal.enabled`). See [Persistence](./persistence.md).
+**WAL** — The write-ahead log. Every accepted write is appended to it before it is applied, so a restart can replay whatever a snapshot does not already contain; with `wal.include_vectors: false` a `VECSET` is logged without its vector. Disabled by default (`wal.enabled`). See [Persistence](./persistence.md).

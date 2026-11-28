@@ -11,7 +11,7 @@ Events play no part here. Nothing on this page needs `EVENT`, and the co-occurre
 `SIMV` takes the query vector directly:
 
 ```text
-SIMV <top_k> [filter=<expr>] [min_score=<float>] <f1> <f2> ... <fN>
+SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|<id>...] [diversify=<field>:<n>] <f1> <f2> ... <fN>
 ```
 
 The options must come before the vector components. Option parsing stops at the first token without an `=`, and everything from there on is read as a float:
@@ -95,7 +95,7 @@ The comparison is inclusive, and the cutoff is applied after retrieval: it remov
 ## Scoping with a filter
 
 ```bash
-nvecd-cli -p 11017 SIMV 3 filter=lang=en,year>=2022 0.90 0.25 0.12 0.05
+nvecd-cli -p 11017 SIMV 3 'filter=lang=en,year>=2022' 0.90 0.25 0.12 0.05
 ```
 
 ```text
@@ -103,9 +103,9 @@ nvecd-cli -p 11017 SIMV 3 filter=lang=en,year>=2022 0.90 0.25 0.12 0.05
 1) doc_sorting (score: 0.9992)
 ```
 
-Conditions are comma-separated and combined with AND, over the operators `=`, `:`, `!=`, `>`, `<`, `>=`, `<=` and `in(a|b|c)`. Values are typed on the way in, so `year>=2022` compares numbers and `lang=en` compares strings. A document with no metadata never matches a non-empty filter.
+Conditions are comma-separated and combined with AND, over the operators `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)`. Values are typed on the way in, so `year>=2022` compares numbers and `lang=en` compares strings. A document with no metadata matches a filter only when every condition is `!=` or `nin(...)`.
 
-Filtering happens after the metric ranks the candidates, so a highly selective filter costs more per query than an unfiltered one: with an ANN index the search widens its fetch and retries until it has `top_k` surviving results or the index is exhausted.
+A flat scan checks the filter on each row before scoring it. With an ANN index the filter is applied to the candidates the index returns, so a highly selective filter costs more per query: the search widens its fetch and retries until it has `top_k` surviving results or the index is exhausted.
 
 ## Index choice and recall
 
@@ -121,7 +121,7 @@ The recall each of these delivers on a given corpus is measurable rather than gu
 
 ## Fusion is not available for `SIMV`
 
-`SIMV` accepts two options, `filter` and `min_score`. `using=` is not among them:
+`SIMV` accepts four options, `filter`, `min_score`, `exclude` and `diversify`. `using=` is not among them:
 
 ```bash
 nvecd-cli -p 11017 SIMV 3 using=fusion 0.90 0.25 0.12 0.05
@@ -180,7 +180,7 @@ for hit in search(encode("how to sort a large file"), top_k=3, min_score=0.8, me
 {"count":2,"dimension":4,"results":[{"id":"doc_sorting","score":0.9992},{"id":"doc_indexing","score":0.9964}],"status":"ok"}
 ```
 
-Scores in the JSON response are rounded to the same four decimal places the TCP surface renders, so the two surfaces agree digit for digit.
+Scores in the JSON response carry the value the TCP surface renders, rounded to the same four decimal places. As JSON numbers they drop trailing zeros, so `0.9000` over TCP is `0.9` in JSON.
 
 ## Limits
 

@@ -21,26 +21,26 @@
 
 ```bash
 # 一緒に扱われたものを記録する。ベクトルは使わない。
-nvecd-cli -p 11017 EVENT alice ADD widget 100
-nvecd-cli -p 11017 EVENT alice ADD gasket 80
-nvecd-cli -p 11017 EVENT bob   ADD widget 100
-nvecd-cli -p 11017 EVENT bob   ADD flange 95
+./build/bin/nvecd-cli -p 11017 EVENT alice ADD widget 100
+./build/bin/nvecd-cli -p 11017 EVENT alice ADD gasket 80
+./build/bin/nvecd-cli -p 11017 EVENT bob   ADD widget 100
+./build/bin/nvecd-cli -p 11017 EVENT bob   ADD flange 95
 
-nvecd-cli -p 11017 SIM widget 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM widget 10 using=events
 # (2 results)
 # 1) flange (score: 9500)
 # 2) gasket (score: 8000)
 
 # 同じアイテムにベクトルを与えると、内容による類似も使えるようになる。
-nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
-nvecd-cli -p 11017 VECSET gasket 0.15 0.18 0.32 0.41
+./build/bin/nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
+./build/bin/nvecd-cli -p 11017 VECSET gasket 0.15 0.18 0.32 0.41
 
-nvecd-cli -p 11017 SIM widget 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion
 # (2 results)
 # 1) gasket (score: 0.5972)
 # 2) flange (score: 0.4)
 
-nvecd-cli -p 11017 SIMV 10 0.5 0.3 0.2 0.1          # クエリベクトルに近いもの
+./build/bin/nvecd-cli -p 11017 SIMV 10 0.5 0.3 0.2 0.1          # クエリベクトルに近いもの
 # (2 results)
 # 1) gasket (score: 0.6569)
 # 2) widget (score: 0.6139)
@@ -63,12 +63,12 @@ nvecd-cli -p 11017 SIMV 10 0.5 0.3 0.2 0.1          # クエリベクトルに�
 
 ## インストール
 
-C++17 コンパイラ（GCC 9 以降または Clang 10 以降）と CMake 3.15 以降が必要です。依存ライブラリは configure 時に取得するため、システム側に入れておくものはありません。
+C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。
 
 ```sh
 git clone https://github.com/libraz/nvecd.git
 cd nvecd
-make          # configure・ビルドを行い、bin/nvecd、bin/nvecd-cli、libnvecdclient を生成
+make          # configure・ビルドを行い、build/bin/nvecd、build/bin/nvecd-cli、build/lib/libnvecdclient を生成
 make test
 ```
 

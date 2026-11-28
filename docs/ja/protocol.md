@@ -51,7 +51,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 | 形 | 例 | 使うコマンド |
 |---|---|---|
 | ステータス行 | `OK VECSET` | 書き込み系、`CACHE`、`DEBUG` |
-| 結果セット | `OK RESULTS <n>` に続く `<id> <score>` 行 | `SIM`、`SIMV` |
+| 結果セット | `OK RESULTS <n>` に続く `<id> <score>` 行 | `SIM`、`SIMV`、`REC`、`TOP` |
 | ブロック | `+OK` または `OK <VERB>`、本文行、`END` | `INFO`、`CONFIG`、`DUMP INFO`、`DUMP STATUS`、`CACHE STATS` |
 | RESP バルク／配列 | `$<len>` と値、`*<n>` と `$<len>`／値の組 | `GET`、`SHOW VARIABLES` |
 | エラー | `ERROR <message>` | すべての失敗 |
@@ -271,7 +271,7 @@ ERROR candidate_limit option is not supported
 ERROR Invalid SIM option: bogus=1
 ```
 
-ベクトルを持たない ID はベクトル検索や統合検索の起点になれません。
+ベクトルを持たない ID は `using=vectors` の検索の起点になれません。`using=fusion` で同じように失敗するのは、その ID に `filter=` と `exclude=` を通る共起の候補もない場合だけで、候補があれば統合検索はその候補だけで順位を付けます。
 
 ```text
 > SIM nosuch 5
@@ -370,7 +370,7 @@ carol の 2 つのアイテムは同じタイムスタンプで重み 100 なの
 
 未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `OK RESULTS 0` を返します。ベクトルを持つシードがない状態での `using=vectors` も空の結果です。同じ状況で `Query vector not found` を返す `SIM` とはここが違います。既定の `using=fusion` では、ベクトルを持たないシードについてはイベント側だけで答えます。空の答えを受け取ったアプリケーションは `TOP` に切り替えられます。
 
-バッファにアイテムが 1 つだけあり、そのアイテムでの `SIM` が成功する場合、`REC` は 3 つのモードすべてで `SIM <item>` とまったく同じ結果を返します。
+バッファにアイテムが 1 つだけあり、`exclude_seen` が `on` で、そのアイテムでの `SIM` が成功する場合、`REC` は 3 つのモードすべてで、同じオプションを付けた `SIM <item>` とまったく同じ結果を返します。`exclude_seen=off` では、そのアイテム自身がベクトルの近傍として返ることがあります。
 
 ### `TOP`
 
@@ -387,7 +387,7 @@ widget 300.0000
 gasket 180.0000
 ```
 
-人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、`1e-6` 未満になったスコアは消します。`events.decay_interval_sec: 0` ではスコアは単純な累計になります。刈り込みは人気に影響しません。イベントを 1 件も受け取っていないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
+人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、`1e-6` 未満になったスコアは消します。`events.decay_interval_sec: 0` ではスコアは単純な累計になります。刈り込みは人気に影響しません。スコアが正の `ADD` または `SET` のイベントを受け取っていないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
 
 `TOP` は `min_score=`、`using=`、`adaptive=` を取らず、これらには `Invalid TOP option: <token>` を返します。`explain=` は `explain option is not supported` で拒否します。結果はキャッシュされません。
 
@@ -432,7 +432,7 @@ item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0
 
 ### `filter=` の文法
 
-フィルタ式はカンマ区切りの条件の並びで、そのすべてが一致する必要があります。各条件は `<field><operator><value>` で、トークン内のどこにも空白を置けません。フィールドは空であってはならず、値も空であってはなりません。値の型付けは `METASET` と同じです。
+フィルタ式はカンマ区切りの条件の並びで、そのすべてが一致する必要があります。各条件は `<field><operator><value>` です。TCP では式全体が空白で区切られた 1 つのトークンなので、空白を含められません。HTTP の `filter` 文字列では、空白もフィールドや値の一部としてそのまま扱われます。フィールドは空であってはならず、値も空であってはなりません。値の型付けは `METASET` と同じです。
 
 | 演算子 | 意味 | 例 |
 |---|---|---|
@@ -474,7 +474,7 @@ INFO
 OK INFO
 
 # Server
-version: 0.4.0
+version: 0.5.0
 uptime_seconds: 0
 
 # Stats
@@ -523,7 +523,7 @@ deleted_item_events_dropped: 0
 END
 ```
 
-`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数です。
+`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。
 
 ### `CONFIG`
 
@@ -920,7 +920,7 @@ $ nvecd-cli -p 11017 INFO
 INFO
 
 # Server
-version: 0.4.0
+version: 0.5.0
 ...
 
 $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"

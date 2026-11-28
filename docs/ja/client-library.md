@@ -119,7 +119,7 @@ client.Metaset("item1", "category:books,active:true");
 
 これは TCP の `METASET` が受け付ける形であり、HTTP の `/metaset` ルートが受け付ける形ではありません。あちらは `metadata` キーの下に JSON オブジェクトを取ります。HTTP 面から移植したコードは、マップを `key:value,key:value` に変換してからこのメソッドを呼ぶ必要があります。式に空白を含めることはできず、空の式はクライアント側で拒否されます。
 
-すべての文字列引数は、行プロトコルが運べないバイト（NUL、CR、LF）と、コマンドが空白で区切られる位置の空白について検査されます。コンテキスト ID、アイテム ID、ベクトル ID はサーバーの識別子規則に従い、空でなく、空白や制御文字を含まないことが必要です。空の ID は後続の引数をずらしてしまう代わりに、クライアント側で拒否されます。それ以外は何も濾さないため、クライアントはサーバーが受け付けるのとまったく同じバイト列を受け付けます。
+すべての文字列引数は、行プロトコルが運べないバイト（NUL、CR、LF）と、コマンドが空白で区切られる位置の空白について検査されます。コンテキスト ID、アイテム ID、ベクトル ID はサーバーの識別子規則に従い、空でなく、空白や制御文字を含まないことが必要です。空の ID は後続の引数をずらしてしまう代わりに、クライアント側で拒否されます。それ以外は何も濾しません。空白の検査はあらゆる空白文字を拒否するため、生の TCP ではトークンの一部として通るメタデータ値やフィルタ内のタブも、クライアント側で拒否されます。
 
 ### 検索
 
@@ -218,7 +218,7 @@ struct SaveResult {
 
 `SendCommand` はクラスがラップしていないコマンド（`SET`、`GET`、`SHOW VARIABLES` など）のための逃げ道です。末尾の CRLF を取り除いた応答を返し、内容の分類はしないため、`ERROR` で始まるかどうかは呼び出し側が判定します。NUL、CR、LF を含むコマンドは、1 バイトも送信されないうちに `kClientInvalidArgument` でクライアント側で拒否されるため、1 回の呼び出しは常にちょうど 1 行のコマンドをワイヤに載せます。
 
-`EnableDebug` と `DisableDebug` は接続のデバッグモードを切り替え、以降のすべての `SIM` と `SIMV` の応答に `# DEBUG` ブロックが追加されます。`Sim` と `Simv` のパーサーは先頭の結果セットを読んで止まるため、このブロックは誤って解析されるのではなく捨てられます。
+`EnableDebug` と `DisableDebug` は接続のデバッグモードを切り替え、以降の成功したすべての `SIM`、`SIMV`、`REC`、`TOP` の応答に、`# EXPLAIN` ブロックがあればその後ろに `# DEBUG` ブロックが追加されます。型付きの検索メソッドは結果と EXPLAIN の行を返し、DEBUG ブロックは捨てます。そのフィールドを読むには `SendCommand` を使います。
 
 ### エラー処理
 
@@ -559,14 +559,17 @@ class NvecdSimResponse(ctypes.Structure):
         ("results", ctypes.POINTER(NvecdSimResultItem)),
         ("count", ctypes.c_size_t),
         ("mode", ctypes.c_char_p),
+        ("explain", ctypes.POINTER(ctypes.c_char_p)),
     ]
 
 
 lib.nvecdclient_create.restype = ctypes.c_void_p
 lib.nvecdclient_create.argtypes = [ctypes.POINTER(NvecdClientConfig)]
 lib.nvecdclient_destroy.argtypes = [ctypes.c_void_p]
+lib.nvecdclient_destroy.restype = None
 lib.nvecdclient_connect.argtypes = [ctypes.c_void_p]
 lib.nvecdclient_disconnect.argtypes = [ctypes.c_void_p]
+lib.nvecdclient_disconnect.restype = None
 lib.nvecdclient_auth.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 lib.nvecdclient_vecset.argtypes = [
     ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_float), ctypes.c_size_t
@@ -577,6 +580,7 @@ lib.nvecdclient_sim.argtypes = [
     ctypes.POINTER(ctypes.POINTER(NvecdSimResponse)),
 ]
 lib.nvecdclient_free_sim_response.argtypes = [ctypes.POINTER(NvecdSimResponse)]
+lib.nvecdclient_free_sim_response.restype = None
 lib.nvecdclient_get_last_error.argtypes = [ctypes.c_void_p]
 lib.nvecdclient_get_last_error.restype = ctypes.c_char_p
 

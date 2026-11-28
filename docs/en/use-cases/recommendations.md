@@ -49,7 +49,7 @@ The absolute numbers matter less than the gaps between them. Choose the gaps so 
 |---|---|---|
 | `ADD` | A stream event: a click, a view, a purchase | A repeat of the same context, item and score within `events.dedup_window_sec` is dropped |
 | `SET` | A state event: a rating, a bookmark, a like | Re-sending the same value for the same context and item is a no-op |
-| `DEL` | A removal: an unlike, a removed bookmark | Stored with score `0` whatever the request asked for, so it contributes no association |
+| `DEL` | A removal: an unlike, a removed bookmark | Takes no score and is stored with score `0`, so it contributes no association |
 
 `SET` is what makes a client safe to retry. Sending `EVENT dave SET widget 90` twice leaves the index in the same state as sending it once, so a resend after a timeout cannot inflate a score.
 
@@ -144,7 +144,7 @@ nvecd-cli -p 11017 SIM sprocket 10 using=events
 
 There is no fallback: no amount of tuning makes an unobserved item recommendable from events. That is the cold-start limit, and it is the reason to add vectors.
 
-Metadata filtering works without vectors. `METASET` attaches metadata to any item, including one known only from its events:
+Metadata filtering works without vectors. `METASET` attaches metadata to any item that `ITEMDEL` has not deleted, including one known only from its events:
 
 ```bash
 nvecd-cli -p 11017 METASET sprocket category:tools
@@ -154,7 +154,7 @@ nvecd-cli -p 11017 METASET sprocket category:tools
 METASET
 ```
 
-`filter=` then applies to events-only results as it does to vector results. An item that has never been through `METASET` has no metadata and fails every condition except `!=` and `nin(...)`.
+`filter=` then applies to events-only results as it does to vector results. An item that has never been given metadata, by `METASET` or by the `metadata` field of HTTP `POST /vecset`, has none and fails every condition except `!=` and `nin(...)`.
 
 ## Recommending for a session
 
@@ -174,7 +174,7 @@ A removed listing goes away with `ITEMDEL`, which purges it from every buffer an
 
 ## When vectors start to pay
 
-Add vectors once either limit above becomes a real cost: a catalogue with continuous new listings that cannot wait for interaction data, or results that need to be constrained by category, availability or price. A vector makes an item recommendable on its content from the moment it is stored, and `using=fusion` blends the two signals per query. The [e-commerce guide](./e-commerce.md) covers that, including weighting that follows how much event data each item has.
+Add vectors once the cold-start limit above becomes a real cost: a catalogue with continuous new listings that cannot wait for interaction data. A vector makes an item recommendable on its content from the moment it is stored, and `using=fusion` blends the two signals per query. The [e-commerce guide](./e-commerce.md) covers that, including weighting that follows how much event data each item has.
 
 Adding vectors does not change anything written above. Events keep working exactly as they did, and `using=events` keeps answering from them alone.
 

@@ -4,7 +4,7 @@ This page is a tuning guide: which settings change what, what each one costs, an
 
 ## Choosing the search mode
 
-`SIM` and `SIMV` take `using=` to select which signal answers the query. The three modes have different costs because they read different structures.
+`SIM` and `REC` take `using=` to select which signal answers the query; `SIMV` always searches vectors. The three modes have different costs because they read different structures.
 
 | Mode | Reads | Cost |
 |---|---|---|
@@ -36,7 +36,7 @@ events:
 
 `max_neighbors_per_item` caps the neighbour set an item accumulates. The co-occurrence index is a map of maps, so this is the setting that decides its width; unbounded, a popular item accumulates an edge to everything it has ever appeared with, and both memory and the cost of a co-occurrence query grow with that count.
 
-`min_support` drops edges whose score falls below a threshold, which removes the long tail of associations seen once. It prunes by score rather than by count, so it interacts with decay: with `decay_alpha` below 1, an edge that stops being reinforced eventually falls under the threshold and is dropped.
+`min_support` drops edges whose absolute score falls below a threshold, which removes the long tail of associations seen once. It prunes by score rather than by count, so it interacts with decay: with `decay_alpha` below 1, an edge that stops being reinforced eventually falls under the threshold and is dropped.
 
 Set at least one of `max_neighbors_per_item` and `min_support` on a workload with heavy-tailed popularity. Leaving both unbounded is the usual reason event memory grows without a ceiling.
 
@@ -82,10 +82,10 @@ cache:
 nvecd-cli CACHE STATS
 ```
 
-The response opens with `OK CACHE_STATS` and lists the counters one per line, ending with `END`:
+The server's reply opens with `OK CACHE_STATS`; `nvecd-cli` drops the `OK ` prefix, so it prints `CACHE_STATS` first and then the counters one per line, ending with `END`:
 
 ```text
-OK CACHE_STATS
+CACHE_STATS
 cache_enabled: true
 cache_entries: 2450
 cache_memory_bytes: 13056921
@@ -112,7 +112,7 @@ Four readings decide whether the cache earns its memory.
 
 `total_time_saved_ms` against `current_memory_mb` is the direct answer: it is the latency the cache has actually removed, in exchange for that much resident memory. A cache saving little while holding its full budget is not paying for itself.
 
-`cache_hit_rate` alone can mislead. A low rate with `total_queries` barely above `cache_hits + cache_misses` means the workload has little repetition and nothing will fix that; a low rate with `evictions` climbing means the budget is too small for the working set.
+`cache_hit_rate` alone can mislead. `total_queries` always equals `cache_hits + cache_misses`, so it cannot separate the two causes. A low rate with `evictions` flat means the budget is not what loses entries — the misses are first-time queries, writes or TTL expiry — and more memory will not help; a low rate with `evictions` climbing means the budget is too small for the working set.
 
 `cache_misses_not_found` counts every miss in practice. A write erases the cached entries it affects rather than flagging them, and the store generations in the cache key turn a repeat after a write into a new key, so `cache_misses_invalidated` stays at 0. A high not-found count with a low hit rate means the query mix has little repetition, or that writes advance a generation faster than queries repeat; more cache memory fixes neither. [Caching](./caching.md) defines both counters.
 

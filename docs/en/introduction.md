@@ -16,7 +16,7 @@ The two signals describe the same item IDs but are maintained separately. An ite
 
 "Items acted on together" and "items whose embeddings are close" are different questions. Answering both usually means running a vector database alongside an association store built in the application, then reconciling two ranked lists at request time. nvecd keeps both indexes in one process, so the merge happens where both score lists already are: `SIM <item> <k> using=fusion` returns one ranking, computed from one query, over one dataset.
 
-That also means one place to persist, one place to restore and one write path. Events, vectors and metadata go into the same snapshot and the same write-ahead log, so a restart brings back both signals at the same point in time. See [Persistence](./persistence.md).
+That also means one place to persist, one place to restore and one write path. Events, vectors and metadata go into the same snapshot and, with `wal.enabled`, the same write-ahead log, so a restart brings back both signals at the same point in time; `wal.include_vectors: false` leaves vectors to the snapshot alone. See [Persistence](./persistence.md).
 
 ## What each signal answers alone
 

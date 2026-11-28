@@ -111,7 +111,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 {"error":"Vector not found: zz"}
 ```
 
-例外は `POST /dump/verify` で、検証に失敗した場合は `error` だけでなく完全な本文を返します（後述）。
+例外は `POST /dump/verify` と `GET /health/ready` です。検証に失敗した場合は `error` だけでなく完全な本文を返し、準備のできていないプローブは準備状態のオブジェクトを付けて `503` を返します（後述）。
 
 ## 書き込みルート
 
@@ -153,7 +153,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・空である・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`Field 'events' must not be empty`、`events accepts at most 1000 items, got <n>` のいずれかです。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
 
-この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、WAL レコードも要素ごとに書きます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
+この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
 
 レート制限はこの要求を 1 回と数えます。統計は各要素を 1 回の `EVENT` と数えるので、`commandstats` の `event` はバッチの要素数だけ増えます。全体として拒否された要求は、認証情報のないものも含めて、失敗した `EVENT` 1 回と数えます。
 
@@ -244,7 +244,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 {"count":1,"mode":"fusion","results":[{"explain":{"event_norm":1.0,"event_score":10000.0,"event_weight":0.4,"vector_norm":1.0,"vector_score":0.994,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。`exclude`、`diversify`、`explain` は同じ名前の TCP オプションに従います。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく `400` です。`diversify` は `field` と `limit` 以外のキーを取りません。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Missing required field: limit`、`Field 'limit' must be an integer`、`Field 'explain' must be a boolean` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400`、ベクトルを持たない `id` は `vectors` と `fusion` のモードで `404` の `Query vector not found: <id>` を返します。
+`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。`exclude`、`diversify`、`explain` は同じ名前の TCP オプションに従います。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく `400` です。`diversify` は `field` と `limit` 以外のキーを取りません。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Missing required field: limit`、`Field 'limit' must be an integer`、`Field 'explain' must be a boolean` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400`、ベクトルを持たない `id` は、`vectors` モードでは `404` の `Query vector not found: <id>` を返します。`fusion` モードで同じ応答になるのは、その ID に `filter` と `exclude` を通る共起の候補もない場合です。
 
 ### `POST /simv`
 
@@ -291,7 +291,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 {"count":1,"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
 ```
 
-`REC` の HTTP の形です。シードの選び方と重み付けは [protocol.md](./protocol.md) で説明します。未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `200` と `"count":0` を返します。`"explain": true` では、各結果の `explain` オブジェクトに `seeds` も入ります。そのイベントスコアに寄与したシードの配列です。真偽値でない `exclude_seen` は `Field 'exclude_seen' must be a boolean` です。数値でない `seeds` は `Field 'seeds' must be an integer`、1〜10000 の範囲外か小数部を持つ数値は `Invalid seeds value: <v> (must be between 1 and 10000)` です。ほかのフィールドは `POST /sim` と同じように読みます。空または空白や制御文字を含む `ctx` は `400` です。
+`REC` の HTTP の形です。シードの選び方と重み付けは [protocol.md](./protocol.md) で説明します。未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `200` と `"count":0` を返します。`"explain": true` では、結果の `explain` オブジェクトに `seeds` も入ります。そのイベントスコアに寄与したシードの配列で、イベント側の寄与がない行には付きません。真偽値でない `exclude_seen` は `Field 'exclude_seen' must be a boolean` です。数値でない `seeds` は `Field 'seeds' must be an integer`、1〜10000 の範囲外か小数部を持つ数値は `Invalid seeds value: <v> (must be between 1 and 10000)` です。ほかのフィールドは `POST /sim` と同じように読みます。空または空白や制御文字を含む `ctx` は `400` です。
 
 ### `POST /top`
 
@@ -307,10 +307,10 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 | `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
 
 ```json
-OK METASET
+{"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-`TOP` の HTTP の形です。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score`、`explain` はこのルートのフィールドではなく、`Invalid TOP option: <name>` で `400` になります。
+`TOP` の HTTP の形です。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score` はこのルートのフィールドではなく、`Invalid TOP option: <name>` で `400` になります。`explain` は `explain option is not supported` で `400` になります。
 
 ## 内省ルート
 
@@ -374,7 +374,7 @@ OK METASET
   "total_commands_processed": 1,
   "total_requests": 1,
   "uptime_seconds": 0,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "wal_replay_records_skipped": 0
 }
 ```
@@ -531,11 +531,11 @@ JSON オブジェクトでないボディも `400` です。
   "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": "1",
-    "stores": "4",
+    "version": "2",
+    "stores": "6",
     "flags": "16",
-    "file_size": "575",
-    "timestamp": "1788427664",
+    "file_size": "374",
+    "timestamp": "1795872917",
     "has_statistics": "false"
   }
 }

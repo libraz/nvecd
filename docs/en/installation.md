@@ -84,7 +84,7 @@ make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Release" configure
 make
 ```
 
-`CMAKE_OPTIONS` is read by the `configure` target only. Once `build/` holds a CMake cache, later `make` invocations reuse it: `BUILD_TESTS` and the install prefix are passed to CMake only when set on the command line (`make PREFIX=/opt/nvecd install`, `make BUILD_TESTS=OFF configure`), so values chosen at configure time persist. Changing any other option means re-running `configure`.
+`CMAKE_OPTIONS` is read by the `configure` target only. Once `build/` holds a CMake cache, later `make` invocations reuse it: `BUILD_TESTS` and the install prefix are passed to CMake only when set on the command line or in the environment (`make PREFIX=/opt/nvecd install`, `make BUILD_TESTS=OFF configure`), so values chosen at configure time persist. Changing any other option means re-running `configure`.
 
 ## Building with CMake directly
 
@@ -126,7 +126,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DNVECD_PORTABLE_BUILD=ON
 
 Sanitizers are mutually exclusive: a build with both `ENABLE_ASAN` and `ENABLE_TSAN` on does not link.
 
-The version comes from the `NVECD_VERSION` environment variable when it is set, and from `git describe --tags --abbrev=0` otherwise. That one value is the project version: it is compiled into the binary (`--version`, `INFO`, `GET /info`) and sets the client library version and the CMake package version.
+The version comes from the `NVECD_VERSION` environment variable when it is set; otherwise it is the tag reported by `git describe --tags --abbrev=0` with any leading `v` removed, or a default recorded in `CMakeLists.txt` when no tag is reachable. That one value is the project version: it is compiled into the binary (`--version`, `INFO`, `GET /info`) and sets the client library version and the CMake package version.
 
 ## Artifacts
 
@@ -287,7 +287,7 @@ ReadWritePaths=/var/lib/nvecd
 WantedBy=multi-user.target
 ```
 
-`ReadWritePaths` has to cover `snapshot.dir` and, when the write-ahead log is enabled, `wal.dir`. With `ProtectSystem=strict` and those paths missing, the server starts and then fails its first write.
+`ReadWritePaths` has to cover `snapshot.dir` and, when the write-ahead log is enabled, `wal.dir`. With `ProtectSystem=strict` and those paths missing, a server with the write-ahead log enabled fails to start, and one without it starts and then fails its first snapshot save.
 
 Set `logging.file` to an empty string to keep logs on stdout, where the journal collects them, and `logging.json` to `true` for a machine-readable format.
 
@@ -331,4 +331,4 @@ The server writes snapshots and write-ahead log segments under its own account, 
 
 **The server starts but refuses every connection.** `network.allow_cidrs` defaults to empty, which denies everything, and a server started without a configuration file allows only `127.0.0.1/32`. List the client networks explicitly.
 
-**Snapshot or write-ahead log writes fail with a permission error.** The directories named by `snapshot.dir` and `wal.dir` must exist and be writable by the account the server runs as; the server does not create parent directories it lacks permission for.
+**Snapshot or write-ahead log writes fail with a permission error.** The directories named by `snapshot.dir` and `wal.dir` must be owned by the account the server runs as and not writable by group or others (see [Persistence](./persistence.md)). The server creates a missing `snapshot.dir` with its parents but only the last component of `wal.dir`, and it cannot create either where it lacks permission.

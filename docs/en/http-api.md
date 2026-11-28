@@ -111,7 +111,7 @@ Every error body is a single-field object:
 {"error":"Vector not found: zz"}
 ```
 
-`POST /dump/verify` is the exception: a failed verification returns a full body rather than only `error` (see below).
+`POST /dump/verify` and `GET /health/ready` are the exceptions: a failed verification returns a full body rather than only `error`, and a not-ready probe answers `503` with its readiness object (see below).
 
 ## Write routes
 
@@ -153,7 +153,7 @@ Sends several events in one request. Each element of `events` takes the fields o
 
 The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array, empty or longer than 1000 elements is `400`, and no event is applied: `Missing required field: events`, `Field 'events' must be an array`, `Field 'events' must not be empty` or `events accepts at most 1000 items, got <n>`. A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
 
-Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access and writes its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>"}` with the message `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message in its entry, while the elements before it stay applied. An event the deduplication window drops and an event for a deleted item both count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
+Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>"}` with the message `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message in its entry, while the elements before it stay applied. An event the deduplication window drops and an event for a deleted item both count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
 
 The rate limiter counts the request once. Statistics count each element as one `EVENT`, so the `event` entry of `commandstats` grows by the batch size; a request refused as a whole, including one without credentials, counts as one failed `EVENT`.
 
@@ -244,7 +244,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":1,"mode":"fusion","results":[{"explain":{"event_norm":1.0,"event_score":10000.0,"event_weight":0.4,"vector_norm":1.0,"vector_score":0.994,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify` and `explain` follow the TCP options of the same names. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array is `400` as an empty TCP list is. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer` or `Field 'explain' must be a boolean`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)`. An `id` that is empty or carries whitespace or a control character is `400`, and an `id` with no vector is `404` with `Query vector not found: <id>` in the `vectors` and `fusion` modes.
+`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify` and `explain` follow the TCP options of the same names. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array is `400` as an empty TCP list is. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer` or `Field 'explain' must be a boolean`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)`. An `id` that is empty or carries whitespace or a control character is `400`, and an `id` with no vector is `404` with `Query vector not found: <id>` in the `vectors` mode, and in the `fusion` mode when it also has no co-occurrence candidate that passes `filter` and `exclude`.
 
 ### `POST /simv`
 
@@ -291,7 +291,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":1,"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
 ```
 
-The HTTP form of `REC`; [protocol.md](./protocol.md) describes how seeds are chosen and weighted. An unknown context, a context with no seeds, and a search with no candidates all answer `200` with `"count":0`, never an error. With `"explain": true`, each result's `explain` object also carries `seeds`, an array of the seeds that contributed to its events score. `exclude_seen` that is not a boolean is `Field 'exclude_seen' must be a boolean`. A `seeds` that is not a number is `Field 'seeds' must be an integer`, and a number outside 1–10000 or with a fraction is `Invalid seeds value: <v> (must be between 1 and 10000)`. The other fields are read as on `POST /sim`. A `ctx` that is empty or carries whitespace or a control character is `400`.
+The HTTP form of `REC`; [protocol.md](./protocol.md) describes how seeds are chosen and weighted. An unknown context, a context with no seeds, and a search with no candidates all answer `200` with `"count":0`, never an error. With `"explain": true`, a result's `explain` object also carries `seeds`, an array of the seeds that contributed to its events score; a row with no events contribution omits it. `exclude_seen` that is not a boolean is `Field 'exclude_seen' must be a boolean`. A `seeds` that is not a number is `Field 'seeds' must be an integer`, and a number outside 1–10000 or with a fraction is `Invalid seeds value: <v> (must be between 1 and 10000)`. The other fields are read as on `POST /sim`. A `ctx` that is empty or carries whitespace or a control character is `400`.
 
 ### `POST /top`
 
@@ -307,10 +307,10 @@ The HTTP form of `REC`; [protocol.md](./protocol.md) describes how seeds are cho
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
 
 ```json
-OK METASET
+{"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive`, `min_score` and `explain` are not fields of this route and are `400` as `Invalid TOP option: <name>`.
+The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and `min_score` are not fields of this route and are `400` as `Invalid TOP option: <name>`; `explain` is `400` as `explain option is not supported`.
 
 ## Introspection routes
 
@@ -374,7 +374,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive`, `mi
   "total_commands_processed": 1,
   "total_requests": 1,
   "uptime_seconds": 0,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "wal_replay_records_skipped": 0
 }
 ```
@@ -531,11 +531,11 @@ The status is the mapped error status: `404` for a missing file, `422` for an un
   "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": "1",
-    "stores": "4",
+    "version": "2",
+    "stores": "6",
     "flags": "16",
-    "file_size": "575",
-    "timestamp": "1788427664",
+    "file_size": "374",
+    "timestamp": "1795872917",
     "has_statistics": "false"
   }
 }

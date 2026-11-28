@@ -224,17 +224,18 @@ no grouping.
 | `>=` | `filter=rating>=4` | field greater than or equal |
 | `<=` | `filter=rating<=4` | field less than or equal |
 | `in(…)` | `filter=category=in(shoes\|boots\|sandals)` | field equals any listed value |
+| `nin(…)` | `filter=category=nin(books\|music)` | field equals none of the listed values, or is absent |
 
-`in(…)` is written after `=` or `:` and separates its values with `|`. Several
-conditions combine with commas:
+`in(…)` and `nin(…)` are written after `=` or `:` and separate their values with
+`|`. Several conditions combine with commas:
 
 ```bash
 SIM item42 10 using=vectors filter=category=shoes,price<10000,rating>=4
 ```
 
-An item whose metadata lacks the field fails every operator except `!=`, which
-treats an absent field as different from the value. An item with no metadata at
-all therefore survives only an all-`!=` filter.
+An item whose metadata lacks the field fails every operator except `!=` and
+`nin(…)`, which treat an absent field as different from every value. An item with
+no metadata at all therefore survives only a filter made entirely of those two.
 
 `METASET` invalidates the whole query cache, because a metadata change can alter
 which items any filtered query returns. See [caching.md](./caching.md).
@@ -253,9 +254,11 @@ fewer results. The engine over-fetches — three times `top_k` for vector search
 capped at `similarity.max_top_k` — and then backfills: on the ANN path it doubles
 the fetch and searches again until it has `top_k` survivors or the index is
 exhausted, and co-occurrence search does the same doubling against the neighbour
-list. A filtered query therefore fills `top_k` whenever enough matching items
-exist anywhere in the corpus, not merely among the first `top_k` unfiltered
-candidates.
+list. On the exact scan, a filtered query therefore fills `top_k` whenever enough
+matching items exist anywhere in the corpus, not merely among the first `top_k`
+unfiltered candidates. The ANN path stops widening once the index returns fewer
+candidates than requested, so it can come back short, and a `diversify=` cap can
+remove further rows.
 
 `min_score` runs **after** top-k selection. It is a cutoff on the returned rows,
 not a search parameter, so it can only shrink the response. The default of

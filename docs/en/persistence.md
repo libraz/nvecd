@@ -73,7 +73,7 @@ Store data        store_count uint32
 
 The whole-file CRC32 lives in the header, not at the end of the file. The writer emits the header with that field zeroed, writes every section, seeks back to record the real total size, then recomputes the CRC32 over the complete file with the field still zeroed and patches it in at its fixed offset.
 
-The current format is version 2. It always writes **six** store sections, in this order: `events`, `co_occurrence`, `vectors`, `metadata`, `deleted_items`, `item_scores`. A version 2 file must carry exactly those six in that order. A version 1 file, written before the last two existed, carries three sections (no metadata store) or four, and is still read. The reader rejects an unknown name, a repeated name, and a section out of order.
+The current format is version 2. It always writes **six** store sections, in this order: `events`, `co_occurrence`, `vectors`, `metadata`, `deleted_items`, `item_scores`. A version 2 file must carry exactly those six in that order. A version 1 file, written before the last two existed, carries three sections (no metadata store) or four, and is still read. The reader rejects an unknown name and a repeated name in either version, and a version 2 section out of order.
 
 | Section | Contents |
 |---|---|
@@ -112,7 +112,7 @@ Sequence numbers are contiguous across segments; replay treats a gap as corrupti
 
 ### Ordering
 
-**The record is appended before the in-memory mutation, not after.** A write handler validates the command, appends the record, and only then applies it to the stores. A refused append propagates as an error, so a client never receives `OK` for a write the log would not accept; the server also latches a fail-stop state, because a WAL that cannot accept a record can no longer describe what the server did. Until a restart, `EVENT`, `VECSET`, `VECDEL`, `METASET` and `ITEMDEL` are refused with `ERROR READONLY Persistence failure; writes are refused until restart` on both surfaces; the latch is separate from the lock-mode snapshot flag, so a save finishing does not clear it.
+**The record is appended before the in-memory mutation, not after.** A write handler validates the command, appends the record, and only then applies it to the stores. A refused append propagates as an error, so a client never receives `OK` for a write the log would not accept; the server also latches a fail-stop state, because a WAL that cannot accept a record can no longer describe what the server did. Until a restart, `EVENT`, `VECSET`, `VECDEL`, `METASET` and `ITEMDEL` are refused on both surfaces, over TCP with `ERROR READONLY Persistence failure; writes are refused until restart` and over HTTP with `503` and `{"error":"READONLY Persistence failure; writes are refused until restart"}`; the latch is separate from the lock-mode snapshot flag, so a save finishing does not clear it.
 
 An event that the deduplication window rejects is applied as a no-op and writes no record. An event for an item that `ITEMDEL` deleted is dropped the same way and writes no record either.
 
@@ -263,7 +263,7 @@ nvecd-cli -h target-host DUMP LOAD transfer.nvec
 
 Copy only the snapshot file. The `.walseq` sidecar is bound to the WAL of the machine that wrote it and means nothing on another; `DUMP LOAD` writes the destination's own sidecar as part of its handshake.
 
-In fork mode `DUMP SAVE` returns before the file is complete, so a script that copies immediately copies a partial file. Poll `DUMP STATUS` until it reports `completed` for that path, or use `DUMP VERIFY` on the destination before loading — which is worth doing regardless, since it is the only check that the transfer itself was clean.
+In fork mode `DUMP SAVE` returns before the snapshot is published. It is written to a temporary file and renamed into place only on success, so a script that copies immediately finds no file at that path, or an earlier snapshot of the same name. Poll `DUMP STATUS` until it reports `completed` for that path, or use `DUMP VERIFY` on the destination before loading — which is worth doing regardless, since it is the only check that the transfer itself was clean.
 
 For a backup, copying a completed snapshot file is sufficient: it is a self-contained image whose integrity is verifiable offline. The WAL is not a backup artifact — it is truncated against each snapshot and describes only the interval since the last one.
 

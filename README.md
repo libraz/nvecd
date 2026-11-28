@@ -21,26 +21,26 @@ An in-memory search engine that keeps two signals about the same items: the vect
 
 ```bash
 # What was acted on together. No vectors involved.
-nvecd-cli -p 11017 EVENT alice ADD widget 100
-nvecd-cli -p 11017 EVENT alice ADD gasket 80
-nvecd-cli -p 11017 EVENT bob   ADD widget 100
-nvecd-cli -p 11017 EVENT bob   ADD flange 95
+./build/bin/nvecd-cli -p 11017 EVENT alice ADD widget 100
+./build/bin/nvecd-cli -p 11017 EVENT alice ADD gasket 80
+./build/bin/nvecd-cli -p 11017 EVENT bob   ADD widget 100
+./build/bin/nvecd-cli -p 11017 EVENT bob   ADD flange 95
 
-nvecd-cli -p 11017 SIM widget 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM widget 10 using=events
 # (2 results)
 # 1) flange (score: 9500)
 # 2) gasket (score: 8000)
 
 # Give the same items vectors, and content similarity becomes available too.
-nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
-nvecd-cli -p 11017 VECSET gasket 0.15 0.18 0.32 0.41
+./build/bin/nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
+./build/bin/nvecd-cli -p 11017 VECSET gasket 0.15 0.18 0.32 0.41
 
-nvecd-cli -p 11017 SIM widget 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion
 # (2 results)
 # 1) gasket (score: 0.5972)
 # 2) flange (score: 0.4)
 
-nvecd-cli -p 11017 SIMV 10 0.5 0.3 0.2 0.1          # nearest to a query vector
+./build/bin/nvecd-cli -p 11017 SIMV 10 0.5 0.3 0.2 0.1          # nearest to a query vector
 # (2 results)
 # 1) gasket (score: 0.6569)
 # 2) widget (score: 0.6139)
@@ -63,12 +63,12 @@ Events carry a timestamp and decay, so associations age out on their own. Result
 
 ## Install
 
-A C++17 compiler (GCC 9+ or Clang 10+) and CMake 3.15+. Dependencies are fetched during configuration; nothing needs to be installed system-wide.
+A C++17 compiler (GCC 9+ or Clang 10+), CMake 3.15+ and the zlib development files, plus a Python 3 interpreter when tests are built (the default). Every other dependency is fetched during configuration.
 
 ```sh
 git clone https://github.com/libraz/nvecd.git
 cd nvecd
-make          # configure, build, and produce bin/nvecd, bin/nvecd-cli, libnvecdclient
+make          # configure, build, and produce build/bin/nvecd, build/bin/nvecd-cli, build/lib/libnvecdclient
 make test
 ```
 

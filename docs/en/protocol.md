@@ -51,7 +51,7 @@ Responses take five shapes:
 | Shape | Example | Used by |
 |---|---|---|
 | Status line | `OK VECSET` | writes, `CACHE`, `DEBUG` |
-| Result set | `OK RESULTS <n>` followed by `<id> <score>` lines | `SIM`, `SIMV` |
+| Result set | `OK RESULTS <n>` followed by `<id> <score>` lines | `SIM`, `SIMV`, `REC`, `TOP` |
 | Block | `+OK` or `OK <VERB>`, body lines, then `END` | `INFO`, `CONFIG`, `DUMP INFO`, `DUMP STATUS`, `CACHE STATS` |
 | RESP bulk or array | `$<len>` then the value; `*<n>` then `$<len>`/value pairs | `GET`, `SHOW VARIABLES` |
 | Error | `ERROR <message>` | any failure |
@@ -271,7 +271,7 @@ Any other unknown token is a syntax error:
 ERROR Invalid SIM option: bogus=1
 ```
 
-An ID with no vector cannot seed a vector or fusion search:
+An ID with no vector cannot seed a `using=vectors` search. Under `using=fusion` it fails the same way only when it also has no co-occurrence candidate that passes `filter=` and `exclude=`; otherwise fusion ranks those candidates alone:
 
 ```text
 > SIM nosuch 5
@@ -370,7 +370,7 @@ Both of carol's items have weight 100 at the same timestamp, so each is a seed o
 
 An unknown context, a context with no seeds, and a search with no candidates all answer `OK RESULTS 0`, never an error. `using=vectors` with no seed that has a vector is also an empty result, unlike `SIM`, which reports `Query vector not found` in the same situation. Under the default `using=fusion`, seeds without vectors leave the answer to the events side alone. An application that gets an empty answer can fall back to `TOP`.
 
-When the buffer holds a single item and `SIM` on that item succeeds, `REC` returns exactly what `SIM <item>` returns, in all three modes.
+When the buffer holds a single item, `exclude_seen` is `on` and `SIM` on that item succeeds, `REC` returns exactly what `SIM <item>` with the same options returns, in all three modes. With `exclude_seen=off` the item can come back as its own vector neighbour.
 
 ### `TOP`
 
@@ -387,7 +387,7 @@ widget 300.0000
 gasket 180.0000
 ```
 
-Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha` and drops scores below `1e-6`, and with `events.decay_interval_sec: 0` the score is a running total. Pruning does not touch it. An item that has received no event, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
+Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha` and drops scores below `1e-6`, and with `events.decay_interval_sec: 0` the score is a running total. Pruning does not touch it. An item that has received no `ADD` or `SET` event with a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
 
 `TOP` takes neither `min_score=`, `using=` nor `adaptive=`, which are answered `Invalid TOP option: <token>`, and it refuses `explain=` with `explain option is not supported`. Its results are not cached.
 
@@ -432,7 +432,7 @@ A row that `min_score=` drops leaves the block as well. An `explain=on` request 
 
 ### The `filter=` grammar
 
-A filter expression is a comma-separated list of conditions, all of which must match. Each condition is `<field><operator><value>`, with no whitespace anywhere in the token. The field must not be empty and the value must not be empty. Values are typed the same way `METASET` types them.
+A filter expression is a comma-separated list of conditions, all of which must match. Each condition is `<field><operator><value>`. Over TCP the whole expression is one space-delimited token, so it cannot contain a space; the HTTP `filter` string keeps any whitespace as part of the field or value. The field must not be empty and the value must not be empty. Values are typed the same way `METASET` types them.
 
 | Operator | Meaning | Example |
 |---|---|---|
@@ -474,7 +474,7 @@ Reports server, traffic, memory, cache and data counters as an `END`-terminated 
 OK INFO
 
 # Server
-version: 0.4.0
+version: 0.5.0
 uptime_seconds: 0
 
 # Stats
@@ -523,7 +523,7 @@ deleted_item_events_dropped: 0
 END
 ```
 
-`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it.
+`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot.
 
 ### `CONFIG`
 
@@ -920,7 +920,7 @@ $ nvecd-cli -p 11017 INFO
 INFO
 
 # Server
-version: 0.4.0
+version: 0.5.0
 ...
 
 $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"

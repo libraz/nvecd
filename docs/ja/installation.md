@@ -84,7 +84,7 @@ make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Release" configure
 make
 ```
 
-`CMAKE_OPTIONS` を読むのは `configure` ターゲットだけです。`build/` に CMake のキャッシュができた後の `make` はそれを再利用します。`BUILD_TESTS` とインストール先プレフィックスはコマンドラインで指定したときだけ CMake に渡されるため（`make PREFIX=/opt/nvecd install`、`make BUILD_TESTS=OFF configure`）、configure 時に選んだ値は保たれます。それ以外のオプションを変えるには `configure` をやり直します。
+`CMAKE_OPTIONS` を読むのは `configure` ターゲットだけです。`build/` に CMake のキャッシュができた後の `make` はそれを再利用します。`BUILD_TESTS` とインストール先プレフィックスはコマンドラインか環境変数で指定したときだけ CMake に渡されるため（`make PREFIX=/opt/nvecd install`、`make BUILD_TESTS=OFF configure`）、configure 時に選んだ値は保たれます。それ以外のオプションを変えるには `configure` をやり直します。
 
 ## CMake を直接使ってビルドする
 
@@ -126,7 +126,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DNVECD_PORTABLE_BUILD=ON
 
 サニタイザーは排他です。`ENABLE_ASAN` と `ENABLE_TSAN` を両方有効にしたビルドはリンクできません。
 
-バージョンは、環境変数 `NVECD_VERSION` が設定されていればその値、なければ `git describe --tags --abbrev=0` の結果です。この 1 つの値がプロジェクトのバージョンであり、バイナリ（`--version`、`INFO`、`GET /info`）に埋め込まれ、クライアントライブラリと CMake パッケージのバージョンにもなります。
+バージョンは、環境変数 `NVECD_VERSION` が設定されていればその値です。なければ `git describe --tags --abbrev=0` が返すタグから先頭の `v` を除いたもの、タグが見つからなければ `CMakeLists.txt` に記録された既定値になります。この 1 つの値がプロジェクトのバージョンであり、バイナリ（`--version`、`INFO`、`GET /info`）に埋め込まれ、クライアントライブラリと CMake パッケージのバージョンにもなります。
 
 ## 生成される成果物
 
@@ -287,7 +287,7 @@ ReadWritePaths=/var/lib/nvecd
 WantedBy=multi-user.target
 ```
 
-`ReadWritePaths` には `snapshot.dir` と、先行書き込みログを有効にしている場合は `wal.dir` を含める必要があります。`ProtectSystem=strict` のもとでこれらが欠けていると、サーバーは起動したうえで最初の書き込みで失敗します。
+`ReadWritePaths` には `snapshot.dir` と、先行書き込みログを有効にしている場合は `wal.dir` を含める必要があります。`ProtectSystem=strict` のもとでこれらが欠けていると、先行書き込みログを有効にしたサーバーは起動に失敗し、無効なサーバーは起動したうえで最初のスナップショット保存で失敗します。
 
 ログをジャーナルに集めるには `logging.file` を空文字列にして標準出力に出し、機械可読な形式が必要なら `logging.json` を `true` にします。
 
@@ -331,4 +331,4 @@ sudo chmod 640 /etc/nvecd/config.yaml
 
 **サーバーは起動するがすべての接続を拒否する。** `network.allow_cidrs` の既定値は空であり、これはすべて拒否を意味します。また設定ファイルなしで起動したサーバーは `127.0.0.1/32` だけを許可します。クライアントのネットワークを明示的に列挙してください。
 
-**スナップショットや先行書き込みログの書き込みが権限エラーになる。** `snapshot.dir` と `wal.dir` が指すディレクトリは、サーバーを動かすアカウントから書き込める状態で存在している必要があります。権限のない親ディレクトリをサーバーが作成することはありません。
+**スナップショットや先行書き込みログの書き込みが権限エラーになる。** `snapshot.dir` と `wal.dir` が指すディレクトリは、サーバーを動かすアカウントが所有し、グループやその他のユーザーから書き込めない状態である必要があります（[永続化](./persistence.md) を参照）。サーバーは存在しない `snapshot.dir` を親ごと作成しますが、`wal.dir` は最後の階層しか作成せず、権限のない場所にはどちらも作成できません。

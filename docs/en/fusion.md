@@ -29,9 +29,10 @@ See [vector-search.md](./vector-search.md).
 `using=fusion` runs both and merges them. It is the default: a `SIM` with no
 `using=` is a fusion query.
 
-Fusion applies to `SIM` only. `SIMV` has no `using=` option at all — the parser
-rejects it — because `SIMV` ranks against a raw query vector and there is no item
-ID from which to look up co-occurrence neighbours.
+Fusion applies to `SIM` and `REC`, both of which default to it and accept
+`adaptive=`. `SIMV` has no `using=` or `adaptive=` option — the parser rejects
+both — because `SIMV` ranks against a raw query vector and there is no item ID
+from which to look up co-occurrence neighbours.
 
 ## Normalizing before merging
 
@@ -50,8 +51,8 @@ normalized = (score - min) / (max - min)
 The consequence worth knowing is that this is *relative*: the weakest candidate
 in each list normalizes to exactly 0 and contributes nothing from that side, and
 the strongest normalizes to 1 regardless of how strong it actually was. What the
-merge consumes is each candidate's rank position within its own source, spread
-across 0–1.
+merge consumes is where each candidate's score sits between the weakest and the
+strongest in its own source, on a 0–1 scale; it is not the candidate's ordinal rank.
 
 Two cases skip the spread and clamp the raw score into 0–1 instead: a list with
 one or zero candidates, and a list whose scores are all within `1e-4` of each
@@ -96,7 +97,7 @@ event_weight  = fusion_beta  / (fusion_alpha + fusion_beta)
 
 With the defaults the two already sum to 1, so the rescaling changes nothing. It
 matters when the pair is configured to something else — `0.8` and `0.4` behave
-identically to `0.67` and `0.33`, because only the ratio between them is
+identically to `0.6` and `0.3`, because only the ratio between them is
 meaningful.
 
 The merged list is sorted descending and truncated to `top_k`.
@@ -129,11 +130,11 @@ Merging with `vector_weight = 0.6` and `event_weight = 0.4`:
 | itemD | absent | 0.4 × 0.00 = 0.00 | 0.00 |
 
 The response is `itemC`, `itemB`, `itemE`. `itemC` wins because it is the only
-candidate strong on both sides — it is third by raw co-occurrence and first by
-vector similarity, and neither list alone would have ranked it first. `itemE`,
+candidate strong on both sides — it is second by raw co-occurrence and first by
+vector similarity, and co-occurrence alone would have ranked `itemB` first. `itemE`,
 which co-occurrence never saw, still places third on vector similarity alone.
-`itemD` falls out because it was the weakest co-occurrence candidate and
-normalized to 0.
+`itemD` ranks fourth and is cut by `top_k=3`: it was the weakest co-occurrence
+candidate and normalized to 0.
 
 ## Adaptive fusion
 
@@ -143,9 +144,10 @@ co-occurrence side is not merely weaker there, it is close to noise, and giving
 it a fixed 0.4 of the score actively degrades the result.
 
 Adaptive fusion moves the weight with how much co-occurrence data the queried
-item actually has. Maturity is the item's neighbour count in the co-occurrence
-index — the true count, not the number of candidates the query fetched, so a
-small `top_k` cannot make a mature item look new:
+item actually has. Maturity is the number of the item's co-occurrence
+neighbours with a positive score, counted in the index — not the number of
+candidates the query fetched, so a small `top_k` cannot make a mature item look
+new:
 
 ```text
 ratio         = min(1, neighbor_count / adaptive_maturity_threshold)
@@ -194,11 +196,12 @@ or used both. Without it, a fusion result standing on the vector side alone woul
 top out at 0.6 with the default weights, and a cutoff tuned against
 `using=vectors` would silently reject everything.
 
-Failures are distinguished from emptiness. If both sides fail, the query returns
-an error. If the queried ID exists in neither the co-occurrence index nor the
-vector store, the vector store's not-found error is returned, rather than an
-empty result that would hide a typo in the ID. If exactly one side fails, the
-query proceeds on the other and the failure is logged — with the deliberate
+Failures are distinguished from emptiness. The co-occurrence side returns a list,
+possibly empty, and never fails. If the vector side fails and co-occurrence has no
+candidates, the query returns the vector side's error — for an ID that exists in
+neither store that is the not-found error, rather than an empty result that would
+hide a typo in the ID. If the vector side fails while co-occurrence has candidates,
+the query proceeds on those and the failure is logged — with the deliberate
 exception of a missing vector, which is the expected cold-start case and would
 otherwise produce a warning on every such query.
 
