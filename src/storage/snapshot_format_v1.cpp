@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -23,6 +24,7 @@
 #include <variant>
 #include <vector>
 
+#include "events/id_validation.h"
 #include "utils/path_utils.h"
 #include "utils/structured_log.h"
 
@@ -48,6 +50,13 @@ constexpr const char* kEventsStoreName = "events";
 constexpr const char* kCoOccurrenceStoreName = "co_occurrence";
 constexpr const char* kVectorsStoreName = "vectors";
 constexpr const char* kMetadataStoreName = "metadata";
+constexpr const char* kDeletedItemsStoreName = "deleted_items";
+constexpr const char* kItemScoresStoreName = "item_scores";
+
+/// Every store section of a version 2 snapshot, in the order it must appear.
+constexpr std::array<const char*, 6> kVersion2StoreOrder = {kEventsStoreName,       kCoOccurrenceStoreName,
+                                                            kVectorsStoreName,      kMetadataStoreName,
+                                                            kDeletedItemsStoreName, kItemScoresStoreName};
 
 enum class MetadataValueType : uint8_t {
   kString = 1,
@@ -1207,6 +1216,156 @@ Expected<void, Error> DeserializeMetadataStore(std::istream& input_stream, vecto
 }
 
 // ============================================================================
+// Deleted Items and Item Scores Serialization
+// ============================================================================
+
+namespace {
+
+Expected<void, Error> SerializeDeletedItems(std::ostream& output_stream, const events::EventStore& event_store) {
+  const std::vector<std::string> deleted = event_store.GetDeletedItems();
+  auto item_count = CheckedSizeToU32(deleted.size(), std::numeric_limits<uint32_t>::max(), "deleted item count");
+  if (!item_count) {
+    return MakeUnexpected(item_count.error());
+  }
+  if (!WriteBinary(output_stream, *item_count)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write deleted item count"));
+  }
+  for (const auto& item_id : deleted) {
+    if (!WriteString(output_stream, item_id)) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write deleted item ID"));
+    }
+  }
+  return {};
+}
+
+/// Restore deleted ids into a store whose events section was already read.
+Expected<void, Error> DeserializeDeletedItems(std::istream& input_stream, events::EventStore& event_store) {
+  uint32_t item_count = 0;
+  if (!ReadBinary(input_stream, item_count)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read deleted item count"));
+  }
+  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * sizeof(uint32_t))) {
+    return MakeUnexpected(
+        MakeError(ErrorCode::kStorageDumpReadError, "Deleted item count exceeds remaining store data"));
+  }
+  std::unordered_set<std::string> seen;
+  for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
+    std::string item_id;
+    if (!ReadString(input_stream, item_id)) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read deleted item ID"));
+    }
+    if (!seen.insert(item_id).second) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Duplicate deleted item '" + item_id + "'"));
+    }
+    auto restored = event_store.RestoreDeletedItem(item_id);
+    if (!restored) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, restored.error().message()));
+    }
+  }
+  return {};
+}
+
+Expected<void, Error> SerializeItemScores(std::ostream& output_stream, const events::CoOccurrenceIndex& co_index) {
+  const auto scores = co_index.GetAllItemScores();
+  auto item_count = CheckedSizeToU32(scores.size(), std::numeric_limits<uint32_t>::max(), "item score count");
+  if (!item_count) {
+    return MakeUnexpected(item_count.error());
+  }
+  if (!WriteBinary(output_stream, *item_count)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write item score count"));
+  }
+  for (const auto& [item_id, score] : scores) {
+    if (!WriteString(output_stream, item_id) || !WriteBinary(output_stream, score)) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write item score"));
+    }
+  }
+  return {};
+}
+
+/// Restore popularity scores into an index whose co-occurrence section was already read.
+Expected<void, Error> DeserializeItemScores(std::istream& input_stream, events::CoOccurrenceIndex& co_index) {
+  uint32_t item_count = 0;
+  if (!ReadBinary(input_stream, item_count)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item score count"));
+  }
+  constexpr uint64_t kMinSerializedItemScoreSize = sizeof(uint32_t) + sizeof(double);
+  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * kMinSerializedItemScoreSize)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Item score count exceeds remaining store data"));
+  }
+  std::unordered_set<std::string> seen;
+  for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
+    std::string item_id;
+    double score = 0.0;
+    if (!ReadString(input_stream, item_id) || !ReadBinary(input_stream, score)) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item score"));
+    }
+    auto id_valid = events::ValidateIdentifier("ID", item_id);
+    if (!id_valid) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, id_valid.error().message()));
+    }
+    if (!std::isfinite(score) || score <= 0.0) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Invalid item score for '" + item_id + "'"));
+    }
+    if (!seen.insert(item_id).second) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Duplicate item score '" + item_id + "'"));
+    }
+    co_index.RestoreItemScore(item_id, score);
+  }
+  return {};
+}
+
+/// Keep the smaller of the current candidate and @p item_id, so the report does not depend on hash order.
+void NoteLiveDeletedItem(const std::unordered_set<std::string>& deleted, const std::string& item_id,
+                         std::string& offending) {
+  if (deleted.count(item_id) != 0 && (offending.empty() || item_id < offending)) {
+    offending = item_id;
+  }
+}
+
+/// Reject a snapshot whose deleted ids still appear in any other section.
+Expected<void, Error> CheckDeletedItemsHaveNoLiveState(const events::EventStore& event_store,
+                                                       const events::CoOccurrenceIndex& co_index,
+                                                       const vectors::VectorStore& vector_store,
+                                                       const vectors::MetadataStore& metadata_store) {
+  const std::vector<std::string> deleted_list = event_store.GetDeletedItems();
+  if (deleted_list.empty()) {
+    return {};
+  }
+  const std::unordered_set<std::string> deleted(deleted_list.begin(), deleted_list.end());
+  std::string offending;
+  for (const auto& ctx : event_store.GetAllContexts()) {
+    for (const auto& event : event_store.GetEvents(ctx)) {
+      NoteLiveDeletedItem(deleted, event.item_id, offending);
+    }
+  }
+  for (const auto& item_id : co_index.GetAllItems()) {
+    NoteLiveDeletedItem(deleted, item_id, offending);
+    for (const auto& neighbor : co_index.GetAllNeighbors(item_id)) {
+      NoteLiveDeletedItem(deleted, neighbor.first, offending);
+    }
+  }
+  for (const auto& entry : co_index.GetAllItemScores()) {
+    NoteLiveDeletedItem(deleted, entry.first, offending);
+  }
+  {
+    auto metadata_lock = metadata_store.AcquireReadLock();
+    const auto& all_metadata = metadata_store.GetAll();
+    for (const auto& item_id : deleted_list) {
+      if (vector_store.HasVector(item_id) || all_metadata.count(item_id) != 0) {
+        NoteLiveDeletedItem(deleted, item_id, offending);
+      }
+    }
+  }
+  if (!offending.empty()) {
+    return MakeUnexpected(
+        MakeError(ErrorCode::kStorageDumpReadError, "Deleted item '" + offending + "' has live state"));
+  }
+  return {};
+}
+
+}  // namespace
+
+// ============================================================================
 // Main Snapshot Write/Read Functions
 // ============================================================================
 
@@ -1312,6 +1471,12 @@ snapshot_format::CRCErrorType StoreDataCrcErrorType(const std::string& store_nam
   }
   if (store_name == kMetadataStoreName) {
     return snapshot_format::CRCErrorType::MetadataStoreCRC;
+  }
+  if (store_name == kDeletedItemsStoreName) {
+    return snapshot_format::CRCErrorType::DeletedItemsCRC;
+  }
+  if (store_name == kItemScoresStoreName) {
+    return snapshot_format::CRCErrorType::ItemScoresCRC;
   }
   return snapshot_format::CRCErrorType::FileCRC;
 }
@@ -1497,8 +1662,8 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
       }
     }
 
-    // Write store data section
-    uint32_t store_count = metadata_store != nullptr ? 4 : 3;  // events, co_occurrence, vectors, metadata
+    // Write store data section: every version 2 store, in kVersion2StoreOrder
+    auto store_count = static_cast<uint32_t>(kVersion2StoreOrder.size());
     WriteBinary(sink.tracked, store_count);
 
     auto events_write =
@@ -1522,13 +1687,27 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
       return vectors_write;
     }
 
-    if (metadata_store != nullptr) {
-      auto metadata_write =
-          WriteStoreSection(sink, kMetadataStoreName, "metadata", nullptr, max_store_stats_size, max_store_data_size,
-                            [&](std::ostream& section) { return SerializeMetadataStore(section, *metadata_store); });
-      if (!metadata_write) {
-        return metadata_write;
-      }
+    vectors::MetadataStore empty_metadata_store;
+    const auto& written_metadata = metadata_store != nullptr ? *metadata_store : empty_metadata_store;
+    auto metadata_write =
+        WriteStoreSection(sink, kMetadataStoreName, "metadata", nullptr, max_store_stats_size, max_store_data_size,
+                          [&](std::ostream& section) { return SerializeMetadataStore(section, written_metadata); });
+    if (!metadata_write) {
+      return metadata_write;
+    }
+
+    auto deleted_items_write = WriteStoreSection(
+        sink, kDeletedItemsStoreName, "deleted items", store_stats, max_store_stats_size, max_store_data_size,
+        [&](std::ostream& section) { return SerializeDeletedItems(section, event_store); });
+    if (!deleted_items_write) {
+      return deleted_items_write;
+    }
+
+    auto item_scores_write = WriteStoreSection(
+        sink, kItemScoresStoreName, "item scores", store_stats, max_store_stats_size, max_store_data_size,
+        [&](std::ostream& section) { return SerializeItemScores(section, co_index); });
+    if (!item_scores_write) {
+      return item_scores_write;
     }
 
     // Check stream state after all store writes
@@ -1688,9 +1867,14 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
     if (!ReadFolded(input_stream, file_crc, store_count)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read store count"));
     }
-    if (store_count < 3 || store_count > 4) {
+    const bool is_version1 = opened.version == 1;
+    if (is_version1 && (store_count < 3 || store_count > 4)) {
       return MakeUnexpected(
           MakeError(ErrorCode::kStorageDumpReadError, "Snapshot store count must be between 3 and 4"));
+    }
+    if (!is_version1 && store_count != kVersion2StoreOrder.size()) {
+      return MakeUnexpected(
+          MakeError(ErrorCode::kStorageDumpReadError, "Snapshot store count must be 6 for version 2"));
     }
 
     std::unordered_set<std::string> seen_stores;
@@ -1701,9 +1885,18 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
       if (!ReadStringFolded(input_stream, file_crc, store_name)) {
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read store name"));
       }
-      if (store_name != kEventsStoreName && store_name != kCoOccurrenceStoreName && store_name != kVectorsStoreName &&
-          store_name != kMetadataStoreName) {
+      const bool is_version1_store = store_name == kEventsStoreName || store_name == kCoOccurrenceStoreName ||
+                                     store_name == kVectorsStoreName || store_name == kMetadataStoreName;
+      const bool is_version2_store =
+          is_version1_store || store_name == kDeletedItemsStoreName || store_name == kItemScoresStoreName;
+      if (is_version1 ? !is_version1_store : !is_version2_store) {
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Unknown store name: '" + store_name + "'"));
+      }
+      // Each reader clears its own store, so a later events or co_occurrence
+      // section would erase deleted ids or item scores read before it.
+      if (!is_version1 && store_name != kVersion2StoreOrder[store_idx]) {
+        return MakeUnexpected(
+            MakeError(ErrorCode::kStorageDumpReadError, "Snapshot store '" + store_name + "' is out of order"));
       }
       if (!seen_stores.insert(store_name).second) {
         return MakeUnexpected(
@@ -1790,6 +1983,16 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
         if (!deserialize_result) {
           return deserialize_result;
         }
+      } else if (store_name == kDeletedItemsStoreName) {
+        auto deserialize_result = DeserializeDeletedItems(store_data_ss, event_store);
+        if (!deserialize_result) {
+          return deserialize_result;
+        }
+      } else if (store_name == kItemScoresStoreName) {
+        auto deserialize_result = DeserializeItemScores(store_data_ss, co_index);
+        if (!deserialize_result) {
+          return deserialize_result;
+        }
       }
       if (!IsFullyConsumed(store_data_ss)) {
         return MakeUnexpected(
@@ -1812,6 +2015,11 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
               MakeError(ErrorCode::kStorageDumpReadError, "Metadata references missing vector: '" + item_id + "'"));
         }
       }
+    }
+    auto live_state_result = CheckDeletedItemsHaveNoLiveState(
+        event_store, co_index, vector_store, metadata_store != nullptr ? *metadata_store : discarded_metadata_store);
+    if (!live_state_result) {
+      return live_state_result;
     }
     if (!IsFullyConsumed(input_stream)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Trailing bytes after final store section"));

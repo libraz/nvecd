@@ -1,19 +1,21 @@
 /**
  * @file snapshot_format_v1.h
- * @brief Snapshot file format Version 1 serialization/deserialization
+ * @brief Snapshot file format serialization/deserialization (versions 1 and 2)
  *
  * Reference: ../mygram-db/src/storage/dump_format_v1.h
  * Reusability: 85% (adapted for nvecd stores: EventStore, CoOccurrenceIndex, VectorStore)
  *
- * This file defines the Version 1 snapshot format for nvecd. Snapshots are binary
- * files (.dmp) that contain the complete database state including configuration,
- * event store, co-occurrence index, and vector store.
+ * This file defines the snapshot format for nvecd. Snapshots are binary files
+ * (.dmp) that contain the complete database state including configuration,
+ * event store, co-occurrence index, and vector store. Version 2 is the Version 1
+ * layout with two more store sections; the writer always produces version 2 and
+ * the reader accepts both.
  *
  * File Structure:
  * ┌─────────────────────────────────────────────────────────────┐
  * │ Fixed File Header (8 bytes)                                 │
  * │   - Magic: "NVEC" (4 bytes)                                 │
- * │   - Format Version: 1 (4 bytes)                             │
+ * │   - Format Version: 1 or 2 (4 bytes)                        │
  * ├─────────────────────────────────────────────────────────────┤
  * │ Version 1 Header (variable length)                          │
  * │   - Header Size                                             │
@@ -34,8 +36,12 @@
  * │   - Snapshot Statistics                                     │
  * ├─────────────────────────────────────────────────────────────┤
  * │ Store Data Section                                          │
- * │   - Store Count (4 bytes): 4, or 3 without a metadata store │
- * │     (events, co_occurrence, vectors, metadata)              │
+ * │   - Store Count (4 bytes)                                   │
+ * │     version 1: 3 or 4, in any order (events, co_occurrence, │
+ * │       vectors, optional metadata)                           │
+ * │     version 2: exactly 6, in this order (events,            │
+ * │       co_occurrence, vectors, metadata, deleted_items,      │
+ * │       item_scores)                                          │
  * │   ┌───────────────────────────────────────────────────────┐│
  * │   │ For each store:                                       ││
  * │   │   - Store Name (length-prefixed string)               ││
@@ -58,14 +64,20 @@
  *     positive-filtered query view.
  *   - VectorStore: the vector dimension is a fixed-width uint64_t so snapshots
  *     are portable across 32/64-bit builds.
+ *   - deleted_items (version 2): uint32 count, then count length-prefixed ids.
+ *   - item_scores (version 2): uint32 count, then count {id (string), score
+ *     (float64)} records.
  *
- * @note Format version is fixed at 1. The on-disk layout above reflects a
- *       pre-release revision of V1 (added event type/timestamp persistence,
- *       full co-occurrence enumeration, fixed-width dimension). Because nvecd
- *       has not shipped a stable release, this is an intentional clean break:
- *       snapshots written by an earlier pre-release build of V1 are not
- *       readable and will fail integrity verification (section/file CRC32 or
- *       a truncated read) rather than load corrupt state.
+ * Version 2 fixes the section order because each section reader clears its
+ * store first: deleted ids live in the EventStore and item scores in the
+ * CoOccurrenceIndex, so reading them before those sections would lose them. A
+ * version 2 file whose deleted ids still appear in another section is
+ * rejected; the writer never produces one.
+ *
+ * @note Snapshots written by a pre-release build of V1 (before event
+ *       type/timestamp persistence, full co-occurrence enumeration and the
+ *       fixed-width dimension) are not readable and fail integrity
+ *       verification rather than load corrupt state.
  */
 
 #pragma once
@@ -233,7 +245,7 @@ Expected<void, Error> WriteHeaderV1(std::ostream& output_stream, const HeaderV1&
 Expected<void, Error> ReadHeaderV1(std::istream& input_stream, HeaderV1& header);
 
 /**
- * @brief Write complete snapshot to file (Version 1 format)
+ * @brief Write complete snapshot to file (version 2 format)
  *
  * Creates a snapshot file containing the complete database state. The write process
  * is atomic - data is first written to a temporary file, then renamed on success.
@@ -243,7 +255,8 @@ Expected<void, Error> ReadHeaderV1(std::istream& input_stream, HeaderV1& header)
  * - V1 header (metadata, flags, CRC32)
  * - Configuration section
  * - Statistics section (if stats provided)
- * - Store data (EventStore, CoOccurrenceIndex, VectorStore)
+ * - Store data (events, co_occurrence, vectors, metadata, deleted_items,
+ *   item_scores); metadata is written empty when no metadata store is given
  *
  * CRC32 checksums are calculated for:
  * - Entire file (file_crc32 in header)
@@ -313,7 +326,7 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
                                       bool suppress_logging = false, const SnapshotWriteLimits* limits = nullptr);
 
 /**
- * @brief Read complete snapshot from file (Version 1 format)
+ * @brief Read complete snapshot from file (version 1 or 2 format)
  *
  * Loads a snapshot file and restores the complete database state. All data is
  * validated using CRC32 checksums to ensure integrity.
@@ -410,8 +423,8 @@ uint32_t CalculateCRC32(const std::string& str);
  * the actual data.
  */
 struct SnapshotInfo {
-  uint32_t version = 0;         // Format version (1 for V1)
-  uint32_t store_count = 0;     // Number of stores in snapshot (should be 3)
+  uint32_t version = 0;         // Format version (1 or 2)
+  uint32_t store_count = 0;     // Number of stores in snapshot (3-4 for version 1, 6 for version 2)
   uint32_t flags = 0;           // Feature flags (see snapshot_format::flags_v1)
   uint64_t file_size = 0;       // Total file size in bytes
   uint64_t timestamp = 0;       // Unix timestamp when snapshot was created
@@ -426,7 +439,7 @@ struct SnapshotInfo {
  *
  * Information extracted:
  * - Format version
- * - Store count (should be 3: events, co_occurrence, vectors)
+ * - Store count (3-4 for version 1, 6 for version 2)
  * - Feature flags (statistics, CRC, etc.)
  * - File size
  * - Creation timestamp

@@ -15,7 +15,7 @@
  *   - 4 bytes: Format version (uint32_t, little-endian)
  *
  * The fixed header is followed by version-specific data.
- * See snapshot_format_v1.h for Version 1 format details.
+ * See snapshot_format_v1.h for the layout of versions 1 and 2.
  */
 
 #pragma once
@@ -39,11 +39,11 @@ constexpr std::array<char, 4> kMagicNumber = {'N', 'V', 'E', 'C'};
 
 // Current format version (version we write)
 // Increment when introducing breaking changes to the format
-constexpr uint32_t kCurrentVersion = 1;
+constexpr uint32_t kCurrentVersion = 2;
 
 // Maximum supported version (versions we can read)
 // Must be >= kCurrentVersion, can support newer versions for forward compatibility
-constexpr uint32_t kMaxSupportedVersion = 1;
+constexpr uint32_t kMaxSupportedVersion = 2;
 
 // Minimum supported version (oldest version we can read)
 // Must be <= kCurrentVersion, set to 1 to support all versions since initial release
@@ -123,6 +123,8 @@ enum class CRCErrorType : std::uint8_t {
   CoOccurrenceCRC = 6,   // CoOccurrenceIndex data CRC mismatch
   VectorStoreCRC = 7,    // VectorStore data CRC mismatch
   MetadataStoreCRC = 8,  // MetadataStore data CRC mismatch
+  DeletedItemsCRC = 9,   // Deleted item ids data CRC mismatch
+  ItemScoresCRC = 10,    // Item popularity scores data CRC mismatch
 };
 
 /**
