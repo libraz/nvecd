@@ -613,10 +613,10 @@ TEST(CommandParserTest, AdminCommandsRejectExtraAndMissingTokens) {
 }
 
 TEST(CommandParserTest, LookupIdsFollowTheStoredIdentifierRule) {
-  for (const char* request : {"SIM a\x01 5", "METASET a\x7F k:v", "VECDEL a\x02"}) {
+  for (const char* request : {"SIM a\x01 5", "METASET a\x7F k:v", "VECDEL a\x02", "ITEMDEL a\x03"}) {
     auto result = ParseCommand(request);
     ASSERT_FALSE(result.has_value()) << request;
-    EXPECT_EQ(result.error().code(), ErrorCode::kInvalidArgument) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandInvalidArgument) << request;
     EXPECT_EQ(result.error().message(), "ID must not contain whitespace or control characters");
   }
 }

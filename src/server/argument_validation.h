@@ -46,7 +46,7 @@ bool IsValidSearchMode(std::string_view mode);
  * surfaces to the commands that only look an id up, so an id no store could
  * hold is a client error rather than a lookup miss.
  *
- * @return Success or kInvalidArgument
+ * @return Success or kCommandInvalidArgument
  */
 utils::Expected<void, utils::Error> ValidateItemId(const std::string& id);
 

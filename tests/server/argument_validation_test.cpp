@@ -114,6 +114,7 @@ TEST(ArgumentValidationTest, ExcludeListRules) {
   ASSERT_FALSE(bad_id.has_value());
   EXPECT_EQ(bad_id.error().code(), utils::ErrorCode::kCommandInvalidArgument);
   EXPECT_EQ(bad_id.error().message(), ValidateItemId("b\tc").error().message());
+  EXPECT_EQ(ValidateItemId("b\tc").error().code(), utils::ErrorCode::kCommandInvalidArgument);
 
   auto none = ValidateExcludeIds({});
   ASSERT_FALSE(none.has_value());

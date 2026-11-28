@@ -185,8 +185,7 @@ utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const
           utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "exclude contains an empty ID"));
     }
     if (auto id_check = ValidateItemId(id); !id_check) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, id_check.error().message()));
+      return utils::MakeUnexpected(id_check.error());
     }
     if (seen.insert(id).second) {
       unique.push_back(id);
@@ -250,7 +249,8 @@ utils::Expected<int, utils::Error> ParseSeeds(std::string_view text) {
 
 utils::Expected<void, utils::Error> ValidateItemId(const std::string& id) {
   if (auto id_check = events::ValidateIdentifier("ID", id); !id_check) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument, id_check.error().message()));
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, id_check.error().message()));
   }
   return {};
 }
