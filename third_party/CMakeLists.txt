@@ -74,7 +74,7 @@ endif()
 FetchContent_Declare(
   lz4
   GIT_REPOSITORY https://github.com/lz4/lz4.git
-  GIT_TAG v1.10.0
+  GIT_TAG v1.11.1
   # lz4 keeps its CMake project under build/cmake and builds command line tools
   # and install rules nvecd has no use for. Naming a subdirectory that holds no
   # CMakeLists.txt fetches the sources without configuring the upstream project,
@@ -120,7 +120,7 @@ endif()
 FetchContent_Declare(
   httplib
   GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-  GIT_TAG v0.62.0
+  GIT_TAG v0.67.0
 )
 set(HTTPLIB_REQUIRE_OPENSSL OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_REQUIRE_ZLIB OFF CACHE BOOL "" FORCE)
