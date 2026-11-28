@@ -13,7 +13,9 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 namespace nvecd::server {
@@ -37,7 +39,9 @@ inline constexpr int kScorePrecision = 4;
  * @return Fixed-point decimal string (e.g. "0.9245")
  */
 inline std::string FormatScore(float score) {
-  std::array<char, 32> buffer{};
+  // Sign, every integer digit of the largest finite float, point, decimals, NUL.
+  constexpr size_t kBufferSize = 1 + (std::numeric_limits<float>::max_exponent10 + 1) + 1 + kScorePrecision + 1;
+  std::array<char, kBufferSize> buffer{};
   std::snprintf(buffer.data(), buffer.size(), "%.*f", kScorePrecision, static_cast<double>(score));
   return std::string(buffer.data());
 }

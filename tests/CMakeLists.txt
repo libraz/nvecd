@@ -170,6 +170,15 @@ target_link_libraries(argument_validation_test
 )
 gtest_discover_tests(argument_validation_test)
 
+add_executable(score_format_test
+  server/score_format_test.cpp
+)
+target_link_libraries(score_format_test
+  nvecd_server
+  gtest_main
+)
+gtest_discover_tests(score_format_test)
+
 add_executable(io_reactor_test
   server/io_reactor_test.cpp
 )
