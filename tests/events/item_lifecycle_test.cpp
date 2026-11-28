@@ -5,7 +5,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -39,6 +43,32 @@ void Ingest(CoOccurrenceIndex& index, const std::string& item_id, int score, Eve
 }
 
 using Scores = std::vector<std::pair<std::string, double>>;
+
+std::string ItemId(size_t index) {
+  return "item" + std::to_string(index);
+}
+
+// Restores item0..item<count-1> with distinct scores step, 2*step, ...
+void FillDistinct(CoOccurrenceIndex& index, size_t count, double step) {
+  for (size_t i = 0; i < count; ++i) {
+    index.RestoreItemScore(ItemId(i), step * static_cast<double>(i + 1));
+  }
+}
+
+// The best count popularity scores by brute-force sort: score descending, then ascending id.
+Scores ReferenceTop(const CoOccurrenceIndex& index, size_t count) {
+  Scores all = index.GetAllItemScores();
+  std::sort(all.begin(), all.end(), [](const auto& lhs, const auto& rhs) {
+    if (lhs.second != rhs.second) {
+      return lhs.second > rhs.second;
+    }
+    return lhs.first < rhs.first;
+  });
+  if (all.size() > count) {
+    all.resize(count);
+  }
+  return all;
+}
 
 TEST(ItemLifecycleTest, DeleteItemPurgesEveryContextBuffer) {
   EventStore store(MakeConfig());
@@ -330,6 +360,180 @@ TEST(ItemLifecycleTest, ConcurrentDeleteItemAndIngest) {
     }
   }
   EXPECT_TRUE(found_live_event);
+}
+
+TEST(ItemLifecycleTest, TopItemsTrackIncrementsAcrossTheCachedBoundary) {
+  constexpr size_t kCapacity = kTopItemsCacheCapacity;
+  CoOccurrenceIndex index;
+  FillDistinct(index, kCapacity + 5, 10.0);  // item0..item4 sit below the cached worst, item5 = 60
+
+  // An outsider climbs past the cached worst.
+  Ingest(index, "item0", 55, EventType::ADD);  // 65
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+
+  // A cached item moves to the top.
+  Ingest(index, "item6", 200000, EventType::ADD);
+  EXPECT_EQ(index.GetTopItems(1), (Scores{{"item6", 200070.0}}));
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+
+  // A new item beats the cached worst; an outsider that stays below changes nothing.
+  Ingest(index, "fresh", 66, EventType::ADD);
+  Ingest(index, "item1", 5, EventType::ADD);  // 25
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+}
+
+TEST(ItemLifecycleTest, TopItemsOrderTiesCreatedByDecayById) {
+  constexpr double kAlpha = 0.75;
+  // Find two adjacent doubles that the decay multiply rounds to one value.
+  double lower = 3.0;
+  bool merged = false;
+  for (int step = 0; step < 64 && !merged; ++step) {
+    merged = lower * kAlpha == std::nextafter(lower, 4.0) * kAlpha;
+    if (!merged) {
+      lower = std::nextafter(lower, 4.0);
+    }
+  }
+  ASSERT_TRUE(merged);
+  const double higher = std::nextafter(lower, 4.0);
+
+  CoOccurrenceIndex index;
+  index.RestoreItemScore("tie_b", higher);
+  index.RestoreItemScore("tie_a", lower);
+  index.RestoreItemScore("top", 100.0);
+  ASSERT_EQ(index.GetTopItems(3), (Scores{{"top", 100.0}, {"tie_b", higher}, {"tie_a", lower}}));
+
+  index.ApplyDecay(kAlpha);
+  const double tied = lower * kAlpha;
+  EXPECT_EQ(index.GetTopItems(3), (Scores{{"top", 75.0}, {"tie_a", tied}, {"tie_b", tied}}));
+  EXPECT_EQ(index.GetTopItems(2), (Scores{{"top", 75.0}, {"tie_a", tied}}));
+
+  index.ApplyDecay(0.0);
+  EXPECT_TRUE(index.GetTopItems(1).empty());
+  Ingest(index, "fresh", 4, EventType::ADD);
+  EXPECT_EQ(index.GetTopItems(1), (Scores{{"fresh", 4.0}}));
+}
+
+TEST(ItemLifecycleTest, TopItemsRefillAfterRemoveItem) {
+  constexpr size_t kCapacity = kTopItemsCacheCapacity;
+  CoOccurrenceIndex index;
+  FillDistinct(index, kCapacity + 2, 10.0);  // item0 = 10 and item1 = 20 sit below the cache
+
+  ASSERT_TRUE(index.RemoveItem(ItemId(kCapacity + 1)));  // the top, a cached item
+  // item1 must have taken the freed slot, so item0 rising to 11 stays outside.
+  Ingest(index, "item0", 1, EventType::ADD);
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+
+  ASSERT_TRUE(index.RemoveItem("item0"));  // an outsider
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+}
+
+TEST(ItemLifecycleTest, TopItemsBeyondTheCacheFallBackToTheScan) {
+  constexpr size_t kCapacity = kTopItemsCacheCapacity;
+  CoOccurrenceIndex index;
+  FillDistinct(index, kCapacity + 3, 1.0);
+
+  EXPECT_EQ(index.GetTopItems(kCapacity + 2), ReferenceTop(index, kCapacity + 2));
+  const auto everything = index.GetTopItems(kCapacity + 10);
+  EXPECT_EQ(everything.size(), kCapacity + 3);
+  EXPECT_EQ(everything, ReferenceTop(index, kCapacity + 3));
+}
+
+TEST(ItemLifecycleTest, TopItemsFollowRestoreItemScoreDecrease) {
+  constexpr size_t kCapacity = kTopItemsCacheCapacity;
+  CoOccurrenceIndex index;
+  FillDistinct(index, kCapacity + 1, 10.0);  // item0 = 10 sits below the cache
+
+  // The top item drops below everything; item0 must take its place.
+  index.RestoreItemScore(ItemId(kCapacity), 1.0);
+  EXPECT_EQ(index.GetTopItems(1), (Scores{{ItemId(kCapacity - 1), 10.0 * static_cast<double>(kCapacity)}}));
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+
+  // Restoring the outsider high brings it back to the top.
+  index.RestoreItemScore(ItemId(kCapacity), 1e9);
+  EXPECT_EQ(index.GetTopItems(kCapacity), ReferenceTop(index, kCapacity));
+
+  // Below capacity a decrease reorders without losing anyone.
+  CoOccurrenceIndex small;
+  small.RestoreItemScore("a", 9.0);
+  small.RestoreItemScore("b", 5.0);
+  small.RestoreItemScore("a", 1.0);
+  EXPECT_EQ(small.GetTopItems(2), (Scores{{"b", 5.0}, {"a", 1.0}}));
+}
+
+TEST(ItemLifecycleTest, ClearAndSwapStateCarryTopItems) {
+  CoOccurrenceIndex live;
+  live.RestoreItemScore("live_a", 3.0);
+  live.RestoreItemScore("live_b", 2.0);
+  CoOccurrenceIndex staged;
+  staged.RestoreItemScore("staged_a", 9.0);
+  staged.RestoreItemScore("staged_b", 1.0);
+  staged.RestoreItemScore("staged_c", 5.0);
+
+  live.SwapState(staged);
+  EXPECT_EQ(live.GetTopItems(2), (Scores{{"staged_a", 9.0}, {"staged_c", 5.0}}));
+  EXPECT_EQ(staged.GetTopItems(2), (Scores{{"live_a", 3.0}, {"live_b", 2.0}}));
+  Ingest(live, "staged_b", 10, EventType::ADD);  // 11
+  EXPECT_EQ(live.GetTopItems(1), (Scores{{"staged_b", 11.0}}));
+
+  live.Clear();
+  EXPECT_TRUE(live.GetTopItems(1).empty());
+  Ingest(live, "fresh", 4, EventType::ADD);
+  EXPECT_EQ(live.GetTopItems(1), (Scores{{"fresh", 4.0}}));
+}
+
+TEST(ItemLifecycleTest, TopItemsMatchFullSortReference) {
+  constexpr size_t kCapacity = kTopItemsCacheCapacity;
+  constexpr size_t kUniverse = kCapacity + 300;
+  constexpr int kSteps = 20000;
+  constexpr int kCheckEvery = 500;
+  std::mt19937 rng(12345);
+  std::uniform_int_distribution<size_t> pick(0, kUniverse - 1);
+  std::uniform_int_distribution<int> event_score(1, 100);
+  std::uniform_real_distribution<double> restored(0.5, 2000.0);
+  std::uniform_int_distribution<int> operation(0, 999);
+
+  CoOccurrenceIndex index;
+  for (size_t i = 0; i < kCapacity + 50; ++i) {
+    index.RestoreItemScore(ItemId(i), restored(rng));
+  }
+
+  // Phases with and without removals alternate, so the item count swings about 100 across the
+  // capacity and crosses it downward through removals and upward through ingest in every pair.
+  constexpr int kPhaseSteps = 4000;
+  constexpr int kRemovalPerMille = 53;
+  constexpr int kMinChecksPerSide = 5;
+  const std::vector<size_t> counts{1, kCapacity / 2, kCapacity, kCapacity + 1};
+  int checks_above = 0;
+  int checks_at_or_below = 0;
+  for (int step = 0; step < kSteps; ++step) {
+    const int removal_share = (step / kPhaseSteps) % 2 == 0 ? kRemovalPerMille : 0;
+    const int kind = operation(rng);
+    if (kind < removal_share) {
+      index.RemoveItem(ItemId(pick(rng)));
+    } else if (kind < removal_share + 2) {
+      index.ApplyDecay(0.9);
+    } else if (kind % 9 == 0) {
+      index.RestoreItemScore(ItemId(pick(rng)), restored(rng));
+    } else {
+      Ingest(index, ItemId(pick(rng)), event_score(rng), EventType::ADD);
+    }
+
+    if (step % kCheckEvery == kCheckEvery - 1) {
+      if (index.GetItemScoreCount() > kCapacity) {
+        ++checks_above;
+      } else {
+        ++checks_at_or_below;
+      }
+      const Scores reference = ReferenceTop(index, kCapacity + 1);
+      for (const size_t count : counts) {
+        const Scores expected(reference.begin(), reference.begin() + std::min(count, reference.size()));
+        EXPECT_EQ(index.GetTopItems(count), expected) << "step " << step << ", count " << count;
+      }
+    }
+  }
+  // Both sides of the cache boundary must have been compared, not just one.
+  EXPECT_GE(checks_above, kMinChecksPerSide);
+  EXPECT_GE(checks_at_or_below, kMinChecksPerSide);
 }
 
 }  // namespace

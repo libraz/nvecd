@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <mutex>
 
 #include "events/id_validation.h"
@@ -126,7 +127,18 @@ void CoOccurrenceIndex::ApplyIngestedEvent(const std::string& ctx [[maybe_unused
   // Popularity counts every stored reaction; DEL does not subtract from it.
   if ((new_event.type == EventType::ADD || new_event.type == EventType::SET) && new_event.score > 0 &&
       ValidateIdentifier("ID", new_event.item_id)) {
-    item_scores_[new_event.item_id] += static_cast<double>(new_event.score);
+    auto [score_it, inserted] = item_scores_.try_emplace(new_event.item_id, 0.0);
+    const TopItemEntry previous{score_it->second, &score_it->first};
+    const bool cached = !inserted && InTopItemsLocked(previous);
+    score_it->second += static_cast<double>(new_event.score);
+    if (cached) {
+      // Reposition without reallocating the node.
+      auto node = top_items_.extract(previous);
+      node.value().first = score_it->second;
+      top_items_.insert(std::move(node));
+    } else {
+      InsertTopItemLocked({score_it->second, &score_it->first});
+    }
   }
 
   // Incrementally score the new event against the prior buffer (once each).
@@ -402,6 +414,7 @@ void CoOccurrenceIndex::ApplyDecay(double alpha) {
 
   std::unique_lock lock(mutex_);
   if (alpha == 0.0) {
+    top_items_.clear();
     item_scores_.clear();
     if (!co_scores_.empty()) {
       co_scores_.clear();
@@ -445,6 +458,8 @@ void CoOccurrenceIndex::ApplyDecay(double alpha) {
       ++score_it;
     }
   }
+  // Rounding can tie scores that differed, so the order is rebuilt rather than rescaled.
+  RebuildTopItemsLocked();
 
   if (state_changed) {
     generation_.fetch_add(1, std::memory_order_release);
@@ -475,7 +490,18 @@ bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
     co_scores_.erase(row);
     edges_changed = true;
   }
-  const bool score_removed = item_scores_.erase(item_id) != 0;
+  bool score_removed = false;
+  if (auto score_it = item_scores_.find(item_id); score_it != item_scores_.end()) {
+    const TopItemEntry entry{score_it->second, &score_it->first};
+    if (InTopItemsLocked(entry)) {
+      top_items_.erase(entry);
+    }
+    item_scores_.erase(score_it);
+    score_removed = true;
+    if (top_items_.size() < std::min(kTopItemsCacheCapacity, item_scores_.size())) {
+      RebuildTopItemsLocked();
+    }
+  }
   if (edges_changed) {
     generation_.fetch_add(1, std::memory_order_release);
   }
@@ -509,20 +535,33 @@ std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetTopItems(size_
   if (max_items == 0) {
     return {};
   }
-  // "Better" = higher score, then lower id; the heap keeps the worst kept entry on top.
-  const auto better = [](const std::pair<double, const std::string*>& lhs,
-                         const std::pair<double, const std::string*>& rhs) {
-    if (lhs.first != rhs.first) {
-      return lhs.first > rhs.first;
-    }
-    return *lhs.second < *rhs.second;
-  };
 
   std::shared_lock lock(mutex_);
-  std::vector<std::pair<double, const std::string*>> heap;
+  std::vector<std::pair<std::string, double>> results;
+  if (max_items <= top_items_.size() || top_items_.size() == item_scores_.size()) {
+    const size_t count = std::min(max_items, top_items_.size());
+    results.reserve(count);
+    for (auto entry = top_items_.begin(); results.size() < count; ++entry) {
+      results.emplace_back(*entry->second, entry->first);
+    }
+    return results;
+  }
+
+  const auto best = SelectTopItemsLocked(max_items);
+  results.reserve(best.size());
+  for (const auto& [score, item_id] : best) {
+    results.emplace_back(*item_id, score);
+  }
+  return results;
+}
+
+std::vector<CoOccurrenceIndex::TopItemEntry> CoOccurrenceIndex::SelectTopItemsLocked(size_t max_items) const {
+  // The heap keeps the worst kept entry on top.
+  const Better better{};
+  std::vector<TopItemEntry> heap;
   heap.reserve(std::min(max_items, item_scores_.size()));
   for (const auto& [item_id, score] : item_scores_) {
-    const std::pair<double, const std::string*> entry{score, &item_id};
+    const TopItemEntry entry{score, &item_id};
     if (heap.size() < max_items) {
       heap.push_back(entry);
       std::push_heap(heap.begin(), heap.end(), better);
@@ -533,13 +572,31 @@ std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetTopItems(size_
     }
   }
   std::sort(heap.begin(), heap.end(), better);
+  return heap;
+}
 
-  std::vector<std::pair<std::string, double>> results;
-  results.reserve(heap.size());
-  for (const auto& [score, item_id] : heap) {
-    results.emplace_back(*item_id, score);
+bool CoOccurrenceIndex::InTopItemsLocked(const TopItemEntry& entry) const {
+  // The order is total, so the exact top set holds every entry not worse than its worst.
+  return top_items_.size() == item_scores_.size() || !Better{}(*top_items_.rbegin(), entry);
+}
+
+void CoOccurrenceIndex::InsertTopItemLocked(const TopItemEntry& entry) {
+  if (top_items_.size() < kTopItemsCacheCapacity) {
+    top_items_.insert(entry);
+    return;
   }
-  return results;
+  const auto worst = std::prev(top_items_.end());
+  if (Better{}(entry, *worst)) {
+    auto node = top_items_.extract(worst);
+    node.value() = entry;
+    top_items_.insert(std::move(node));
+  }
+}
+
+void CoOccurrenceIndex::RebuildTopItemsLocked() {
+  top_items_.clear();
+  const auto best = SelectTopItemsLocked(kTopItemsCacheCapacity);
+  top_items_.insert(best.begin(), best.end());
 }
 
 std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetAllItemScores() const {
@@ -551,7 +608,20 @@ std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetAllItemScores(
 
 void CoOccurrenceIndex::RestoreItemScore(const std::string& item_id, double score) {
   std::unique_lock lock(mutex_);
-  item_scores_[item_id] = score;
+  auto [score_it, inserted] = item_scores_.try_emplace(item_id, score);
+  const TopItemEntry previous{score_it->second, &score_it->first};
+  if (!inserted && InTopItemsLocked(previous)) {
+    top_items_.erase(previous);
+    score_it->second = score;
+    // With items outside the cache, an untracked outsider may now outrank the re-scored entry.
+    if (item_scores_.size() > kTopItemsCacheCapacity) {
+      RebuildTopItemsLocked();
+      return;
+    }
+  } else {
+    score_it->second = score;
+  }
+  InsertTopItemLocked({score, &score_it->first});
 }
 
 size_t CoOccurrenceIndex::GetItemScoreCount() const {
@@ -712,6 +782,7 @@ bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
 
 void CoOccurrenceIndex::Clear() {
   std::unique_lock lock(mutex_);
+  top_items_.clear();
   item_scores_.clear();
   if (co_scores_.empty()) {
     return;
@@ -727,6 +798,8 @@ void CoOccurrenceIndex::SwapState(CoOccurrenceIndex& other) {
   std::scoped_lock lock(mutex_, other.mutex_);
   co_scores_.swap(other.co_scores_);
   item_scores_.swap(other.item_scores_);
+  // Map swaps move no nodes, so the cached ids stay valid.
+  top_items_.swap(other.top_items_);
   const uint64_t this_generation = generation_.load(std::memory_order_relaxed);
   generation_.store(other.generation_.load(std::memory_order_relaxed), std::memory_order_release);
   other.generation_.store(this_generation, std::memory_order_release);
@@ -781,6 +854,10 @@ size_t CoOccurrenceIndex::MemoryUsageLocked() const {
   for (const auto& [item_id, score] : item_scores_) {
     total += sizeof(std::string) + item_id.capacity() + sizeof(double);
   }
+
+  // Red-black tree node: three links and the colour word beside the entry.
+  constexpr size_t kTreeNodeOverhead = 4 * sizeof(void*);
+  total += top_items_.size() * (sizeof(TopItemEntry) + kTreeNodeOverhead);
 
   return total;
 }

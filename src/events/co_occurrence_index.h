@@ -10,7 +10,9 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -35,6 +37,10 @@ namespace nvecd::events {
 inline bool IsValidDecayAlpha(double alpha) {
   return std::isfinite(alpha) && alpha >= 0.0 && alpha <= 1.0;
 }
+
+/// Popularity entries kept ordered so GetTopItems needs no scan within this many: the schema
+/// maximum of max_top_k (10000) plus the exclude-list limit (1000).
+inline constexpr size_t kTopItemsCacheCapacity = 11000;
 
 class CoOccurrenceEdgeValidator;
 
@@ -425,13 +431,29 @@ class CoOccurrenceIndex {
   std::unique_lock<std::shared_mutex> AcquireWriteLock();
 
  private:
+  /// (popularity score, item ID) as GetTopItems ranks them
+  using TopItemEntry = std::pair<double, const std::string*>;
+
+  /// Higher score first, then ascending item ID
+  struct Better {
+    bool operator()(const TopItemEntry& lhs, const TopItemEntry& rhs) const {
+      if (lhs.first != rhs.first) {
+        return lhs.first > rhs.first;
+      }
+      return *lhs.second < *rhs.second;
+    }
+  };
+
   // Co-occurrence matrix: id1 -> (id2 -> score)
   // Stored as symmetric matrix (both id1->id2 and id2->id1)
   mutable std::shared_mutex mutex_;
   std::unordered_map<std::string, std::unordered_map<std::string, float>> co_scores_;
   std::unordered_map<std::string, double> item_scores_;  ///< Item ID -> decayed popularity score
-  std::atomic<uint64_t> generation_{0};                  ///< Generation counter for cache invalidation (edges only)
-  Config config_;                                        ///< Pruning configuration
+  /// Exactly the best min(kTopItemsCacheCapacity, item_scores_.size()) popularity entries; the ids
+  /// point at item_scores_ keys. Updated only under the exclusive lock.
+  std::set<TopItemEntry, Better> top_items_;
+  std::atomic<uint64_t> generation_{0};  ///< Generation counter for cache invalidation (edges only)
+  Config config_;                        ///< Pruning configuration
 
   /// @brief Internal implementation of UpdateFromEvents (no locking)
   void UpdateFromEventsInternal(const std::string& ctx, const std::vector<Event>& events, bool temporal_enabled,
@@ -455,6 +477,18 @@ class CoOccurrenceIndex {
 
   /// @brief Estimate memory usage assuming the caller already holds the lock
   size_t MemoryUsageLocked() const;
+
+  /// @brief Whether @p entry (an existing item at its current score) is in top_items_
+  bool InTopItemsLocked(const TopItemEntry& entry) const;
+
+  /// @brief Admit an entry not in top_items_: fill free capacity, else evict the worst it beats
+  void InsertTopItemLocked(const TopItemEntry& entry);
+
+  /// @brief Refill top_items_ from item_scores_ (caller holds write lock)
+  void RebuildTopItemsLocked();
+
+  /// @brief The best @p max_items popularity entries, sorted, by one bounded-heap scan
+  std::vector<TopItemEntry> SelectTopItemsLocked(size_t max_items) const;
 };
 
 }  // namespace nvecd::events
