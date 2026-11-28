@@ -130,11 +130,11 @@ utils::Expected<vectors::FieldCap, utils::Error> CheckDiversify(const std::strin
 utils::Error InvalidSeeds(std::string_view spelling) {
   return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid seeds value: " + std::string(spelling) +
                                                                          " (must be between 1 and " +
-                                                                         std::to_string(kMaxRecSeeds) + ")");
+                                                                         std::to_string(utils::kMaxRecSeeds) + ")");
 }
 
 utils::Expected<int, utils::Error> CheckSeeds(int64_t value, std::string_view spelling) {
-  if (value < 1 || value > kMaxRecSeeds) {
+  if (value < 1 || value > utils::kMaxRecSeeds) {
     return utils::MakeUnexpected(InvalidSeeds(spelling));
   }
   return static_cast<int>(value);
@@ -167,10 +167,10 @@ utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "exclude requires at least one ID"));
   }
-  if (ids.size() > kMaxExcludeIds) {
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kCommandInvalidArgument,
-        "exclude accepts at most " + std::to_string(kMaxExcludeIds) + " IDs, got " + std::to_string(ids.size())));
+  if (ids.size() > utils::kMaxExcludeIds) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                                                  "exclude accepts at most " + std::to_string(utils::kMaxExcludeIds) +
+                                                      " IDs, got " + std::to_string(ids.size())));
   }
   std::vector<std::string> unique;
   unique.reserve(ids.size());

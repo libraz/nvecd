@@ -79,16 +79,16 @@ TEST(ArgumentValidationTest, ExcludeListRules) {
     }
     return text;
   };
-  auto max = ParseExcludeList(join(kMaxExcludeIds));
+  auto max = ParseExcludeList(join(utils::kMaxExcludeIds));
   ASSERT_TRUE(max.has_value());
-  EXPECT_EQ(max->size(), kMaxExcludeIds);
+  EXPECT_EQ(max->size(), utils::kMaxExcludeIds);
   auto one = ParseExcludeList("x");
   ASSERT_TRUE(one.has_value());
   EXPECT_EQ(one->size(), 1U);
 
   // The limit counts entries before duplicates are collapsed.
   std::string repeated = "dup";
-  for (size_t i = 1; i < kMaxExcludeIds; ++i) {
+  for (size_t i = 1; i < utils::kMaxExcludeIds; ++i) {
     repeated += "|dup";
   }
   auto collapsed = ParseExcludeList(repeated);
@@ -163,7 +163,7 @@ TEST(ArgumentValidationTest, SeedsRules) {
     EXPECT_TRUE(ParseSeeds(text).has_value()) << text;
   }
   EXPECT_EQ(*ParseSeeds("1"), 1);
-  EXPECT_EQ(*ParseSeeds("10000"), kMaxRecSeeds);
+  EXPECT_EQ(*ParseSeeds("10000"), utils::kMaxRecSeeds);
   for (const char* text : {"0", "-1", "10001", "2147483648", "4294967296", "1.5", "abc", "", "99999999999999999999"}) {
     auto result = ParseSeeds(text);
     ASSERT_FALSE(result.has_value()) << text;

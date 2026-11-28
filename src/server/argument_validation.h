@@ -20,6 +20,7 @@
 #include "events/event_store.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/wire_limits.h"
 #include "vectors/metadata_filter.h"
 
 namespace nvecd::server {
@@ -31,12 +32,6 @@ inline constexpr std::string_view kSearchModeFusion = "fusion";
 
 /// True for exactly the spellings above (case-sensitive).
 bool IsValidSearchMode(std::string_view mode);
-
-/// Most IDs one exclude list may name.
-inline constexpr size_t kMaxExcludeIds = 1000;
-
-/// Largest seeds= value of REC.
-inline constexpr int kMaxRecSeeds = 10000;
 
 /**
  * @brief Check the item id of SIM, METASET or VECDEL
@@ -81,7 +76,7 @@ utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::strin
 /**
  * @brief Check an exclude list and collapse duplicates
  *
- * The list must hold 1 to kMaxExcludeIds entries (counted before collapsing),
+ * The list must hold 1 to utils::kMaxExcludeIds entries (counted before collapsing),
  * none empty, each a valid item ID.
  *
  * @return The IDs in first-occurrence order, or kCommandInvalidArgument
@@ -108,7 +103,7 @@ utils::Expected<vectors::FieldCap, utils::Error> ValidateDiversify(const std::st
 utils::Expected<vectors::FieldCap, utils::Error> ParseDiversify(std::string_view text, uint32_t max_top_k);
 
 /**
- * @brief Check a REC seeds value against [1, kMaxRecSeeds]
+ * @brief Check a REC seeds value against [1, utils::kMaxRecSeeds]
  *
  * @return The value, or kCommandInvalidArgument
  */
