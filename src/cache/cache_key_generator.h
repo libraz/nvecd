@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "cache/cache_key.h"
+#include "vectors/metadata_filter.h"
 
 namespace nvecd::cache {
 
@@ -35,6 +36,7 @@ struct SimCacheKeyParams {
   std::string filter_expr;
   uint64_t metadata_generation = 0;
   uint64_t dataset_generation = 0;
+  std::optional<vectors::FieldCap> diversify{};  ///< Per-value cap; absent leaves the key unchanged
 };
 
 /**
@@ -47,6 +49,7 @@ struct SimvCacheKeyParams {
   std::string filter_expr;
   uint64_t metadata_generation = 0;
   uint64_t dataset_generation = 0;
+  std::optional<vectors::FieldCap> diversify{};  ///< Per-value cap; absent leaves the key unchanged
 };
 
 /**

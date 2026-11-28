@@ -7,7 +7,9 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace nvecd::cache;
@@ -186,4 +188,53 @@ TEST(HashVectorTest, OrderMatters) {
   std::vector<float> vec1 = {1.0f, 2.0f};
   std::vector<float> vec2 = {2.0f, 1.0f};
   EXPECT_NE(HashVector(vec1), HashVector(vec2));
+}
+
+// ========== Diversify key field ==========
+
+namespace {
+SimCacheKeyParams SimParams(std::optional<nvecd::vectors::FieldCap> diversify, const std::string& filter_expr = "") {
+  SimCacheKeyParams params;
+  params.id = "item";
+  params.top_k = 10;
+  params.mode = "fusion";
+  params.filter_expr = filter_expr;
+  params.diversify = std::move(diversify);
+  return params;
+}
+
+SimvCacheKeyParams SimvParams(std::optional<nvecd::vectors::FieldCap> diversify) {
+  SimvCacheKeyParams params;
+  params.vector = {1.0F, 2.0F};
+  params.top_k = 10;
+  params.diversify = std::move(diversify);
+  return params;
+}
+
+nvecd::vectors::FieldCap Cap(const std::string& field, int limit) {
+  nvecd::vectors::FieldCap cap;
+  cap.field = field;
+  cap.limit = limit;
+  return cap;
+}
+}  // namespace
+
+TEST(DiversifyKeyTest, DiversifyIsALengthPrefixedKeyField) {
+  // Absent diversify leaves the key exactly as it was.
+  EXPECT_EQ(GenerateSimCacheKey(SimParams(std::nullopt)), GenerateSimCacheKey({"item", 10, "fusion"}));
+  EXPECT_EQ(GenerateSimvCacheKey(SimvParams(std::nullopt)), GenerateSimvCacheKey({{1.0F, 2.0F}, 10}));
+
+  // A cap changes the key, and so does either of its parts.
+  EXPECT_NE(GenerateSimCacheKey(SimParams(Cap("brand", 2))), GenerateSimCacheKey(SimParams(std::nullopt)));
+  EXPECT_NE(GenerateSimCacheKey(SimParams(Cap("brand", 2))), GenerateSimCacheKey(SimParams(Cap("brand", 3))));
+  EXPECT_NE(GenerateSimCacheKey(SimParams(Cap("brand", 2))), GenerateSimCacheKey(SimParams(Cap("color", 2))));
+  EXPECT_NE(GenerateSimvCacheKey(SimvParams(Cap("brand", 2))), GenerateSimvCacheKey(SimvParams(std::nullopt)));
+  EXPECT_NE(GenerateSimvCacheKey(SimvParams(Cap("brand", 2))), GenerateSimvCacheKey(SimvParams(Cap("brand", 3))));
+
+  // Field text that imitates the key syntax cannot be read as another field and limit.
+  EXPECT_NE(GenerateSimCacheKey(SimParams(Cap("a:1", 2))), GenerateSimCacheKey(SimParams(Cap("a", 1))));
+  EXPECT_NE(GenerateSimvCacheKey(SimvParams(Cap("a:1", 2))), GenerateSimvCacheKey(SimvParams(Cap("a", 1))));
+
+  // The filter text cannot absorb the diversify field either.
+  EXPECT_NE(GenerateSimCacheKey(SimParams(std::nullopt, "q:x1:a:1")), GenerateSimCacheKey(SimParams(Cap("a", 1), "q")));
 }

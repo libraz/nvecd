@@ -494,9 +494,9 @@ struct SearchGenerations {
 };
 
 /// Capture only the stores used by the selected search mode. Metadata affects
-/// results only when the query carries a metadata filter.
+/// results only when the query carries a metadata filter or a diversify cap.
 SearchGenerations CaptureGenerations(const HandlerContext& ctx, bool by_vector, const std::string& mode,
-                                     bool has_metadata_filter) {
+                                     bool has_metadata_dependency) {
   SearchGenerations generations;
   if (by_vector || mode != kSearchModeEvents) {
     generations.vector = ctx.vector_generation.load(std::memory_order_acquire);
@@ -504,11 +504,44 @@ SearchGenerations CaptureGenerations(const HandlerContext& ctx, bool by_vector, 
   if (!by_vector && mode != kSearchModeVectors && ctx.co_index != nullptr) {
     generations.cooccurrence = ctx.co_index->GetGeneration();
   }
-  if (has_metadata_filter) {
+  if (has_metadata_dependency) {
     generations.metadata = ctx.metadata_generation.load(std::memory_order_acquire);
   }
   generations.dataset = ctx.dataset_generation.load(std::memory_order_acquire);
   return generations;
+}
+
+/// Whether the result depends on metadata: a filter or a diversify cap reads it.
+bool DependsOnMetadata(const Command& cmd) {
+  return !cmd.filter_expr.empty() || cmd.diversify.has_value();
+}
+
+/// Copy engine rows into the outcome, dropping rows below min_score together
+/// with their breakdowns so the two stay aligned.
+void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& searched, float min_score) {
+  const bool explained = searched.breakdown.size() == searched.results.size();
+  outcome.results.reserve(searched.results.size());
+  for (size_t i = 0; i < searched.results.size(); ++i) {
+    const auto& row = searched.results[i];
+    if (row.score < min_score) {
+      continue;
+    }
+    outcome.results.emplace_back(row.item_id, row.score);
+    if (explained) {
+      outcome.explain.push_back(searched.breakdown[i]);
+    }
+  }
+  outcome.candidate_count = searched.results.size();
+}
+
+similarity::RecMode ToRecMode(const std::string& mode) {
+  if (mode == kSearchModeEvents) {
+    return similarity::RecMode::kEvents;
+  }
+  if (mode == kSearchModeVectors) {
+    return similarity::RecMode::kVectors;
+  }
+  return similarity::RecMode::kFusion;
 }
 
 }  // namespace
@@ -523,40 +556,57 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInternalError, "SimilarityEngine not initialized"));
   }
+
+  similarity::SearchOptions search_options;
+  search_options.filter = cmd.filter;
+  search_options.excluded_ids.insert(cmd.exclude_ids.begin(), cmd.exclude_ids.end());
+  search_options.diversify = cmd.diversify;
+  search_options.explain = cmd.explain;
+
   // REC and TOP bypass the result cache.
   if (cmd.type == CommandType::kRec || cmd.type == CommandType::kTop) {
     const auto start = std::chrono::steady_clock::now();
-    auto searched = cmd.type == CommandType::kRec
-                        ? ctx.similarity_engine->SearchByContext(cmd.ctx, cmd.top_k, similarity::ContextQuery{})
-                        : ctx.similarity_engine->SearchByPopularity(cmd.top_k);
+    utils::Expected<similarity::SearchResults, utils::Error> searched;
+    if (cmd.type == CommandType::kRec) {
+      similarity::ContextQuery query;
+      query.mode = ToRecMode(cmd.mode);
+      query.adaptive = cmd.adaptive;
+      query.max_seeds = cmd.seeds;
+      query.exclude_seen = cmd.exclude_seen;
+      // The engine treats 0.0 as "no temporal decay", so the configured value must be passed.
+      query.half_life_sec = ctx.config != nullptr ? ctx.config->events.temporal_half_life_sec : 0.0;
+      searched = ctx.similarity_engine->SearchByContext(cmd.ctx, cmd.top_k, query, search_options);
+    } else {
+      searched = ctx.similarity_engine->SearchByPopularity(cmd.top_k, search_options);
+    }
     if (!searched) {
       return utils::MakeUnexpected(searched.error());
     }
     SearchOutcome outcome;
-    outcome.results = ApplyMinScore(searched->results, cmd.min_score);
-    outcome.candidate_count = searched->results.size();
+    FillOutcome(outcome, *searched, cmd.min_score);
     outcome.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return outcome;
   }
   const bool by_vector = cmd.type == CommandType::kSimv;
 
   auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
-  const bool cache_enabled = cache_ptr != nullptr && cache_ptr->IsEnabled();
+  // A query that excludes ids or asks for an explanation is never cached.
+  const bool cache_enabled = cache_ptr != nullptr && cache_ptr->IsEnabled() && cmd.exclude_ids.empty() && !cmd.explain;
+  const bool depends_on_metadata = DependsOnMetadata(cmd);
   auto search_type = by_vector ? cache::SearchType::kVectorSearch : cache::SearchType::kItemSearch;
-  if (!cmd.filter_expr.empty()) {
+  if (depends_on_metadata) {
     search_type = cache::SearchType::kFilteredSearch;
   }
   cache::CacheKey cache_key;
   SearchGenerations captured;
 
   if (cache_enabled) {
-    const bool has_metadata_filter = !cmd.filter_expr.empty();
-    captured = CaptureGenerations(ctx, by_vector, cmd.mode, has_metadata_filter);
-    cache_key =
-        by_vector ? cache::GenerateSimvCacheKey(
-                        {cmd.vector, cmd.top_k, captured.vector, cmd.filter_expr, captured.metadata, captured.dataset})
-                  : cache::GenerateSimCacheKey({cmd.id, cmd.top_k, cmd.mode, cmd.adaptive, captured.cooccurrence,
-                                                captured.vector, cmd.filter_expr, captured.metadata, captured.dataset});
+    captured = CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata);
+    cache_key = by_vector ? cache::GenerateSimvCacheKey({cmd.vector, cmd.top_k, captured.vector, cmd.filter_expr,
+                                                         captured.metadata, captured.dataset, cmd.diversify})
+                          : cache::GenerateSimCacheKey({cmd.id, cmd.top_k, cmd.mode, cmd.adaptive,
+                                                        captured.cooccurrence, captured.vector, cmd.filter_expr,
+                                                        captured.metadata, captured.dataset, cmd.diversify});
     auto cached = cache_ptr->Lookup(cache_key, search_type);
     if (cached.has_value()) {
       SearchOutcome outcome;
@@ -568,8 +618,6 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
 
   auto start = std::chrono::steady_clock::now();
 
-  similarity::SearchOptions search_options;
-  search_options.filter = cmd.filter;
   utils::Expected<similarity::SearchResults, utils::Error> searched;
   if (by_vector) {
     searched = ctx.similarity_engine->SearchByVector(cmd.vector, cmd.top_k, search_options);
@@ -594,7 +642,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
       generation_guard = std::unique_lock(*ctx.write_serialization_gate);
     }
     if (cache_ptr == ctx.cache.load(std::memory_order_acquire) && cache_ptr->IsEnabled() &&
-        captured == CaptureGenerations(ctx, by_vector, cmd.mode, !cmd.filter_expr.empty())) {
+        captured == CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata)) {
       std::vector<std::string> item_ids;
       item_ids.reserve(result->size() + 1);
       if (!by_vector) {
@@ -608,8 +656,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
   }
 
   SearchOutcome outcome;
-  outcome.results = ApplyMinScore(*result, cmd.min_score);
-  outcome.candidate_count = result->size();
+  FillOutcome(outcome, *searched, cmd.min_score);
   outcome.elapsed_ms = elapsed_ms;
   return outcome;
 }
@@ -824,6 +871,42 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const 
       utils::MakeError(utils::ErrorCode::kInternalError, "Write produced an unformattable outcome"));
 }
 
+namespace {
+
+/// Render the "# EXPLAIN" block: one line per result row, same order, with only the components the row has.
+std::string FormatExplainBlock(const std::vector<std::pair<std::string, float>>& results,
+                               const std::vector<similarity::ScoreBreakdown>& explain) {
+  std::ostringstream oss;
+  oss << "# EXPLAIN " << results.size() << "\r\n";
+  for (size_t i = 0; i < results.size(); ++i) {
+    const auto& row = explain[i];
+    oss << results[i].first;
+    if (row.event_score.has_value()) {
+      oss << " event_score=" << FormatScore(*row.event_score);
+    }
+    if (row.event_norm.has_value()) {
+      oss << " event_norm=" << FormatScore(*row.event_norm);
+    }
+    if (row.vector_score.has_value()) {
+      oss << " vector_score=" << FormatScore(*row.vector_score);
+    }
+    if (row.vector_norm.has_value()) {
+      oss << " vector_norm=" << FormatScore(*row.vector_norm);
+    }
+    oss << " event_weight=" << FormatScore(row.event_weight) << " vector_weight=" << FormatScore(row.vector_weight);
+    if (!row.seeds.empty()) {
+      oss << " seeds=";
+      for (size_t seed = 0; seed < row.seeds.size(); ++seed) {
+        oss << (seed == 0 ? "" : "|") << row.seeds[seed];
+      }
+    }
+    oss << "\r\n";
+  }
+  return oss.str();
+}
+
+}  // namespace
+
 utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const Command& cmd,
                                                                            ConnectionContext& conn_ctx) const {
   auto outcome = ExecuteSearch(ctx_, cmd);
@@ -831,6 +914,9 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
     return utils::MakeUnexpected(outcome.error());
   }
   std::string response = FormatSimResults(outcome->results, static_cast<int>(outcome->results.size()));
+  if (cmd.explain) {
+    response += FormatExplainBlock(outcome->results, outcome->explain);
+  }
   if (conn_ctx.debug_mode) {
     const std::string mode = cmd.type == CommandType::kSimv ? "vector" : cmd.mode;
     response += handlers::FormatSimDebugBlock(mode, outcome->elapsed_ms, static_cast<int>(outcome->candidate_count),

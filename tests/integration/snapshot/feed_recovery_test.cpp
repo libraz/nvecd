@@ -327,3 +327,56 @@ TEST(FeedRecovery, DroppedEventsAreNotInTheWal) {
 
   fs::remove_all(root);
 }
+
+TEST(FeedRecovery, ItemScoresMatchAfterReplayAndDecay) {
+  const std::string root = MakeTempDir("scores_wal");
+  const std::string wal_dir = root + "/wal";
+  fs::create_directories(wal_dir);
+
+  {
+    Instance a(root);
+    a.OpenWal(wal_dir);
+    a.EnableWalForLiveWrites();
+    SeedTwoItems(a);
+
+    // Log the decay epoch the way the maintenance scheduler does, then apply it.
+    const auto payload = EncodeMaintenance(0.5, /*prune=*/false);
+    ASSERT_TRUE(a.wal.Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size()).has_value());
+    a.co_index->ApplyDecay(0.5);
+    const auto live_scores = a.co_index->GetAllItemScores();
+    a.wal.Close();
+
+    ASSERT_EQ(live_scores.size(), 2U);
+    EXPECT_EQ(live_scores[0].first, "gone");
+    EXPECT_DOUBLE_EQ(live_scores[0].second, 7.5);  // 10 + 5 halved
+    EXPECT_EQ(live_scores[1].first, "keep");
+    EXPECT_DOUBLE_EQ(live_scores[1].second, 5.0);  // 10 halved
+
+    Instance b(root);
+    b.OpenWal(wal_dir);
+    EXPECT_EQ(b.Replay(/*from=*/0), 7U);  // 3 events, 2 vectors, 1 metadata, 1 decay epoch
+    EXPECT_EQ(b.co_index->GetAllItemScores(), live_scores);
+  }
+
+  fs::remove_all(root);
+}
+
+TEST(FeedRecovery, ItemScoresSurviveSnapshotRoundTrip) {
+  const std::string root = MakeTempDir("scores_snapshot");
+  const std::string snapshot_path = root + "/snap.nvec";
+
+  {
+    Instance a(root);
+    SeedTwoItems(a);
+    a.co_index->ApplyDecay(0.5);
+    const auto live_scores = a.co_index->GetAllItemScores();
+    ASSERT_EQ(live_scores.size(), 2U);
+    a.SaveSnapshot(snapshot_path);
+
+    Instance b(root);
+    b.LoadSnapshot(snapshot_path);
+    EXPECT_EQ(b.co_index->GetAllItemScores(), live_scores);
+  }
+
+  fs::remove_all(root);
+}

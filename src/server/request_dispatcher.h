@@ -14,6 +14,7 @@
 
 #include "server/command_parser.h"
 #include "server/server_types.h"
+#include "similarity/similarity_result.h"
 #include "storage/wal.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -72,7 +73,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
 bool IsBlockedByReadOnly(const HandlerContext& ctx, CommandType type, std::string* message);
 
 /**
- * @brief Result of a SIM or SIMV search, before surface formatting
+ * @brief Result of a SIM, SIMV, REC or TOP search, before surface formatting
  */
 struct SearchOutcome {
   /// Results that passed min_score, in rank order.
@@ -83,18 +84,22 @@ struct SearchOutcome {
 
   /// Engine search plus post-filter time; 0 when served from the cache.
   double elapsed_ms = 0.0;
+
+  /// Per-row score breakdown aligned 1:1 with results; empty unless explain was requested.
+  std::vector<similarity::ScoreBreakdown> explain;
 };
 
 /**
- * @brief Run a SIM or SIMV command through the cache and the engine
+ * @brief Run a SIM, SIMV, REC or TOP command through the cache and the engine
  *
  * The single search path for both surfaces, so the cache key, the cache
- * admission check and the stored query cost cannot differ by surface. The
- * caller has already parsed the filter into Command::filter and keeps the
- * snapshot admission, exactly as for ApplyWrite.
+ * admission check and the stored query cost cannot differ by surface. REC and
+ * TOP never use the cache; SIM and SIMV skip it when the query excludes ids or
+ * asks for an explanation. The caller has already parsed the filter into
+ * Command::filter and keeps the snapshot admission, exactly as for ApplyWrite.
  *
  * @param ctx Handler context owning the engine and cache
- * @param cmd Parsed SIM or SIMV command
+ * @param cmd Parsed SIM, SIMV, REC or TOP command
  * @return The search outcome, or the error the client must be told about
  */
 utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, const Command& cmd);
@@ -192,7 +197,7 @@ class RequestDispatcher {
   utils::Expected<std::string, utils::Error> HandleWrite(const Command& cmd) const;
 
   /**
-   * @brief Run SIM or SIMV through ExecuteSearch and render its TCP response
+   * @brief Run a search command through ExecuteSearch and render its TCP response
    */
   utils::Expected<std::string, utils::Error> HandleSearch(const Command& cmd, ConnectionContext& conn_ctx) const;
 

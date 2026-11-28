@@ -29,6 +29,16 @@ void AppendField(std::ostringstream& oss, const std::string& text) {
   oss << text.size() << ':' << text;
 }
 
+/// Append the diversify cap as ":x<len>:<field>:<limit>".
+void AppendDiversify(std::ostringstream& oss, const std::optional<vectors::FieldCap>& diversify) {
+  if (!diversify.has_value()) {
+    return;
+  }
+  oss << ":x";
+  AppendField(oss, diversify->field);
+  oss << ':' << diversify->limit;
+}
+
 }  // namespace
 
 CacheKey GenerateSimCacheKey(const SimCacheKeyParams& params) {
@@ -44,6 +54,7 @@ CacheKey GenerateSimCacheKey(const SimCacheKeyParams& params) {
     oss << ":f";
     AppendField(oss, params.filter_expr);
   }
+  AppendDiversify(oss, params.diversify);
   return CacheKeyGenerator::Generate(oss.str());
 }
 
@@ -55,6 +66,7 @@ CacheKey GenerateSimvCacheKey(const SimvCacheKeyParams& params) {
     oss << ":f";
     AppendField(oss, params.filter_expr);
   }
+  AppendDiversify(oss, params.diversify);
   return CacheKeyGenerator::Generate(oss.str());
 }
 

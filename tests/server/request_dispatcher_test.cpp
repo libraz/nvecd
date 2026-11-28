@@ -1297,3 +1297,180 @@ TEST_F(RequestDispatcherTest, LateEventDoesNotLatchDurabilityFailure) {
   EXPECT_EQ(event_store_->GetStatistics().deleted_item_events_dropped, 2U);
   EXPECT_EQ(Dispatch("VECSET other 1 0\r\n"), "OK VECSET\r\n");
 }
+
+// ============================================================================
+// REC, TOP and search options: cache bypass and the EXPLAIN block
+// ============================================================================
+
+namespace {
+/// Split a CRLF-framed response into its lines (terminators removed).
+std::vector<std::string> SplitResponseLines(const std::string& response) {
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start < response.size()) {
+    const size_t end = response.find("\r\n", start);
+    if (end == std::string::npos) {
+      lines.push_back(response.substr(start));
+      break;
+    }
+    lines.push_back(response.substr(start, end - start));
+    start = end + 2;
+  }
+  return lines;
+}
+}  // namespace
+
+TEST_F(RequestDispatcherTest, RecReturnsRowsInSimFormat) {
+  // With a 100 s half-life the older seed weighs 0.25 against 1.0, so the
+  // decayed weights are 0.2 / 0.8 where the undecayed ones are 0.5 / 0.5.
+  config_->events.temporal_half_life_sec = 100.0;
+  ASSERT_EQ(Dispatch("EVENT u ADD seed_a 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u ADD seed_b 10 timestamp=1200\r\n"), "OK EVENT\r\n");
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("seed_b", "x_b", 10.0F).has_value());
+
+  nvecd::similarity::ContextQuery decayed;
+  decayed.mode = nvecd::similarity::RecMode::kEvents;
+  decayed.half_life_sec = 100.0;
+  nvecd::similarity::ContextQuery undecayed = decayed;
+  undecayed.half_life_sec = 0.0;
+  auto decayed_rows = similarity_engine_->SearchByContext("u", 5, decayed);
+  auto undecayed_rows = similarity_engine_->SearchByContext("u", 5, undecayed);
+  ASSERT_TRUE(decayed_rows.has_value());
+  ASSERT_TRUE(undecayed_rows.has_value());
+  ASSERT_EQ(decayed_rows->results.size(), 2U);
+  ASSERT_EQ(undecayed_rows->results.size(), 2U);
+  ASSERT_EQ(decayed_rows->results[0].item_id, "x_b");
+  ASSERT_EQ(undecayed_rows->results[0].item_id, "x_a");  // tie broken by id: decay must change the order
+
+  EXPECT_EQ(Dispatch("REC u 5 using=events\r\n"), "OK RESULTS 2\r\nx_b 8.0000\r\nx_a 2.0000\r\n");
+}
+
+TEST_F(RequestDispatcherTest, RecOfUnknownContextIsEmpty) {
+  EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\n");
+}
+
+TEST_F(RequestDispatcherTest, TopReturnsPopularityOrder) {
+  ASSERT_EQ(Dispatch("EVENT u1 ADD low 1\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u1 ADD high 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u2 ADD mid 5\r\n"), "OK EVENT\r\n");
+
+  EXPECT_EQ(Dispatch("TOP 3\r\n"), "OK RESULTS 3\r\nhigh 10.0000\r\nmid 5.0000\r\nlow 1.0000\r\n");
+  EXPECT_EQ(Dispatch("TOP 3 exclude=high\r\n"), "OK RESULTS 2\r\nmid 5.0000\r\nlow 1.0000\r\n");
+}
+
+TEST_F(RequestDispatcherTest, ExcludeBypassesCache) {
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "n2", 2.0F).has_value());
+
+  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
+  ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
+  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
+  const auto hits_before = cache_->GetStatistics().cache_hits;
+  ASSERT_GT(hits_before, 0U);
+
+  for (int run = 0; run < 2; ++run) {
+    EXPECT_EQ(Dispatch("SIM query 5 using=events exclude=n1\r\n"), "OK RESULTS 1\r\nn2 2.0000\r\n");
+  }
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
+  EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
+}
+
+TEST_F(RequestDispatcherTest, ExplainBlockFollowsResults) {
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "n2", 2.0F).has_value());
+
+  const auto lines = SplitResponseLines(Dispatch("SIM query 5 using=events explain=on\r\n"));
+  ASSERT_EQ(lines.size(), 6U);
+  EXPECT_EQ(lines[0], "OK RESULTS 2");
+  EXPECT_EQ(lines[1], "n1 4.0000");
+  EXPECT_EQ(lines[2], "n2 2.0000");
+  EXPECT_EQ(lines[3], "# EXPLAIN 2");
+  EXPECT_EQ(lines[4], "n1 event_score=4.0000 event_norm=4.0000 event_weight=1.0000 vector_weight=0.0000");
+  EXPECT_EQ(lines[5], "n2 event_score=2.0000 event_norm=2.0000 event_weight=1.0000 vector_weight=0.0000");
+
+  // A context search names the seeds behind each row.
+  ASSERT_EQ(Dispatch("EVENT u ADD seed_a 5\r\n"), "OK EVENT\r\n");
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
+  const auto rec_lines = SplitResponseLines(Dispatch("REC u 5 using=events explain=on\r\n"));
+  ASSERT_EQ(rec_lines.size(), 4U);
+  EXPECT_EQ(rec_lines[1], "x_a 10.0000");
+  EXPECT_EQ(rec_lines[2], "# EXPLAIN 1");
+  EXPECT_EQ(rec_lines[3],
+            "x_a event_score=10.0000 event_norm=10.0000 event_weight=1.0000 vector_weight=0.0000 seeds=seed_a");
+}
+
+TEST_F(RequestDispatcherTest, ExplainBlockIsEmittedForZeroRows) {
+  EXPECT_EQ(Dispatch("REC nobody 5 explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n");
+
+  // An error response carries no block.
+  const std::string error = Dispatch("SIM ghost 5 using=vectors explain=on\r\n");
+  EXPECT_EQ(error.rfind("ERROR", 0), 0U) << error;
+  EXPECT_EQ(error.find("# EXPLAIN"), std::string::npos);
+}
+
+TEST_F(RequestDispatcherTest, ExplainBypassesCache) {
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+
+  for (int run = 0; run < 2; ++run) {
+    EXPECT_NE(Dispatch("SIM query 5 using=events explain=on\r\n").find("# EXPLAIN 1"), std::string::npos);
+  }
+  EXPECT_EQ(cache_->GetStatistics().current_entries, 0U);
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, 0U);
+
+  // The same query without explain is cached, so the bypass above is the option's doing.
+  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n"), "OK RESULTS 1\r\nn1 4.0000\r\n");
+  EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
+}
+
+TEST_F(RequestDispatcherTest, DiversifiedEntryIsInvalidatedByMetaset) {
+  ASSERT_EQ(Dispatch("VECSET query 1 0\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("VECSET a1 0.9 0.1\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("VECSET a2 0.8 0.2\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("VECSET b1 0.7 0.3\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("METASET a1 brand:x\r\n"), "OK METASET\r\n");
+  ASSERT_EQ(Dispatch("METASET a2 brand:x\r\n"), "OK METASET\r\n");
+  ASSERT_EQ(Dispatch("METASET b1 brand:y\r\n"), "OK METASET\r\n");
+
+  const std::string request = "SIM query 5 using=vectors diversify=brand:1\r\n";
+  const std::string warm = Dispatch(request);
+  ASSERT_EQ(SplitResponseLines(warm).size(), 3U) << warm;  // a1 and b1: one row per brand
+  ASSERT_EQ(Dispatch(request), warm);
+  const auto hits_warm = cache_->GetStatistics().cache_hits;
+  ASSERT_GT(hits_warm, 0U);
+
+  // Moving a2 to its own brand changes the diversified result without any filter in the query.
+  ASSERT_EQ(Dispatch("METASET a2 brand:z\r\n"), "OK METASET\r\n");
+  const std::string after = Dispatch(request);
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_warm);
+  EXPECT_EQ(SplitResponseLines(after).size(), 4U) << after;  // a1, a2, b1
+}
+
+TEST_F(RequestDispatcherTest, RecAndTopAreNeverCached) {
+  ASSERT_EQ(Dispatch("EVENT u ADD seed_a 5\r\n"), "OK EVENT\r\n");
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
+
+  for (int run = 0; run < 2; ++run) {
+    EXPECT_EQ(Dispatch("REC u 5 using=events\r\n"), "OK RESULTS 1\r\nx_a 10.0000\r\n");
+    EXPECT_NE(Dispatch("TOP 3\r\n").find("OK RESULTS"), std::string::npos);
+  }
+  EXPECT_EQ(cache_->GetStatistics().current_entries, 0U);
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, 0U);
+}
+
+TEST_F(RequestDispatcherTest, DebugBlockFollowsExplainBlock) {
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+  ConnectionContext conn_ctx;
+  conn_ctx.authenticated = true;
+  ASSERT_EQ(Dispatch("DEBUG ON\r\n", conn_ctx), "OK DEBUG_ON\r\n");
+
+  const std::string response = Dispatch("SIM query 5 using=events explain=on\r\n", conn_ctx);
+  const size_t results_at = response.find("OK RESULTS 1");
+  const size_t explain_at = response.find("# EXPLAIN 1");
+  const size_t debug_at = response.find("# DEBUG");
+  ASSERT_NE(explain_at, std::string::npos) << response;
+  ASSERT_NE(debug_at, std::string::npos) << response;
+  EXPECT_EQ(results_at, 0U);
+  EXPECT_LT(results_at, explain_at);
+  EXPECT_LT(explain_at, debug_at);
+}
