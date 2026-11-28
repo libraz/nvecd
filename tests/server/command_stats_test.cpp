@@ -65,6 +65,10 @@ TEST(CommandStatsTest, InfoReportsEveryGroupAndWalReplayGap) {
   std::atomic<bool> read_only{false};
   HandlerContext ctx{.stats = stats, .loading = loading, .read_only = read_only};
   { CommandStatsScope failed(stats, CommandType::kMetaset); }
+  {
+    CommandStatsScope ok(stats, CommandType::kItemdel);
+    ok.MarkSucceeded();
+  }
   stats.wal_replay_records_skipped.store(7);
 
   auto info = handlers::HandleInfo(ctx);
@@ -75,6 +79,7 @@ TEST(CommandStatsTest, InfoReportsEveryGroupAndWalReplayGap) {
     EXPECT_NE(info->find(key), std::string::npos) << key;
   }
   EXPECT_NE(info->find("cmdstat_metaset: calls=1,failed=1"), std::string::npos);
+  EXPECT_NE(info->find("cmdstat_itemdel: calls=1,failed=0"), std::string::npos);
   EXPECT_NE(info->find("wal_replay_records_skipped: 7"), std::string::npos);
 }
 

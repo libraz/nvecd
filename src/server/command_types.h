@@ -19,6 +19,7 @@ namespace nvecd::server {
  * - EVENT: Ingest co-occurrence event
  * - VECSET: Register vector embedding
  * - METASET: Register item metadata
+ * - ITEMDEL: Permanently delete an item from every store
  * - SIM: Similarity search by ID
  * - SIMV: Similarity search by vector
  *
@@ -34,6 +35,7 @@ enum class CommandType : std::uint8_t {
   kVecset,
   kVecdel,
   kMetaset,
+  kItemdel,
   kSim,
   kSimv,
 
@@ -84,6 +86,8 @@ inline const char* CommandTypeToString(CommandType type) {
       return "VECDEL";
     case CommandType::kMetaset:
       return "METASET";
+    case CommandType::kItemdel:
+      return "ITEMDEL";
     case CommandType::kSim:
       return "SIM";
     case CommandType::kSimv:
@@ -158,6 +162,7 @@ inline CommandPrivilege GetCommandPrivilege(CommandType type) {
     case CommandType::kVecset:
     case CommandType::kVecdel:
     case CommandType::kMetaset:
+    case CommandType::kItemdel:
     case CommandType::kSet:
     case CommandType::kCacheClear:
     case CommandType::kCacheEnable:

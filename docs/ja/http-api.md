@@ -90,7 +90,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `403` | 送信元アドレスが `network.allow_cidrs` の外側、またはハンドラからの権限エラー |
 | `404` | 未知のルートまたはメソッド、未知のアイテム ID、スナップショットや設定ファイルが見つからない |
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み |
-| `410` | `/debug/on` と `/debug/off` |
+| `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `413` | リクエストボディが `performance.max_query_length` より大きい |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過 |
@@ -577,12 +577,14 @@ nvecd_contexts_total 2
 | メトリクス | 型 | 意味 |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | 起動からの秒数 |
-| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
+| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
 | `nvecd_commands_failed_total` | counter | 成功しなかったコマンド数。`command` ラベルは同じ |
 | `nvecd_memory_bytes` | gauge | イベントストア、ベクトルストア、共起索引の合計 |
 | `nvecd_vectors_total` | gauge | 保持しているベクトル数 |
 | `nvecd_events_total` | counter | 起動以降に受け付けたイベント数（`INFO` の `event_count`） |
 | `nvecd_contexts_total` | gauge | アクティブなコンテキスト数 |
+| `nvecd_deleted_items` | gauge | `ITEMDEL` で恒久に削除されたアイテム ID の数（`INFO` の `deleted_items`） |
+| `nvecd_deleted_item_events_dropped_total` | counter | アイテムが削除済みのため捨てられたイベント数（`INFO` の `deleted_item_events_dropped`） |
 | `nvecd_cache_queries_total` | counter | キャッシュ参照回数 |
 | `nvecd_cache_hits_total` | counter | キャッシュヒット数 |
 | `nvecd_cache_misses_total` | counter | キャッシュミス数 |

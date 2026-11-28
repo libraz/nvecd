@@ -217,6 +217,8 @@ storage::WalOpType WalOpForCommand(const Command& cmd) {
       return WalOpType::kVecDel;
     case CommandType::kMetaset:
       return WalOpType::kMetaSet;
+    case CommandType::kItemdel:
+      return WalOpType::kItemDel;
     default:
       // Unsupported command types should never reach the WAL.
       return WalOpType::kVecSet;
@@ -250,6 +252,11 @@ std::vector<uint8_t> EncodeCommand(const Command& cmd) {
     }
     case CommandType::kVecdel: {
       // VECDEL: str id
+      AppendString(buf, cmd.id);
+      break;
+    }
+    case CommandType::kItemdel: {
+      // ITEMDEL: str id
       AppendString(buf, cmd.id);
       break;
     }
@@ -294,6 +301,8 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
     case WalOpType::kEventDel:
     case WalOpType::kMetaDel:
     case WalOpType::kCoOccurrenceMaintenance:
+    // ITEMDEL succeeds for an id no store holds, so it has no absence to tolerate.
+    case WalOpType::kItemDel:
       // Nothing the vector configuration can omit is involved in these.
       return false;
   }
@@ -371,6 +380,17 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
       cmd.type = CommandType::kVecdel;
       if (!reader.ReadString(cmd.id)) {
         return utils::MakeUnexpected(TruncatedError("VECDEL id"));
+      }
+      break;
+    }
+    case WalOpType::kItemDel: {
+      cmd.type = CommandType::kItemdel;
+      if (!reader.ReadString(cmd.id)) {
+        return utils::MakeUnexpected(TruncatedError("ITEMDEL id"));
+      }
+      if (reader.remaining() > 0) {
+        return utils::MakeUnexpected(
+            utils::MakeError(utils::ErrorCode::kStorageCorrupted, "ITEMDEL payload has trailing bytes"));
       }
       break;
     }

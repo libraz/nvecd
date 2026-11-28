@@ -3,7 +3,7 @@
  * @brief Binary codec mapping write Commands to/from WAL record payloads
  *
  * Provides a stable little-endian binary encoding for the write commands that
- * are persisted to the Write-Ahead Log (EVENT, VECSET, VECDEL, METASET). The codec is
+ * are persisted to the Write-Ahead Log (EVENT, VECSET, VECDEL, METASET, ITEMDEL). The codec is
  * symmetric: EncodeCommand() produces the payload bytes stored in a WAL record,
  * and DecodeWalRecord() reconstructs the original Command from a replayed
  * record.
@@ -15,6 +15,7 @@
  *   EVENT   : u8 event_type, str ctx, str id, i32 score, u64 timestamp
  *   VECSET  : str id, u32 dim, dim * f32 (IEEE-754 little-endian)
  *   VECDEL  : str id
+ *   ITEMDEL : str id
  *   METASET : str id, either legacy str filter_expr or a versioned typed
  *             metadata map (used by HTTP so JSON values round-trip exactly)
  *
@@ -42,9 +43,10 @@ namespace nvecd::server {
  * @brief Map a write Command to its WAL operation type
  *
  * EVENT maps to kEventDel when the command's event_type is the delete type,
- * otherwise kEventAdd. VECSET/VECDEL map to kVecSet/kVecDel, METASET maps to kMetaSet.
+ * otherwise kEventAdd. VECSET/VECDEL map to kVecSet/kVecDel, METASET maps to kMetaSet,
+ * ITEMDEL maps to kItemDel.
  *
- * @param cmd Command to classify (must be EVENT, VECSET, VECDEL, or METASET)
+ * @param cmd Command to classify (must be EVENT, VECSET, VECDEL, METASET, or ITEMDEL)
  * @return Corresponding WAL operation type
  */
 storage::WalOpType WalOpForCommand(const Command& cmd);
@@ -52,7 +54,7 @@ storage::WalOpType WalOpForCommand(const Command& cmd);
 /**
  * @brief Encode a write Command into WAL payload bytes
  *
- * Only EVENT, VECSET, VECDEL, and METASET commands are encodable. For any other command
+ * Only EVENT, VECSET, VECDEL, METASET, and ITEMDEL commands are encodable. For any other command
  * type an empty buffer is returned.
  *
  * @param cmd Command to encode

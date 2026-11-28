@@ -48,7 +48,7 @@ namespace {
 
 bool IsSnapshotProtectedWrite(CommandType type) {
   return type == CommandType::kEvent || type == CommandType::kVecset || type == CommandType::kVecdel ||
-         type == CommandType::kMetaset;
+         type == CommandType::kMetaset || type == CommandType::kItemdel;
 }
 
 bool IsSnapshotProtectedCommand(CommandType type) {
@@ -136,6 +136,19 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
     return utils::MakeUnexpected(prepared.error());
   }
 
+  if (prepared->deleted_item) {
+    // A late event for a deleted item is dropped without a WAL record; the
+    // store call only advances its dropped-event counter.
+    auto dropped =
+        ctx.event_store->AddEventAndGetPrior(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp);
+    if (!dropped || !dropped->deleted_item) {
+      LatchDurabilityFailure(ctx);
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kInternalError, "Event deleted-item state changed during acceptance"));
+    }
+    return WriteOutcome{CommandType::kEvent, /*dimension=*/0};
+  }
+
   if (prepared->deduped) {
     // Apply the no-op through the normal path so observability counters remain
     // accurate, but do not write a WAL record for a deduplicated event.
@@ -199,6 +212,9 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
   auto validation = ctx.vector_store->ValidateVector(cmd.id, cmd.vector);
   if (!validation) {
     return utils::MakeUnexpected(validation.error());
+  }
+  if (ctx.event_store != nullptr && ctx.event_store->IsItemDeleted(cmd.id)) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventItemDeleted, "Item is deleted: " + cmd.id));
   }
 
   // WAL-before-apply: a failed durability acceptance must leave every live
@@ -265,31 +281,27 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
 }
 
 /**
- * @brief Removes a vector and its ANN entry; metadata belongs to the item and stays.
+ * @brief Removes a vector and its ANN entry and advances the vector generation
+ *
+ * Metadata belongs to the item and stays.
+ *
+ * @return false when @p id holds no vector
  */
-utils::Expected<WriteOutcome, utils::Error> RemoveVector(HandlerContext& ctx, const Command& cmd) {
+bool RemoveVector(HandlerContext& ctx, const std::string& id) {
   // Capture the compact index before deletion; the engine decides from the
   // store generation whether it can retire that one label or must rebuild.
-  const auto compact_index = ctx.vector_store->GetCompactIndex(cmd.id);
-  if (!compact_index.has_value()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
+  const auto compact_index = ctx.vector_store->GetCompactIndex(id);
+  if (!compact_index.has_value() || !ctx.vector_store->DeleteVector(id)) {
+    return false;
   }
-  auto wal_result = AppendToWal(ctx, cmd);
-  if (!wal_result) {
-    return utils::MakeUnexpected(wal_result.error());
-  }
-  if (!ctx.vector_store->DeleteVector(cmd.id)) {
-    LatchDurabilityFailure(ctx);
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
-  }
-
   if (ctx.similarity_engine != nullptr) {
     // A delete that left a tombstone in place moved no other row. When the
     // store compacted, its generation advanced past the single step the engine
     // expects and NotifyVectorRemoved rebuilds the index from the store.
     ctx.similarity_engine->NotifyVectorRemoved(*compact_index);
   }
-  return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
+  ctx.vector_generation.fetch_add(1, std::memory_order_acq_rel);
+  return true;
 }
 
 utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, const Command& cmd) {
@@ -297,18 +309,24 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
   }
 
-  auto outcome = RemoveVector(ctx, cmd);
-  if (!outcome) {
-    return outcome;
+  if (!ctx.vector_store->GetCompactIndex(cmd.id).has_value()) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
+  }
+  auto wal_result = AppendToWal(ctx, cmd);
+  if (!wal_result) {
+    return utils::MakeUnexpected(wal_result.error());
+  }
+  if (!RemoveVector(ctx, cmd.id)) {
+    LatchDurabilityFailure(ctx);
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
   }
 
-  ctx.vector_generation.fetch_add(1, std::memory_order_acq_rel);
   auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
   if (cache_ptr != nullptr) {
     cache_ptr->InvalidateByItemId(cmd.id);
   }
 
-  return outcome;
+  return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
 }
 
 utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, const Command& cmd) {
@@ -319,6 +337,9 @@ utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, co
   // Every surface types the pairs before the command reaches here.
   if (!cmd.metadata.has_value()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "METASET carries no metadata"));
+  }
+  if (ctx.event_store != nullptr && ctx.event_store->IsItemDeleted(cmd.id)) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventItemDeleted, "Item is deleted: " + cmd.id));
   }
   auto wal_result = AppendToWal(ctx, cmd);
   if (!wal_result) {
@@ -334,6 +355,54 @@ utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, co
   }
 
   return WriteOutcome{CommandType::kMetaset, /*dimension=*/0};
+}
+
+/**
+ * @brief Permanently deletes an item from every store and records its tombstone
+ *
+ * Unknown ids succeed and only add the tombstone; an already deleted id is a
+ * no-op that writes no WAL record. The cache is cleared only when some store
+ * actually lost state.
+ */
+utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, const Command& cmd) {
+  if (ctx.event_store == nullptr) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
+  }
+  if (auto id_check = ValidateItemId(cmd.id); !id_check) {
+    return utils::MakeUnexpected(id_check.error());
+  }
+  if (ctx.event_store->IsItemDeleted(cmd.id)) {
+    return WriteOutcome{CommandType::kItemdel, /*dimension=*/0};
+  }
+
+  auto wal_result = AppendToWal(ctx, cmd);
+  if (!wal_result) {
+    return utils::MakeUnexpected(wal_result.error());
+  }
+
+  // The tombstone goes in first so no later write can bring the item back.
+  const auto deletion = ctx.event_store->DeleteItem(cmd.id);
+  bool state_removed = deletion.events_removed > 0 || deletion.contexts_removed > 0;
+  if (ctx.co_index != nullptr && ctx.co_index->RemoveItem(cmd.id)) {
+    state_removed = true;
+  }
+  if (ctx.vector_store != nullptr && RemoveVector(ctx, cmd.id)) {
+    state_removed = true;
+  }
+  if (ctx.metadata_store != nullptr && ctx.metadata_store->Get(cmd.id).has_value()) {
+    ctx.metadata_store->Delete(cmd.id);
+    ctx.metadata_generation.fetch_add(1, std::memory_order_acq_rel);
+    state_removed = true;
+  }
+
+  // The per-item reverse index records only the head of each cached result,
+  // so a removal clears the whole cache.
+  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
+  if (state_removed && cache_ptr != nullptr) {
+    cache_ptr->Clear();
+  }
+
+  return WriteOutcome{CommandType::kItemdel, /*dimension=*/0};
 }
 
 }  // namespace
@@ -357,6 +426,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
       return ApplyVecdel(ctx, cmd);
     case CommandType::kMetaset:
       return ApplyMetaset(ctx, cmd);
+    case CommandType::kItemdel:
+      return ApplyItemdel(ctx, cmd);
 
     // Not writes: these never mutate a store and must not reach this function.
     case CommandType::kSim:
@@ -600,6 +671,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     case CommandType::kVecset:
     case CommandType::kVecdel:
     case CommandType::kMetaset:
+    case CommandType::kItemdel:
       result = HandleWrite(*cmd);
       break;
 
@@ -722,6 +794,8 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const 
       return FormatOK("VECDEL");
     case CommandType::kMetaset:
       return FormatOK("METASET");
+    case CommandType::kItemdel:
+      return FormatOK("ITEMDEL");
     default:
       break;
   }

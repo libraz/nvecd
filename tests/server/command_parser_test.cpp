@@ -122,6 +122,27 @@ TEST(CommandParserTest, ParseVecdel_ValidAndRejectsMissingId) {
   EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
 }
 
+TEST(CommandParserTest, ParseItemdel) {
+  auto result = ParseCommand("ITEMDEL item123");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kItemdel);
+  EXPECT_EQ(result->id, "item123");
+
+  result = ParseCommand("itemdel item123\r\n");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kItemdel);
+  EXPECT_EQ(ClassifyRequest("ITEMDEL"), CommandType::kItemdel);
+}
+
+TEST(CommandParserTest, ParseItemdelRejectsWrongArity) {
+  for (const char* request : {"ITEMDEL", "ITEMDEL a b"}) {
+    auto result = ParseCommand(request);
+    ASSERT_FALSE(result.has_value()) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError) << request;
+    EXPECT_EQ(result.error().message(), "ITEMDEL requires 1 argument: <id>") << request;
+  }
+}
+
 // METASET command tests
 TEST(CommandParserTest, ParseMetaset_Valid) {
   auto result = ParseCommand("METASET item123 category:electronics,active:true");

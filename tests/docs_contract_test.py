@@ -116,6 +116,7 @@ UNLISTED_ERROR_MESSAGES = (
     "Cannot save snapshot: server configuration is not available",
     "Cannot load snapshot: required stores not initialized",
     "Event apply diverged after WAL acceptance",
+    "Event deleted-item state changed during acceptance",
     "Event dedup state changed during acceptance",
     "EventStore not initialized",
     "Fork snapshot writer not initialized",

@@ -39,7 +39,7 @@ struct Command {
 
   // EVENT fields
   std::string ctx;                                        // Context ID
-  std::string id;                                         // Item ID (EVENT, SIM, VECSET, VECDEL)
+  std::string id;                                         // Item ID (EVENT, SIM, VECSET, VECDEL, ITEMDEL)
   int score = 0;                                          // Event score (EVENT)
   events::EventType event_type = events::EventType::ADD;  // Event type (ADD/SET/DEL)
 
@@ -79,6 +79,7 @@ struct Command {
  * - VECSET <id> <f1> <f2> ... <fN>
  * - VECDEL <id>
  * - METASET <id> <key:value[,key:value...]>
+ * - ITEMDEL <id>
  * - SIM <id> <top_k> [using=mode] [adaptive=on|off]
  * - SIMV <top_k> [filter=<expr>] [min_score=<float>] <f1> <f2> ... <fN>
  * - INFO

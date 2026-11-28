@@ -116,6 +116,10 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
   oss << "ctx_count: " << ctx_count << "\n";
   oss << "vector_count: " << vector_count << "\n";
   oss << "event_count: " << event_count << "\n";
+  const auto event_stats =
+      ctx.event_store != nullptr ? ctx.event_store->GetStatistics() : events::EventStoreStatistics{};
+  oss << "deleted_items: " << event_stats.deleted_items << "\n";
+  oss << "deleted_item_events_dropped: " << event_stats.deleted_item_events_dropped << "\n";
   oss << "END\r\n";
 
   return oss.str();

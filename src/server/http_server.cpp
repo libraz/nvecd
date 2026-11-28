@@ -212,6 +212,9 @@ int ErrorCodeToHttpStatus(utils::ErrorCode code) {
       return kHttpForbidden;
     case utils::ErrorCode::kSnapshotAlreadyInProgress:
       return kHttpConflict;
+    // The id was permanently deleted; writes to it are refused for good.
+    case utils::ErrorCode::kEventItemDeleted:
+      return kHttpGone;
     // The snapshot file itself is unusable, not the request.
     case utils::ErrorCode::kSnapshotLoadFailed:
     case utils::ErrorCode::kSnapshotVerifyFailed:
@@ -1078,6 +1081,8 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
       json event_obj;
       event_obj["contexts"] = event_stats.active_contexts;
       event_obj["total_events"] = event_stats.total_events;
+      event_obj["deleted_items"] = event_stats.deleted_items;
+      event_obj["deleted_item_events_dropped"] = event_stats.deleted_item_events_dropped;
       stores_obj["event_store"] = event_obj;
     }
 
@@ -1935,6 +1940,14 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
       metrics << "# HELP nvecd_contexts_total Total contexts stored\n";
       metrics << "# TYPE nvecd_contexts_total gauge\n";
       metrics << "nvecd_contexts_total " << event_stats.active_contexts << "\n\n";
+
+      metrics << "# HELP nvecd_deleted_items Number of permanently deleted item ids\n";
+      metrics << "# TYPE nvecd_deleted_items gauge\n";
+      metrics << "nvecd_deleted_items " << event_stats.deleted_items << "\n\n";
+
+      metrics << "# HELP nvecd_deleted_item_events_dropped_total Events dropped because their item was deleted\n";
+      metrics << "# TYPE nvecd_deleted_item_events_dropped_total counter\n";
+      metrics << "nvecd_deleted_item_events_dropped_total " << event_stats.deleted_item_events_dropped << "\n\n";
     }
 
     // Cache metrics

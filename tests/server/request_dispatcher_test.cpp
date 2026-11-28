@@ -225,9 +225,10 @@ namespace {
 /// Sized by CommandType::kCount so the table cannot silently fall behind the
 /// enum: an added command type that is not listed here fails the size check
 /// below, and a value listed twice or not at all fails the coverage check.
-constexpr std::array<CommandType, 8> kWriteCommands = {
-    CommandType::kEvent, CommandType::kVecset,     CommandType::kVecdel,      CommandType::kMetaset,
-    CommandType::kSet,   CommandType::kCacheClear, CommandType::kCacheEnable, CommandType::kCacheDisable};
+constexpr std::array<CommandType, 9> kWriteCommands = {
+    CommandType::kEvent,      CommandType::kVecset,      CommandType::kVecdel,
+    CommandType::kMetaset,    CommandType::kItemdel,     CommandType::kSet,
+    CommandType::kCacheClear, CommandType::kCacheEnable, CommandType::kCacheDisable};
 constexpr std::array<CommandType, 6> kAdminCommands = {CommandType::kDumpSave,   CommandType::kDumpLoad,
                                                        CommandType::kDumpVerify, CommandType::kDumpInfo,
                                                        CommandType::kDumpStatus, CommandType::kConfigVerify};
@@ -1136,4 +1137,163 @@ TEST_F(RequestDispatcherTest, ConfigShowReportsTheRunningValueAfterSet) {
   Dispatch("SET logging.level info\r\n");
   EXPECT_NE(shown.find("warn"), std::string::npos) << shown;
   EXPECT_NE(got.find("warn"), std::string::npos) << got;
+}
+
+// ============================================================================
+// ITEMDEL
+// ============================================================================
+
+namespace {
+
+bool HasItemScore(const nvecd::events::CoOccurrenceIndex& index, const std::string& id) {
+  const auto scores = index.GetAllItemScores();
+  return std::any_of(scores.begin(), scores.end(), [&id](const auto& entry) { return entry.first == id; });
+}
+
+bool BufferHolds(const nvecd::events::EventStore& store, const std::string& ctx, const std::string& id) {
+  const auto events = store.GetEvents(ctx);
+  return std::any_of(events.begin(), events.end(), [&id](const auto& event) { return event.item_id == id; });
+}
+
+}  // namespace
+
+TEST_F(RequestDispatcherTest, ItemdelRemovesItemFromEveryStore) {
+  ASSERT_EQ(Dispatch("EVENT u1 ADD gone 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u1 ADD keep 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u2 ADD gone 5\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("VECSET gone 1 0\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("VECSET keep 0 1\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("METASET gone state:active\r\n"), "OK METASET\r\n");
+  ASSERT_GT(co_index_->GetScore("gone", "keep"), 0.0F);
+  ASSERT_TRUE(HasItemScore(*co_index_, "gone"));
+  ASSERT_EQ(event_store_->GetContextCount(), 2U);
+  const auto vector_before = ctx_->vector_generation.load();
+  const auto metadata_before = ctx_->metadata_generation.load();
+
+  EXPECT_EQ(Dispatch("ITEMDEL gone\r\n"), "OK ITEMDEL\r\n");
+
+  EXPECT_TRUE(event_store_->IsItemDeleted("gone"));
+  EXPECT_FALSE(BufferHolds(*event_store_, "u1", "gone"));
+  EXPECT_TRUE(BufferHolds(*event_store_, "u1", "keep"));
+  EXPECT_TRUE(event_store_->GetEvents("u2").empty());
+  EXPECT_EQ(event_store_->GetContextCount(), 1U);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("gone", "keep"), 0.0F);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("keep", "gone"), 0.0F);
+  EXPECT_EQ(co_index_->GetNeighborCount("gone"), 0U);
+  EXPECT_EQ(co_index_->GetNeighborCount("keep"), 0U);
+  EXPECT_FALSE(HasItemScore(*co_index_, "gone"));
+  EXPECT_TRUE(HasItemScore(*co_index_, "keep"));
+  EXPECT_FALSE(vector_store_->HasVector("gone"));
+  EXPECT_TRUE(vector_store_->HasVector("keep"));
+  EXPECT_FALSE(metadata_store_->Get("gone").has_value());
+  EXPECT_EQ(ctx_->vector_generation.load(), vector_before + 1);
+  EXPECT_EQ(ctx_->metadata_generation.load(), metadata_before + 1);
+  EXPECT_EQ(event_store_->GetStatistics().deleted_items, 1U);
+}
+
+TEST_F(RequestDispatcherTest, ItemdelIsIdempotent) {
+  ASSERT_EQ(Dispatch("VECSET item 1 0\r\n"), "OK VECSET\r\n");
+  ASSERT_EQ(Dispatch("ITEMDEL item\r\n"), "OK ITEMDEL\r\n");
+  const auto vector_before = ctx_->vector_generation.load();
+  const auto metadata_before = ctx_->metadata_generation.load();
+  const auto cooccurrence_before = co_index_->GetGeneration();
+
+  // A repeat writes no WAL record: a closed log would otherwise fail and latch.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  EXPECT_EQ(Dispatch("ITEMDEL item\r\n"), "OK ITEMDEL\r\n");
+  ctx_->wal = nullptr;
+
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+  EXPECT_TRUE(event_store_->IsItemDeleted("item"));
+  EXPECT_EQ(event_store_->GetStatistics().deleted_items, 1U);
+  EXPECT_EQ(ctx_->vector_generation.load(), vector_before);
+  EXPECT_EQ(ctx_->metadata_generation.load(), metadata_before);
+  EXPECT_EQ(co_index_->GetGeneration(), cooccurrence_before);
+}
+
+TEST_F(RequestDispatcherTest, ItemdelOfUnknownIdKeepsCacheAndGenerations) {
+  nvecd::cache::CachePolicy item_policy;
+  item_policy.enabled = true;
+  cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
+  co_index_->SetScore("query", "neighbor", 1.0F);
+  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n").rfind("OK RESULTS 1", 0), 0U);
+  ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
+  const auto vector_before = ctx_->vector_generation.load();
+  const auto metadata_before = ctx_->metadata_generation.load();
+  const auto cooccurrence_before = co_index_->GetGeneration();
+
+  EXPECT_EQ(Dispatch("ITEMDEL never_seen\r\n"), "OK ITEMDEL\r\n");
+
+  EXPECT_TRUE(event_store_->IsItemDeleted("never_seen"));
+  EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
+  EXPECT_EQ(ctx_->vector_generation.load(), vector_before);
+  EXPECT_EQ(ctx_->metadata_generation.load(), metadata_before);
+  EXPECT_EQ(co_index_->GetGeneration(), cooccurrence_before);
+  const auto hits_before = cache_->GetStatistics().cache_hits;
+  EXPECT_EQ(Dispatch("SIM query 5 using=events\r\n").rfind("OK RESULTS 1", 0), 0U);
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1);
+}
+
+TEST_F(RequestDispatcherTest, WritesToADeletedItemAreRefused) {
+  ASSERT_EQ(Dispatch("ITEMDEL item\r\n"), "OK ITEMDEL\r\n");
+  const auto before = event_store_->GetStatistics();
+
+  EXPECT_EQ(Dispatch("VECSET item 1 0\r\n"), "ERROR Item is deleted: item\r\n");
+  EXPECT_EQ(Dispatch("METASET item state:active\r\n"), "ERROR Item is deleted: item\r\n");
+  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "ERROR Vector not found: item\r\n");
+  EXPECT_EQ(Dispatch("EVENT c ADD item 10\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT c SET item 20\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT c DEL item\r\n"), "OK EVENT\r\n");
+
+  Command direct;
+  direct.type = CommandType::kVecset;
+  direct.id = "item";
+  direct.vector = {1.0F, 0.0F};
+  auto refused = ApplyWrite(*ctx_, direct);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), nvecd::utils::ErrorCode::kEventItemDeleted);
+
+  EXPECT_FALSE(vector_store_->HasVector("item"));
+  EXPECT_FALSE(metadata_store_->Get("item").has_value());
+  EXPECT_TRUE(event_store_->GetEvents("c").empty());
+  const auto after = event_store_->GetStatistics();
+  EXPECT_EQ(after.deleted_item_events_dropped, before.deleted_item_events_dropped + 3);
+  EXPECT_EQ(after.total_events, before.total_events);
+  EXPECT_EQ(after.deduped_events, before.deduped_events);
+}
+
+TEST_F(RequestDispatcherTest, LateEventCannotResurrectEdges) {
+  ASSERT_EQ(Dispatch("EVENT u1 ADD a 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u1 ADD b 10\r\n"), "OK EVENT\r\n");
+  ASSERT_GT(co_index_->GetScore("a", "b"), 0.0F);
+  ASSERT_EQ(Dispatch("ITEMDEL b\r\n"), "OK ITEMDEL\r\n");
+
+  EXPECT_EQ(Dispatch("EVENT u1 ADD b 10\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT u1 ADD c 10\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT u2 ADD b 5\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT u2 ADD a 5\r\n"), "OK EVENT\r\n");
+
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 0.0F);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("b", "c"), 0.0F);
+  EXPECT_EQ(co_index_->GetNeighborCount("b"), 0U);
+  EXPECT_GT(co_index_->GetScore("a", "c"), 0.0F);
+  EXPECT_FALSE(BufferHolds(*event_store_, "u1", "b"));
+  EXPECT_FALSE(BufferHolds(*event_store_, "u2", "b"));
+  EXPECT_FALSE(HasItemScore(*co_index_, "b"));
+}
+
+TEST_F(RequestDispatcherTest, LateEventDoesNotLatchDurabilityFailure) {
+  ASSERT_EQ(Dispatch("ITEMDEL b\r\n"), "OK ITEMDEL\r\n");
+
+  // A dropped event writes no WAL record, so a closed log is never touched.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  EXPECT_EQ(Dispatch("EVENT u1 ADD b 10\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT u1 ADD b 10\r\n"), "OK EVENT\r\n");
+  ctx_->wal = nullptr;
+
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+  EXPECT_EQ(event_store_->GetStatistics().deleted_item_events_dropped, 2U);
+  EXPECT_EQ(Dispatch("VECSET other 1 0\r\n"), "OK VECSET\r\n");
 }

@@ -65,6 +65,7 @@ enum class ErrorCode : std::uint16_t {
   kEventCtxNotFound = 2003,        ///< Context not found
   kEventDecayFailed = 2004,        ///< Event decay operation failed
   kEventCoOccurrenceError = 2005,  ///< Co-occurrence index error
+  kEventItemDeleted = 2006,        ///< Item id was permanently deleted
 
   // ===== Command Parsing Errors (3000-3999) =====
   kCommandSyntaxError = 3000,      ///< Command syntax error
@@ -221,6 +222,8 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Event decay failed";
     case ErrorCode::kEventCoOccurrenceError:
       return "Co-occurrence error";
+    case ErrorCode::kEventItemDeleted:
+      return "Item is deleted";
 
     // Command Parsing
     case ErrorCode::kCommandSyntaxError:

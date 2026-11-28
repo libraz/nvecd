@@ -100,6 +100,7 @@ enum class CommandGroup : uint8_t {
   kVecset,
   kVecdel,
   kMetaset,
+  kItemdel,
   kInfo,
   kConfig,
   kDump,
@@ -128,6 +129,8 @@ constexpr std::string_view CommandGroupName(CommandGroup group) {
       return "vecdel";
     case CommandGroup::kMetaset:
       return "metaset";
+    case CommandGroup::kItemdel:
+      return "itemdel";
     case CommandGroup::kInfo:
       return "info";
     case CommandGroup::kConfig:
@@ -154,6 +157,8 @@ constexpr CommandGroup CommandGroupOf(CommandType type) {
       return CommandGroup::kVecdel;
     case CommandType::kMetaset:
       return CommandGroup::kMetaset;
+    case CommandType::kItemdel:
+      return CommandGroup::kItemdel;
     case CommandType::kSim:
     case CommandType::kSimv:
       return CommandGroup::kSim;

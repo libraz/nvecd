@@ -317,6 +317,18 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return utils::MakeUnexpected(id_check.error());
     }
 
+  } else if (cmd_name == "ITEMDEL") {
+    // ITEMDEL <id>
+    if (tokens.size() != 2) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "ITEMDEL requires 1 argument: <id>"));
+    }
+    cmd.type = CommandType::kItemdel;
+    cmd.id = tokens[1];
+    if (auto id_check = ValidateItemId(cmd.id); !id_check) {
+      return utils::MakeUnexpected(id_check.error());
+    }
+
   } else if (cmd_name == "METASET") {
     // METASET <id> <key:value[,key:value...]>
     if (tokens.size() != 3) {
@@ -615,11 +627,12 @@ CommandType ClassifyRequest(const std::string& request) {
     CommandType type;
   };
   // Subcommand verbs map to one member of their family; only the group is used.
-  static constexpr std::array<VerbType, 15> kVerbs = {{
+  static constexpr std::array<VerbType, 16> kVerbs = {{
       {"EVENT", CommandType::kEvent},
       {"VECSET", CommandType::kVecset},
       {"VECDEL", CommandType::kVecdel},
       {"METASET", CommandType::kMetaset},
+      {"ITEMDEL", CommandType::kItemdel},
       {"SIM", CommandType::kSim},
       {"SIMV", CommandType::kSimv},
       {"INFO", CommandType::kInfo},

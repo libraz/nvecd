@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <vector>
 
 #include "server/command_parser.h"
 #include "storage/wal.h"
@@ -394,6 +395,7 @@ TEST(WalCodecTest, OnlyOmittableVectorSubjectsCountAsAnIntendedReplayGap) {
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventDel, utils::ErrorCode::kVectorNotFound));
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaDel, utils::ErrorCode::kVectorNotFound));
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kCoOccurrenceMaintenance, utils::ErrorCode::kVectorNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kItemDel, utils::ErrorCode::kVectorNotFound));
 }
 
 TEST(WalCodecTest, DamageIsNeverAnIntendedReplayGap) {
@@ -404,6 +406,43 @@ TEST(WalCodecTest, DamageIsNeverAnIntendedReplayGap) {
                           utils::ErrorCode::kInvalidArgument, utils::ErrorCode::kInternalError}) {
     EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecDel, code));
     EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaSet, code));
+  }
+}
+
+TEST(WalCodecTest, ItemdelRoundTrips) {
+  Command cmd;
+  cmd.type = CommandType::kItemdel;
+  cmd.id = "thread-9";
+
+  EXPECT_EQ(WalOpForCommand(cmd), WalOpType::kItemDel);
+  EXPECT_EQ(static_cast<uint8_t>(WalOpType::kItemDel), 8U);
+  const auto record = MakeRecord(cmd);
+  // str id: u32 length (little-endian) followed by the bytes.
+  EXPECT_EQ(record.payload, (std::vector<uint8_t>{8, 0, 0, 0, 't', 'h', 'r', 'e', 'a', 'd', '-', '9'}));
+
+  auto decoded = DecodeWalRecord(record);
+  ASSERT_TRUE(decoded.has_value()) << decoded.error().to_string();
+  EXPECT_EQ(decoded->type, CommandType::kItemdel);
+  EXPECT_EQ(decoded->id, "thread-9");
+
+  auto truncated = record;
+  truncated.payload.resize(6);
+  EXPECT_FALSE(DecodeWalRecord(truncated).has_value());
+
+  auto trailing = record;
+  trailing.payload.push_back(0);
+  auto rejected = DecodeWalRecord(trailing);
+  ASSERT_FALSE(rejected.has_value());
+  EXPECT_EQ(rejected.error().code(), utils::ErrorCode::kStorageCorrupted);
+}
+
+TEST(WalCodecTest, ItemdelIsNeverAnIntendedReplayGap) {
+  for (const auto code :
+       {utils::ErrorCode::kVectorNotFound, utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument,
+        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandParseError,
+        utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError, utils::ErrorCode::kStorageCorrupted,
+        utils::ErrorCode::kInternalError}) {
+    EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kItemDel, code)) << static_cast<int>(code);
   }
 }
 

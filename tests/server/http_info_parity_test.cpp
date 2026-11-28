@@ -202,6 +202,34 @@ TEST_F(HttpInfoParityTest, MetricsHaveOnlyLabelledCommandSeriesThatSumToTheTotal
   EXPECT_NE(res->body.find("nvecd_commands_failed_total{command=\"vecset\"} 1"), std::string::npos);
 }
 
+TEST_F(HttpInfoParityTest, DeletedItemCountersMatchTcpInfo) {
+  ASSERT_TRUE(event_store_->DeleteItem("gone").newly_deleted);
+  ASSERT_TRUE(event_store_->DeleteItem("also_gone").newly_deleted);
+  for (const char* ctx : {"c1", "c2", "c3"}) {
+    json event = {{"ctx", ctx}, {"type", "ADD"}, {"id", "gone"}, {"score", 1}};
+    ASSERT_EQ(client_->Post("/event", event.dump(), "application/json")->status, 200);
+  }
+
+  auto tcp = server::handlers::HandleInfo(handler_ctx_);
+  ASSERT_TRUE(tcp.has_value());
+  EXPECT_EQ(InfoField(*tcp, "deleted_items"), "2");
+  EXPECT_EQ(InfoField(*tcp, "deleted_item_events_dropped"), "3");
+
+  auto http = client_->Get("/info");
+  ASSERT_TRUE(http);
+  ASSERT_EQ(http->status, 200);
+  const auto body = json::parse(http->body);
+  EXPECT_EQ(std::to_string(body["stores"]["event_store"]["deleted_items"].get<uint64_t>()),
+            InfoField(*tcp, "deleted_items"));
+  EXPECT_EQ(std::to_string(body["stores"]["event_store"]["deleted_item_events_dropped"].get<uint64_t>()),
+            InfoField(*tcp, "deleted_item_events_dropped"));
+
+  auto metrics = client_->Get("/metrics");
+  ASSERT_TRUE(metrics);
+  EXPECT_NE(metrics->body.find("\nnvecd_deleted_items 2\n"), std::string::npos) << metrics->body;
+  EXPECT_NE(metrics->body.find("\nnvecd_deleted_item_events_dropped_total 3\n"), std::string::npos) << metrics->body;
+}
+
 TEST_F(HttpInfoParityTest, DumpStatusIdleUsesTheTcpFieldsAndSpelling) {
   auto tcp = server::handlers::HandleDumpStatus(handler_ctx_);
   ASSERT_TRUE(tcp.has_value());

@@ -625,6 +625,8 @@ cache.ttl_seconds=600 (mutable)
 | `Query vector dimension mismatch: expected <n>, got <m>` | `SIMV` の次元 |
 | `VECDEL requires 1 argument: <id>` | `VECDEL` の引数個数 |
 | `Vector not found: <id>` | 未知の ID への `VECDEL` |
+| `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` の引数個数 |
+| `Item is deleted: <id>` | `ITEMDEL` で削除した ID への `VECSET` または `METASET` |
 | `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` の引数個数 |
 | `METASET requires at least one key:value pair` | 組の並びが空の `METASET` |
 | `METASET accepts only key:value pairs, got '<key>' with a comparison or in(...) value` | `>`、`<`、`>=`、`<=`、`!=`、`in(...)` を使った `METASET` の組 |

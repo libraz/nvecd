@@ -376,6 +376,24 @@ TEST_F(HttpServerTest, VecdelKeepsMetadata) {
   EXPECT_EQ(missing->status, 404);
 }
 
+TEST_F(HttpServerTest, WritesToADeletedItemReturn410) {
+  ASSERT_TRUE(event_store_->DeleteItem("gone").newly_deleted);
+
+  auto vecset = client_->Post("/vecset", R"({"id":"gone","vector":[1,0,0,0]})", "application/json");
+  ASSERT_TRUE(vecset);
+  EXPECT_EQ(vecset->status, 410);
+  EXPECT_EQ(json::parse(vecset->body)["error"], "Item is deleted: gone");
+
+  auto metaset = client_->Post("/metaset", R"({"id":"gone","metadata":{"state":"active"}})", "application/json");
+  ASSERT_TRUE(metaset);
+  EXPECT_EQ(metaset->status, 410);
+  EXPECT_EQ(json::parse(metaset->body)["error"], "Item is deleted: gone");
+
+  EXPECT_FALSE(vector_store_->HasVector("gone"));
+  EXPECT_FALSE(metadata_store_->Get("gone").has_value());
+  EXPECT_FALSE(handler_ctx_.durability_failed.load(std::memory_order_acquire));
+}
+
 // Event operations tests
 TEST_F(HttpServerTest, Event) {
   json req_body;

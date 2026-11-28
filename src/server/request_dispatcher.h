@@ -59,7 +59,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
  * @brief Whether the read-only state refuses a command, on either surface
  *
  * The one admission decision for both TCP and HTTP. Only store-mutating
- * commands (EVENT, VECSET, VECDEL, METASET) are refused; reads and admin
+ * commands (EVENT, VECSET, VECDEL, METASET, ITEMDEL) are refused; reads and admin
  * commands reach their handlers, which report their own concurrency errors.
  * The refusal names the actual cause: a lock-mode snapshot holding the write
  * barrier, or the durability fail-stop latch.

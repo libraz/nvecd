@@ -90,7 +90,7 @@ with status `401`. The check runs before the handler reads any state or assemble
 | `403` | source address outside `network.allow_cidrs`, or a permission-denied error from a handler |
 | `404` | unknown route or method; unknown item ID; snapshot or configuration file not found |
 | `409` | a snapshot save or load while another snapshot operation is running |
-| `410` | `/debug/on` and `/debug/off` |
+| `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `413` | request body larger than `performance.max_query_length` |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded |
@@ -577,12 +577,14 @@ nvecd_contexts_total 2
 | Metric | Type | Meaning |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | seconds since start |
-| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
+| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
 | `nvecd_commands_failed_total` | counter | commands that did not succeed, with the same `command` labels |
 | `nvecd_memory_bytes` | gauge | event store, vector store and co-occurrence index combined |
 | `nvecd_vectors_total` | gauge | vectors stored |
 | `nvecd_events_total` | counter | events accepted since start (`INFO` `event_count`) |
 | `nvecd_contexts_total` | gauge | active contexts |
+| `nvecd_deleted_items` | gauge | item IDs permanently deleted by `ITEMDEL` (`INFO` `deleted_items`) |
+| `nvecd_deleted_item_events_dropped_total` | counter | events dropped because their item was deleted (`INFO` `deleted_item_events_dropped`) |
 | `nvecd_cache_queries_total` | counter | cache lookups |
 | `nvecd_cache_hits_total` | counter | cache hits |
 | `nvecd_cache_misses_total` | counter | cache misses |
