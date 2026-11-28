@@ -86,7 +86,6 @@ enum class ErrorCode : std::uint16_t {
   kVectorInvalidDimension = 4002,   ///< Invalid vector dimension
   kVectorStoreFull = 4003,          ///< Vector store capacity exceeded
   kVectorStoreError = 4004,         ///< General vector store error
-  kSimilaritySearchFailed = 4010,   ///< Similarity search failed
   kSimilarityInvalidMode = 4011,    ///< Invalid similarity mode
   kSimilarityNoResults = 4012,      ///< No similarity results found
   kSimilarityComputeError = 4013,   ///< Similarity computation error
@@ -260,8 +259,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Vector store full";
     case ErrorCode::kVectorStoreError:
       return "Vector store error";
-    case ErrorCode::kSimilaritySearchFailed:
-      return "Similarity search failed";
     case ErrorCode::kSimilarityInvalidMode:
       return "Invalid similarity mode";
     case ErrorCode::kSimilarityNoResults:

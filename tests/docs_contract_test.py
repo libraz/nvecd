@@ -136,7 +136,6 @@ UNLISTED_ERROR_MESSAGES = (
     "Write produced an unformattable outcome",
     # Values the parser rejects before the layer that would report them.
     "<> exceeds the finite float range",
-    "Both event and vector searches failed for ID: <>",
     "Cannot normalize zero vector",
     "DEL score must be 0, got <>",
     "Invalid event type: <>",
