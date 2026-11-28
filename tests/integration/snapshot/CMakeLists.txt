@@ -135,3 +135,23 @@ gtest_discover_tests(server_lifecycle_test
     TIMEOUT 60
     LABELS integration
 )
+
+# Item deletion and popularity scores across snapshot and WAL recovery
+add_executable(feed_recovery_test
+  feed_recovery_test.cpp
+)
+
+target_link_libraries(feed_recovery_test
+  nvecd_server
+  nvecd_storage
+  gtest_main
+)
+
+gtest_discover_tests(feed_recovery_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 120
+    LABELS integration
+)

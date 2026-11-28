@@ -17,6 +17,15 @@ namespace nvecd::utils {
 /// Longest AUTH password any surface accepts or sends.
 constexpr size_t kMaxPasswordBytes = 4096;
 
+/// Most IDs one search may exclude, counted before duplicates are folded.
+constexpr size_t kMaxExcludeIds = 1000;
+
+/// Largest seed count a recommendation accepts; matches the ctx_buffer_size schema maximum.
+constexpr int kMaxRecSeeds = 10000;
+
+/// Most events one HTTP batch may carry.
+constexpr size_t kMaxEventBatch = 1000;
+
 /**
  * @brief Reject bytes the line protocol cannot carry.
  *

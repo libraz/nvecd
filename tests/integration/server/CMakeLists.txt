@@ -269,3 +269,24 @@ gtest_discover_tests(differentiation_e2e_test
     TIMEOUT 300
     LABELS integration
 )
+
+# Feed Commands End-to-End Tests
+
+add_executable(feed_e2e_test
+  feed_e2e_test.cpp
+)
+
+target_link_libraries(feed_e2e_test
+  nvecd_server
+  nvecd_storage
+  gtest_main
+)
+
+gtest_discover_tests(feed_e2e_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port
+    TIMEOUT 300
+    LABELS integration
+)

@@ -34,3 +34,21 @@ gtest_discover_tests(ann_recall_benchmark
     TIMEOUT 1800
     LABELS benchmark
 )
+
+add_executable(feed_benchmark
+  feed_benchmark.cpp
+)
+
+target_link_libraries(feed_benchmark
+  nvecd_server
+  nvecd_storage
+  gtest_main
+)
+
+gtest_discover_tests(feed_benchmark
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    TIMEOUT 1800
+    LABELS benchmark
+)

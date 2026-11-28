@@ -404,6 +404,15 @@ target_link_libraries(event_store_test
 )
 gtest_discover_tests(event_store_test)
 
+add_executable(item_lifecycle_test
+  events/item_lifecycle_test.cpp
+)
+target_link_libraries(item_lifecycle_test
+  nvecd_events
+  gtest_main
+)
+gtest_discover_tests(item_lifecycle_test PROPERTIES LABELS "sanitizer;concurrency")
+
 add_executable(dedup_cache_test
   events/dedup_cache_test.cpp
 )
@@ -684,6 +693,24 @@ target_link_libraries(concurrency_stress_test
 )
 gtest_discover_tests(concurrency_stress_test PROPERTIES LABELS "sanitizer;concurrency")
 
+add_executable(seed_selection_test
+  similarity/seed_selection_test.cpp
+)
+target_link_libraries(seed_selection_test
+  nvecd_similarity
+  gtest_main
+)
+gtest_discover_tests(seed_selection_test)
+
+add_executable(recommend_test
+  similarity/recommend_test.cpp
+)
+target_link_libraries(recommend_test
+  nvecd_similarity
+  gtest_main
+)
+gtest_discover_tests(recommend_test)
+
 # Cache tests
 add_executable(result_compressor_test
   cache/result_compressor_test.cpp
@@ -824,6 +851,7 @@ target_link_libraries(snapshot_format_v1_test
 )
 target_compile_definitions(snapshot_format_v1_test PRIVATE
   NVECD_SNAPSHOT_V1_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/storage/fixtures/snapshot_v1_compat.dmp"
+  NVECD_SNAPSHOT_V2_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/storage/fixtures/snapshot_v2_compat.dmp"
 )
 gtest_discover_tests(snapshot_format_v1_test)
 

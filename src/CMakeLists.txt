@@ -102,6 +102,7 @@ nvecd_add_simd_kernels(nvecd_vectors)
 
 # Similarity library
 add_library(nvecd_similarity STATIC
+  similarity/seed_selection.cpp
   similarity/similarity_engine.cpp
 )
 target_link_libraries(nvecd_similarity PUBLIC
@@ -211,7 +212,7 @@ target_link_libraries(nvecdclient PRIVATE
 set_target_properties(nvecdclient PROPERTIES
   EXPORT_NAME client
   VERSION ${PROJECT_VERSION}
-  SOVERSION 0
+  SOVERSION 1
   PUBLIC_HEADER "client/nvecdclient.h;client/nvecdclient_c.h"
 )
 
