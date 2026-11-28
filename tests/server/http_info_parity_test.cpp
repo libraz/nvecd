@@ -175,6 +175,34 @@ TEST_F(HttpInfoParityTest, InfoReportsWalReplayGapAndCommandStats) {
   EXPECT_EQ(InfoField(*tcp, "wal_replay_records_skipped"), "3");
 }
 
+TEST_F(HttpInfoParityTest, RecTopItemdelAndEventsBatchAreCountedUnderTheirOwnGroups) {
+  ASSERT_EQ(client_->Delete("/item", R"({"id":"gone"})", "application/json")->status, 200);
+  ASSERT_TRUE(client_->Post("/rec", R"({"ctx":"c"})", "application/json"));
+  ASSERT_TRUE(client_->Post("/top", R"({})", "application/json"));
+  ASSERT_EQ(client_->Post("/top", R"({"min_score":1})", "application/json")->status, 400);
+  const json batch = {{"events",
+                       {{{"ctx", "c"}, {"id", "a"}, {"type", "ADD"}, {"score", 1}},
+                        {{"ctx", "c"}, {"id", "b"}, {"type", "ADD"}, {"score", 101}}}}};
+  ASSERT_EQ(client_->Post("/events", batch.dump(), "application/json")->status, 200);
+
+  auto http = client_->Get("/info");
+  ASSERT_TRUE(http);
+  const auto body = json::parse(http->body);
+  EXPECT_EQ(body["commandstats"]["itemdel"]["calls"], 1);
+  EXPECT_EQ(body["commandstats"]["itemdel"]["failed"], 0);
+  EXPECT_EQ(body["commandstats"]["rec"]["calls"], 1);
+  EXPECT_EQ(body["commandstats"]["top"]["calls"], 2);
+  EXPECT_EQ(body["commandstats"]["top"]["failed"], 2);
+  EXPECT_EQ(body["commandstats"]["event"]["calls"], 2);
+  EXPECT_EQ(body["commandstats"]["event"]["failed"], 1);
+
+  auto tcp = server::handlers::HandleInfo(handler_ctx_);
+  ASSERT_TRUE(tcp.has_value());
+  EXPECT_EQ(InfoField(*tcp, "cmdstat_itemdel"), "calls=1,failed=0");
+  EXPECT_EQ(InfoField(*tcp, "cmdstat_top"), "calls=2,failed=2");
+  EXPECT_EQ(InfoField(*tcp, "cmdstat_event"), "calls=2,failed=1");
+}
+
 TEST_F(HttpInfoParityTest, MetricsHaveOnlyLabelledCommandSeriesThatSumToTheTotal) {
   json event = {{"ctx", "c"}, {"type", "ADD"}, {"id", "x"}, {"score", 1}};
   ASSERT_EQ(client_->Post("/event", event.dump(), "application/json")->status, 200);

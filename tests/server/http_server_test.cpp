@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -38,6 +39,7 @@
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/argument_validation.h"
 #include "server/request_dispatcher.h"
 #include "server/server_types.h"
 #include "similarity/similarity_engine.h"
@@ -566,7 +568,7 @@ TEST_F(HttpServerTest, SimAndSimvRefuseFieldsTheyDoNotTakeWithTheTcpMessages) {
   const std::vector<std::pair<std::string, json>> cases = {
       {"/sim", json{{"id", "item"}, {"bogus", 1}}},
       {"/sim", json{{"id", "item"}, {"candidate_limit", 10}}},
-      {"/sim", json{{"id", "item"}, {"explain", true}}},
+      {"/simv", json{{"vector", vector}, {"explain", true}}},
       {"/simv", json{{"vector", vector}, {"mode", "events"}}},
       {"/simv", json{{"vector", vector}, {"adaptive", true}}},
   };
@@ -1511,6 +1513,411 @@ TEST_F(HttpServerTest, WriteEndpointsRejectDuringLockSnapshot) {
   EXPECT_EQ(res->status, 503);
 }
 
+namespace {
+
+/// One row of a search response.
+struct SearchRow {
+  std::string id;
+  double score;
+};
+
+/// Rows of a TCP "OK RESULTS n" reply, ignoring any trailing block.
+std::vector<SearchRow> TcpRows(const std::string& response) {
+  std::vector<SearchRow> rows;
+  size_t start = response.find("\r\n");
+  if (start == std::string::npos) {
+    return rows;
+  }
+  size_t expected = 0;
+  std::sscanf(response.c_str(), "OK RESULTS %zu", &expected);
+  start += 2;
+  while (rows.size() < expected && start < response.size()) {
+    const size_t end = response.find("\r\n", start);
+    const std::string line = response.substr(start, end - start);
+    const size_t space = line.rfind(' ');
+    rows.push_back({line.substr(0, space), std::stod(line.substr(space + 1))});
+    start = end + 2;
+  }
+  return rows;
+}
+
+/// Rows of an HTTP search response body.
+std::vector<SearchRow> HttpRows(const json& body) {
+  std::vector<SearchRow> rows;
+  for (const auto& item : body["results"]) {
+    rows.push_back({item["id"].get<std::string>(), item["score"].get<double>()});
+  }
+  return rows;
+}
+
+void ExpectSameRows(const std::vector<SearchRow>& tcp, const std::vector<SearchRow>& http, const std::string& what) {
+  ASSERT_EQ(tcp.size(), http.size()) << what;
+  for (size_t i = 0; i < tcp.size(); ++i) {
+    EXPECT_EQ(tcp[i].id, http[i].id) << what << " row " << i;
+    EXPECT_NEAR(tcp[i].score, http[i].score, 1e-4) << what << " row " << i;
+  }
+}
+
+/// True when no value anywhere in @p value is null.
+bool HasNoNull(const json& value) {
+  if (value.is_null()) {
+    return false;
+  }
+  if (value.is_structured()) {
+    for (const auto& child : value) {
+      if (!HasNoNull(child)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD seed_a 5\r\n", conn), "OK EVENT\r\n");
+  ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD pop_a 9\r\n", conn), "OK EVENT\r\n");
+  ASSERT_EQ(dispatcher.Dispatch("EVENT v ADD pop_b 3\r\n", conn), "OK EVENT\r\n");
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_b", 4.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_c", 2.0F).has_value());
+
+  auto rec = client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"events"})", "application/json");
+  ASSERT_TRUE(rec);
+  ASSERT_EQ(rec->status, 200) << rec->body;
+  auto rec_body = json::parse(rec->body);
+  EXPECT_EQ(rec_body["status"], "ok");
+  EXPECT_EQ(rec_body["mode"], "events");
+  EXPECT_EQ(rec_body["count"], rec_body["results"].size());
+  const auto tcp_rec = TcpRows(dispatcher.Dispatch("REC u 5 using=events\r\n", conn));
+  ASSERT_FALSE(tcp_rec.empty());
+  ExpectSameRows(tcp_rec, HttpRows(rec_body), "REC");
+
+  auto rec_excl =
+      client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"events","exclude":["x_a"]})", "application/json");
+  ASSERT_TRUE(rec_excl);
+  ASSERT_EQ(rec_excl->status, 200) << rec_excl->body;
+  ExpectSameRows(TcpRows(dispatcher.Dispatch("REC u 5 using=events exclude=x_a\r\n", conn)),
+                 HttpRows(json::parse(rec_excl->body)), "REC exclude");
+
+  auto top = client_->Post("/top", R"({"top_k":3})", "application/json");
+  ASSERT_TRUE(top);
+  ASSERT_EQ(top->status, 200) << top->body;
+  auto top_body = json::parse(top->body);
+  EXPECT_EQ(top_body["mode"], "popularity");
+  const auto tcp_top = TcpRows(dispatcher.Dispatch("TOP 3\r\n", conn));
+  ASSERT_FALSE(tcp_top.empty());
+  ExpectSameRows(tcp_top, HttpRows(top_body), "TOP");
+
+  auto top_excl = client_->Post("/top", R"({"top_k":3,"exclude":["pop_a"]})", "application/json");
+  ASSERT_TRUE(top_excl);
+  ASSERT_EQ(top_excl->status, 200) << top_excl->body;
+  ExpectSameRows(TcpRows(dispatcher.Dispatch("TOP 3 exclude=pop_a\r\n", conn)), HttpRows(json::parse(top_excl->body)),
+                 "TOP exclude");
+
+  // ITEMDEL: unknown and repeated ids succeed, a deleted id refuses later writes, and the item leaves the results.
+  auto deleted = client_->Delete("/item", R"({"id":"x_a"})", "application/json");
+  ASSERT_TRUE(deleted);
+  EXPECT_EQ(deleted->status, 200) << deleted->body;
+  EXPECT_EQ(client_->Delete("/item", R"({"id":"x_a"})", "application/json")->status, 200);
+  EXPECT_EQ(client_->Delete("/item", R"({"id":"never_existed"})", "application/json")->status, 200);
+  auto vecset = client_->Post("/vecset", R"({"id":"x_a","vector":[1,0,0,0]})", "application/json");
+  ASSERT_TRUE(vecset);
+  EXPECT_EQ(vecset->status, 410);
+  EXPECT_EQ(dispatcher.Dispatch("VECSET x_a 1 0 0 0\r\n", conn).rfind("ERROR", 0), 0U);
+
+  auto after = client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"events"})", "application/json");
+  ASSERT_TRUE(after);
+  ASSERT_EQ(after->status, 200);
+  const auto http_after = HttpRows(json::parse(after->body));
+  ExpectSameRows(TcpRows(dispatcher.Dispatch("REC u 5 using=events\r\n", conn)), http_after, "REC after ITEMDEL");
+  for (const auto& row : http_after) {
+    EXPECT_NE(row.id, "x_a");
+  }
+
+  auto bad_id = client_->Delete("/item", R"({"id":"bad id"})", "application/json");
+  ASSERT_TRUE(bad_id);
+  EXPECT_EQ(bad_id->status, 400);
+  EXPECT_EQ(json::parse(bad_id->body)["error"], server::ValidateItemId("bad id").error().message());
+  auto unknown = client_->Delete("/item", R"({"id":"x","extra":1})", "application/json");
+  ASSERT_TRUE(unknown);
+  EXPECT_EQ(unknown->status, 400);
+  EXPECT_EQ(json::parse(unknown->body)["error"], "Unknown field: extra");
+}
+
+TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
+  const auto expect_400 = [&](const std::string& path, const json& body, const std::string& message) {
+    auto res = client_->Post(path, body.dump(), "application/json");
+    ASSERT_TRUE(res) << path << " " << body.dump();
+    EXPECT_EQ(res->status, 400) << path << " " << body.dump();
+    EXPECT_EQ(json::parse(res->body)["error"], message) << path << " " << body.dump();
+  };
+  const json rec = {{"ctx", "u"}, {"top_k", 5}};
+  const auto with = [](json base, const std::string& key, const json& value) {
+    base[key] = value;
+    return base;
+  };
+  const uint32_t max_top_k = config_->similarity.max_top_k;
+
+  expect_400("/rec", with(rec, "seeds", 0), server::ValidateSeeds(0).error().message());
+  expect_400("/rec", with(rec, "seeds", 10001), server::ValidateSeeds(10001).error().message());
+  expect_400("/rec", with(rec, "seeds", 1.5), server::ParseSeeds("1.5").error().message());
+  expect_400("/rec", with(rec, "seeds", "x"), "Field 'seeds' must be an integer");
+
+  expect_400("/rec", with(rec, "exclude", json::array()), server::ValidateExcludeIds({}).error().message());
+  expect_400("/rec", with(rec, "exclude", json::array({""})), server::ValidateExcludeIds({""}).error().message());
+  std::vector<std::string> many;
+  json many_json = json::array();
+  for (size_t i = 0; i <= utils::kMaxExcludeIds; ++i) {
+    many.push_back("e" + std::to_string(i));
+    many_json.push_back(many.back());
+  }
+  expect_400("/rec", with(rec, "exclude", many_json), server::ValidateExcludeIds(many).error().message());
+  expect_400("/top", json{{"top_k", 3}, {"exclude", many_json}}, server::ValidateExcludeIds(many).error().message());
+  for (const json& bad : {json("a"), json::array({1}), json::array({nullptr}), json(nullptr)}) {
+    expect_400("/rec", with(rec, "exclude", bad), "Field 'exclude' must be an array of strings");
+  }
+
+  expect_400("/rec", with(rec, "diversify", json{{"field", "color"}, {"limit", 0}}),
+             server::ValidateDiversify("color", 0, max_top_k).error().message());
+  expect_400("/sim", json{{"id", "item"}, {"diversify", json{{"field", "color"}, {"limit", 0}}}},
+             server::ValidateDiversify("color", 0, max_top_k).error().message());
+  expect_400("/rec", with(rec, "diversify", json{{"field", "color"}, {"limit", 1}, {"extra", 1}}),
+             "Unknown field: extra");
+  expect_400("/rec", with(rec, "diversify", "color"), "Field 'diversify' must be an object");
+  expect_400("/rec", with(rec, "diversify", json{{"field", "color"}}), "Missing required field: limit");
+  expect_400("/rec", with(rec, "diversify", json{{"field", 1}, {"limit", 1}}), "Field 'field' must be a string");
+  expect_400("/rec", with(rec, "diversify", json{{"field", "color"}, {"limit", "1"}}),
+             "Field 'limit' must be an integer");
+
+  ASSERT_FALSE(server::ValidateContextId("bad ctx").has_value());
+  expect_400("/rec", json{{"ctx", "bad ctx"}, {"top_k", 5}}, server::ValidateContextId("bad ctx").error().message());
+  expect_400("/rec", json{{"top_k", 5}}, "Missing required field: ctx");
+
+  expect_400("/rec", with(rec, "explain", "yes"), "Field 'explain' must be a boolean");
+  expect_400("/rec", with(rec, "exclude_seen", 1), "Field 'exclude_seen' must be a boolean");
+  expect_400("/rec", with(rec, "adaptive", "on"), "Field 'adaptive' must be a boolean");
+  expect_400("/rec", with(rec, "bogus", 1), "Invalid REC option: bogus");
+
+  expect_400("/top", json{{"top_k", 3}, {"min_score", 0.5}}, "Invalid TOP option: min_score");
+  expect_400("/top", json{{"top_k", 3}, {"mode", "events"}}, "Invalid TOP option: mode");
+  expect_400("/top", json{{"top_k", 3}, {"adaptive", true}}, "Invalid TOP option: adaptive");
+  expect_400("/top", json{{"top_k", 3}, {"seeds", 2}}, "Invalid TOP option: seeds");
+  expect_400("/top", json{{"top_k", 3}, {"explain", true}}, "explain option is not supported");
+  expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"explain", true}}, "explain option is not supported");
+  expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"exclude_seen", true}},
+             "Invalid SIMV option: exclude_seen");
+  expect_400("/sim", json{{"id", "item"}, {"seeds", 2}}, "Invalid SIM option: seeds");
+  expect_400("/sim", json{{"id", "item"}, {"explain", "yes"}}, "Field 'explain' must be a boolean");
+}
+
+TEST_F(HttpServerTest, SimAcceptsExcludeDiversifyExplain) {
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "n2", 3.0F).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "n3", 2.0F).has_value());
+  metadata_store_->Set("n1", {{"color", std::string("red")}});
+  metadata_store_->Set("n2", {{"color", std::string("red")}});
+  metadata_store_->Set("n3", {{"color", std::string("blue")}});
+
+  const auto ids_of = [](const json& body) {
+    std::vector<std::string> ids;
+    for (const auto& item : body["results"]) {
+      ids.push_back(item["id"].get<std::string>());
+    }
+    return ids;
+  };
+
+  auto excluded = client_->Post("/sim", R"({"id":"query","mode":"events","exclude":["n1"]})", "application/json");
+  ASSERT_TRUE(excluded);
+  ASSERT_EQ(excluded->status, 200) << excluded->body;
+  EXPECT_EQ(ids_of(json::parse(excluded->body)), (std::vector<std::string>{"n2", "n3"}));
+
+  auto diversified = client_->Post("/sim", R"({"id":"query","mode":"events","diversify":{"field":"color","limit":1}})",
+                                   "application/json");
+  ASSERT_TRUE(diversified);
+  ASSERT_EQ(diversified->status, 200) << diversified->body;
+  EXPECT_EQ(ids_of(json::parse(diversified->body)), (std::vector<std::string>{"n1", "n3"}));
+
+  auto plain = client_->Post("/sim", R"({"id":"query","mode":"events"})", "application/json");
+  ASSERT_TRUE(plain);
+  for (const auto& item : json::parse(plain->body)["results"]) {
+    EXPECT_FALSE(item.contains("explain"));
+  }
+
+  auto explained = client_->Post("/sim", R"({"id":"query","mode":"events","explain":true})", "application/json");
+  ASSERT_TRUE(explained);
+  ASSERT_EQ(explained->status, 200) << explained->body;
+  const auto explained_body = json::parse(explained->body);
+  ASSERT_EQ(explained_body["results"].size(), 3U);
+  for (const auto& item : explained_body["results"]) {
+    ASSERT_TRUE(item.contains("explain")) << item.dump();
+  }
+
+  vector_store_->SetVector("v1", {1.0F, 0.0F, 0.0F, 0.0F});
+  vector_store_->SetVector("v2", {0.9F, 0.1F, 0.0F, 0.0F});
+  auto simv = client_->Post("/simv", R"({"vector":[1,0,0,0],"top_k":5,"exclude":["v1"]})", "application/json");
+  ASSERT_TRUE(simv);
+  ASSERT_EQ(simv->status, 200) << simv->body;
+  EXPECT_EQ(ids_of(json::parse(simv->body)), (std::vector<std::string>{"v2"}));
+}
+
+TEST_F(HttpServerTest, ExplainObjectOmitsAbsentComponents) {
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD seed_a 5\r\n", conn), "OK EVENT\r\n");
+  ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
+
+  auto sim = client_->Post("/sim", R"({"id":"query","mode":"events","explain":true})", "application/json");
+  ASSERT_TRUE(sim);
+  ASSERT_EQ(sim->status, 200) << sim->body;
+  const auto sim_body = json::parse(sim->body);
+  ASSERT_EQ(sim_body["results"].size(), 1U);
+  EXPECT_TRUE(HasNoNull(sim_body)) << sim->body;
+  const auto& sim_explain = sim_body["results"][0]["explain"];
+  EXPECT_TRUE(sim_explain.contains("event_score"));
+  EXPECT_TRUE(sim_explain.contains("event_norm"));
+  EXPECT_TRUE(sim_explain.contains("event_weight"));
+  EXPECT_TRUE(sim_explain.contains("vector_weight"));
+  EXPECT_FALSE(sim_explain.contains("vector_score"));
+  EXPECT_FALSE(sim_explain.contains("vector_norm"));
+  EXPECT_FALSE(sim_explain.contains("seeds"));
+
+  auto rec = client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"events","explain":true})", "application/json");
+  ASSERT_TRUE(rec);
+  ASSERT_EQ(rec->status, 200) << rec->body;
+  const auto rec_body = json::parse(rec->body);
+  ASSERT_EQ(rec_body["results"].size(), 1U);
+  EXPECT_TRUE(HasNoNull(rec_body)) << rec->body;
+  const auto& rec_explain = rec_body["results"][0]["explain"];
+  ASSERT_TRUE(rec_explain.contains("seeds"));
+  EXPECT_EQ(rec_explain["seeds"], json::array({"seed_a"}));
+  EXPECT_FALSE(rec_explain.contains("vector_score"));
+}
+
+namespace {
+/// JSON body of a POST /events request for @p count valid ADD events.
+json ValidEventsBody(size_t count) {
+  json events = json::array();
+  for (size_t i = 0; i < count; ++i) {
+    events.push_back({{"ctx", "c"}, {"id", "item" + std::to_string(i)}, {"type", "ADD"}, {"score", 1}});
+  }
+  return json{{"events", events}};
+}
+}  // namespace
+
+TEST_F(HttpServerTest, EventsBatchAppliesValidItemsAndReportsEachStatus) {
+  json single_bad = {{"ctx", "c"}, {"id", "bad"}, {"type", "ADD"}, {"score", 101}};
+  auto single = client_->Post("/event", single_bad.dump(), "application/json");
+  ASSERT_TRUE(single);
+  ASSERT_EQ(single->status, 400);
+  const std::string score_message = json::parse(single->body)["error"].get<std::string>();
+
+  json body = {{"events",
+                {{{"ctx", "c"}, {"id", "a"}, {"type", "ADD"}, {"score", 5}},
+                 single_bad,
+                 {{"ctx", "c"}, {"id", "b"}, {"type", "SET"}, {"score", 7}},
+                 nullptr,
+                 {{"ctx", "c"}, {"id", "d"}, {"type", "ADD"}, {"score", 1}, {"bogus", 1}}}}};
+  auto res = client_->Post("/events", body.dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  const auto out = json::parse(res->body);
+  EXPECT_EQ(out["status"], "ok");
+  EXPECT_EQ(out["accepted"], 2);
+  EXPECT_EQ(out["rejected"], 3);
+  ASSERT_EQ(out["results"].size(), 5U);
+  EXPECT_EQ(out["results"][0], json::object({{"status", "ok"}}));
+  EXPECT_EQ(out["results"][1], json::object({{"status", "error"}, {"error", score_message}}));
+  EXPECT_EQ(out["results"][2], json::object({{"status", "ok"}}));
+  EXPECT_EQ(out["results"][3], json::object({{"status", "error"}, {"error", "Request body must be a JSON object"}}));
+  EXPECT_EQ(out["results"][4], json::object({{"status", "error"}, {"error", "Unknown field: bogus"}}));
+  EXPECT_EQ(event_store_->GetTotalEventCount(), 2U);
+}
+
+TEST_F(HttpServerTest, EventsBatchRejectsOversizedOrMalformedEnvelope) {
+  const auto expect_400 = [&](const std::string& body) {
+    auto res = client_->Post("/events", body, "application/json");
+    ASSERT_TRUE(res) << body.substr(0, 80);
+    EXPECT_EQ(res->status, 400) << body.substr(0, 80) << " -> " << res->body;
+    EXPECT_EQ(event_store_->GetTotalEventCount(), 0U) << body.substr(0, 80);
+  };
+  expect_400(ValidEventsBody(utils::kMaxEventBatch + 1).dump());
+  expect_400(R"({"events":{"ctx":"c"}})");
+  expect_400(R"({"events":"x"})");
+  expect_400(R"({"events":[]})");
+  expect_400(R"({})");
+  expect_400(R"([])");
+  expect_400("{bad");
+  auto unknown = ValidEventsBody(1);
+  unknown["extra"] = 1;
+  expect_400(unknown.dump());
+
+  auto at_limit = client_->Post("/events", ValidEventsBody(utils::kMaxEventBatch).dump(), "application/json");
+  ASSERT_TRUE(at_limit);
+  EXPECT_EQ(at_limit->status, 200);
+  EXPECT_EQ(json::parse(at_limit->body)["accepted"], utils::kMaxEventBatch);
+}
+
+TEST_F(HttpServerTest, EventsBatchCountsEachItem) {
+  const auto group = server::GroupIndex(server::CommandGroup::kEvent);
+  const auto calls = [&] { return stats_.calls_by_group[group].load(); };
+  const auto failed = [&] { return stats_.failed_by_group[group].load(); };
+
+  const uint64_t calls_before = calls();
+  const uint64_t failed_before = failed();
+  json body = {{"events",
+                {{{"ctx", "c"}, {"id", "a"}, {"type", "ADD"}, {"score", 5}},
+                 {{"ctx", "c"}, {"id", "b"}, {"type", "ADD"}, {"score", 101}},
+                 {{"ctx", "c"}, {"id", "d"}, {"type", "ADD"}, {"score", 2}}}}};
+  ASSERT_EQ(client_->Post("/events", body.dump(), "application/json")->status, 200);
+  EXPECT_EQ(calls(), calls_before + 3);
+  EXPECT_EQ(failed(), failed_before + 1);
+
+  ASSERT_EQ(client_->Post("/events", R"({"events":[]})", "application/json")->status, 400);
+  EXPECT_EQ(calls(), calls_before + 4);
+  EXPECT_EQ(failed(), failed_before + 2);
+
+  loading_.store(true, std::memory_order_release);
+  auto loading = client_->Post("/events", ValidEventsBody(2).dump(), "application/json");
+  loading_.store(false, std::memory_order_release);
+  ASSERT_TRUE(loading);
+  EXPECT_EQ(loading->status, 503);
+  EXPECT_EQ(calls(), calls_before + 5);
+  EXPECT_EQ(failed(), failed_before + 3);
+  EXPECT_EQ(event_store_->GetTotalEventCount(), 2U);
+}
+
+TEST_F(HttpServerTest, EventsBatchReportsMidBatchReadOnlyPerItem) {
+  // A closed WAL fails the first item and latches the durability state; the
+  // state is re-checked per item, so every later item reports the read-only text.
+  storage::WriteAheadLog closed_wal;
+  handler_ctx_.wal = &closed_wal;
+
+  auto res = client_->Post("/events", ValidEventsBody(3).dump(), "application/json");
+  handler_ctx_.wal = nullptr;
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  const auto out = json::parse(res->body);
+  EXPECT_EQ(out["accepted"], 0);
+  EXPECT_EQ(out["rejected"], 3);
+  ASSERT_EQ(out["results"].size(), 3U);
+  EXPECT_NE(out["results"][0]["error"].get<std::string>().find("WAL is not open"), std::string::npos);
+  for (size_t i = 1; i < 3; ++i) {
+    EXPECT_EQ(out["results"][i]["status"], "error");
+    EXPECT_EQ(out["results"][i]["error"], "READONLY Persistence failure; writes are refused until restart");
+  }
+  EXPECT_EQ(event_store_->GetTotalEventCount(), 0U);
+
+  // With the latch already set, the whole request is refused up front.
+  auto refused = client_->Post("/events", ValidEventsBody(2).dump(), "application/json");
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->status, 503);
+}
+
 // Authentication tests: requirepass gates write/admin endpoints over HTTP
 class HttpServerAuthTest : public ::testing::Test {
  protected:
@@ -1669,11 +2076,13 @@ struct GatedRoute {
 /// Every route whose command type carries a write or admin privilege. The
 /// route table derives the gate from GetCommandPrivilege, so this list is the
 /// externally observable form of that classification.
-const std::array<GatedRoute, 12> kGatedRoutes = {
+const std::array<GatedRoute, 14> kGatedRoutes = {
     GatedRoute{"POST", "/event", R"({"ctx":"c","id":"gated","type":"ADD","score":1})"},
+    GatedRoute{"POST", "/events", R"({"events":[{"ctx":"c","id":"gated","type":"ADD","score":1}]})"},
     GatedRoute{"POST", "/vecset", R"({"id":"gated","vector":[0.1,0.2,0.3,0.4]})"},
     GatedRoute{"DELETE", "/vecset", R"({"id":"seeded"})"},
     GatedRoute{"POST", "/metaset", R"({"id":"seeded","metadata":{"k":"v"}})"},
+    GatedRoute{"DELETE", "/item", R"({"id":"seeded"})"},
     GatedRoute{"POST", "/dump/save", R"({"filepath":"gated.dmp"})"},
     GatedRoute{"POST", "/dump/load", R"({"filepath":"gated.dmp"})"},
     GatedRoute{"POST", "/dump/verify", R"({"filepath":"gated.dmp"})"},

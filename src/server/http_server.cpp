@@ -42,12 +42,14 @@
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
 #include "server/wal_codec.h"
+#include "similarity/similarity_result.h"
 #include "storage/snapshot_fork.h"
 #include "storage/wal.h"
 #include "utils/memory_utils.h"
 #include "utils/network_utils.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
+#include "utils/wire_limits.h"
 #include "vectors/vector_store.h"
 #include "version.h"
 
@@ -366,6 +368,127 @@ utils::Expected<void, utils::Error> FilterField(const json& body, Command& comma
   return {};
 }
 
+/// Read an optional boolean field; absent yields nullopt, any other type is an error.
+utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const json& body, const char* field) {
+  const auto it = body.find(field);
+  if (it == body.end()) {
+    return std::optional<bool>();
+  }
+  if (!it->is_boolean()) {
+    return utils::MakeUnexpected(FieldError("Field '" + std::string(field) + "' must be a boolean"));
+  }
+  return std::optional<bool>(it->get<bool>());
+}
+
+/// Read an optional mode into the command, defaulting to fusion.
+utils::Expected<void, utils::Error> ModeField(const json& body, Command& command) {
+  auto mode = OptionalString(body, "mode");
+  if (!mode) {
+    return utils::MakeUnexpected(mode.error());
+  }
+  command.mode = mode->value_or(std::string(kSearchModeFusion));
+  if (!IsValidSearchMode(command.mode)) {
+    return utils::MakeUnexpected(FieldError("Invalid mode. Must be one of: events, vectors, fusion"));
+  }
+  return {};
+}
+
+/// Read an optional exclude list, validated by the check TCP exclude= uses.
+utils::Expected<void, utils::Error> ExcludeField(const json& body, Command& command) {
+  const auto it = body.find("exclude");
+  if (it == body.end()) {
+    return {};
+  }
+  const auto type_error = FieldError("Field 'exclude' must be an array of strings");
+  if (!it->is_array()) {
+    return utils::MakeUnexpected(type_error);
+  }
+  std::vector<std::string> ids;
+  ids.reserve(it->size());
+  for (const auto& element : *it) {
+    if (!element.is_string()) {
+      return utils::MakeUnexpected(type_error);
+    }
+    ids.push_back(element.get<std::string>());
+  }
+  auto unique = ValidateExcludeIds(ids);
+  if (!unique) {
+    return utils::MakeUnexpected(unique.error());
+  }
+  command.exclude_ids = std::move(*unique);
+  return {};
+}
+
+/// Read an optional diversify object ({"field", "limit"}), validated by the check TCP diversify= uses.
+utils::Expected<void, utils::Error> DiversifyField(const json& body, Command& command, uint32_t max_top_k) {
+  const auto it = body.find("diversify");
+  if (it == body.end()) {
+    return {};
+  }
+  if (!it->is_object()) {
+    return utils::MakeUnexpected(FieldError("Field 'diversify' must be an object"));
+  }
+  if (auto fields = CheckFields(*it, {"field", "limit"}); !fields) {
+    return utils::MakeUnexpected(fields.error());
+  }
+  auto field = RequiredString(*it, "field");
+  if (!field) {
+    return utils::MakeUnexpected(field.error());
+  }
+  const auto limit_field = it->find("limit");
+  if (limit_field == it->end()) {
+    return utils::MakeUnexpected(FieldError("Missing required field: limit"));
+  }
+  const auto limit = JsonInteger(*limit_field);
+  if (!limit) {
+    return utils::MakeUnexpected(FieldError("Field 'limit' must be an integer"));
+  }
+  auto cap = ValidateDiversify(*field, *limit, max_top_k);
+  if (!cap) {
+    return utils::MakeUnexpected(cap.error());
+  }
+  command.diversify = std::move(*cap);
+  return {};
+}
+
+/// Read an optional seeds count; a number that is not an integer is reported as TCP reports the spelling.
+utils::Expected<void, utils::Error> SeedsField(const json& body, Command& command) {
+  const auto it = body.find("seeds");
+  if (it == body.end()) {
+    return {};
+  }
+  if (!it->is_number()) {
+    return utils::MakeUnexpected(FieldError("Field 'seeds' must be an integer"));
+  }
+  const auto value = JsonInteger(*it);
+  if (!value) {
+    auto spelled = ParseSeeds(it->dump());
+    return utils::MakeUnexpected(spelled ? FieldError("Field 'seeds' must be an integer") : spelled.error());
+  }
+  auto seeds = ValidateSeeds(*value);
+  if (!seeds) {
+    return utils::MakeUnexpected(seeds.error());
+  }
+  command.seeds = *seeds;
+  return {};
+}
+
+/// Read the options every search route shares: exclude, diversify and, where the route admits it, explain.
+utils::Expected<void, utils::Error> SharedSearchFields(const json& body, Command& command, uint32_t max_top_k) {
+  if (auto exclude = ExcludeField(body, command); !exclude) {
+    return exclude;
+  }
+  if (auto diversify = DiversifyField(body, command, max_top_k); !diversify) {
+    return diversify;
+  }
+  auto explain = OptionalBool(body, "explain");
+  if (!explain) {
+    return utils::MakeUnexpected(explain.error());
+  }
+  command.explain = explain->value_or(false);
+  return {};
+}
+
 utils::Expected<std::vector<float>, utils::Error> ParseFiniteFloatVector(const json& value) {
   const auto vector_error = [](const std::string& message) {
     return utils::MakeError(utils::ErrorCode::kCommandInvalidVector, message);
@@ -637,6 +760,24 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
   RegisterHandler(method, path, std::move(invoke));
 }
 
+void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command,
+                                    RouteHandler handler) {
+  route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
+  auto invoke = [this, command, handler](const httplib::Request& req, httplib::Response& res) {
+    if (GetCommandPrivilege(command) != CommandPrivilege::kRead && !IsAuthorized(req)) {
+      CountWholeRequestFailure(command);
+      SendError(res, kHttpUnauthorized, "Authentication required");
+      return;
+    }
+    (this->*handler)(req, res);
+  };
+  RegisterHandler(method, path, std::move(invoke));
+}
+
+void HttpServer::CountWholeRequestFailure(CommandType command) {
+  CommandStatsScope failed_scope(EffectiveStats(), command);
+}
+
 void HttpServer::RegisterUncountedRoute(RouteMethod method, const std::string& path, RouteHandler handler) {
   RegisterHandler(method, path,
                   [this, handler](const httplib::Request& req, httplib::Response& res) { (this->*handler)(req, res); });
@@ -650,11 +791,15 @@ void HttpServer::SetupRoutes() {
 
   // nvecd-specific operations
   RegisterRoute(RouteMethod::kPost, "/event", CommandType::kEvent, &HttpServer::HandleEvent);
+  RegisterBatchRoute(RouteMethod::kPost, "/events", CommandType::kEvent, &HttpServer::HandleEvents);
   RegisterRoute(RouteMethod::kPost, "/vecset", CommandType::kVecset, &HttpServer::HandleVecset);
   RegisterRoute(RouteMethod::kDelete, "/vecset", CommandType::kVecdel, &HttpServer::HandleVecdel);
   RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset);
+  RegisterRoute(RouteMethod::kDelete, "/item", CommandType::kItemdel, &HttpServer::HandleItemdel);
   RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim);
   RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv);
+  RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec);
+  RegisterRoute(RouteMethod::kPost, "/top", CommandType::kTop, &HttpServer::HandleTop);
 
   // MygramDB-compatible operations
   RegisterRoute(RouteMethod::kGet, "/info", CommandType::kInfo, &HttpServer::HandleInfo);
@@ -1183,6 +1328,70 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
 // TCP path so behavior stays consistent across surfaces.
 //
 
+namespace {
+/// Build an EVENT command from an object shaped like the POST /event body.
+utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
+  if (!body.is_object()) {
+    return utils::MakeUnexpected(FieldError("Request body must be a JSON object"));
+  }
+  if (auto fields = CheckFields(body, {"ctx", "id", "type", "score", "timestamp"}); !fields) {
+    return utils::MakeUnexpected(FieldError(fields.error().message()));
+  }
+  auto ctx = RequiredString(body, "ctx");
+  auto id = RequiredString(body, "id");
+  auto type_str = RequiredString(body, "type");
+  for (const auto* field : {&ctx, &id, &type_str}) {
+    if (!*field) {
+      return utils::MakeUnexpected(FieldError(field->error().message()));
+    }
+  }
+
+  const auto parsed_type = ParseEventType(*type_str);
+  if (!parsed_type) {
+    return utils::MakeUnexpected(FieldError("Invalid type: " + *type_str + " (must be ADD, SET, or DEL)"));
+  }
+  const events::EventType event_type = *parsed_type;
+
+  int score = 0;
+  if (event_type != events::EventType::DEL) {
+    const auto score_field = body.find("score");
+    if (score_field == body.end()) {
+      return utils::MakeUnexpected(FieldError(*type_str + " type requires 'score' field"));
+    }
+    // Scores are integers. Reject non-integer (float) values instead of
+    // silently truncating, to match the TCP integer contract; the value range
+    // itself is enforced by the shared write path.
+    const auto raw_score = JsonInteger(*score_field);
+    if (!raw_score) {
+      return utils::MakeUnexpected(FieldError("Field 'score' must be an integer"));
+    }
+    if (*raw_score < std::numeric_limits<int>::min() || *raw_score > std::numeric_limits<int>::max()) {
+      return utils::MakeUnexpected(FieldError("Field 'score' is out of range, got " + score_field->dump()));
+    }
+    score = static_cast<int>(*raw_score);
+  }
+
+  uint64_t timestamp = 0;
+  if (const auto timestamp_field = body.find("timestamp"); timestamp_field != body.end()) {
+    // A JSON unsigned integer admits exactly the uint64 set ParseTimestamp
+    // admits on TCP.
+    if (!timestamp_field->is_number_unsigned()) {
+      return utils::MakeUnexpected(FieldError("Field 'timestamp' must be an unsigned integer"));
+    }
+    timestamp = timestamp_field->get<uint64_t>();
+  }
+
+  Command command;
+  command.type = CommandType::kEvent;
+  command.ctx = std::move(*ctx);
+  command.id = std::move(*id);
+  command.score = score;
+  command.event_type = event_type;
+  command.timestamp = timestamp;
+  return command;
+}
+}  // namespace
+
 void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res) {
   std::string refusal;
   if (WriteRefused(handler_context_, CommandType::kEvent, &refusal)) {
@@ -1197,67 +1406,12 @@ void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res
       SendError(res, kHttpBadRequest, body.error().message());
       return;
     }
-    if (auto fields = CheckFields(*body, {"ctx", "id", "type", "score", "timestamp"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
+    auto parsed_command = ParseEventObject(*body);
+    if (!parsed_command) {
+      SendError(res, kHttpBadRequest, parsed_command.error().message());
       return;
     }
-    auto ctx = RequiredString(*body, "ctx");
-    auto id = RequiredString(*body, "id");
-    auto type_str = RequiredString(*body, "type");
-    for (const auto* field : {&ctx, &id, &type_str}) {
-      if (!*field) {
-        SendError(res, kHttpBadRequest, field->error().message());
-        return;
-      }
-    }
-
-    const auto parsed_type = ParseEventType(*type_str);
-    if (!parsed_type) {
-      SendError(res, kHttpBadRequest, "Invalid type: " + *type_str + " (must be ADD, SET, or DEL)");
-      return;
-    }
-    const events::EventType event_type = *parsed_type;
-
-    int score = 0;
-    if (event_type != events::EventType::DEL) {
-      const auto score_field = body->find("score");
-      if (score_field == body->end()) {
-        SendError(res, kHttpBadRequest, *type_str + " type requires 'score' field");
-        return;
-      }
-      // Scores are integers. Reject non-integer (float) values instead of
-      // silently truncating, to match the TCP integer contract; the value range
-      // itself is enforced by the shared write path.
-      const auto raw_score = JsonInteger(*score_field);
-      if (!raw_score) {
-        SendError(res, kHttpBadRequest, "Field 'score' must be an integer");
-        return;
-      }
-      if (*raw_score < std::numeric_limits<int>::min() || *raw_score > std::numeric_limits<int>::max()) {
-        SendError(res, kHttpBadRequest, "Field 'score' is out of range, got " + score_field->dump());
-        return;
-      }
-      score = static_cast<int>(*raw_score);
-    }
-
-    uint64_t timestamp = 0;
-    if (const auto timestamp_field = body->find("timestamp"); timestamp_field != body->end()) {
-      // A JSON unsigned integer admits exactly the uint64 set ParseTimestamp
-      // admits on TCP.
-      if (!timestamp_field->is_number_unsigned()) {
-        SendError(res, kHttpBadRequest, "Field 'timestamp' must be an unsigned integer");
-        return;
-      }
-      timestamp = timestamp_field->get<uint64_t>();
-    }
-
-    Command command;
-    command.type = CommandType::kEvent;
-    command.ctx = std::move(*ctx);
-    command.id = std::move(*id);
-    command.score = score;
-    command.event_type = event_type;
-    command.timestamp = timestamp;
+    Command command = std::move(*parsed_command);
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
@@ -1278,6 +1432,101 @@ void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res
 
   } catch (const std::exception& e) {
     spdlog::error("Unexpected exception in HandleEvent: {}", e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
+}
+
+void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& res) {
+  const auto refuse_whole = [&](int status, const std::string& message) {
+    CountWholeRequestFailure(CommandType::kEvent);
+    SendError(res, status, message);
+  };
+
+  std::string refusal;
+  if (WriteRefused(handler_context_, CommandType::kEvent, &refusal)) {
+    refuse_whole(kHttpServiceUnavailable, refusal);
+    return;
+  }
+
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    auto body = ParseObjectBody(req.body);
+    if (!body) {
+      refuse_whole(kHttpBadRequest, body.error().message());
+      return;
+    }
+    if (auto fields = CheckFields(*body, {"events"}); !fields) {
+      refuse_whole(kHttpBadRequest, fields.error().message());
+      return;
+    }
+    const auto events_field = body->find("events");
+    if (events_field == body->end()) {
+      refuse_whole(kHttpBadRequest, "Missing required field: events");
+      return;
+    }
+    if (!events_field->is_array()) {
+      refuse_whole(kHttpBadRequest, "Field 'events' must be an array");
+      return;
+    }
+    if (events_field->empty()) {
+      refuse_whole(kHttpBadRequest, "Field 'events' must not be empty");
+      return;
+    }
+    if (events_field->size() > utils::kMaxEventBatch) {
+      refuse_whole(kHttpBadRequest, "events accepts at most " + std::to_string(utils::kMaxEventBatch) + " items, got " +
+                                        std::to_string(events_field->size()));
+      return;
+    }
+
+    // One item is exactly one POST /event: its own state check, snapshot access and WAL record.
+    const auto apply_item = [&](const json& item) -> std::optional<std::string> {
+      try {
+        std::string item_refusal;
+        if (WriteRefused(handler_context_, CommandType::kEvent, &item_refusal)) {
+          return item_refusal;
+        }
+        auto command = ParseEventObject(item);
+        if (!command) {
+          return command.error().message();
+        }
+        SnapshotCoordinator::AccessGuard snapshot_access;
+        if (!AdmitWrite(handler_context_, CommandType::kEvent, &snapshot_access, &item_refusal)) {
+          return item_refusal;
+        }
+        auto outcome = ApplyWrite(*handler_context_, *command);
+        if (!outcome) {
+          return outcome.error().message();
+        }
+        return std::nullopt;
+      } catch (const std::exception& e) {
+        spdlog::error("Unexpected exception in HandleEvents item: {}", e.what());
+        return std::string("Internal server error");
+      }
+    };
+
+    json results = json::array();
+    size_t accepted = 0;
+    for (const auto& item : *events_field) {
+      CommandStatsScope item_scope(EffectiveStats(), CommandType::kEvent);
+      const auto failure = apply_item(item);
+      if (failure) {
+        results.push_back(json::object({{"status", "error"}, {"error", *failure}}));
+        continue;
+      }
+      item_scope.MarkSucceeded();
+      ++accepted;
+      results.push_back(json::object({{"status", "ok"}}));
+    }
+
+    json response;
+    response["status"] = "ok";
+    response["accepted"] = accepted;
+    response["rejected"] = events_field->size() - accepted;
+    response["results"] = std::move(results);
+    SendJson(res, kHttpOk, response);
+
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in HandleEvents: {}", e.what());
     SendError(res, kHttpInternalServerError, "Internal server error");
   }
 }
@@ -1409,6 +1658,61 @@ void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& re
   }
 }
 
+void HttpServer::HandleItemdel(const httplib::Request& req, httplib::Response& res) {
+  std::string refusal;
+  if (WriteRefused(handler_context_, CommandType::kItemdel, &refusal)) {
+    SendError(res, kHttpServiceUnavailable, refusal);
+    return;
+  }
+
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    auto body = ParseObjectBody(req.body);
+    if (!body) {
+      SendError(res, kHttpBadRequest, body.error().message());
+      return;
+    }
+    if (auto fields = CheckFields(*body, {"id"}); !fields) {
+      SendError(res, kHttpBadRequest, fields.error().message());
+      return;
+    }
+    auto id = RequiredString(*body, "id");
+    if (!id) {
+      SendError(res, kHttpBadRequest, id.error().message());
+      return;
+    }
+
+    if (auto id_check = ValidateItemId(*id); !id_check) {
+      SendError(res, kHttpBadRequest, id_check.error().message());
+      return;
+    }
+
+    Command command;
+    command.type = CommandType::kItemdel;
+    command.id = std::move(*id);
+
+    // Taken after parsing so a slow or malformed body never holds up a snapshot.
+    SnapshotCoordinator::AccessGuard snapshot_access;
+    if (!AdmitWrite(handler_context_, CommandType::kItemdel, &snapshot_access, &refusal)) {
+      SendError(res, kHttpServiceUnavailable, refusal);
+      return;
+    }
+
+    auto outcome = ApplyWrite(*handler_context_, command);
+    if (!outcome) {
+      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
+      return;
+    }
+
+    json response;
+    response["status"] = "ok";
+    SendJson(res, kHttpOk, response);
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in HandleItemdel: {}", e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
+}
+
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {
   std::string refusal;
   if (WriteRefused(handler_context_, CommandType::kMetaset, &refusal)) {
@@ -1476,14 +1780,41 @@ void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& r
 }
 
 namespace {
+/// Render one score breakdown; a component the engine did not produce is omitted.
+json ExplainJson(const similarity::ScoreBreakdown& breakdown) {
+  json explain = json::object();
+  if (breakdown.event_score) {
+    explain["event_score"] = *breakdown.event_score;
+  }
+  if (breakdown.event_norm) {
+    explain["event_norm"] = *breakdown.event_norm;
+  }
+  if (breakdown.vector_score) {
+    explain["vector_score"] = *breakdown.vector_score;
+  }
+  if (breakdown.vector_norm) {
+    explain["vector_norm"] = *breakdown.vector_norm;
+  }
+  explain["event_weight"] = breakdown.event_weight;
+  explain["vector_weight"] = breakdown.vector_weight;
+  if (!breakdown.seeds.empty()) {
+    explain["seeds"] = breakdown.seeds;
+  }
+  return explain;
+}
+
 /// Render search results with the shared score precision, so JSON scores match
-/// the TCP surface.
-json SearchResultsJson(const std::vector<std::pair<std::string, float>>& results) {
+/// the TCP surface. @p explain, when given, is aligned with @p results.
+json SearchResultsJson(const std::vector<std::pair<std::string, float>>& results,
+                       const std::vector<similarity::ScoreBreakdown>* explain = nullptr) {
   json results_array = json::array();
-  for (const auto& [item_id, score] : results) {
+  for (size_t i = 0; i < results.size(); ++i) {
     json item;
-    item["id"] = item_id;
-    item["score"] = RoundScore(score);
+    item["id"] = results[i].first;
+    item["score"] = RoundScore(results[i].second);
+    if (explain != nullptr && i < explain->size()) {
+      item["explain"] = ExplainJson((*explain)[i]);
+    }
     results_array.push_back(item);
   }
   return results_array;
@@ -1508,7 +1839,10 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
       SendError(res, kHttpBadRequest, body.error().message());
       return;
     }
-    if (auto fields = CheckFields(*body, {"id", "top_k", "mode", "filter", "min_score", "adaptive"}, "SIM"); !fields) {
+    if (auto fields = CheckFields(
+            *body, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain"},
+            "SIM");
+        !fields) {
       SendError(res, kHttpBadRequest, fields.error().message());
       return;
     }
@@ -1534,14 +1868,8 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     }
     command.top_k = *top_k;
 
-    auto mode = OptionalString(*body, "mode");
-    if (!mode) {
+    if (auto mode = ModeField(*body, command); !mode) {
       SendError(res, kHttpBadRequest, mode.error().message());
-      return;
-    }
-    command.mode = mode->value_or(std::string(kSearchModeFusion));
-    if (!IsValidSearchMode(command.mode)) {
-      SendError(res, kHttpBadRequest, "Invalid mode. Must be one of: events, vectors, fusion");
       return;
     }
 
@@ -1558,12 +1886,16 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
       return;
     }
 
-    if (const auto adaptive_field = body->find("adaptive"); adaptive_field != body->end()) {
-      if (!adaptive_field->is_boolean()) {
-        SendError(res, kHttpBadRequest, "Field 'adaptive' must be a boolean");
-        return;
-      }
-      command.adaptive = adaptive_field->get<bool>();
+    auto adaptive = OptionalBool(*body, "adaptive");
+    if (!adaptive) {
+      SendError(res, kHttpBadRequest, adaptive.error().message());
+      return;
+    }
+    command.adaptive = *adaptive;
+
+    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+      SendError(res, kHttpBadRequest, shared.error().message());
+      return;
     }
 
     auto outcome = ExecuteSearch(*handler_context_, command);
@@ -1576,7 +1908,7 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     response["status"] = "ok";
     response["count"] = outcome->results.size();
     response["mode"] = command.mode;
-    response["results"] = SearchResultsJson(outcome->results);
+    response["results"] = SearchResultsJson(outcome->results, command.explain ? &outcome->explain : nullptr);
     SendJson(res, kHttpOk, response);
 
   } catch (const std::exception& e) {
@@ -1603,7 +1935,8 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
       SendError(res, kHttpBadRequest, body.error().message());
       return;
     }
-    if (auto fields = CheckFields(*body, {"vector", "top_k", "filter", "min_score"}, "SIMV"); !fields) {
+    if (auto fields = CheckFields(*body, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"}, "SIMV");
+        !fields) {
       SendError(res, kHttpBadRequest, fields.error().message());
       return;
     }
@@ -1645,6 +1978,11 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
       return;
     }
 
+    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+      SendError(res, kHttpBadRequest, shared.error().message());
+      return;
+    }
+
     auto outcome = ExecuteSearch(*handler_context_, command);
     if (!outcome) {
       SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
@@ -1660,6 +1998,176 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
 
   } catch (const std::exception& e) {
     spdlog::error("Unexpected exception in HandleSimv: {}", e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
+}
+
+void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) {
+  if (LoadInProgress(handler_context_)) {
+    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+    return;
+  }
+  auto snapshot_access = AcquireSearchAccess(handler_context_);
+  if (LoadInProgress(handler_context_)) {
+    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+    return;
+  }
+
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    auto body = ParseObjectBody(req.body);
+    if (!body) {
+      SendError(res, kHttpBadRequest, body.error().message());
+      return;
+    }
+    if (auto fields = CheckFields(*body,
+                                  {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen",
+                                   "exclude", "diversify", "explain"},
+                                  "REC");
+        !fields) {
+      SendError(res, kHttpBadRequest, fields.error().message());
+      return;
+    }
+
+    Command command;
+    command.type = CommandType::kRec;
+    auto ctx = RequiredString(*body, "ctx");
+    if (!ctx) {
+      SendError(res, kHttpBadRequest, ctx.error().message());
+      return;
+    }
+    if (auto ctx_check = ValidateContextId(*ctx); !ctx_check) {
+      SendError(res, kHttpBadRequest, ctx_check.error().message());
+      return;
+    }
+    command.ctx = std::move(*ctx);
+
+    const auto& similarity_config = handler_context_->config->similarity;
+    auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
+    if (!top_k) {
+      SendError(res, ErrorCodeToHttpStatus(top_k.error().code()), top_k.error().message());
+      return;
+    }
+    command.top_k = *top_k;
+
+    if (auto mode = ModeField(*body, command); !mode) {
+      SendError(res, kHttpBadRequest, mode.error().message());
+      return;
+    }
+
+    auto min_score = MinScoreField(*body);
+    if (!min_score) {
+      SendError(res, kHttpBadRequest, min_score.error().message());
+      return;
+    }
+    command.min_score = *min_score;
+
+    if (auto filter = FilterField(*body, command); !filter) {
+      SendError(res, kHttpBadRequest, filter.error().message());
+      return;
+    }
+
+    auto adaptive = OptionalBool(*body, "adaptive");
+    if (!adaptive) {
+      SendError(res, kHttpBadRequest, adaptive.error().message());
+      return;
+    }
+    command.adaptive = *adaptive;
+
+    if (auto seeds = SeedsField(*body, command); !seeds) {
+      SendError(res, kHttpBadRequest, seeds.error().message());
+      return;
+    }
+
+    auto exclude_seen = OptionalBool(*body, "exclude_seen");
+    if (!exclude_seen) {
+      SendError(res, kHttpBadRequest, exclude_seen.error().message());
+      return;
+    }
+    command.exclude_seen = exclude_seen->value_or(true);
+
+    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+      SendError(res, kHttpBadRequest, shared.error().message());
+      return;
+    }
+
+    auto outcome = ExecuteSearch(*handler_context_, command);
+    if (!outcome) {
+      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
+      return;
+    }
+
+    json response;
+    response["status"] = "ok";
+    response["count"] = outcome->results.size();
+    response["mode"] = command.mode;
+    response["results"] = SearchResultsJson(outcome->results, command.explain ? &outcome->explain : nullptr);
+    SendJson(res, kHttpOk, response);
+
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in HandleRec: {}", e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
+}
+
+void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) {
+  if (LoadInProgress(handler_context_)) {
+    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+    return;
+  }
+  auto snapshot_access = AcquireSearchAccess(handler_context_);
+  if (LoadInProgress(handler_context_)) {
+    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+    return;
+  }
+
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    auto body = ParseObjectBody(req.body);
+    if (!body) {
+      SendError(res, kHttpBadRequest, body.error().message());
+      return;
+    }
+    if (auto fields = CheckFields(*body, {"top_k", "filter", "exclude", "diversify"}, "TOP"); !fields) {
+      SendError(res, kHttpBadRequest, fields.error().message());
+      return;
+    }
+
+    Command command;
+    command.type = CommandType::kTop;
+    const auto& similarity_config = handler_context_->config->similarity;
+    auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
+    if (!top_k) {
+      SendError(res, ErrorCodeToHttpStatus(top_k.error().code()), top_k.error().message());
+      return;
+    }
+    command.top_k = *top_k;
+
+    if (auto filter = FilterField(*body, command); !filter) {
+      SendError(res, kHttpBadRequest, filter.error().message());
+      return;
+    }
+
+    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+      SendError(res, kHttpBadRequest, shared.error().message());
+      return;
+    }
+
+    auto outcome = ExecuteSearch(*handler_context_, command);
+    if (!outcome) {
+      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
+      return;
+    }
+
+    json response;
+    response["status"] = "ok";
+    response["count"] = outcome->results.size();
+    response["mode"] = "popularity";
+    response["results"] = SearchResultsJson(outcome->results);
+    SendJson(res, kHttpOk, response);
+
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in HandleTop: {}", e.what());
     SendError(res, kHttpInternalServerError, "Internal server error");
   }
 }

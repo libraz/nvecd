@@ -64,10 +64,14 @@ struct HttpServerConfig {
  *
  * Provides RESTful JSON API:
  * - POST /event - Register co-occurrence event
+ * - POST /events - Register up to 1000 events, one status per item
  * - POST /vecset - Register vector
  * - DELETE /vecset - Delete vector by JSON {"id":"..."}
+ * - DELETE /item - Delete an item for good by JSON {"id":"..."}
  * - POST /sim - Similarity search by ID
  * - POST /simv - Similarity search by vector
+ * - POST /rec - Recommendations for a context
+ * - POST /top - Most popular items
  * - GET /info - Server information
  * - GET /health/... - Health check endpoints
  * - GET /config - Configuration summary
@@ -187,6 +191,18 @@ class HttpServer {
   void RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler);
 
   /**
+   * @brief Register a route whose handler accounts its own statistics
+   *
+   * Same route table entry and authorization gate as RegisterRoute(), but no
+   * CommandStatsScope is opened: the handler counts the command once per item it
+   * applies, and once for a request it refuses as a whole, via CountWholeRequestFailure().
+   */
+  void RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler);
+
+  /// Count one failed @p command, for a request refused before any item was applied.
+  void CountWholeRequestFailure(CommandType command);
+
+  /**
    * @brief Register an endpoint that has no TCP command counterpart
    *
    * Used for the health probes and the Prometheus scrape endpoint: they are
@@ -225,6 +241,14 @@ class HttpServer {
   void HandleEvent(const httplib::Request& req, httplib::Response& res);
 
   /**
+   * @brief Handle POST /events
+   *
+   * Every item goes through the same procedure as POST /event; the response
+   * reports each item's outcome.
+   */
+  void HandleEvents(const httplib::Request& req, httplib::Response& res);
+
+  /**
    * @brief Handle POST /vecset
    */
   void HandleVecset(const httplib::Request& req, httplib::Response& res);
@@ -233,6 +257,11 @@ class HttpServer {
    * @brief Handle DELETE /vecset
    */
   void HandleVecdel(const httplib::Request& req, httplib::Response& res);
+
+  /**
+   * @brief Handle DELETE /item
+   */
+  void HandleItemdel(const httplib::Request& req, httplib::Response& res);
 
   /**
    * @brief Handle POST /metaset
@@ -248,6 +277,16 @@ class HttpServer {
    * @brief Handle POST /simv
    */
   void HandleSimv(const httplib::Request& req, httplib::Response& res);
+
+  /**
+   * @brief Handle POST /rec
+   */
+  void HandleRec(const httplib::Request& req, httplib::Response& res);
+
+  /**
+   * @brief Handle POST /top
+   */
+  void HandleTop(const httplib::Request& req, httplib::Response& res);
 
   //
   // Request handlers: MygramDB-compatible operations
