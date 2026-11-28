@@ -94,8 +94,8 @@ typedef struct {
  * Pass NULL to use server defaults. When non-NULL:
  * - @c filter: NULL or empty string means no metadata filter.
  * - @c has_min_score: set non-zero to apply @c min_score.
- * - @c has_adaptive: set non-zero to apply @c adaptive (SIM and REC fusion;
- *   ignored by SIMV, and rejected by TOP).
+ * - @c has_adaptive: set non-zero to send @c adaptive (effective for SIM and
+ *   REC fusion; SIMV and TOP reject it).
  * - @c exclude: NULL or empty string means no exclusion; otherwise a
  *   pipe-delimited list of item IDs.
  * - @c diversify: NULL or empty means no diversification.
@@ -270,7 +270,7 @@ int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimensio
  * @param dimension Vector dimension
  * @param top_k Number of results to return
  * @param mode Search mode ("vectors" only; NULL for default "vectors")
- * @param options Optional search parameters (NULL for none; adaptive is ignored)
+ * @param options Optional search parameters (NULL for none; the server rejects adaptive)
  * @param result Output search results (caller must free with nvecdclient_free_sim_response)
  * @return 0 on success, -1 on error
  */

@@ -899,6 +899,27 @@ TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
   client.Disconnect();
 }
 
+TEST(NvecdClientSimProtocolTest, SimvForwardsAdaptive) {
+  nvecd::testing::CannedResponseServer server({"ERROR Invalid SIMV option: adaptive=on\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config = CannedConfig(server);
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions options;
+  options.adaptive = true;
+  const auto result = client.Simv({1.0F}, 1, "vectors", options);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), ErrorCode::kClientServerError);
+  EXPECT_EQ(result.error().message(), "Invalid SIMV option: adaptive=on");
+
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0], "SIMV 1 adaptive=on 1\r\n");
+  client.Disconnect();
+}
+
 TEST(NvecdClientSimProtocolTest, ItemdelBuildsTheWireCommand) {
   nvecd::testing::CannedResponseServer server({"OK ITEMDEL\r\n"});
   ASSERT_GT(server.Port(), 0);

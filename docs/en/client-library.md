@@ -158,7 +158,7 @@ struct SimResponse {
 
 An unset `SearchOptions` field is omitted from the command, which leaves the server's default in force. `filter` uses the grammar documented in [protocol.md](./protocol.md).
 
-`Sim` sends `using=<mode>` when `mode` is non-empty, and `adaptive=on|off` when `options.adaptive` is set. `Simv` sends neither: the wire command has no mode and no adaptive option, so a vector search is the only search it can run. Its `mode` must be empty or `"vectors"`; any other value, such as `"events"` or `"fusion"`, is rejected with `kClientInvalidArgument` before anything is sent, and `SimResponse::mode` is always `"vectors"`.
+`Sim` sends `using=<mode>` when `mode` is non-empty, and `adaptive=on|off` when `options.adaptive` is set. `Simv` sends no mode, because the wire command has none and a vector search is the only search it can run. It sends `adaptive=on|off` when set, and the server refuses it with `kClientServerError`. Its `mode` must be empty or `"vectors"`; any other value, such as `"events"` or `"fusion"`, is rejected with `kClientInvalidArgument` before anything is sent, and `SimResponse::mode` is always `"vectors"`.
 
 An empty query vector is rejected locally with `kClientInvalidArgument`.
 
@@ -392,7 +392,7 @@ int nvecdclient_top(NvecdClient_C* client, uint32_t top_k,
                     const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
 ```
 
-A `NULL` `mode` means `"fusion"` for the two `sim` functions and `"vectors"` for the two `simv` functions. The `_ex` variants add filtering; `options` may be `NULL`, and `min_score` and `adaptive` are read only when their `has_` companion is non-zero. `adaptive` reaches the wire only from `sim_ex` and `nvecdclient_rec`, because `SIMV` has no adaptive option and `TOP` refuses it.
+A `NULL` `mode` means `"fusion"` for the two `sim` functions and `"vectors"` for the two `simv` functions. The `_ex` variants add filtering; `options` may be `NULL`, and `min_score` and `adaptive` are read only when their `has_` companion is non-zero. `adaptive` reaches the wire from every function whenever `has_adaptive` is set; it takes effect for `sim_ex` and `nvecdclient_rec`, and `SIMV` and `TOP` refuse it with `kClientServerError`.
 
 `nvecdclient_rec` treats a `NULL` `mode` as `"fusion"` and a `NULL` `options` as the server defaults; `seeds` and `exclude_seen` are read only when their `has_` companion is non-zero. `nvecdclient_top` takes the same options struct as the search functions and reports `mode` as `"popularity"`. When `explain` was requested, `explain` holds one string per result; otherwise it is `NULL`.
 

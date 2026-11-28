@@ -100,8 +100,8 @@ struct SimResponse {
  *   TOP  <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * @endcode
  * Empty/unset fields are omitted from the command, preserving server defaults.
- * Note: @c adaptive applies only to fusion-mode SIM and REC and is ignored by
- * SIMV. The server rejects unsupported options for TOP.
+ * Every set field is sent; the server is the only validator. @c adaptive takes
+ * effect only for fusion-mode SIM and REC, and SIMV and TOP reject it.
  */
 struct SearchOptions {
   std::string filter;                ///< Metadata filter expression, e.g. "category:books"
@@ -346,7 +346,7 @@ class NvecdClient {
    * @param vector Query vector
    * @param top_k Number of results to return (default: 10)
    * @param mode Search mode: "vectors" only (default: "vectors")
-   * @param options Optional filter/min_score parameters (adaptive is ignored)
+   * @param options Optional search parameters (the server rejects adaptive for SIMV)
    * @return Expected<SimResponse, Error>
    */
   nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Simv(

@@ -158,7 +158,7 @@ struct SimResponse {
 
 `SearchOptions` の未設定フィールドはコマンドから省かれ、サーバーの既定値がそのまま効きます。`filter` は [protocol.md](./protocol.md) に記載した文法を使います。
 
-`Sim` は `mode` が空でなければ `using=<mode>` を、`options.adaptive` が設定されていれば `adaptive=on|off` を送ります。`Simv` はどちらも送りません。ワイヤ上のコマンドにモードも adaptive オプションも存在しないため、実行できるのはベクトル検索だけです。`mode` は空文字列か `"vectors"` でなければならず、`"events"` や `"fusion"` などそれ以外の値は、何も送信せずに `kClientInvalidArgument` で拒否されます。`SimResponse::mode` は常に `"vectors"` です。
+`Sim` は `mode` が空でなければ `using=<mode>` を、`options.adaptive` が設定されていれば `adaptive=on|off` を送ります。`Simv` はモードを送りません。ワイヤ上のコマンドにモードがなく、実行できるのはベクトル検索だけだからです。`adaptive=on|off` は設定されていれば送り、サーバーが `kClientServerError` で拒否します。`mode` は空文字列か `"vectors"` でなければならず、`"events"` や `"fusion"` などそれ以外の値は、何も送信せずに `kClientInvalidArgument` で拒否されます。`SimResponse::mode` は常に `"vectors"` です。
 
 空のクエリベクトルはクライアント側で `kClientInvalidArgument` として拒否されます。
 
@@ -392,7 +392,7 @@ int nvecdclient_top(NvecdClient_C* client, uint32_t top_k,
                     const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
 ```
 
-`mode` が `NULL` の場合、`sim` 系の 2 関数では `"fusion"`、`simv` 系の 2 関数では `"vectors"` になります。`_ex` 系は絞り込みを加えます。`options` は `NULL` でもよく、`min_score` と `adaptive` はそれぞれの `has_` が非ゼロのときにだけ読まれます。`adaptive` がワイヤに届くのは `sim_ex` と `nvecdclient_rec` からだけです。`SIMV` には adaptive オプションがなく、`TOP` はこれを拒否するためです。
+`mode` が `NULL` の場合、`sim` 系の 2 関数では `"fusion"`、`simv` 系の 2 関数では `"vectors"` になります。`_ex` 系は絞り込みを加えます。`options` は `NULL` でもよく、`min_score` と `adaptive` はそれぞれの `has_` が非ゼロのときにだけ読まれます。`adaptive` は `has_adaptive` が非ゼロならどの関数からもワイヤに送られます。効果があるのは `sim_ex` と `nvecdclient_rec` で、`SIMV` と `TOP` はサーバーが `kClientServerError` で拒否します。
 
 `nvecdclient_rec` は `NULL` の `mode` を `"fusion"`、`NULL` の `options` をサーバーの既定値として扱います。`seeds` と `exclude_seen` は、それぞれの `has_` が非ゼロのときにだけ読まれます。`nvecdclient_top` は検索関数と同じオプション構造体を取り、`mode` を `"popularity"` として返します。`explain` を求めた場合、`explain` は結果ごとに 1 つの文字列を持ち、求めなかった場合は `NULL` です。
 

@@ -757,6 +757,33 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
                                }));
 }
 
+TEST(NvecdClientCFramingTest, SimvExForwardsAdaptive) {
+  nvecd::testing::CannedResponseServer server({"ERROR Invalid SIMV option: adaptive=on\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  config.timeout_ms = 2000;
+  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
+                                                                        nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdSearchOptions_C options = {};
+  options.adaptive = 1;
+  options.has_adaptive = 1;
+  const float vec[1] = {1.0F};
+
+  NvecdSimResponse_C* raw = nullptr;
+  const int status = nvecdclient_simv_ex(client.get(), vec, 1, 1, "vectors", &options, &raw);
+  EXPECT_NE(status, 0);
+  EXPECT_EQ(raw, nullptr);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "[Server error (7010)] Invalid SIMV option: adaptive=on");
+
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"SIMV 1 adaptive=on 1\r\n"}));
+}
+
 TEST(NvecdClientCFramingTest, DumpInfoReturnsTheWholeBlockAndKeepsTheStreamAligned) {
   nvecd::testing::CannedResponseServer server(
       {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK\r\n"});

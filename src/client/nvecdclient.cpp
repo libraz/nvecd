@@ -91,8 +91,8 @@ void AppendOnOff(std::ostringstream& cmd, std::string_view name, const std::opti
 /**
  * @brief Append filter and score-threshold tokens to a search command.
  *
- * @c adaptive is not handled here because SIMV does not send it; Sim, Rec and
- * Top append it themselves.
+ * @c adaptive is not handled here because each command places it at its own
+ * position on the wire; every caller appends it itself.
  */
 void AppendSearchOptions(std::ostringstream& cmd, const SearchOptions& options) {
   if (!options.filter.empty()) {
@@ -538,10 +538,11 @@ class NvecdClient::Impl {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
-    // SIMV wire syntax places filter=/min_score= before the vector components.
+    // SIMV wire syntax places every option token before the vector components.
     std::ostringstream cmd = MakeCommandStream();
     cmd << "SIMV " << top_k;
     AppendSearchOptions(cmd, options);
+    AppendOnOff(cmd, "adaptive", options.adaptive);
     AppendExtendedSearchOptions(cmd, options);
     for (float val : vector) {
       cmd << " " << val;
