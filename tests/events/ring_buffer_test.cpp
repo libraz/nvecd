@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <vector>
 
 namespace nvecd::events {
 namespace {
@@ -258,6 +259,52 @@ TEST(RingBufferTest, RemoveIfKeepsOrder) {
   EXPECT_TRUE(buf.GetAll().empty());
   buf.Push(10);
   EXPECT_EQ(buf.GetAll(), (std::vector<int>{10}));
+}
+
+/// Element that counts every copy and assignment made of it.
+struct CopyCounted {
+  static int copies;
+  int value = 0;
+
+  CopyCounted() = default;
+  explicit CopyCounted(int initial) : value(initial) {}
+  CopyCounted(const CopyCounted& other) : value(other.value) { ++copies; }
+  CopyCounted(CopyCounted&& other) noexcept : value(other.value) { ++copies; }
+  CopyCounted& operator=(const CopyCounted& other) {
+    value = other.value;
+    ++copies;
+    return *this;
+  }
+  CopyCounted& operator=(CopyCounted&& other) noexcept {
+    value = other.value;
+    ++copies;
+    return *this;
+  }
+  ~CopyCounted() = default;
+};
+
+int CopyCounted::copies = 0;
+
+TEST(RingBufferTest, RemoveIfWithoutMatchLeavesBufferUntouched) {
+  RingBuffer<CopyCounted> buf(4);
+  for (int value = 1; value <= 6; ++value) {
+    buf.Push(CopyCounted(value));  // wrapped: holds 3 4 5 6
+  }
+
+  CopyCounted::copies = 0;
+  EXPECT_EQ(buf.RemoveIf([](const CopyCounted& item) { return item.value > 100; }), 0U);
+  EXPECT_EQ(CopyCounted::copies, 0);
+
+  std::vector<int> values;
+  buf.ForEach([&](const CopyCounted& item) { values.push_back(item.value); });
+  EXPECT_EQ(values, (std::vector<int>{3, 4, 5, 6}));
+  EXPECT_EQ(buf.Size(), 4U);
+
+  // A match found past the wrap point still compacts in order.
+  EXPECT_EQ(buf.RemoveIf([](const CopyCounted& item) { return item.value == 6; }), 1U);
+  values.clear();
+  buf.ForEach([&](const CopyCounted& item) { values.push_back(item.value); });
+  EXPECT_EQ(values, (std::vector<int>{3, 4, 5}));
 }
 
 }  // namespace

@@ -169,6 +169,16 @@ void RingBuffer<T>::ForEach(Visitor&& visitor) const {
 template <typename T>
 template <typename Pred>
 size_t RingBuffer<T>::RemoveIf(Pred&& pred) {
+  // Find a match first so the common no-match call neither allocates nor copies.
+  const size_t start = size_ < capacity_ ? 0 : head_;
+  bool any_match = false;
+  for (size_t i = 0; i < size_ && !any_match; ++i) {
+    any_match = pred(buffer_[(start + i) % capacity_]);
+  }
+  if (!any_match) {
+    return 0;
+  }
+
   std::vector<T> kept;
   kept.reserve(size_);
   ForEach([&](const T& item) {
