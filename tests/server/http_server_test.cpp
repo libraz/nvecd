@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -1796,6 +1797,45 @@ TEST_F(HttpServerTest, ExplainObjectOmitsAbsentComponents) {
   ASSERT_TRUE(rec_explain.contains("seeds"));
   EXPECT_EQ(rec_explain["seeds"], json::array({"seed_a"}));
   EXPECT_FALSE(rec_explain.contains("vector_score"));
+}
+
+TEST_F(HttpServerTest, ExplainNumbersUseTheSharedScorePrecision) {
+  // Fusion weights are floats (0.4f, 0.6f) and cos(query, n1) = 1/sqrt(3) has more than four decimals.
+  ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
+  vector_store_->SetVector("query", {1.0F, 0.0F, 0.0F, 0.0F});
+  vector_store_->SetVector("n1", {1.0F, 1.0F, 1.0F, 0.0F});
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD query 5\r\n", conn), "OK EVENT\r\n");
+
+  const auto expect_rounded = [](const json& explain) {
+    for (const auto& [key, value] : explain.items()) {
+      if (value.is_number()) {
+        const double number = value.get<double>();
+        EXPECT_EQ(number, std::round(number * 10000.0) / 10000.0) << key << " in " << explain.dump();
+      }
+    }
+  };
+
+  auto sim = client_->Post("/sim", R"({"id":"query","mode":"fusion","explain":true})", "application/json");
+  ASSERT_TRUE(sim);
+  ASSERT_EQ(sim->status, 200) << sim->body;
+  const auto sim_body = json::parse(sim->body);
+  ASSERT_EQ(sim_body["results"].size(), 1U) << sim->body;
+  const auto& sim_explain = sim_body["results"][0]["explain"];
+  EXPECT_EQ(sim_explain["event_weight"].get<double>(), 0.4) << sim->body;
+  EXPECT_EQ(sim_explain["vector_weight"].get<double>(), 0.6) << sim->body;
+  EXPECT_EQ(sim_explain["vector_score"].get<double>(), 0.5774) << sim->body;
+  expect_rounded(sim_explain);
+
+  auto rec = client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"fusion","explain":true})", "application/json");
+  ASSERT_TRUE(rec);
+  ASSERT_EQ(rec->status, 200) << rec->body;
+  const auto rec_body = json::parse(rec->body);
+  ASSERT_FALSE(rec_body["results"].empty()) << rec->body;
+  for (const auto& item : rec_body["results"]) {
+    expect_rounded(item["explain"]);
+  }
 }
 
 namespace {

@@ -1780,23 +1780,23 @@ void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& r
 }
 
 namespace {
-/// Render one score breakdown; a component the engine did not produce is omitted.
+/// Render one score breakdown with the shared score precision; a component the engine did not produce is omitted.
 json ExplainJson(const similarity::ScoreBreakdown& breakdown) {
   json explain = json::object();
   if (breakdown.event_score) {
-    explain["event_score"] = *breakdown.event_score;
+    explain["event_score"] = RoundScore(*breakdown.event_score);
   }
   if (breakdown.event_norm) {
-    explain["event_norm"] = *breakdown.event_norm;
+    explain["event_norm"] = RoundScore(*breakdown.event_norm);
   }
   if (breakdown.vector_score) {
-    explain["vector_score"] = *breakdown.vector_score;
+    explain["vector_score"] = RoundScore(*breakdown.vector_score);
   }
   if (breakdown.vector_norm) {
-    explain["vector_norm"] = *breakdown.vector_norm;
+    explain["vector_norm"] = RoundScore(*breakdown.vector_norm);
   }
-  explain["event_weight"] = breakdown.event_weight;
-  explain["vector_weight"] = breakdown.vector_weight;
+  explain["event_weight"] = RoundScore(breakdown.event_weight);
+  explain["vector_weight"] = RoundScore(breakdown.vector_weight);
   if (!breakdown.seeds.empty()) {
     explain["seeds"] = breakdown.seeds;
   }
