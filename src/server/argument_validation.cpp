@@ -111,6 +111,10 @@ utils::Expected<int, utils::Error> CheckTopK(int64_t value, uint32_t max_top_k, 
 /// Characters a diversify field may not contain: they would be read as filter syntax.
 constexpr std::string_view kDiversifyFieldForbidden = ",:=<>!";
 
+bool IsValidDiversifyField(std::string_view field) {
+  return !field.empty() && field.find_first_of(kDiversifyFieldForbidden) == std::string_view::npos;
+}
+
 utils::Error InvalidDiversify(std::string_view spelling) {
   return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                           "Invalid diversify value: " + std::string(spelling) + " (expected <field>:<n>)");
@@ -127,12 +131,6 @@ utils::Expected<vectors::FieldCap, utils::Error> CheckDiversify(const std::strin
   return vectors::FieldCap{field, static_cast<int>(value)};
 }
 
-utils::Error InvalidSeeds(std::string_view spelling) {
-  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid seeds value: " + std::string(spelling) +
-                                                                         " (must be between 1 and " +
-                                                                         std::to_string(utils::kMaxRecSeeds) + ")");
-}
-
 utils::Expected<int, utils::Error> CheckSeeds(int64_t value, std::string_view spelling) {
   if (value < 1 || value > utils::kMaxRecSeeds) {
     return utils::MakeUnexpected(InvalidSeeds(spelling));
@@ -141,6 +139,12 @@ utils::Expected<int, utils::Error> CheckSeeds(int64_t value, std::string_view sp
 }
 
 }  // namespace
+
+utils::Error InvalidSeeds(std::string_view spelling) {
+  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid seeds value: " + std::string(spelling) +
+                                                                         " (must be between 1 and " +
+                                                                         std::to_string(utils::kMaxRecSeeds) + ")");
+}
 
 utils::Expected<void, utils::Error> ValidateContextId(const std::string& ctx) {
   if (auto id_check = events::ValidateIdentifier("Context", ctx); !id_check) {
@@ -209,7 +213,7 @@ utils::Expected<std::vector<std::string>, utils::Error> ParseExcludeList(std::st
 
 utils::Expected<vectors::FieldCap, utils::Error> ValidateDiversify(const std::string& field, int64_t limit,
                                                                    uint32_t max_top_k) {
-  if (field.empty() || field.find_first_of(kDiversifyFieldForbidden) != std::string::npos) {
+  if (!IsValidDiversifyField(field)) {
     return utils::MakeUnexpected(InvalidDiversify(field + ":" + std::to_string(limit)));
   }
   return CheckDiversify(field, limit, max_top_k, std::to_string(limit));
@@ -221,7 +225,7 @@ utils::Expected<vectors::FieldCap, utils::Error> ParseDiversify(std::string_view
     return utils::MakeUnexpected(InvalidDiversify(text));
   }
   const std::string field(text.substr(0, colon));
-  if (field.empty() || field.find_first_of(kDiversifyFieldForbidden) != std::string::npos) {
+  if (!IsValidDiversifyField(field)) {
     return utils::MakeUnexpected(InvalidDiversify(text));
   }
   const auto limit_text = text.substr(colon + 1);

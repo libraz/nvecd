@@ -46,6 +46,17 @@ constexpr size_t kOkPrefixLength = 3;         // "OK " length
 constexpr int kMaxWaitReadyRetries = 100;     // Maximum retries for --wait-ready (~5 minutes)
 constexpr uint32_t kCliTimeoutMs = 5000;      // Interactive send/receive deadline
 
+void PrintBlockLines(std::string_view block) {
+  std::istringstream stream{std::string(block)};
+  std::string line;
+  while (std::getline(stream, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    std::cout << line << '\n';
+  }
+}
+
 bool ValidatePassword(std::string* password, std::string* error) {
   if (password->empty()) {
     *error = "password is empty";
@@ -777,25 +788,8 @@ class NvecdClient {
         std::cout << (i + 1) << ") " << parsed->results[i].id << " (score: " << parsed->results[i].score << ")\n";
       }
 
-      if (!parsed->explain_block.empty()) {
-        std::istringstream explain_stream(std::string(parsed->explain_block));
-        std::string explain_line;
-        while (std::getline(explain_stream, explain_line)) {
-          if (!explain_line.empty() && explain_line.back() == '\r') {
-            explain_line.pop_back();
-          }
-          std::cout << explain_line << '\n';
-        }
-      }
-
-      std::istringstream debug_stream(std::string(parsed->debug_block));
-      std::string debug_line;
-      while (std::getline(debug_stream, debug_line)) {
-        if (!debug_line.empty() && debug_line.back() == '\r') {
-          debug_line.pop_back();
-        }
-        std::cout << debug_line << '\n';
-      }
+      PrintBlockLines(parsed->explain_block);
+      PrintBlockLines(parsed->debug_block);
     } else if (response == "OK DEBUG_ON") {
       std::cout << "Debug mode enabled" << '\n';
     } else if (response == "OK DEBUG_OFF") {

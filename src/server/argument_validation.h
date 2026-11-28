@@ -33,7 +33,10 @@ inline constexpr std::string_view kSearchModeFusion = "fusion";
 /// Mode TOP reports in DEBUG and the HTTP /top response; a label, not a SIM mode.
 inline constexpr std::string_view kSearchModePopularity = "popularity";
 
-/// True for exactly the spellings above (case-sensitive).
+/// Mode SIMV reports in DEBUG; a label, not a SIM mode.
+inline constexpr std::string_view kSearchModeVector = "vector";
+
+/// True for the exact case-sensitive spellings accepted by using= (TCP) and mode (HTTP).
 bool IsValidSearchMode(std::string_view mode);
 
 /**
@@ -111,6 +114,9 @@ utils::Expected<vectors::FieldCap, utils::Error> ParseDiversify(std::string_view
  * @return The value, or kCommandInvalidArgument
  */
 utils::Expected<int, utils::Error> ValidateSeeds(int64_t value);
+
+/// Error for a seeds value that is not an integer in [1, utils::kMaxRecSeeds]; @p spelling is echoed.
+utils::Error InvalidSeeds(std::string_view spelling);
 
 /**
  * @brief Parse a decimal integer token as a seeds value

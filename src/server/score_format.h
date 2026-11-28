@@ -18,6 +18,8 @@
 #include <limits>
 #include <string>
 
+#include "similarity/similarity_result.h"
+
 namespace nvecd::server {
 
 /**
@@ -59,6 +61,25 @@ inline std::string FormatScore(float score) {
 inline double RoundScore(float score) {
   const double scale = std::pow(10.0, kScorePrecision);
   return std::round(static_cast<double>(score) * scale) / scale;
+}
+
+/// Visit the numeric explain components in wire order.
+template <typename Visitor>
+inline void ForEachExplainComponent(const similarity::ScoreBreakdown& breakdown, Visitor visit) {
+  if (breakdown.event_score) {
+    visit("event_score", *breakdown.event_score);
+  }
+  if (breakdown.event_norm) {
+    visit("event_norm", *breakdown.event_norm);
+  }
+  if (breakdown.vector_score) {
+    visit("vector_score", *breakdown.vector_score);
+  }
+  if (breakdown.vector_norm) {
+    visit("vector_norm", *breakdown.vector_norm);
+  }
+  visit("event_weight", breakdown.event_weight);
+  visit("vector_weight", breakdown.vector_weight);
 }
 
 }  // namespace nvecd::server

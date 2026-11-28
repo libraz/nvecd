@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -71,6 +72,7 @@ constexpr int kHttpGone = 410;
 constexpr int kHttpUnprocessableEntity = 422;
 constexpr int kHttpInternalServerError = 500;
 constexpr int kHttpServiceUnavailable = 503;
+constexpr char kServerLoadingMessage[] = "Server is loading, please try again later";
 
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
@@ -283,8 +285,8 @@ utils::Expected<json, utils::Error> ParseObjectBody(const std::string& body, boo
 /**
  * @brief Reject a body field the route does not take
  *
- * @param search_command "SIM" or "SIMV" to report the field as TCP reports an
- *        unknown option; empty for "Unknown field: <name>"
+ * @param search_command Search command name (SIM, SIMV, REC, TOP) to report
+ *        the field as TCP reports an unknown option; empty for "Unknown field: <name>"
  */
 utils::Expected<void, utils::Error> CheckFields(const json& body, std::initializer_list<std::string_view> allowed,
                                                 std::string_view search_command = {}) {
@@ -462,8 +464,7 @@ utils::Expected<void, utils::Error> SeedsField(const json& body, Command& comman
   }
   const auto value = JsonInteger(*it);
   if (!value) {
-    auto spelled = ParseSeeds(it->dump());
-    return utils::MakeUnexpected(spelled ? FieldError("Field 'seeds' must be an integer") : spelled.error());
+    return utils::MakeUnexpected(InvalidSeeds(it->dump()));
   }
   auto seeds = ValidateSeeds(*value);
   if (!seeds) {
@@ -523,7 +524,7 @@ bool WriteRefused(const HandlerContext* handler_context, CommandType type, std::
     return false;
   }
   if (handler_context->loading.load(std::memory_order_acquire)) {
-    *message = "Server is loading, please try again later";
+    *message = kServerLoadingMessage;
     return true;
   }
   return IsBlockedByReadOnly(*handler_context, type, message);
@@ -552,11 +553,15 @@ bool AdmitWrite(const HandlerContext* handler_context, CommandType type, Snapsho
   return !WriteRefused(handler_context, type, message);
 }
 
-SnapshotCoordinator::AccessGuard AcquireSearchAccess(const HandlerContext* handler_context) {
-  if (handler_context == nullptr) {
-    return {};
+/// Admit a search: loading is checked before and after the store access is taken.
+bool AdmitSearch(const HandlerContext* handler_context, SnapshotCoordinator::AccessGuard* access) {
+  if (LoadInProgress(handler_context)) {
+    return false;
   }
-  return handler_context->snapshot_coordinator.AcquireStoreAccess(StoreAccess::kSearch);
+  if (handler_context != nullptr) {
+    *access = handler_context->snapshot_coordinator.AcquireStoreAccess(StoreAccess::kSearch);
+  }
+  return !LoadInProgress(handler_context);
 }
 
 utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const json& value) {
@@ -1603,9 +1608,10 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
   }
 }
 
-void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& res) {
+void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
+                                   const char* handler_name) {
   std::string refusal;
-  if (WriteRefused(handler_context_, CommandType::kVecdel, &refusal)) {
+  if (WriteRefused(handler_context_, type, &refusal)) {
     SendError(res, kHttpServiceUnavailable, refusal);
     return;
   }
@@ -1633,12 +1639,12 @@ void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& re
     }
 
     Command command;
-    command.type = CommandType::kVecdel;
+    command.type = type;
     command.id = std::move(*id);
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandType::kVecdel, &snapshot_access, &refusal)) {
+    if (!AdmitWrite(handler_context_, type, &snapshot_access, &refusal)) {
       SendError(res, kHttpServiceUnavailable, refusal);
       return;
     }
@@ -1653,64 +1659,17 @@ void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& re
     response["status"] = "ok";
     SendJson(res, kHttpOk, response);
   } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleVecdel: {}", e.what());
+    spdlog::error("Unexpected exception in {}: {}", handler_name, e.what());
     SendError(res, kHttpInternalServerError, "Internal server error");
   }
 }
 
+void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& res) {
+  HandleIdOnlyWrite(req, res, CommandType::kVecdel, "HandleVecdel");
+}
+
 void HttpServer::HandleItemdel(const httplib::Request& req, httplib::Response& res) {
-  std::string refusal;
-  if (WriteRefused(handler_context_, CommandType::kItemdel, &refusal)) {
-    SendError(res, kHttpServiceUnavailable, refusal);
-    return;
-  }
-
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"id"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto id = RequiredString(*body, "id");
-    if (!id) {
-      SendError(res, kHttpBadRequest, id.error().message());
-      return;
-    }
-
-    if (auto id_check = ValidateItemId(*id); !id_check) {
-      SendError(res, kHttpBadRequest, id_check.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = CommandType::kItemdel;
-    command.id = std::move(*id);
-
-    // Taken after parsing so a slow or malformed body never holds up a snapshot.
-    SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandType::kItemdel, &snapshot_access, &refusal)) {
-      SendError(res, kHttpServiceUnavailable, refusal);
-      return;
-    }
-
-    auto outcome = ApplyWrite(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    SendJson(res, kHttpOk, response);
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleItemdel: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
-  }
+  HandleIdOnlyWrite(req, res, CommandType::kItemdel, "HandleItemdel");
 }
 
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {
@@ -1783,20 +1742,7 @@ namespace {
 /// Render one score breakdown with the shared score precision; a component the engine did not produce is omitted.
 json ExplainJson(const similarity::ScoreBreakdown& breakdown) {
   json explain = json::object();
-  if (breakdown.event_score) {
-    explain["event_score"] = RoundScore(*breakdown.event_score);
-  }
-  if (breakdown.event_norm) {
-    explain["event_norm"] = RoundScore(*breakdown.event_norm);
-  }
-  if (breakdown.vector_score) {
-    explain["vector_score"] = RoundScore(*breakdown.vector_score);
-  }
-  if (breakdown.vector_norm) {
-    explain["vector_norm"] = RoundScore(*breakdown.vector_norm);
-  }
-  explain["event_weight"] = RoundScore(breakdown.event_weight);
-  explain["vector_weight"] = RoundScore(breakdown.vector_weight);
+  ForEachExplainComponent(breakdown, [&explain](const char* name, float score) { explain[name] = RoundScore(score); });
   if (!breakdown.seeds.empty()) {
     explain["seeds"] = breakdown.seeds;
   }
@@ -1804,31 +1750,38 @@ json ExplainJson(const similarity::ScoreBreakdown& breakdown) {
 }
 
 /// Render search results with the shared score precision, so JSON scores match
-/// the TCP surface. @p explain, when given, is aligned with @p results.
+/// the TCP surface. @p explain is empty or aligned with @p results; rows carry it when non-empty.
 json SearchResultsJson(const std::vector<std::pair<std::string, float>>& results,
-                       const std::vector<similarity::ScoreBreakdown>* explain = nullptr) {
+                       const std::vector<similarity::ScoreBreakdown>& explain) {
+  assert(explain.empty() || explain.size() == results.size());
   json results_array = json::array();
   for (size_t i = 0; i < results.size(); ++i) {
     json item;
     item["id"] = results[i].first;
     item["score"] = RoundScore(results[i].second);
-    if (explain != nullptr && i < explain->size()) {
-      item["explain"] = ExplainJson((*explain)[i]);
+    if (!explain.empty()) {
+      item["explain"] = ExplainJson(explain[i]);
     }
     results_array.push_back(item);
   }
   return results_array;
 }
+
+/// Response body of SIM, REC and TOP: status, count, mode and results.
+json ModeSearchResponse(const SearchOutcome& outcome, std::string_view mode) {
+  json response;
+  response["status"] = "ok";
+  response["count"] = outcome.results.size();
+  response["mode"] = mode;
+  response["results"] = SearchResultsJson(outcome.results, outcome.explain);
+  return response;
+}
 }  // namespace
 
 void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) {
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
-    return;
-  }
-  auto snapshot_access = AcquireSearchAccess(handler_context_);
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+  SnapshotCoordinator::AccessGuard snapshot_access;
+  if (!AdmitSearch(handler_context_, &snapshot_access)) {
+    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
     return;
   }
 
@@ -1904,11 +1857,7 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
       return;
     }
 
-    json response;
-    response["status"] = "ok";
-    response["count"] = outcome->results.size();
-    response["mode"] = command.mode;
-    response["results"] = SearchResultsJson(outcome->results, command.explain ? &outcome->explain : nullptr);
+    json response = ModeSearchResponse(*outcome, command.mode);
     SendJson(res, kHttpOk, response);
 
   } catch (const std::exception& e) {
@@ -1918,13 +1867,9 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
 }
 
 void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res) {
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
-    return;
-  }
-  auto snapshot_access = AcquireSearchAccess(handler_context_);
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+  SnapshotCoordinator::AccessGuard snapshot_access;
+  if (!AdmitSearch(handler_context_, &snapshot_access)) {
+    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
     return;
   }
 
@@ -1993,7 +1938,7 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
     response["status"] = "ok";
     response["count"] = outcome->results.size();
     response["dimension"] = command.vector.size();
-    response["results"] = SearchResultsJson(outcome->results);
+    response["results"] = SearchResultsJson(outcome->results, {});
     SendJson(res, kHttpOk, response);
 
   } catch (const std::exception& e) {
@@ -2003,13 +1948,9 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
 }
 
 void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) {
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
-    return;
-  }
-  auto snapshot_access = AcquireSearchAccess(handler_context_);
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+  SnapshotCoordinator::AccessGuard snapshot_access;
+  if (!AdmitSearch(handler_context_, &snapshot_access)) {
+    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
     return;
   }
 
@@ -2097,11 +2038,7 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
       return;
     }
 
-    json response;
-    response["status"] = "ok";
-    response["count"] = outcome->results.size();
-    response["mode"] = command.mode;
-    response["results"] = SearchResultsJson(outcome->results, command.explain ? &outcome->explain : nullptr);
+    json response = ModeSearchResponse(*outcome, command.mode);
     SendJson(res, kHttpOk, response);
 
   } catch (const std::exception& e) {
@@ -2111,13 +2048,9 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
 }
 
 void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) {
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
-    return;
-  }
-  auto snapshot_access = AcquireSearchAccess(handler_context_);
-  if (LoadInProgress(handler_context_)) {
-    SendError(res, kHttpServiceUnavailable, "Server is loading, please try again later");
+  SnapshotCoordinator::AccessGuard snapshot_access;
+  if (!AdmitSearch(handler_context_, &snapshot_access)) {
+    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
     return;
   }
 
@@ -2159,11 +2092,7 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
       return;
     }
 
-    json response;
-    response["status"] = "ok";
-    response["count"] = outcome->results.size();
-    response["mode"] = kSearchModePopularity;
-    response["results"] = SearchResultsJson(outcome->results);
+    json response = ModeSearchResponse(*outcome, kSearchModePopularity);
     SendJson(res, kHttpOk, response);
 
   } catch (const std::exception& e) {

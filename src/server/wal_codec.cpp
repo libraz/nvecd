@@ -250,13 +250,9 @@ std::vector<uint8_t> EncodeCommand(const Command& cmd) {
       }
       break;
     }
-    case CommandType::kVecdel: {
-      // VECDEL: str id
-      AppendString(buf, cmd.id);
-      break;
-    }
+    case CommandType::kVecdel:
     case CommandType::kItemdel: {
-      // ITEMDEL: str id
+      // VECDEL and ITEMDEL: str id
       AppendString(buf, cmd.id);
       break;
     }

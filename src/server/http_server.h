@@ -263,6 +263,10 @@ class HttpServer {
    */
   void HandleItemdel(const httplib::Request& req, httplib::Response& res);
 
+  /** @brief Shared body of the id-only DELETE routes; @p handler_name labels the exception log. */
+  void HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
+                         const char* handler_name);
+
   /**
    * @brief Handle POST /metaset
    */

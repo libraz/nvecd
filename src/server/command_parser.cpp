@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cctype>
 #include <cmath>
 #include <string_view>
@@ -24,7 +25,6 @@ namespace nvecd::server {
 namespace {
 
 constexpr size_t kTimestampPrefixLength = 10;  // Length of "timestamp=" prefix
-constexpr size_t kFilterPrefixLength = 7;      // Length of "filter=" prefix
 
 constexpr int kMinEventScore = 0;    // Minimum valid event score (inclusive)
 constexpr int kMaxEventScore = 100;  // Maximum valid event score (inclusive)
@@ -111,10 +111,10 @@ std::string_view OptionName(std::string_view token) {
 }
 
 /**
- * @brief Parse a "filter=<expr>" option into the command
+ * @brief Parse a filter expression option value into the command
  */
-utils::Expected<void, utils::Error> ParseFilterOption(const std::string& token, Command& cmd) {
-  cmd.filter_expr = token.substr(kFilterPrefixLength);
+utils::Expected<void, utils::Error> ParseFilterOption(std::string_view value, Command& cmd) {
+  cmd.filter_expr = value;
   auto filter = ParseSimpleFilter(cmd.filter_expr);
   if (!filter) {
     return utils::MakeUnexpected(filter.error());
@@ -189,59 +189,75 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
     }
     const std::string_view value = std::string_view(token).substr(name.size() + 1);
 
-    if (bit == kOptUsing) {
-      cmd.mode = std::string(value);
-      if (!IsValidSearchMode(cmd.mode)) {
-        return utils::MakeUnexpected(
-            utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                             "Invalid using value: " + cmd.mode + " (must be events, vectors, or fusion)"));
+    switch (bit) {
+      case kOptUsing:
+        cmd.mode = std::string(value);
+        if (!IsValidSearchMode(cmd.mode)) {
+          return utils::MakeUnexpected(
+              utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                               "Invalid using value: " + cmd.mode + " (must be events, vectors, or fusion)"));
+        }
+        break;
+      case kOptAdaptive:
+      case kOptExcludeSeen:
+      case kOptExplain: {
+        auto flag = ParseOnOff(name, value);
+        if (!flag) {
+          return utils::MakeUnexpected(flag.error());
+        }
+        switch (bit) {
+          case kOptAdaptive:
+            cmd.adaptive = *flag;
+            break;
+          case kOptExcludeSeen:
+            cmd.exclude_seen = *flag;
+            break;
+          case kOptExplain:
+            cmd.explain = *flag;
+            break;
+        }
+        break;
       }
-    } else if (bit == kOptAdaptive) {
-      auto flag = ParseOnOff(name, value);
-      if (!flag) {
-        return utils::MakeUnexpected(flag.error());
+      case kOptFilter:
+        if (auto filter = ParseFilterOption(value, cmd); !filter) {
+          return utils::MakeUnexpected(filter.error());
+        }
+        break;
+      case kOptMinScore: {
+        auto score = ParseFloatToken(value);
+        if (!score) {
+          return utils::MakeUnexpected(score.error());
+        }
+        cmd.min_score = *score;
+        break;
       }
-      cmd.adaptive = *flag;
-    } else if (bit == kOptFilter) {
-      if (auto filter = ParseFilterOption(token, cmd); !filter) {
-        return utils::MakeUnexpected(filter.error());
+      case kOptSeeds: {
+        auto seeds = ParseSeeds(value);
+        if (!seeds) {
+          return utils::MakeUnexpected(seeds.error());
+        }
+        cmd.seeds = *seeds;
+        break;
       }
-    } else if (bit == kOptMinScore) {
-      auto score = ParseFloatToken(value);
-      if (!score) {
-        return utils::MakeUnexpected(score.error());
+      case kOptExclude: {
+        auto ids = ParseExcludeList(value);
+        if (!ids) {
+          return utils::MakeUnexpected(ids.error());
+        }
+        cmd.exclude_ids = std::move(*ids);
+        break;
       }
-      cmd.min_score = *score;
-    } else if (bit == kOptSeeds) {
-      auto seeds = ParseSeeds(value);
-      if (!seeds) {
-        return utils::MakeUnexpected(seeds.error());
+      case kOptDiversify: {
+        auto cap = ParseDiversify(value, max_top_k);
+        if (!cap) {
+          return utils::MakeUnexpected(cap.error());
+        }
+        cmd.diversify = std::move(*cap);
+        break;
       }
-      cmd.seeds = *seeds;
-    } else if (bit == kOptExcludeSeen) {
-      auto flag = ParseOnOff(name, value);
-      if (!flag) {
-        return utils::MakeUnexpected(flag.error());
-      }
-      cmd.exclude_seen = *flag;
-    } else if (bit == kOptExclude) {
-      auto ids = ParseExcludeList(value);
-      if (!ids) {
-        return utils::MakeUnexpected(ids.error());
-      }
-      cmd.exclude_ids = std::move(*ids);
-    } else if (bit == kOptDiversify) {
-      auto cap = ParseDiversify(value, max_top_k);
-      if (!cap) {
-        return utils::MakeUnexpected(cap.error());
-      }
-      cmd.diversify = std::move(*cap);
-    } else {
-      auto flag = ParseOnOff(name, value);
-      if (!flag) {
-        return utils::MakeUnexpected(flag.error());
-      }
-      cmd.explain = *flag;
+      default:
+        assert(false && "unhandled search option bit");
+        break;
     }
   }
   return i;

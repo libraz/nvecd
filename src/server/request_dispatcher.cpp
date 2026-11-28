@@ -8,6 +8,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -51,9 +52,13 @@ bool IsSnapshotProtectedWrite(CommandType type) {
          type == CommandType::kMetaset || type == CommandType::kItemdel;
 }
 
+bool IsSearchCommand(CommandType type) {
+  return type == CommandType::kSim || type == CommandType::kSimv || type == CommandType::kRec ||
+         type == CommandType::kTop;
+}
+
 bool IsSnapshotProtectedCommand(CommandType type) {
-  return IsSnapshotProtectedWrite(type) || type == CommandType::kSim || type == CommandType::kSimv ||
-         type == CommandType::kRec || type == CommandType::kTop;
+  return IsSnapshotProtectedWrite(type) || IsSearchCommand(type);
 }
 
 /// Latch the fail-stop state after a durability step failed for an admitted
@@ -205,6 +210,13 @@ utils::Expected<void, utils::Error> ReplayEventRecord(HandlerContext& ctx, const
   return {};
 }
 
+utils::Expected<void, utils::Error> RefuseDeletedItem(const HandlerContext& ctx, const std::string& id) {
+  if (ctx.event_store != nullptr && ctx.event_store->IsItemDeleted(id)) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventItemDeleted, "Item is deleted: " + id));
+  }
+  return {};
+}
+
 utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, const Command& cmd) {
   if (ctx.vector_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
@@ -214,8 +226,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
   if (!validation) {
     return utils::MakeUnexpected(validation.error());
   }
-  if (ctx.event_store != nullptr && ctx.event_store->IsItemDeleted(cmd.id)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventItemDeleted, "Item is deleted: " + cmd.id));
+  if (auto deleted = RefuseDeletedItem(ctx, cmd.id); !deleted) {
+    return utils::MakeUnexpected(deleted.error());
   }
 
   // WAL-before-apply: a failed durability acceptance must leave every live
@@ -339,8 +351,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, co
   if (!cmd.metadata.has_value()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "METASET carries no metadata"));
   }
-  if (ctx.event_store != nullptr && ctx.event_store->IsItemDeleted(cmd.id)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventItemDeleted, "Item is deleted: " + cmd.id));
+  if (auto deleted = RefuseDeletedItem(ctx, cmd.id); !deleted) {
+    return utils::MakeUnexpected(deleted.error());
   }
   auto wal_result = AppendToWal(ctx, cmd);
   if (!wal_result) {
@@ -534,6 +546,15 @@ void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& search
   outcome.candidate_count = searched.results.size();
 }
 
+similarity::SearchOptions MakeSearchOptions(const Command& cmd) {
+  similarity::SearchOptions options;
+  options.filter = cmd.filter;
+  options.excluded_ids.insert(cmd.exclude_ids.begin(), cmd.exclude_ids.end());
+  options.diversify = cmd.diversify;
+  options.explain = cmd.explain;
+  return options;
+}
+
 similarity::RecMode ToRecMode(const std::string& mode) {
   if (mode == kSearchModeEvents) {
     return similarity::RecMode::kEvents;
@@ -547,8 +568,7 @@ similarity::RecMode ToRecMode(const std::string& mode) {
 }  // namespace
 
 utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, const Command& cmd) {
-  if (cmd.type != CommandType::kSim && cmd.type != CommandType::kSimv && cmd.type != CommandType::kRec &&
-      cmd.type != CommandType::kTop) {
+  if (!IsSearchCommand(cmd.type)) {
     return utils::MakeUnexpected(utils::MakeError(
         utils::ErrorCode::kCommandUnknown, "Not a search command: " + std::string(CommandTypeToString(cmd.type))));
   }
@@ -557,14 +577,9 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
         utils::MakeError(utils::ErrorCode::kInternalError, "SimilarityEngine not initialized"));
   }
 
-  similarity::SearchOptions search_options;
-  search_options.filter = cmd.filter;
-  search_options.excluded_ids.insert(cmd.exclude_ids.begin(), cmd.exclude_ids.end());
-  search_options.diversify = cmd.diversify;
-  search_options.explain = cmd.explain;
-
   // REC and TOP bypass the result cache.
   if (cmd.type == CommandType::kRec || cmd.type == CommandType::kTop) {
+    const similarity::SearchOptions search_options = MakeSearchOptions(cmd);
     const auto start = std::chrono::steady_clock::now();
     utils::Expected<similarity::SearchResults, utils::Error> searched;
     if (cmd.type == CommandType::kRec) {
@@ -616,6 +631,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
     }
   }
 
+  const similarity::SearchOptions search_options = MakeSearchOptions(cmd);
   auto start = std::chrono::steady_clock::now();
 
   utils::Expected<similarity::SearchResults, utils::Error> searched;
@@ -631,7 +647,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
   if (!searched) {
     return utils::MakeUnexpected(searched.error());
   }
-  const std::vector<similarity::SimilarityResult>* result = &searched->results;
+  const auto& rows = searched->results;
   // Measured before the gate below, so lock waits never count as query cost.
   const double elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
@@ -644,14 +660,14 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
     if (cache_ptr == ctx.cache.load(std::memory_order_acquire) && cache_ptr->IsEnabled() &&
         captured == CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata)) {
       std::vector<std::string> item_ids;
-      item_ids.reserve(result->size() + 1);
+      item_ids.reserve(rows.size() + 1);
       if (!by_vector) {
         item_ids.push_back(cmd.id);  // Query ID itself
       }
-      for (const auto& item : *result) {
+      for (const auto& item : rows) {
         item_ids.push_back(item.item_id);
       }
-      cache_ptr->InsertAndRegister(cache_key, *result, item_ids, elapsed_ms, search_type);
+      cache_ptr->InsertAndRegister(cache_key, rows, item_ids, elapsed_ms, search_type);
     }
   }
 
@@ -876,24 +892,14 @@ namespace {
 /// Render the "# EXPLAIN" block: one line per result row, same order, with only the components the row has.
 std::string FormatExplainBlock(const std::vector<std::pair<std::string, float>>& results,
                                const std::vector<similarity::ScoreBreakdown>& explain) {
+  assert(results.size() == explain.size());
   std::ostringstream oss;
   oss << "# EXPLAIN " << results.size() << "\r\n";
   for (size_t i = 0; i < results.size(); ++i) {
     const auto& row = explain[i];
     oss << results[i].first;
-    if (row.event_score.has_value()) {
-      oss << " event_score=" << FormatScore(*row.event_score);
-    }
-    if (row.event_norm.has_value()) {
-      oss << " event_norm=" << FormatScore(*row.event_norm);
-    }
-    if (row.vector_score.has_value()) {
-      oss << " vector_score=" << FormatScore(*row.vector_score);
-    }
-    if (row.vector_norm.has_value()) {
-      oss << " vector_norm=" << FormatScore(*row.vector_norm);
-    }
-    oss << " event_weight=" << FormatScore(row.event_weight) << " vector_weight=" << FormatScore(row.vector_weight);
+    ForEachExplainComponent(row,
+                            [&oss](const char* name, float value) { oss << ' ' << name << '=' << FormatScore(value); });
     if (!row.seeds.empty()) {
       oss << " seeds=";
       for (size_t seed = 0; seed < row.seeds.size(); ++seed) {
@@ -920,7 +926,7 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
   if (conn_ctx.debug_mode) {
     std::string mode = cmd.mode;
     if (cmd.type == CommandType::kSimv) {
-      mode = "vector";
+      mode = std::string(kSearchModeVector);
     } else if (cmd.type == CommandType::kTop) {
       mode = std::string(kSearchModePopularity);
     }
