@@ -106,8 +106,9 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
 #ifdef USE_READLINE
 // Command list for tab completion
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
-const char* command_list[] = {"EVENT", "VECSET", "VECDEL", "METASET", "SIM",  "SIMV", "INFO", "CONFIG",
-                              "CACHE", "DUMP",   "DEBUG",  "AUTH",    "quit", "exit", "help", nullptr};
+const char* command_list[] = {"EVENT", "VECSET", "VECDEL", "ITEMDEL", "METASET", "SIM",  "SIMV",
+                              "REC",   "TOP",    "INFO",   "CONFIG",  "CACHE",   "DUMP", "DEBUG",
+                              "AUTH",  "quit",   "exit",   "help",    nullptr};
 
 /**
  * @brief Command name generator for readline completion
@@ -248,6 +249,15 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return nullptr;
   }
 
+  // ITEMDEL <id>
+  if (command == "ITEMDEL") {
+    if (token_count == 1) {
+      current_keywords = {"<item_id>"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    return nullptr;
+  }
+
   // METASET <id> <key:value[,key:value...]>
   if (command == "METASET") {
     if (token_count == 1) {
@@ -270,6 +280,32 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     }
     if (token_count == 3) {
       current_keywords = {"using=vectors", "using=events", "using=fusion"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    return nullptr;
+  }
+
+  // REC <ctx> <top_k> [using=<mode>]
+  if (command == "REC") {
+    if (token_count == 1) {
+      current_keywords = {"<ctx>"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    if (token_count == 2) {
+      current_keywords = {"<top_k>"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    if (token_count == 3) {
+      current_keywords = {"using=vectors", "using=events", "using=fusion"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    return nullptr;
+  }
+
+  // TOP <top_k>
+  if (command == "TOP") {
+    if (token_count == 1) {
+      current_keywords = {"<top_k>"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
     return nullptr;
@@ -682,10 +718,13 @@ class NvecdClient {
     std::cout << "Available commands:" << '\n';
     std::cout << "  EVENT <ctx> ADD <id> <score>      - Track user behavior event" << '\n';
     std::cout << "  VECSET <id> <f1> <f2> ... <fN>    - Register or update vector" << '\n';
-    std::cout << "  VECDEL <id>                       - Delete vector and its metadata" << '\n';
+    std::cout << "  VECDEL <id>                       - Delete vector" << '\n';
+    std::cout << "  ITEMDEL <id>                      - Permanently delete an item" << '\n';
     std::cout << "  METASET <id> <key:value[,..]>      - Register or update item metadata" << '\n';
     std::cout << "  SIM <id> <top_k> [using=<mode>]   - Search similar items by ID" << '\n';
     std::cout << "  SIMV <top_k> <f1> <f2> ... <fN>   - Search similar items by vector" << '\n';
+    std::cout << "  REC <ctx> <top_k> [using=<mode>]  - Recommend items for a context" << '\n';
+    std::cout << "  TOP <top_k>                       - Search popular items" << '\n';
     std::cout << "  INFO                               - Show server statistics" << '\n';
     std::cout << "  CONFIG SHOW [path]                 - Show current configuration" << '\n';
     std::cout << "  CONFIG HELP [path]                 - Show configuration help" << '\n';
@@ -724,11 +763,11 @@ class NvecdClient {
   static bool PrintResponse(const std::string& response, bool search_response) {
     // Parse response type
     if (search_response && !nvecd::client::transport::IsErrorResponse(response)) {
-      // SIM/SIMV response: OK RESULTS <count>, then <count> "<id> <score>" lines.
-      // A well-formed DEBUG block after them is printed line by line.
+      // Search response: OK RESULTS <count>, then <count> "<id> <score>" lines.
+      // EXPLAIN and DEBUG blocks after them are printed line by line.
       const auto parsed = nvecd::client::transport::ParseSearchResponse(response);
       if (!parsed) {
-        std::cout << "(error) Invalid SIM/SIMV response" << '\n' << std::flush;
+        std::cout << "(error) Invalid search response" << '\n' << std::flush;
         return false;
       }
 
@@ -736,6 +775,17 @@ class NvecdClient {
 
       for (size_t i = 0; i < parsed->results.size(); ++i) {
         std::cout << (i + 1) << ") " << parsed->results[i].id << " (score: " << parsed->results[i].score << ")\n";
+      }
+
+      if (!parsed->explain_block.empty()) {
+        std::istringstream explain_stream(std::string(parsed->explain_block));
+        std::string explain_line;
+        while (std::getline(explain_stream, explain_line)) {
+          if (!explain_line.empty() && explain_line.back() == '\r') {
+            explain_line.pop_back();
+          }
+          std::cout << explain_line << '\n';
+        }
       }
 
       std::istringstream debug_stream(std::string(parsed->debug_block));

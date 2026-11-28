@@ -4,11 +4,11 @@
  *
  * Reference: ../mygram-db/src/client/mygramclient.h
  * Reusability: 85% (connection management, PIMPL pattern, common commands)
- * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV)
+ * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL)
  *
  * This library provides a high-level C++ interface for connecting to and
  * querying nvecd servers. It supports all nvecd protocol commands including
- * EVENT, VECSET, SIM, SIMV, INFO, DUMP, and DEBUG.
+ * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, INFO, DUMP, and DEBUG.
  */
 
 #pragma once
@@ -31,7 +31,7 @@ namespace detail {
  * @brief Determine whether a received response is complete (framing).
  *
  * The nvecd wire protocol uses line-delimited text responses. Most responses
- * are a single line terminated by a newline. SIM/SIMV searches, however, send a
+ * are a single line terminated by a newline. Search commands, however, send a
  * multi-line response framed by a header:
  *
  * @code
@@ -79,26 +79,46 @@ struct SimResultItem {
  */
 struct SimResponse {
   std::vector<SimResultItem> results;  ///< Search results (sorted by score descending)
-  std::string mode;                    ///< Search mode used (events/vectors/fusion)
+  std::string mode;                    ///< Search mode used (events/vectors/fusion/popularity)
+  std::vector<std::string> explain;    ///< Raw explanation lines in result order, empty when absent
 
   SimResponse() = default;
 };
 
 /**
- * @brief Optional search parameters for SIM/SIMV.
+ * @brief Optional search parameters for similarity and feed searches.
  *
- * These map directly to the optional tokens of the SIM/SIMV wire commands:
+ * These map directly to search command options:
  * @code
  *   SIM  <id>   <top_k> [using=<mode>] [filter=<expr>] [min_score=<f>] [adaptive=on|off]
- *   SIMV <top_k> [filter=<expr>] [min_score=<f>] <f1> <f2> ...
+ *       [exclude=<id>|...] [diversify=<field>:<n>] [explain=on]
+ *   SIMV <top_k> [filter=<expr>] [min_score=<f>] [exclude=<id>|...]
+ *        [diversify=<field>:<n>] <f1> <f2> ...
+ *   REC  <ctx> <top_k> [using=<mode>] [adaptive=on|off] [filter=<expr>]
+ *        [min_score=<f>] [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|...]
+ *        [diversify=<field>:<n>] [explain=on]
+ *   TOP  <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * @endcode
  * Empty/unset fields are omitted from the command, preserving server defaults.
- * Note: @c adaptive applies only to fusion-mode SIM (ignored by SIMV).
+ * Note: @c adaptive applies only to fusion-mode SIM and REC and is ignored by
+ * SIMV. The server rejects unsupported options for TOP.
  */
 struct SearchOptions {
-  std::string filter;              ///< Metadata filter expression, e.g. "category:books"
-  std::optional<float> min_score;  ///< Minimum score threshold (min_score=)
-  std::optional<bool> adaptive;    ///< Adaptive fusion toggle (adaptive=on|off); SIM fusion only
+  std::string filter;                ///< Metadata filter expression, e.g. "category:books"
+  std::optional<float> min_score;    ///< Minimum score threshold (min_score=)
+  std::optional<bool> adaptive;      ///< Adaptive fusion toggle (SIM/REC fusion only)
+  std::vector<std::string> exclude;  ///< Item IDs to exclude from results
+  std::string diversify;             ///< Field cap in "<field>:<n>" form
+  bool explain = false;              ///< Request raw score explanation lines
+};
+
+/**
+ * @brief Optional parameters for a REC context search.
+ */
+struct RecOptions {
+  SearchOptions search;              ///< Search filters and result controls
+  std::optional<uint32_t> seeds;     ///< Maximum number of context seeds
+  std::optional<bool> exclude_seen;  ///< Exclude items already seen in the context
 };
 
 /**
@@ -276,12 +296,22 @@ class NvecdClient {
   nvecd::utils::Expected<void, nvecd::utils::Error> Vecdel(const std::string& id) const;
 
   /**
-   * @brief Attach metadata to an existing item (METASET command)
+   * @brief Permanently delete an item and its associated server state (ITEMDEL command).
    *
-   * Sends @c "METASET <id> <key:value[,key:value...]>". The item must already
-   * exist via Vecset(). Stored metadata enables filtered SIM/SIMV queries.
+   * The server refuses later VECSET/METASET writes to the id and drops its events.
    *
-   * @param id Item ID (must already exist in the vector store)
+   * @param id Item ID
+   * @return Expected<void, Error>
+   */
+  nvecd::utils::Expected<void, nvecd::utils::Error> Itemdel(const std::string& id) const;
+
+  /**
+   * @brief Replace an item's metadata map (METASET command)
+   *
+   * Sends @c "METASET <id> <key:value[,key:value...]>". The item needs no
+   * vector. Stored metadata enables filtered searches.
+   *
+   * @param id Item ID
    * @param metadata Metadata expression, e.g. "category:books,active:true"
    * @return Expected<void, Error>
    */
@@ -316,6 +346,33 @@ class NvecdClient {
       uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
                             // - Default result limit
       const std::string& mode = "vectors", const SearchOptions& options = {}) const;
+
+  /**
+   * @brief Recommend items from a context's event history (REC command).
+   *
+   * @param ctx Context ID
+   * @param top_k Number of results to return (default: 10)
+   * @param mode Search mode: "events", "vectors", or "fusion"
+   * @param options Optional seed and search parameters
+   * @return Expected<SimResponse, Error>
+   */
+  nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Rec(
+      const std::string& ctx,
+      uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
+                            // - Default result limit
+      const std::string& mode = "fusion", const RecOptions& options = {}) const;
+
+  /**
+   * @brief Search items by popularity (TOP command).
+   *
+   * @param top_k Number of results to return (default: 10)
+   * @param options Optional search parameters
+   * @return Expected<SimResponse, Error>
+   */
+  nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Top(
+      uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
+                            // - Default result limit
+      const SearchOptions& options = {}) const;
 
   //
   // MygramDB-compatible commands

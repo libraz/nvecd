@@ -842,6 +842,252 @@ TEST(NvecdClientSimProtocolTest, SharedParserRejectsExtraResultRowsAndMalformedD
   }
 }
 
+TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
+  nvecd::testing::CannedResponseServer server(
+      {"OK RESULTS 1\r\nitem 0.75\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  RecOptions options;
+  options.search.filter = "category:books";
+  options.search.min_score = 0.125F;
+  options.search.adaptive = false;
+  options.search.exclude = {"seen", "private"};
+  options.search.diversify = "category:2";
+  options.search.explain = true;
+  options.seeds = 4;
+  options.exclude_seen = false;
+  const auto result = client.Rec("reader", 3, "events", options);
+  ASSERT_TRUE(result) << result.error().message();
+  ASSERT_EQ(result->results.size(), 1U);
+  EXPECT_EQ(result->results[0].id, "item");
+  EXPECT_FLOAT_EQ(result->results[0].score, 0.75F);
+  EXPECT_EQ(result->mode, "events");
+  ASSERT_EQ(result->explain.size(), 1U);
+  EXPECT_EQ(result->explain[0], "item event_score=0.75");
+
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0],
+            "REC reader 3 using=events adaptive=off filter=category:books min_score=0.125 seeds=4 "
+            "exclude_seen=off exclude=seen|private diversify=category:2 explain=on\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
+  nvecd::testing::CannedResponseServer server(
+      {"OK RESULTS 1\r\npopular 12.5\r\n", "ERROR explain option is not supported\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions options;
+  options.filter = "active:true";
+  options.exclude = {"seen", "blocked"};
+  options.diversify = "topic:3";
+  const auto result = client.Top(5, options);
+  ASSERT_TRUE(result) << result.error().message();
+  ASSERT_EQ(result->results.size(), 1U);
+  EXPECT_EQ(result->results[0].id, "popular");
+  EXPECT_FLOAT_EQ(result->results[0].score, 12.5F);
+  EXPECT_EQ(result->mode, "popularity");
+
+  SearchOptions unsupported_options;
+  unsupported_options.explain = true;
+  const auto unsupported = client.Top(5, unsupported_options);
+  ASSERT_FALSE(unsupported);
+  EXPECT_EQ(unsupported.error().message(), "explain option is not supported");
+
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 2U);
+  EXPECT_EQ(commands[0], "TOP 5 filter=active:true exclude=seen|blocked diversify=topic:3\r\n");
+  EXPECT_EQ(commands[1], "TOP 5 explain=on\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientSimProtocolTest, ItemdelBuildsTheWireCommand) {
+  nvecd::testing::CannedResponseServer server({"OK ITEMDEL\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  const auto result = client.Itemdel("obsolete-item");
+  ASSERT_TRUE(result) << result.error().message();
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0], "ITEMDEL obsolete-item\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions options;
+  options.filter = "category:books";
+  options.min_score = 0.25F;
+  options.adaptive = false;
+  options.exclude = {"seen", "private"};
+  options.diversify = "category:2";
+  options.explain = true;
+  const auto result = client.Sim("item", 4, "fusion", options);
+  ASSERT_TRUE(result) << result.error().message();
+  ASSERT_EQ(result->results.size(), 1U);
+  EXPECT_EQ(result->results[0].id, "item");
+  EXPECT_EQ(result->mode, "fusion");
+  ASSERT_EQ(result->explain.size(), 1U);
+  EXPECT_EQ(result->explain[0], "item event_score=3.0");
+
+  // '|' separates exclude members on the wire, so an id containing it never leaves the client.
+  SearchOptions piped;
+  piped.exclude = {"a|b"};
+  const auto refused = client.Sim("item", 4, "fusion", piped);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code(), ErrorCode::kClientInvalidArgument);
+  EXPECT_EQ(refused.error().message(), "Input for exclude item ID must not contain '|'");
+
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0],
+            "SIM item 4 using=fusion filter=category:books min_score=0.25 adaptive=off "
+            "exclude=seen|private diversify=category:2 explain=on\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientFramingTest, ParsesExplainBlock) {
+  const std::string response =
+      "OK RESULTS 2\r\nitem7 0.8421\r\nitem3 0.5010\r\n# EXPLAIN 2\r\n"
+      "item7 event_score=12.5\r\nitem3 vector_score=0.9\r\n# DEBUG 2\r\nmode: fusion\r\nquery_time_us: 4\r\n";
+  const auto parsed = transport::ParseSearchResponse(response);
+  ASSERT_TRUE(parsed);
+  ASSERT_EQ(parsed->results.size(), 2U);
+  EXPECT_EQ(parsed->results[0].id, "item7");
+  EXPECT_FLOAT_EQ(parsed->results[0].score, 0.8421F);
+  EXPECT_EQ(parsed->results[1].id, "item3");
+  EXPECT_FLOAT_EQ(parsed->results[1].score, 0.5010F);
+  ASSERT_EQ(parsed->explain.size(), 2U);
+  EXPECT_EQ(parsed->explain[0], "item7 event_score=12.5");
+  EXPECT_EQ(parsed->explain[1], "item3 vector_score=0.9");
+  EXPECT_EQ(parsed->explain_block, "# EXPLAIN 2\r\nitem7 event_score=12.5\r\nitem3 vector_score=0.9\r\n");
+  EXPECT_EQ(parsed->debug_block, "# DEBUG 2\r\nmode: fusion\r\nquery_time_us: 4\r\n");
+
+  const auto empty_explain = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLAIN 0\r\n");
+  ASSERT_TRUE(empty_explain);
+  EXPECT_TRUE(empty_explain->results.empty());
+  EXPECT_TRUE(empty_explain->explain.empty());
+  EXPECT_EQ(empty_explain->explain_block, "# EXPLAIN 0\r\n");
+
+  nvecd::testing::CannedResponseServer server({"OK DEBUG_ON\r\n", response});
+  ASSERT_GT(server.Port(), 0);
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+  ASSERT_TRUE(client.EnableDebug());
+  SearchOptions options;
+  options.explain = true;
+  const auto result = client.Sim("reader", 2, "fusion", options);
+  ASSERT_TRUE(result) << result.error().message();
+  ASSERT_EQ(result->explain.size(), 2U);
+  EXPECT_EQ(result->explain[0], "item7 event_score=12.5");
+  EXPECT_EQ(result->explain[1], "item3 vector_score=0.9");
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 2U);
+  EXPECT_EQ(commands[0], "DEBUG ON\r\n");
+  EXPECT_EQ(commands[1], "SIM reader 2 using=fusion explain=on\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientSimProtocolTest, ExplainOffDoesNotWaitForABlock) {
+  const std::string response = "OK RESULTS 1\r\nitem 0.9\r\n";
+  nvecd::testing::CannedResponseServer server({response, response});
+  ASSERT_GT(server.Port(), 0);
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  const auto duplicate_result = client.SendCommand("SIM item 1 explain=on explain=off");
+  ASSERT_TRUE(duplicate_result) << duplicate_result.error().message();
+  EXPECT_EQ(*duplicate_result, response.substr(0, response.size() - 2));
+
+  const auto result = client.Sim("explain=on", 1, "vectors");
+  ASSERT_TRUE(result) << result.error().message();
+  ASSERT_EQ(result->results.size(), 1U);
+  EXPECT_EQ(result->results[0].id, "item");
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 2U);
+  EXPECT_EQ(commands[0], "SIM item 1 explain=on explain=off\r\n");
+  EXPECT_EQ(commands[1], "SIM explain=on 1 using=vectors\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientFramingTest, RecAndTopAreFramedAsSearches) {
+  EXPECT_TRUE(transport::FrameForCommand("REC reader 2 using=events explain=on", false).similarity_search);
+  EXPECT_TRUE(transport::FrameForCommand("TOP 4", false).similarity_search);
+
+  nvecd::testing::CannedResponseServer server({
+      "OK DEBUG_ON\r\n",
+      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\n# DEBUG 1\r\nmode: events\r\n",
+      "OK RESULTS 0\r\n# EXPLAIN 0\r\n# DEBUG 0\r\n",
+      "OK RESULTS 0\r\n# DEBUG 1\r\nmode: popularity\r\n",
+  });
+  ASSERT_GT(server.Port(), 0);
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+  ASSERT_TRUE(client.EnableDebug());
+
+  RecOptions explained_options;
+  explained_options.search.explain = true;
+  const auto rec = client.Rec("reader", 2, "events", explained_options);
+  ASSERT_TRUE(rec) << rec.error().message();
+  ASSERT_EQ(rec->results.size(), 1U);
+  ASSERT_EQ(rec->explain.size(), 1U);
+  EXPECT_EQ(rec->explain[0], "item event_score=0.75");
+
+  const auto empty_rec = client.Rec("reader", 2, "events", explained_options);
+  ASSERT_TRUE(empty_rec) << empty_rec.error().message();
+  EXPECT_TRUE(empty_rec->results.empty());
+  EXPECT_TRUE(empty_rec->explain.empty());
+
+  const auto top = client.Top(4);
+  ASSERT_TRUE(top) << top.error().message();
+  EXPECT_TRUE(top->results.empty());
+  EXPECT_EQ(top->mode, "popularity");
+
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 4U);
+  EXPECT_EQ(commands[0], "DEBUG ON\r\n");
+  EXPECT_EQ(commands[1], "REC reader 2 using=events explain=on\r\n");
+  EXPECT_EQ(commands[2], "REC reader 2 using=events explain=on\r\n");
+  EXPECT_EQ(commands[3], "TOP 4\r\n");
+  client.Disconnect();
+}
+
 TEST(NvecdClientConfigTest, NumericWireAndResponseParsingIgnoreGlobalDecimalLocale) {
   const std::locale comma_locale(std::locale::classic(), new CommaDecimalPunct());
   GlobalLocaleGuard restore_locale(comma_locale);

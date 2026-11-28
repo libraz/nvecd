@@ -198,7 +198,7 @@ TEST(NvecdCliTest, MalformedSearchResultHasNonzeroExitStatus) {
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "SIMV", "1", "0.5"});
   EXPECT_EQ(run.exit_code, 1) << run.output;
-  EXPECT_NE(run.output.find("Invalid SIM/SIMV response"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("Invalid search response"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, ABareErrorReplyIsPrintedWithoutCrashing) {
@@ -219,6 +219,19 @@ TEST(NvecdCliTest, InteractiveHelpListsStatusCacheToggleAndAuthCommands) {
   EXPECT_NE(run.output.find("CACHE ENABLE"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("CACHE DISABLE"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("AUTH <password>"), std::string::npos) << run.output;
+}
+
+TEST(NvecdCliTest, HelpListsFeedCommands) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
+  EXPECT_NE(run.output.find("ITEMDEL <id>"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("REC <ctx> <top_k> [using=<mode>]"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("TOP <top_k>"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("VECDEL <id>"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("Delete vector"), std::string::npos) << run.output;
+  EXPECT_EQ(run.output.find("Delete vector and its metadata"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, InteractiveSessionExitsWhenTheServerClosesMidResponse) {

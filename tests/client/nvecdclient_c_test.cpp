@@ -675,6 +675,81 @@ TEST(NvecdClientCConfigTest, ZeroTimeoutAndBufferSizeUseTheSameDefaultsAsTheCppC
   nvecdclient_destroy(client);
 }
 
+TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
+  nvecd::testing::CannedResponseServer server({
+      "OK ITEMDEL\r\n",
+      "OK RESULTS 2\r\nitem-a 0.9\r\nitem-b 0.8\r\n# EXPLAIN 2\r\n"
+      "item-a event_score=3.0\r\nitem-b vector_score=0.8\r\n",
+      "OK RESULTS 1\r\npopular 12.5\r\n",
+  });
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  config.timeout_ms = 2000;
+  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
+                                                                        nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  EXPECT_EQ(nvecdclient_itemdel(client.get(), "obsolete-item"), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdRecOptions_C rec_options = {};
+  rec_options.search.filter = "category:books";
+  rec_options.search.min_score = 0.125F;
+  rec_options.search.has_min_score = 1;
+  rec_options.search.adaptive = 0;
+  rec_options.search.has_adaptive = 1;
+  rec_options.search.exclude = "seen|blocked";
+  rec_options.search.diversify = "category:2";
+  rec_options.search.explain = 1;
+  rec_options.seeds = 3;
+  rec_options.has_seeds = 1;
+  rec_options.exclude_seen = 0;
+  rec_options.has_exclude_seen = 1;
+
+  NvecdSimResponse_C* rec_raw = nullptr;
+  const int rec_status = nvecdclient_rec(client.get(), "reader", 3, "events", &rec_options, &rec_raw);
+  std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> rec_response(
+      rec_raw, nvecdclient_free_sim_response);
+  ASSERT_EQ(rec_status, 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(rec_response, nullptr);
+  ASSERT_EQ(rec_response->count, 2U);
+  EXPECT_STREQ(rec_response->mode, "events");
+  EXPECT_STREQ(rec_response->results[0].id, "item-a");
+  EXPECT_FLOAT_EQ(rec_response->results[0].score, 0.9F);
+  EXPECT_STREQ(rec_response->results[1].id, "item-b");
+  EXPECT_FLOAT_EQ(rec_response->results[1].score, 0.8F);
+  ASSERT_NE(rec_response->explain, nullptr);
+  EXPECT_STREQ(rec_response->explain[0], "item-a event_score=3.0");
+  EXPECT_STREQ(rec_response->explain[1], "item-b vector_score=0.8");
+
+  NvecdSearchOptions_C top_options = {};
+  top_options.filter = "active:true";
+  top_options.exclude = "hidden";
+  top_options.diversify = "topic:1";
+
+  NvecdSimResponse_C* top_raw = nullptr;
+  const int top_status = nvecdclient_top(client.get(), 1, &top_options, &top_raw);
+  std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> top_response(
+      top_raw, nvecdclient_free_sim_response);
+  ASSERT_EQ(top_status, 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(top_response, nullptr);
+  ASSERT_EQ(top_response->count, 1U);
+  EXPECT_STREQ(top_response->mode, "popularity");
+  EXPECT_STREQ(top_response->results[0].id, "popular");
+  EXPECT_FLOAT_EQ(top_response->results[0].score, 12.5F);
+  EXPECT_EQ(top_response->explain, nullptr);
+
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{
+                                   "ITEMDEL obsolete-item\r\n",
+                                   "REC reader 3 using=events adaptive=off filter=category:books min_score=0.125 "
+                                   "seeds=3 exclude_seen=off exclude=seen|blocked diversify=category:2 explain=on\r\n",
+                                   "TOP 1 filter=active:true exclude=hidden diversify=topic:1\r\n",
+                               }));
+}
+
 TEST(NvecdClientCFramingTest, DumpInfoReturnsTheWholeBlockAndKeepsTheStreamAligned) {
   nvecd::testing::CannedResponseServer server(
       {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK\r\n"});

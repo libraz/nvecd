@@ -80,10 +80,10 @@ std::ostringstream MakeCommandStream() {
 }
 
 /**
- * @brief Append SIM/SIMV optional tokens (filter/min_score) to a command.
+ * @brief Append filter and score-threshold tokens to a search command.
  *
  * @c adaptive is intentionally not handled here because its position differs
- * between SIM and SIMV; callers append it explicitly where supported.
+ * by command; callers append it explicitly where supported.
  */
 void AppendSearchOptions(std::ostringstream& cmd, const SearchOptions& options) {
   if (!options.filter.empty()) {
@@ -91,6 +91,27 @@ void AppendSearchOptions(std::ostringstream& cmd, const SearchOptions& options) 
   }
   if (options.min_score.has_value()) {
     cmd << " min_score=" << *options.min_score;
+  }
+}
+
+/**
+ * @brief Append exclusion, diversification and explanation tokens.
+ */
+void AppendExtendedSearchOptions(std::ostringstream& cmd, const SearchOptions& options) {
+  if (!options.exclude.empty()) {
+    cmd << " exclude=";
+    for (size_t index = 0; index < options.exclude.size(); ++index) {
+      if (index != 0) {
+        cmd << '|';
+      }
+      cmd << options.exclude[index];
+    }
+  }
+  if (!options.diversify.empty()) {
+    cmd << " diversify=" << options.diversify;
+  }
+  if (options.explain) {
+    cmd << " explain=on";
   }
 }
 
@@ -129,6 +150,27 @@ std::optional<std::string> ValidateIdToken(const std::string& value, const char*
 }
 
 /**
+ * @brief Validate search options before serializing them as protocol tokens.
+ */
+std::optional<std::string> ValidateSearchOptions(const SearchOptions& options) {
+  if (auto error = ValidateProtocolToken(options.filter, "metadata filter")) {
+    return error;
+  }
+  for (const auto& id : options.exclude) {
+    if (auto error = ValidateIdToken(id, "item ID")) {
+      return error;
+    }
+    if (id.find('|') != std::string::npos) {
+      return "Input for exclude item ID must not contain '|'";
+    }
+  }
+  if (auto error = ValidateProtocolToken(options.diversify, "diversify option")) {
+    return error;
+  }
+  return std::nullopt;
+}
+
+/**
  * @brief Replace zero-valued tuning fields with their defaults.
  *
  * A zero timeout would mean "block forever" and a zero buffer would make
@@ -153,6 +195,10 @@ Expected<SimResponse, Error> ParseSimResponse(std::string_view response, std::st
   result.results.reserve(parsed->results.size());
   for (auto& item : parsed->results) {
     result.results.emplace_back(std::move(item.id), item.score);
+  }
+  result.explain.reserve(parsed->explain.size());
+  for (const auto line : parsed->explain) {
+    result.explain.emplace_back(line);
   }
   return result;
 }
@@ -298,7 +344,7 @@ class NvecdClient::Impl {
     }
 
     // Receive response. A single recv() may deliver only part of a multi-line
-    // SIM/SIMV response (or coalesce several responses), so loop until length-
+    // search response (or coalesce several responses), so loop until length-
     // aware framing reports a complete response. See detail::IsResponseComplete.
     std::string response;
     const transport::ResponseFrame frame = transport::FrameForCommand(command, debug_mode_);
@@ -432,6 +478,18 @@ class NvecdClient::Impl {
     return CheckOkResponse(*result);
   }
 
+  Expected<void, Error> Itemdel(const std::string& id) const {
+    if (auto err = ValidateIdToken(id, "item ID")) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+    }
+
+    auto result = SendCommand("ITEMDEL " + id);
+    if (!result) {
+      return MakeUnexpected(result.error());
+    }
+    return CheckOkResponse(*result);
+  }
+
   Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const {
     if (auto err = ValidateIdToken(id, "item ID")) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
@@ -462,7 +520,7 @@ class NvecdClient::Impl {
     if (auto err = ValidateProtocolToken(mode, "search mode")) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
-    if (auto err = ValidateProtocolToken(options.filter, "metadata filter")) {
+    if (auto err = ValidateSearchOptions(options)) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
@@ -475,17 +533,9 @@ class NvecdClient::Impl {
     if (options.adaptive.has_value()) {
       cmd << " adaptive=" << (*options.adaptive ? "on" : "off");
     }
+    AppendExtendedSearchOptions(cmd, options);
 
-    auto result = SendCommand(cmd.str());
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-
-    if (transport::IsErrorResponse(*result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
-    }
-
-    return ParseSimResponse(*result, mode.empty() ? "fusion" : mode);
+    return SendSearchCommand(cmd.str(), mode.empty() ? "fusion" : mode);
   }
 
   Expected<SimResponse, Error> Simv(const std::vector<float>& vector, uint32_t top_k, const std::string& mode,
@@ -500,7 +550,7 @@ class NvecdClient::Impl {
     if (!mode.empty() && mode != "vectors") {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "SIMV supports only the vectors search mode"));
     }
-    if (auto err = ValidateProtocolToken(options.filter, "metadata filter")) {
+    if (auto err = ValidateSearchOptions(options)) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
@@ -508,20 +558,60 @@ class NvecdClient::Impl {
     std::ostringstream cmd = MakeCommandStream();
     cmd << "SIMV " << top_k;
     AppendSearchOptions(cmd, options);
+    AppendExtendedSearchOptions(cmd, options);
     for (float val : vector) {
       cmd << " " << val;
     }
 
-    auto result = SendCommand(cmd.str());
-    if (!result) {
-      return MakeUnexpected(result.error());
+    return SendSearchCommand(cmd.str(), "vectors");
+  }
+
+  Expected<SimResponse, Error> Rec(const std::string& ctx, uint32_t top_k, const std::string& mode,
+                                   const RecOptions& options) const {
+    if (auto err = ValidateIdToken(ctx, "context ID")) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+    }
+    if (auto err = ValidateProtocolToken(mode, "search mode")) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+    }
+    if (auto err = ValidateSearchOptions(options.search)) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
-    if (transport::IsErrorResponse(*result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
+    std::ostringstream cmd = MakeCommandStream();
+    cmd << "REC " << ctx << " " << top_k;
+    if (!mode.empty()) {
+      cmd << " using=" << mode;
+    }
+    if (options.search.adaptive.has_value()) {
+      cmd << " adaptive=" << (*options.search.adaptive ? "on" : "off");
+    }
+    AppendSearchOptions(cmd, options.search);
+    if (options.seeds.has_value()) {
+      cmd << " seeds=" << *options.seeds;
+    }
+    if (options.exclude_seen.has_value()) {
+      cmd << " exclude_seen=" << (*options.exclude_seen ? "on" : "off");
+    }
+    AppendExtendedSearchOptions(cmd, options.search);
+
+    return SendSearchCommand(cmd.str(), mode.empty() ? "fusion" : mode);
+  }
+
+  Expected<SimResponse, Error> Top(uint32_t top_k, const SearchOptions& options) const {
+    if (auto err = ValidateSearchOptions(options)) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
-    return ParseSimResponse(*result, "vectors");
+    std::ostringstream cmd = MakeCommandStream();
+    cmd << "TOP " << top_k;
+    AppendSearchOptions(cmd, options);
+    if (options.adaptive.has_value()) {
+      cmd << " adaptive=" << (*options.adaptive ? "on" : "off");
+    }
+    AppendExtendedSearchOptions(cmd, options);
+
+    return SendSearchCommand(cmd.str(), "popularity");
   }
 
   //
@@ -741,6 +831,18 @@ class NvecdClient::Impl {
   Expected<void, Error> CacheDisable() const { return SimpleCacheCommand("CACHE DISABLE"); }
 
  private:
+  // Send a search command, map server errors consistently and parse its rows.
+  Expected<SimResponse, Error> SendSearchCommand(const std::string& command, const std::string& mode) const {
+    auto result = SendCommand(command);
+    if (!result) {
+      return MakeUnexpected(result.error());
+    }
+    if (transport::IsErrorResponse(*result)) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
+    }
+    return ParseSimResponse(*result, mode);
+  }
+
   // Build a SaveResult from a DUMP SAVE response whose status keyword has
   // already been matched.
   static SaveResult MakeSaveResult(const std::string& response, size_t prefix_length, bool completed) {
@@ -865,6 +967,10 @@ Expected<void, Error> NvecdClient::Vecdel(const std::string& id) const {
   return WithImpl(impl_, [&](Impl& impl) { return impl.Vecdel(id); });
 }
 
+Expected<void, Error> NvecdClient::Itemdel(const std::string& id) const {
+  return WithImpl(impl_, [&](Impl& impl) { return impl.Itemdel(id); });
+}
+
 Expected<void, Error> NvecdClient::Metaset(const std::string& id, const std::string& metadata) const {
   return WithImpl(impl_, [&](Impl& impl) { return impl.Metaset(id, metadata); });
 }
@@ -877,6 +983,15 @@ Expected<SimResponse, Error> NvecdClient::Sim(const std::string& id, uint32_t to
 Expected<SimResponse, Error> NvecdClient::Simv(const std::vector<float>& vector, uint32_t top_k,
                                                const std::string& mode, const SearchOptions& options) const {
   return WithImpl(impl_, [&](Impl& impl) { return impl.Simv(vector, top_k, mode, options); });
+}
+
+Expected<SimResponse, Error> NvecdClient::Rec(const std::string& ctx, uint32_t top_k, const std::string& mode,
+                                              const RecOptions& options) const {
+  return WithImpl(impl_, [&](Impl& impl) { return impl.Rec(ctx, top_k, mode, options); });
+}
+
+Expected<SimResponse, Error> NvecdClient::Top(uint32_t top_k, const SearchOptions& options) const {
+  return WithImpl(impl_, [&](Impl& impl) { return impl.Top(top_k, options); });
 }
 
 Expected<void, Error> NvecdClient::Auth(const std::string& password) const {

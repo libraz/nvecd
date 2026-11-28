@@ -22,6 +22,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -134,7 +135,56 @@ static SearchOptions to_cpp_options(const NvecdSearchOptions_C* options) {
   if (options->has_adaptive != 0) {
     cpp_options.adaptive = (options->adaptive != 0);
   }
+  if (options->exclude != nullptr && options->exclude[0] != '\0') {
+    const std::string_view input(options->exclude);
+    size_t start = 0;
+    while (true) {
+      const size_t end = input.find('|', start);
+      if (end == std::string_view::npos) {
+        cpp_options.exclude.emplace_back(input.substr(start));
+        break;
+      }
+      cpp_options.exclude.emplace_back(input.substr(start, end - start));
+      start = end + 1;
+    }
+  }
+  if (options->diversify != nullptr) {
+    cpp_options.diversify = options->diversify;
+  }
+  cpp_options.explain = options->explain != 0;
   return cpp_options;
+}
+
+static RecOptions to_cpp_rec_options(const NvecdRecOptions_C* options) {
+  RecOptions cpp_options;
+  if (options == nullptr) {
+    return cpp_options;
+  }
+  cpp_options.search = to_cpp_options(&options->search);
+  if (options->has_seeds != 0) {
+    cpp_options.seeds = options->seeds;
+  }
+  if (options->has_exclude_seen != 0) {
+    cpp_options.exclude_seen = options->exclude_seen != 0;
+  }
+  return cpp_options;
+}
+
+static void free_sim_response_fields(NvecdSimResponse_C* result) {
+  if (result->results != nullptr) {
+    for (size_t i = 0; i < result->count; ++i) {
+      free(result->results[i].id);
+    }
+    free(result->results);
+  }
+  if (result->explain != nullptr) {
+    for (size_t i = 0; i < result->count; ++i) {
+      free(result->explain[i]);
+    }
+    free(result->explain);
+  }
+  free(result->mode);
+  free(result);
 }
 
 // Helper: Marshal a C++ SimResponse into a freshly allocated C result struct.
@@ -142,7 +192,13 @@ static SearchOptions to_cpp_options(const NvecdSearchOptions_C* options) {
 // set, *out is left untouched, and -1 is returned. Ownership of the returned
 // struct transfers to the caller (free via nvecdclient_free_sim_response).
 static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, NvecdClient_C* client) {
-  auto* c_result = static_cast<NvecdSimResponse_C*>(malloc(sizeof(NvecdSimResponse_C)));
+  if (!src.explain.empty() && src.explain.size() != src.results.size()) {
+    set_last_error(client, nvecd::utils::Error(nvecd::utils::ErrorCode::kClientProtocolError,
+                                               "Explanation count does not match search result count"));
+    return -1;
+  }
+
+  auto* c_result = static_cast<NvecdSimResponse_C*>(calloc(1, sizeof(NvecdSimResponse_C)));
   if (c_result == nullptr) {
     set_allocation_failed(client);
     return -1;
@@ -151,16 +207,15 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
   c_result->count = src.results.size();
   c_result->mode = strdup_safe(src.mode);
   if (c_result->mode == nullptr) {
-    free(c_result);
+    free_sim_response_fields(c_result);
     set_allocation_failed(client);
     return -1;
   }
 
   if (c_result->count > 0) {
-    c_result->results = static_cast<NvecdSimResultItem_C*>(malloc(sizeof(NvecdSimResultItem_C) * c_result->count));
+    c_result->results = static_cast<NvecdSimResultItem_C*>(calloc(c_result->count, sizeof(NvecdSimResultItem_C)));
     if (c_result->results == nullptr) {
-      free(c_result->mode);
-      free(c_result);
+      free_sim_response_fields(c_result);
       set_allocation_failed(client);
       return -1;
     }
@@ -168,19 +223,29 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
     for (size_t i = 0; i < c_result->count; ++i) {
       c_result->results[i].id = strdup_safe(src.results[i].id);
       if (c_result->results[i].id == nullptr) {
-        for (size_t j = 0; j < i; ++j) {
-          free(c_result->results[j].id);
-        }
-        free(c_result->results);
-        free(c_result->mode);
-        free(c_result);
+        free_sim_response_fields(c_result);
         set_allocation_failed(client);
         return -1;
       }
       c_result->results[i].score = src.results[i].score;
     }
-  } else {
-    c_result->results = nullptr;
+  }
+
+  if (!src.explain.empty()) {
+    c_result->explain = static_cast<char**>(calloc(c_result->count, sizeof(char*)));
+    if (c_result->explain == nullptr) {
+      free_sim_response_fields(c_result);
+      set_allocation_failed(client);
+      return -1;
+    }
+    for (size_t i = 0; i < c_result->count; ++i) {
+      c_result->explain[i] = strdup_safe(src.explain[i]);
+      if (c_result->explain[i] == nullptr) {
+        free_sim_response_fields(c_result);
+        set_allocation_failed(client);
+        return -1;
+      }
+    }
   }
 
   *out = c_result;
@@ -198,11 +263,14 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
 #define nvecdclient_event nvecdclient_event_impl
 #define nvecdclient_vecset nvecdclient_vecset_impl
 #define nvecdclient_vecdel nvecdclient_vecdel_impl
+#define nvecdclient_itemdel nvecdclient_itemdel_impl
 #define nvecdclient_metaset nvecdclient_metaset_impl
 #define nvecdclient_sim nvecdclient_sim_impl
 #define nvecdclient_sim_ex nvecdclient_sim_ex_impl
 #define nvecdclient_simv nvecdclient_simv_impl
 #define nvecdclient_simv_ex nvecdclient_simv_ex_impl
+#define nvecdclient_rec nvecdclient_rec_impl
+#define nvecdclient_top nvecdclient_top_impl
 #define nvecdclient_auth nvecdclient_auth_impl
 #define nvecdclient_info nvecdclient_info_impl
 #define nvecdclient_get_config nvecdclient_get_config_impl
@@ -226,6 +294,10 @@ int nvecdclient_sim_ex(NvecdClient_C* client, const char* id, uint32_t top_k, co
                        const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
 int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
                         const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
+                    const NvecdRecOptions_C* options, NvecdSimResponse_C** result);
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
+                    NvecdSimResponse_C** result);
 
 NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config) {
   if (config == nullptr) {
@@ -339,6 +411,19 @@ int nvecdclient_vecdel(NvecdClient_C* client, const char* id) {
   return 0;
 }
 
+int nvecdclient_itemdel(NvecdClient_C* client, const char* id) {
+  if (!args_usable(client, {id})) {
+    return -1;
+  }
+
+  auto result = client->client->Itemdel(id);
+  if (!result) {
+    set_last_error(client, result.error());
+    return -1;
+  }
+  return 0;
+}
+
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata) {
   if (!args_usable(client, {id, metadata})) {
     return -1;
@@ -388,6 +473,37 @@ int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimen
   std::vector<float> vec(vector, vector + dimension);
   std::string mode_str = (mode != nullptr) ? mode : "vectors";
   auto cpp_result = client->client->Simv(vec, top_k, mode_str, to_cpp_options(options));
+  if (!cpp_result) {
+    set_last_error(client, cpp_result.error());
+    return -1;
+  }
+
+  return build_sim_response(*cpp_result, result, client);
+}
+
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
+                    const NvecdRecOptions_C* options, NvecdSimResponse_C** result) {
+  if (!args_usable(client, {ctx, result})) {
+    return -1;
+  }
+
+  std::string mode_str = (mode != nullptr) ? mode : "fusion";
+  auto cpp_result = client->client->Rec(ctx, top_k, mode_str, to_cpp_rec_options(options));
+  if (!cpp_result) {
+    set_last_error(client, cpp_result.error());
+    return -1;
+  }
+
+  return build_sim_response(*cpp_result, result, client);
+}
+
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
+                    NvecdSimResponse_C** result) {
+  if (!args_usable(client, {result})) {
+    return -1;
+  }
+
+  auto cpp_result = client->client->Top(top_k, to_cpp_options(options));
   if (!cpp_result) {
     set_last_error(client, cpp_result.error());
     return -1;
@@ -652,16 +768,7 @@ void nvecdclient_free_sim_response(NvecdSimResponse_C* result) {
   if (result == nullptr) {
     return;
   }
-
-  if (result->results != nullptr) {
-    for (size_t i = 0; i < result->count; ++i) {
-      free(result->results[i].id);
-    }
-    free(result->results);
-  }
-
-  free(result->mode);
-  free(result);
+  free_sim_response_fields(result);
 }
 
 void nvecdclient_free_server_info(NvecdServerInfo_C* info) {
@@ -685,11 +792,14 @@ void nvecdclient_free_string(char* str) {
 #undef nvecdclient_event
 #undef nvecdclient_vecset
 #undef nvecdclient_vecdel
+#undef nvecdclient_itemdel
 #undef nvecdclient_metaset
 #undef nvecdclient_sim
 #undef nvecdclient_sim_ex
 #undef nvecdclient_simv
 #undef nvecdclient_simv_ex
+#undef nvecdclient_rec
+#undef nvecdclient_top
 #undef nvecdclient_auth
 #undef nvecdclient_info
 #undef nvecdclient_get_config
@@ -769,6 +879,7 @@ NVECD_C_INT_BARRIER(nvecdclient_event,
 NVECD_C_INT_BARRIER(nvecdclient_vecset, (NvecdClient_C * client, const char* id, const float* vector, size_t dimension),
                     (client, id, vector, dimension), client)
 NVECD_C_INT_BARRIER(nvecdclient_vecdel, (NvecdClient_C * client, const char* id), (client, id), client)
+NVECD_C_INT_BARRIER(nvecdclient_itemdel, (NvecdClient_C * client, const char* id), (client, id), client)
 NVECD_C_INT_BARRIER(nvecdclient_metaset, (NvecdClient_C * client, const char* id, const char* metadata),
                     (client, id, metadata), client)
 
@@ -818,6 +929,32 @@ int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimen
   }
   try {
     return nvecdclient_simv_ex_impl(client, vector, dimension, top_k, mode, options, result);
+  } catch (...) {
+    record_c_api_exception(client);
+    return -1;
+  }
+}
+
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
+                    const NvecdRecOptions_C* options, NvecdSimResponse_C** result) {
+  if (result != nullptr) {
+    *result = nullptr;
+  }
+  try {
+    return nvecdclient_rec_impl(client, ctx, top_k, mode, options, result);
+  } catch (...) {
+    record_c_api_exception(client);
+    return -1;
+  }
+}
+
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
+                    NvecdSimResponse_C** result) {
+  if (result != nullptr) {
+    *result = nullptr;
+  }
+  try {
+    return nvecdclient_top_impl(client, top_k, options, result);
   } catch (...) {
     record_c_api_exception(client);
     return -1;

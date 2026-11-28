@@ -64,7 +64,8 @@ typedef struct {
 typedef struct {
   NvecdSimResultItem_C* results;  ///< Array of result items
   size_t count;                   ///< Number of results
-  char* mode;                     ///< Search mode used (events/vectors/fusion)
+  char* mode;                     ///< Search mode used (events/vectors/fusion/popularity)
+  char** explain;                 ///< Raw explanation lines, one per result, or NULL when absent
 } NvecdSimResponse_C;
 
 /**
@@ -86,21 +87,42 @@ typedef struct {
 } NvecdServerInfo_C;
 
 /**
- * @brief Optional SIM/SIMV search parameters.
+ * @brief Optional SIM/SIMV/REC/TOP search parameters.
  *
- * Pass NULL to the *_ex functions to use server defaults. When non-NULL:
+ * Pass NULL to use server defaults. When non-NULL:
  * - @c filter: NULL or empty string means no metadata filter.
  * - @c has_min_score: set non-zero to apply @c min_score.
- * - @c has_adaptive: set non-zero to apply @c adaptive (SIM fusion only;
- *   ignored by SIMV).
+ * - @c has_adaptive: set non-zero to apply @c adaptive (SIM and REC fusion;
+ *   ignored by SIMV, and rejected by TOP).
+ * - @c exclude: NULL or empty string means no exclusion; otherwise a
+ *   pipe-delimited list of item IDs.
+ * - @c diversify: NULL or empty means no diversification.
+ * - @c explain: non-zero requests explanation lines where supported.
  */
 typedef struct {
-  const char* filter;  ///< Metadata filter expression (NULL/"" = none)
-  float min_score;     ///< Minimum score threshold (used when has_min_score != 0)
-  int has_min_score;   ///< Non-zero to apply min_score
-  int adaptive;        ///< Non-zero = adaptive on, zero = off (used when has_adaptive != 0)
-  int has_adaptive;    ///< Non-zero to apply adaptive
+  const char* filter;     ///< Metadata filter expression (NULL/"" = none)
+  float min_score;        ///< Minimum score threshold (used when has_min_score != 0)
+  int has_min_score;      ///< Non-zero to apply min_score
+  int adaptive;           ///< Non-zero = adaptive on, zero = off (used when has_adaptive != 0)
+  int has_adaptive;       ///< Non-zero to apply adaptive
+  const char* exclude;    ///< Pipe-delimited item IDs (NULL/"" = none)
+  const char* diversify;  ///< Diversification field and per-value limit (NULL/"" = none)
+  int explain;            ///< Non-zero requests explanation lines when supported
 } NvecdSearchOptions_C;
+
+/**
+ * @brief Optional REC parameters
+ *
+ * @c search supplies search and ranking options. The @c has_seeds and
+ * @c has_exclude_seen flags control whether their paired fields are sent.
+ */
+typedef struct {
+  NvecdSearchOptions_C search;  ///< Search filters and ranking options
+  uint32_t seeds;               ///< Maximum seed count (used when has_seeds != 0)
+  int has_seeds;                ///< Non-zero to apply seeds
+  int exclude_seen;             ///< Non-zero excludes context items, used when has_exclude_seen != 0
+  int has_exclude_seen;         ///< Non-zero to apply exclude_seen
+} NvecdRecOptions_C;
 
 /**
  * @brief Create a new nvecd client
@@ -177,10 +199,21 @@ int nvecdclient_vecset(NvecdClient_C* client, const char* id, const float* vecto
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 
 /**
- * @brief Attach metadata to an existing item (METASET command)
+ * @brief Permanently delete an item and its associated state (ITEMDEL command)
  *
  * @param client Client handle
- * @param id Item ID (must already exist via VECSET)
+ * @param id Item ID
+ * @return 0 on success, -1 on error
+ */
+int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
+
+/**
+ * @brief Replace an item's metadata map (METASET command)
+ *
+ * The item needs no vector. Stored metadata enables filtered searches.
+ *
+ * @param client Client handle
+ * @param id Item ID
  * @param metadata Metadata expression, e.g. "category:books,active:true"
  * @return 0 on success, -1 on error
  */
@@ -241,6 +274,32 @@ int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimensio
  */
 int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
                         const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
+
+/**
+ * @brief Recommend items for a context (REC command)
+ *
+ * @param client Client handle
+ * @param ctx Context ID
+ * @param top_k Number of results to return
+ * @param mode Search mode ("events", "vectors", or "fusion"; NULL for default "fusion")
+ * @param options Optional recommendation and search parameters (NULL for defaults)
+ * @param result Output search results (caller must free with nvecdclient_free_sim_response)
+ * @return 0 on success, -1 on error
+ */
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
+                    const NvecdRecOptions_C* options, NvecdSimResponse_C** result);
+
+/**
+ * @brief List popular items (TOP command)
+ *
+ * @param client Client handle
+ * @param top_k Number of results to return
+ * @param options Optional search parameters (NULL for none)
+ * @param result Output search results (caller must free with nvecdclient_free_sim_response)
+ * @return 0 on success, -1 on error
+ */
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
+                    NvecdSimResponse_C** result);
 
 //
 // MygramDB-compatible commands

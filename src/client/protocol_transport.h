@@ -32,6 +32,7 @@ struct ResponseFrame {
   bool end_terminated = false;
   bool debug_similarity = false;
   bool similarity_search = false;
+  bool explain = false;       ///< The request's final explain= token asks for an EXPLAIN block
   bool long_running = false;  ///< Snapshot save/load/verify: the server may take far longer than a query to reply
 };
 
@@ -43,7 +44,17 @@ struct ResponseFrame {
  * response is scanned once instead of from its beginning after each packet.
  */
 struct ResponseScanner {
-  enum class Mode { kHeader, kEndLines, kResultLines, kDebugHeader, kDebugLines, kValue, kDone };
+  enum class Mode {
+    kHeader,
+    kEndLines,
+    kResultLines,
+    kExplainHeader,
+    kExplainLines,
+    kDebugHeader,
+    kDebugLines,
+    kValue,
+    kDone
+  };
 
   explicit ResponseScanner(ResponseFrame response_frame = {}) : frame(response_frame) {}
 
@@ -69,14 +80,16 @@ struct ParsedSearchResult {
 };
 
 /**
- * @brief Strictly parsed SIM/SIMV response, with an optional DEBUG block view.
+ * @brief Strictly parsed search response, with optional EXPLAIN and DEBUG blocks.
  *
- * `debug_block` refers to the original response string and remains valid for
- * as long as that string does.
+ * The explanation lines and both block views refer to the original response
+ * string and remain valid for as long as that string does.
  */
 struct ParsedSearchResponse {
   std::vector<ParsedSearchResult> results;
-  std::string_view debug_block;
+  std::vector<std::string_view> explain;  ///< Raw explanation lines in result order
+  std::string_view explain_block;         ///< Complete EXPLAIN block, empty when absent
+  std::string_view debug_block;           ///< Complete DEBUG block, empty when absent
 };
 
 // Upper bound on the bytes a client buffers for one response. A peer that never
@@ -137,6 +150,43 @@ inline bool HasResponsePrefixToken(std::string_view response, std::string_view p
          (response.size() == prefix.size() || std::isspace(static_cast<unsigned char>(response[prefix.size()])) != 0);
 }
 
+/// Whether the server will append an EXPLAIN block: options split on spaces as the server does, last explain= wins.
+inline bool CommandRequestsExplain(std::string_view command, std::string_view verb) {
+  while (!command.empty() && std::isspace(static_cast<unsigned char>(command.front())) != 0) {
+    command.remove_prefix(1);
+  }
+  while (!command.empty() && std::isspace(static_cast<unsigned char>(command.back())) != 0) {
+    command.remove_suffix(1);
+  }
+
+  size_t positional_count = 0;
+  if (EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "REC")) {
+    positional_count = 2;
+  } else if (EqualsAsciiIgnoreCase(verb, "SIMV") || EqualsAsciiIgnoreCase(verb, "TOP")) {
+    positional_count = 1;
+  } else {
+    return false;
+  }
+
+  constexpr std::string_view kExplainOption = "explain=";
+  size_t token_index = 0;
+  bool explain = false;
+  while (!command.empty()) {
+    const size_t separator = command.find(' ');
+    const std::string_view token = command.substr(0, separator);
+    command = separator == std::string_view::npos ? std::string_view{} : command.substr(separator + 1);
+    if (token.empty()) {
+      continue;
+    }
+    ++token_index;
+    if (token_index <= positional_count + 1 || token.substr(0, kExplainOption.size()) != kExplainOption) {
+      continue;
+    }
+    explain = token.substr(kExplainOption.size()) == "on";
+  }
+  return explain;
+}
+
 /**
  * @brief Update per-connection DEBUG state only from the server's exact reply.
  *
@@ -185,9 +235,11 @@ inline std::string_view ErrorBody(std::string_view response) {
  * This is the one table of multi-line replies: the verb tokens decide, so
  * "DUMP INFO <file>" frames like "DUMP INFO", "INFO <anything>" frames like
  * "INFO" (the server ignores its arguments), and extra whitespace between
- * tokens does not change the answer.
+ * tokens does not change the answer. The final explain= option determines
+ * whether a search response includes an EXPLAIN block.
  */
 inline ResponseFrame FrameForCommand(std::string_view command, bool debug_mode) {
+  const std::string_view full_command = command;
   const std::string_view verb = NextToken(command);
   const std::string_view subcommand = NextToken(command);
 
@@ -196,11 +248,13 @@ inline ResponseFrame FrameForCommand(std::string_view command, bool debug_mode) 
   const bool config = EqualsAsciiIgnoreCase(verb, "CONFIG");
   const bool cache = EqualsAsciiIgnoreCase(verb, "CACHE");
   const bool dump = EqualsAsciiIgnoreCase(verb, "DUMP");
-  frame.similarity_search = EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "SIMV");
+  frame.similarity_search = EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "SIMV") ||
+                            EqualsAsciiIgnoreCase(verb, "REC") || EqualsAsciiIgnoreCase(verb, "TOP");
   frame.end_terminated =
       info || config || (cache && EqualsAsciiIgnoreCase(subcommand, "STATS")) ||
       (dump && (EqualsAsciiIgnoreCase(subcommand, "INFO") || EqualsAsciiIgnoreCase(subcommand, "STATUS")));
   frame.debug_similarity = debug_mode && frame.similarity_search;
+  frame.explain = CommandRequestsExplain(full_command, verb);
   frame.long_running =
       dump && (EqualsAsciiIgnoreCase(subcommand, "SAVE") || EqualsAsciiIgnoreCase(subcommand, "LOAD") ||
                EqualsAsciiIgnoreCase(subcommand, "VERIFY"));
@@ -250,7 +304,7 @@ inline bool ReadResponseLine(std::string_view response, size_t start, std::strin
 }
 
 /**
- * @brief Parse a complete SIM/SIMV response, rejecting partial or malformed rows.
+ * @brief Parse a complete search response, rejecting partial or malformed rows.
  */
 inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view response) {
   std::string_view line;
@@ -301,22 +355,50 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     return parsed;
   }
 
-  const size_t debug_start = cursor;
+  const auto parse_block_count = [](std::string_view block_header, std::string_view block_name, size_t& field_count) {
+    if (NextToken(block_header) != "#" || NextToken(block_header) != block_name) {
+      return false;
+    }
+    const std::string_view field_count_token = NextToken(block_header);
+    if (field_count_token.empty() || !NextToken(block_header).empty()) {
+      return false;
+    }
+    const auto [field_count_end, field_count_error] =
+        std::from_chars(field_count_token.data(), field_count_token.data() + field_count_token.size(), field_count);
+    return field_count_error == std::errc{} && field_count_end == field_count_token.data() + field_count_token.size();
+  };
+
+  const size_t first_block_start = cursor;
+  size_t debug_start = first_block_start;
   if (!ReadResponseLine(response, cursor, line, next)) {
     return std::nullopt;
   }
-  std::string_view debug_header = line;
-  if (NextToken(debug_header) != "#" || NextToken(debug_header) != "DEBUG") {
-    return std::nullopt;
-  }
-  const std::string_view field_count_token = NextToken(debug_header);
-  if (field_count_token.empty() || !NextToken(debug_header).empty()) {
-    return std::nullopt;
-  }
   size_t field_count = 0;
-  const auto [field_count_end, field_count_error] =
-      std::from_chars(field_count_token.data(), field_count_token.data() + field_count_token.size(), field_count);
-  if (field_count_error != std::errc{} || field_count_end != field_count_token.data() + field_count_token.size()) {
+  if (line.rfind("# EXPLAIN ", 0) == 0) {
+    if (!parse_block_count(line, "EXPLAIN", field_count) || field_count != count) {
+      return std::nullopt;
+    }
+    const size_t explain_start = first_block_start;
+    cursor = next;
+    parsed.explain.reserve(field_count);
+    for (size_t field = 0; field < field_count; ++field) {
+      if (!ReadResponseLine(response, cursor, line, next)) {
+        return std::nullopt;
+      }
+      parsed.explain.push_back(line);
+      cursor = next;
+    }
+    parsed.explain_block = response.substr(explain_start, cursor - explain_start);
+    if (cursor == response.size()) {
+      return parsed;
+    }
+    debug_start = cursor;
+    if (!ReadResponseLine(response, cursor, line, next)) {
+      return std::nullopt;
+    }
+  }
+
+  if (!parse_block_count(line, "DEBUG", field_count)) {
     return std::nullopt;
   }
 
@@ -467,6 +549,7 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
   }
 
   constexpr std::string_view kResultsPrefix = "OK RESULTS ";
+  constexpr std::string_view kExplainPrefix = "# EXPLAIN ";
   constexpr std::string_view kDebugPrefix = "# DEBUG ";
   while (true) {
     std::string_view line;
@@ -490,8 +573,9 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
           }
           scanner.lines_remaining = static_cast<size_t>(*count);
           if (scanner.lines_remaining == 0) {
-            scanner.mode =
-                scanner.frame.debug_similarity ? ResponseScanner::Mode::kDebugHeader : ResponseScanner::Mode::kDone;
+            scanner.mode = scanner.frame.explain ? ResponseScanner::Mode::kExplainHeader
+                                                 : (scanner.frame.debug_similarity ? ResponseScanner::Mode::kDebugHeader
+                                                                                   : ResponseScanner::Mode::kDone);
             if (scanner.mode == ResponseScanner::Mode::kDone) {
               return finish(*line_end);
             }
@@ -516,6 +600,47 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
         continue;
       }
       case ResponseScanner::Mode::kResultLines: {
+        const auto line_end = next_line(line);
+        if (!line_end) {
+          return std::nullopt;
+        }
+        --scanner.lines_remaining;
+        if (scanner.lines_remaining == 0) {
+          if (scanner.frame.explain) {
+            scanner.mode = ResponseScanner::Mode::kExplainHeader;
+          } else if (scanner.frame.debug_similarity) {
+            scanner.mode = ResponseScanner::Mode::kDebugHeader;
+          } else {
+            return finish(*line_end);
+          }
+        }
+        continue;
+      }
+      case ResponseScanner::Mode::kExplainHeader: {
+        const auto line_end = next_line(line);
+        if (!line_end) {
+          return std::nullopt;
+        }
+        if (line.rfind(kExplainPrefix, 0) != 0) {
+          return finish(*line_end);
+        }
+        const auto field_count = ParseDecimal(line.substr(kExplainPrefix.size()));
+        if (!field_count || *field_count < 0) {
+          return finish(*line_end);
+        }
+        scanner.lines_remaining = static_cast<size_t>(*field_count);
+        if (scanner.lines_remaining == 0) {
+          if (scanner.frame.debug_similarity) {
+            scanner.mode = ResponseScanner::Mode::kDebugHeader;
+          } else {
+            return finish(*line_end);
+          }
+        } else {
+          scanner.mode = ResponseScanner::Mode::kExplainLines;
+        }
+        continue;
+      }
+      case ResponseScanner::Mode::kExplainLines: {
         const auto line_end = next_line(line);
         if (!line_end) {
           return std::nullopt;
