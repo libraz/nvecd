@@ -48,6 +48,7 @@ add_library(nvecd_server STATIC
   server/snapshot_scheduler.cpp
   server/snapshot_coordinator.cpp
   server/decay_scheduler.cpp
+  server/http_body_parser.cpp
   server/http_server.cpp
   server/nvecd_server.cpp
 )

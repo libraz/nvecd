@@ -1,0 +1,76 @@
+/**
+ * @file http_body_parser.h
+ * @brief JSON request body readers for HTTP handlers
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <initializer_list>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "server/command_parser.h"
+#include "utils/error.h"
+#include "utils/expected.h"
+#include "vectors/metadata.h"
+
+namespace nvecd::server {
+
+/**
+ * @brief Parse a request body that must be a JSON object
+ *
+ * @param body Raw request body
+ * @param allow_empty Treat an empty body as an empty object
+ */
+utils::Expected<nlohmann::json, utils::Error> ParseObjectBody(const std::string& body, bool allow_empty = false);
+
+/**
+ * @brief Reject a body field the route does not take
+ *
+ * @param search_command Search command name (SIM, SIMV, REC, TOP) to report
+ *        the field as TCP reports an unknown option; empty for "Unknown field: <name>"
+ */
+utils::Expected<void, utils::Error> CheckFields(const nlohmann::json& body,
+                                                std::initializer_list<std::string_view> allowed,
+                                                std::string_view search_command = {});
+
+/// Read an optional string field; absent yields nullopt, any other type is an error.
+utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const nlohmann::json& body, const char* field);
+
+/// Read a required string field.
+utils::Expected<std::string, utils::Error> RequiredString(const nlohmann::json& body, const char* field);
+
+/// Read an optional top_k, validated by the same check TCP SIM/SIMV use.
+utils::Expected<int, utils::Error> TopKField(const nlohmann::json& body, int default_top_k, uint32_t max_top_k);
+
+/// Read an optional min_score, narrowed by the same check TCP float tokens use.
+utils::Expected<float, utils::Error> MinScoreField(const nlohmann::json& body);
+
+/// Read an optional filter expression into the command.
+utils::Expected<void, utils::Error> FilterField(const nlohmann::json& body, Command& command);
+
+/// Read an optional boolean field; absent yields nullopt, any other type is an error.
+utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const nlohmann::json& body, const char* field);
+
+/// Read an optional mode into the command, defaulting to fusion.
+utils::Expected<void, utils::Error> ModeField(const nlohmann::json& body, Command& command);
+
+/// Read an optional seeds count; a number that is not an integer is reported as TCP reports the spelling.
+utils::Expected<void, utils::Error> SeedsField(const nlohmann::json& body, Command& command);
+
+/// Read the options every search route shares: exclude, diversify and, where the route admits it, explain.
+utils::Expected<void, utils::Error> SharedSearchFields(const nlohmann::json& body, Command& command,
+                                                       uint32_t max_top_k);
+
+utils::Expected<std::vector<float>, utils::Error> ParseFiniteFloatVector(const nlohmann::json& value);
+
+utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const nlohmann::json& value);
+
+/// Build an EVENT command from an object shaped like the POST /event body.
+utils::Expected<Command, utils::Error> ParseEventObject(const nlohmann::json& body);
+
+}  // namespace nvecd::server

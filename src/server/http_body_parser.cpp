@@ -1,0 +1,374 @@
+/**
+ * @file http_body_parser.cpp
+ * @brief JSON request body readers for HTTP handlers
+ */
+
+#include "server/http_body_parser.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include "server/argument_validation.h"
+#include "server/filter_parser.h"
+
+using json = nlohmann::json;
+
+namespace nvecd::server {
+
+namespace {
+
+bool JsonNumberIsFinite(const json& value) {
+  if (!value.is_number()) {
+    return false;
+  }
+  return std::isfinite(value.get<double>());
+}
+
+/// Read a JSON integer as int64, saturating unsigned values above INT64_MAX so
+/// range checks reject them instead of seeing a wrapped value.
+std::optional<int64_t> JsonInteger(const json& value) {
+  if (value.is_number_unsigned()) {
+    return static_cast<int64_t>(
+        std::min<uint64_t>(value.get<uint64_t>(), static_cast<uint64_t>(std::numeric_limits<int64_t>::max())));
+  }
+  if (value.is_number_integer()) {
+    return value.get<int64_t>();
+  }
+  return std::nullopt;
+}
+
+utils::Error FieldError(const std::string& message) {
+  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, message);
+}
+
+}  // namespace
+
+utils::Expected<json, utils::Error> ParseObjectBody(const std::string& body, bool allow_empty) {
+  if (allow_empty && body.empty()) {
+    return json::object();
+  }
+  auto parsed = json::parse(body, nullptr, false);
+  if (parsed.is_discarded()) {
+    return utils::MakeUnexpected(FieldError("Invalid JSON body"));
+  }
+  if (!parsed.is_object()) {
+    return utils::MakeUnexpected(FieldError("Request body must be a JSON object"));
+  }
+  return parsed;
+}
+
+utils::Expected<void, utils::Error> CheckFields(const json& body, std::initializer_list<std::string_view> allowed,
+                                                std::string_view search_command) {
+  for (const auto& item : body.items()) {
+    const std::string& key = item.key();
+    if (std::find(allowed.begin(), allowed.end(), key) != allowed.end()) {
+      continue;
+    }
+    if (!search_command.empty()) {
+      return utils::MakeUnexpected(UnsupportedSearchOption(search_command, key, key));
+    }
+    return utils::MakeUnexpected(FieldError("Unknown field: " + key));
+  }
+  return {};
+}
+
+utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const json& body, const char* field) {
+  const auto it = body.find(field);
+  if (it == body.end()) {
+    return std::optional<std::string>();
+  }
+  if (!it->is_string()) {
+    return utils::MakeUnexpected(FieldError("Field '" + std::string(field) + "' must be a string"));
+  }
+  return std::optional<std::string>(it->get<std::string>());
+}
+
+utils::Expected<std::string, utils::Error> RequiredString(const json& body, const char* field) {
+  auto value = OptionalString(body, field);
+  if (!value) {
+    return utils::MakeUnexpected(value.error());
+  }
+  if (!value->has_value()) {
+    return utils::MakeUnexpected(FieldError("Missing required field: " + std::string(field)));
+  }
+  return std::move(**value);
+}
+
+utils::Expected<int, utils::Error> TopKField(const json& body, int default_top_k, uint32_t max_top_k) {
+  const auto it = body.find("top_k");
+  if (it == body.end()) {
+    return ValidateTopK(default_top_k, max_top_k);
+  }
+  const auto value = JsonInteger(*it);
+  if (!value) {
+    return utils::MakeUnexpected(FieldError("Field 'top_k' must be an integer"));
+  }
+  return ValidateTopK(*value, max_top_k);
+}
+
+utils::Expected<float, utils::Error> MinScoreField(const json& body) {
+  const auto it = body.find("min_score");
+  if (it == body.end()) {
+    return 0.0F;
+  }
+  if (!JsonNumberIsFinite(*it)) {
+    return utils::MakeUnexpected(FieldError("Field 'min_score' must be a finite number"));
+  }
+  return NarrowToFiniteFloat(it->get<double>(), "Field 'min_score'");
+}
+
+utils::Expected<void, utils::Error> FilterField(const json& body, Command& command) {
+  auto filter_expr = OptionalString(body, "filter");
+  if (!filter_expr) {
+    return utils::MakeUnexpected(filter_expr.error());
+  }
+  if (!filter_expr->has_value()) {
+    return {};
+  }
+  command.filter_expr = std::move(**filter_expr);
+  auto filter = ParseSimpleFilter(command.filter_expr);
+  if (!filter) {
+    return utils::MakeUnexpected(filter.error());
+  }
+  command.filter = std::move(*filter);
+  return {};
+}
+
+utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const json& body, const char* field) {
+  const auto it = body.find(field);
+  if (it == body.end()) {
+    return std::optional<bool>();
+  }
+  if (!it->is_boolean()) {
+    return utils::MakeUnexpected(FieldError("Field '" + std::string(field) + "' must be a boolean"));
+  }
+  return std::optional<bool>(it->get<bool>());
+}
+
+utils::Expected<void, utils::Error> ModeField(const json& body, Command& command) {
+  auto mode = OptionalString(body, "mode");
+  if (!mode) {
+    return utils::MakeUnexpected(mode.error());
+  }
+  command.mode = mode->value_or(std::string(kSearchModeFusion));
+  if (!IsValidSearchMode(command.mode)) {
+    return utils::MakeUnexpected(FieldError("Invalid mode. Must be one of: events, vectors, fusion"));
+  }
+  return {};
+}
+
+namespace {
+
+/// Read an optional exclude list, validated by the check TCP exclude= uses.
+utils::Expected<void, utils::Error> ExcludeField(const json& body, Command& command) {
+  const auto it = body.find("exclude");
+  if (it == body.end()) {
+    return {};
+  }
+  const auto type_error = FieldError("Field 'exclude' must be an array of strings");
+  if (!it->is_array()) {
+    return utils::MakeUnexpected(type_error);
+  }
+  std::vector<std::string> ids;
+  ids.reserve(it->size());
+  for (const auto& element : *it) {
+    if (!element.is_string()) {
+      return utils::MakeUnexpected(type_error);
+    }
+    ids.push_back(element.get<std::string>());
+  }
+  auto unique = ValidateExcludeIds(ids);
+  if (!unique) {
+    return utils::MakeUnexpected(unique.error());
+  }
+  command.exclude_ids = std::move(*unique);
+  return {};
+}
+
+/// Read an optional diversify object ({"field", "limit"}), validated by the check TCP diversify= uses.
+utils::Expected<void, utils::Error> DiversifyField(const json& body, Command& command, uint32_t max_top_k) {
+  const auto it = body.find("diversify");
+  if (it == body.end()) {
+    return {};
+  }
+  if (!it->is_object()) {
+    return utils::MakeUnexpected(FieldError("Field 'diversify' must be an object"));
+  }
+  if (auto fields = CheckFields(*it, {"field", "limit"}); !fields) {
+    return utils::MakeUnexpected(fields.error());
+  }
+  auto field = RequiredString(*it, "field");
+  if (!field) {
+    return utils::MakeUnexpected(field.error());
+  }
+  const auto limit_field = it->find("limit");
+  if (limit_field == it->end()) {
+    return utils::MakeUnexpected(FieldError("Missing required field: limit"));
+  }
+  const auto limit = JsonInteger(*limit_field);
+  if (!limit) {
+    return utils::MakeUnexpected(FieldError("Field 'limit' must be an integer"));
+  }
+  auto cap = ValidateDiversify(*field, *limit, max_top_k);
+  if (!cap) {
+    return utils::MakeUnexpected(cap.error());
+  }
+  command.diversify = std::move(*cap);
+  return {};
+}
+
+}  // namespace
+
+utils::Expected<void, utils::Error> SeedsField(const json& body, Command& command) {
+  const auto it = body.find("seeds");
+  if (it == body.end()) {
+    return {};
+  }
+  if (!it->is_number()) {
+    return utils::MakeUnexpected(FieldError("Field 'seeds' must be an integer"));
+  }
+  const auto value = JsonInteger(*it);
+  if (!value) {
+    return utils::MakeUnexpected(InvalidSeeds(it->dump()));
+  }
+  auto seeds = ValidateSeeds(*value);
+  if (!seeds) {
+    return utils::MakeUnexpected(seeds.error());
+  }
+  command.seeds = *seeds;
+  return {};
+}
+
+utils::Expected<void, utils::Error> SharedSearchFields(const json& body, Command& command, uint32_t max_top_k) {
+  if (auto exclude = ExcludeField(body, command); !exclude) {
+    return exclude;
+  }
+  if (auto diversify = DiversifyField(body, command, max_top_k); !diversify) {
+    return diversify;
+  }
+  auto explain = OptionalBool(body, "explain");
+  if (!explain) {
+    return utils::MakeUnexpected(explain.error());
+  }
+  command.explain = explain->value_or(false);
+  return {};
+}
+
+utils::Expected<std::vector<float>, utils::Error> ParseFiniteFloatVector(const json& value) {
+  const auto vector_error = [](const std::string& message) {
+    return utils::MakeError(utils::ErrorCode::kCommandInvalidVector, message);
+  };
+  if (!value.is_array()) {
+    return utils::MakeUnexpected(vector_error("Field 'vector' must be an array of numbers"));
+  }
+  std::vector<float> result;
+  result.reserve(value.size());
+  for (const auto& element : value) {
+    if (!JsonNumberIsFinite(element)) {
+      return utils::MakeUnexpected(vector_error("Field 'vector' must contain only finite numbers"));
+    }
+    auto component = NarrowToFiniteFloat(element.get<double>(), "Field 'vector' component");
+    if (!component) {
+      return utils::MakeUnexpected(vector_error(component.error().message()));
+    }
+    result.push_back(*component);
+  }
+  return result;
+}
+
+utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const json& value) {
+  if (!value.is_object()) {
+    return utils::MakeUnexpected(FieldError("Field 'metadata' must be an object"));
+  }
+
+  vectors::Metadata metadata;
+  for (const auto& [key, item] : value.items()) {
+    if (item.is_string()) {
+      metadata[key] = item.get<std::string>();
+    } else if (item.is_boolean()) {
+      metadata[key] = item.get<bool>();
+    } else if (item.is_number_unsigned() &&
+               item.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+      // Beyond int64: stored as a double, the type TCP gives the same spelling.
+      metadata[key] = static_cast<double>(item.get<uint64_t>());
+    } else if (item.is_number_integer()) {
+      metadata[key] = item.get<int64_t>();
+    } else if (item.is_number_float()) {
+      double number = item.get<double>();
+      if (!std::isfinite(number)) {
+        return utils::MakeUnexpected(FieldError("Metadata numeric values must be finite"));
+      }
+      metadata[key] = number;
+    } else {
+      return utils::MakeUnexpected(FieldError("Metadata values must be string, integer, float, or bool"));
+    }
+  }
+  if (auto valid = ValidateMetadata(metadata); !valid) {
+    return utils::MakeUnexpected(valid.error());
+  }
+  return metadata;
+}
+
+utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
+  if (!body.is_object()) {
+    return utils::MakeUnexpected(FieldError("Request body must be a JSON object"));
+  }
+  if (auto fields = CheckFields(body, {"ctx", "id", "type", "score", "timestamp"}); !fields) {
+    return utils::MakeUnexpected(FieldError(fields.error().message()));
+  }
+  auto ctx = RequiredString(body, "ctx");
+  auto id = RequiredString(body, "id");
+  auto type_str = RequiredString(body, "type");
+  for (const auto* field : {&ctx, &id, &type_str}) {
+    if (!*field) {
+      return utils::MakeUnexpected(FieldError(field->error().message()));
+    }
+  }
+
+  const auto parsed_type = ParseEventType(*type_str);
+  if (!parsed_type) {
+    return utils::MakeUnexpected(FieldError("Invalid type: " + *type_str + " (must be ADD, SET, or DEL)"));
+  }
+  const events::EventType event_type = *parsed_type;
+
+  int score = 0;
+  if (event_type != events::EventType::DEL) {
+    const auto score_field = body.find("score");
+    if (score_field == body.end()) {
+      return utils::MakeUnexpected(FieldError(*type_str + " type requires 'score' field"));
+    }
+    // Scores are integers. Reject non-integer (float) values instead of
+    // silently truncating, to match the TCP integer contract; the value range
+    // itself is enforced by the shared write path.
+    const auto raw_score = JsonInteger(*score_field);
+    if (!raw_score) {
+      return utils::MakeUnexpected(FieldError("Field 'score' must be an integer"));
+    }
+    if (*raw_score < std::numeric_limits<int>::min() || *raw_score > std::numeric_limits<int>::max()) {
+      return utils::MakeUnexpected(FieldError("Field 'score' is out of range, got " + score_field->dump()));
+    }
+    score = static_cast<int>(*raw_score);
+  }
+
+  uint64_t timestamp = 0;
+  if (const auto timestamp_field = body.find("timestamp"); timestamp_field != body.end()) {
+    // A JSON unsigned integer admits exactly the uint64 set ParseTimestamp
+    // admits on TCP.
+    if (!timestamp_field->is_number_unsigned()) {
+      return utils::MakeUnexpected(FieldError("Field 'timestamp' must be an unsigned integer"));
+    }
+    timestamp = timestamp_field->get<uint64_t>();
+  }
+
+  Command command;
+  command.type = CommandType::kEvent;
+  command.ctx = std::move(*ctx);
+  command.id = std::move(*id);
+  command.score = score;
+  command.event_type = event_type;
+  command.timestamp = timestamp;
+  return command;
+}
+
+}  // namespace nvecd::server
