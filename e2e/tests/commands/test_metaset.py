@@ -1,5 +1,7 @@
 """Tests for METASET and the filter= option it feeds."""
 
+from uuid import uuid4
+
 import pytest
 
 
@@ -35,15 +37,22 @@ class TestMetaset:
         resp = nvecd.metaset("meta_a", {"category": "electronics", "rank": 10, "active": True})
         assert resp == "OK METASET", resp
 
-    def test_metaset_rejects_an_unknown_item(self, nvecd):
-        """Metadata must attach to an existing vector, never create one."""
-        resp = nvecd.metaset("meta_never_vecset", {"category": "electronics"})
-        assert resp is not None
-        assert resp.startswith("ERROR"), resp
-        assert "Vector not found" in resp
+    def test_metaset_accepts_an_item_without_a_vector(self, nvecd):
+        """Metadata belongs to the item, so an id with no vector takes it too."""
+        assert nvecd.metaset("meta_never_vecset", {"category": "electronics"}) == "OK METASET"
 
-        # The rejected write leaves no entry behind for filters to match.
+        # Vector search still cannot return an item that has no vector.
         assert filtered_ids(nvecd, "category:electronics") == ["meta_b"]
+
+    def test_vecdel_keeps_metadata(self, nvecd):
+        tag = uuid4().hex
+        dropped = f"meta_dropped_{tag}"
+        assert nvecd.vecset(dropped, [0.85, 0.15, 0.0]) == "OK VECSET"
+        assert nvecd.metaset(dropped, {"category": tag}) == "OK METASET"
+        assert nvecd.tcp_command(f"VECDEL {dropped}") == "OK VECDEL"
+        assert nvecd.vecset(dropped, [0.85, 0.15, 0.0]) == "OK VECSET"
+        # The re-registered vector finds its metadata still in place.
+        assert filtered_ids(nvecd, f"category:{tag}") == [dropped]
 
     def test_metaset_requires_an_id_and_a_pair_list(self, nvecd):
         resp = nvecd.tcp_command("METASET meta_a")
@@ -111,3 +120,17 @@ class TestMetaset:
     def test_simv_accepts_the_same_filter(self, nvecd):
         resp = nvecd.simv([1.0, 0.0, 0.0], top_k=10, filter_expr="category:books")
         assert result_ids(resp) == ["meta_c"]
+
+    def test_filter_nin_excludes_every_member(self, nvecd):
+        # Membership, not equality: other tests leave labelled neighbours of meta_a behind.
+        found = filtered_ids(nvecd, "category:nin(books|groceries)", top_k=100)
+        assert "meta_b" in found
+        assert "meta_c" not in found
+        found = filtered_ids(nvecd, "category:nin(books|electronics)", top_k=100)
+        assert "meta_b" not in found
+        assert "meta_c" not in found
+
+    def test_filter_nin_keeps_items_without_the_field(self, nvecd):
+        unlabelled = f"meta_nolabel_{uuid4().hex}"
+        assert nvecd.vecset(unlabelled, [0.95, 0.05, 0.0]) == "OK VECSET"
+        assert unlabelled in filtered_ids(nvecd, "category:nin(books)", top_k=100)

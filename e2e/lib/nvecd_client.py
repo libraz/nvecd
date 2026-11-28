@@ -5,7 +5,6 @@ from __future__ import annotations
 import socket
 from typing import Any
 
-
 _END_TERMINATED = ("INFO", "CONFIG", "CACHE STATS", "DUMP INFO", "DUMP STATUS")
 
 
@@ -59,6 +58,64 @@ def _complete_value_length(data: bytes, start: int = 0, depth: int = 0) -> int |
     return line_end
 
 
+_EXPLAIN_VERBS = ("SIM", "REC")
+
+
+def _explain_requested(command: str) -> bool:
+    """Whether the server will append an EXPLAIN block, read with the server's option rules.
+
+    The key is case-sensitive and the last ``explain=`` wins; only the exact
+    value ``on`` produces a block. Verbs that refuse ``explain=`` answer ERROR,
+    which ends the frame before any block.
+    """
+    tokens = command.split()
+    if not tokens or tokens[0].upper() not in _EXPLAIN_VERBS:
+        return False
+    value = None
+    for token in tokens[1:]:
+        if token.startswith("explain="):
+            value = token[len("explain=") :]
+    return value == "on"
+
+
+def _counted_block_end(data: bytes, cursor: int, prefix: bytes) -> int | None:
+    """End of a ``<prefix><n>`` header plus its n lines; a foreign header ends the frame."""
+    header_end = _line_end(data, cursor)
+    if header_end is None:
+        return None
+    header = _line(data, cursor, header_end)
+    if not header.startswith(prefix):
+        return header_end
+    count = _decimal(header[len(prefix) :])
+    if count is None or count < 0:
+        return header_end
+    cursor = header_end
+    for _ in range(count):
+        cursor = _line_end(data, cursor)
+        if cursor is None:
+            return None
+    return cursor
+
+
+def _search_options(
+    filter_expr: str | None = None,
+    exclude: list[str] | None = None,
+    diversify: str | None = None,
+    explain: bool | None = None,
+) -> str:
+    """Render the search options SIM, SIMV, REC and TOP share, each with a leading space."""
+    parts = []
+    if filter_expr is not None:
+        parts.append(f"filter={filter_expr}")
+    if exclude:
+        parts.append("exclude=" + "|".join(exclude))
+    if diversify is not None:
+        parts.append(f"diversify={diversify}")
+    if explain is not None:
+        parts.append(f"explain={'on' if explain else 'off'}")
+    return "".join(f" {part}" for part in parts)
+
+
 def _complete_response_length(data: bytes, command: str, debug_mode: bool = False) -> int | None:
     first_end = _line_end(data)
     if first_end is None:
@@ -66,7 +123,9 @@ def _complete_response_length(data: bytes, command: str, debug_mode: bool = Fals
     header = _line(data, 0, first_end)
     is_error = header.startswith((b"ERROR", b"-ERR", b"(error)"))
     upper = command.strip().upper()
-    end_terminated = any(upper == prefix or upper.startswith(prefix + " ") for prefix in _END_TERMINATED)
+    end_terminated = any(
+        upper == prefix or upper.startswith(prefix + " ") for prefix in _END_TERMINATED
+    )
     if end_terminated and not is_error:
         for terminator in (b"\nEND\r\n", b"\nEND\n"):
             position = data.find(terminator)
@@ -82,22 +141,12 @@ def _complete_response_length(data: bytes, command: str, debug_mode: bool = Fals
             cursor = _line_end(data, cursor)
             if cursor is None:
                 return None
-        if not debug_mode:
-            return cursor
-        debug_end = _line_end(data, cursor)
-        if debug_end is None:
-            return None
-        debug_header = _line(data, cursor, debug_end)
-        if not debug_header.startswith(b"# DEBUG "):
-            return debug_end
-        field_count = _decimal(debug_header[len(b"# DEBUG ") :])
-        if field_count is None or field_count < 0:
-            return debug_end
-        cursor = debug_end
-        for _ in range(field_count):
-            cursor = _line_end(data, cursor)
+        if _explain_requested(command):
+            cursor = _counted_block_end(data, cursor, b"# EXPLAIN ")
             if cursor is None:
                 return None
+        if debug_mode:
+            cursor = _counted_block_end(data, cursor, b"# DEBUG ")
         return cursor
     return _complete_value_length(data)
 
@@ -190,7 +239,7 @@ class NvecdClient:
         return self.tcp_command(f"VECSET {item} {vec_str}")
 
     def metaset(self, item: str, metadata: dict[str, Any] | str) -> str | None:
-        """Attach metadata to an existing vector item.
+        """Replace an item's metadata map; the item needs no vector.
 
         Accepts either a ready-made ``key:value,key:value`` expression or a
         mapping, which is rendered with the wire spelling the server expects
@@ -208,21 +257,57 @@ class NvecdClient:
         top_k: int = 10,
         mode: str = "fusion",
         filter_expr: str | None = None,
+        exclude: list[str] | None = None,
+        diversify: str | None = None,
+        explain: bool | None = None,
     ) -> str | None:
-        command = f"SIM {item} {top_k} using={mode}"
-        if filter_expr is not None:
-            command += f" filter={filter_expr}"
-        return self.tcp_command(command)
+        options = _search_options(filter_expr, exclude, diversify, explain)
+        return self.tcp_command(f"SIM {item} {top_k} using={mode}{options}")
 
     def simv(
         self,
         vector: list[float],
         top_k: int = 10,
         filter_expr: str | None = None,
+        exclude: list[str] | None = None,
+        diversify: str | None = None,
     ) -> str | None:
         vec_str = " ".join(str(v) for v in vector)
-        filter_part = f"filter={filter_expr} " if filter_expr is not None else ""
-        return self.tcp_command(f"SIMV {top_k} {filter_part}{vec_str}")
+        options = _search_options(filter_expr, exclude, diversify)
+        return self.tcp_command(f"SIMV {top_k}{options} {vec_str}")
+
+    def rec(
+        self,
+        ctx: str,
+        top_k: int = 10,
+        mode: str = "fusion",
+        filter_expr: str | None = None,
+        exclude: list[str] | None = None,
+        diversify: str | None = None,
+        explain: bool | None = None,
+        seeds: int | None = None,
+        exclude_seen: bool | None = None,
+    ) -> str | None:
+        command = f"REC {ctx} {top_k} using={mode}" + _search_options(
+            filter_expr, exclude, diversify, explain
+        )
+        if seeds is not None:
+            command += f" seeds={seeds}"
+        if exclude_seen is not None:
+            command += f" exclude_seen={'on' if exclude_seen else 'off'}"
+        return self.tcp_command(command)
+
+    def top(
+        self,
+        top_k: int = 10,
+        filter_expr: str | None = None,
+        exclude: list[str] | None = None,
+        diversify: str | None = None,
+    ) -> str | None:
+        return self.tcp_command(f"TOP {top_k}" + _search_options(filter_expr, exclude, diversify))
+
+    def itemdel(self, item: str) -> str | None:
+        return self.tcp_command(f"ITEMDEL {item}")
 
     def info(self) -> dict[str, Any]:
         resp = self.tcp_command("INFO")

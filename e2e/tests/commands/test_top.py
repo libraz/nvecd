@@ -1,0 +1,98 @@
+"""Tests for TOP, the popularity ranking command.
+
+TOP ranks every item the server has seen, so each test confines its query to
+items it labelled with a metadata tag of its own.
+"""
+
+from uuid import uuid4
+
+import pytest
+
+from lib.assertions import assert_error, parse_results, result_ids
+
+
+@pytest.fixture
+def tag(nvecd):
+    """A metadata tag unique to one test, and a helper that labels an item with it."""
+    value = f"top{uuid4().hex}"
+
+    def label(item: str) -> None:
+        assert nvecd.metaset(item, {"suite": value}) == "OK METASET"
+
+    label.value = value
+    return label
+
+
+def top_ids(nvecd, tag, **options) -> list[str]:
+    return result_ids(nvecd.top(100, filter_expr=f"suite:{tag.value}", **options))
+
+
+@pytest.mark.commands
+class TestTop:
+    def test_orders_by_accumulated_score(self, nvecd, tag):
+        names = [f"top_{n}_{tag.value}" for n in ("low", "mid", "high")]
+        for item in names:
+            tag(item)
+        assert nvecd.event(f"ctx1_{tag.value}", names[0], 10) == "OK EVENT"
+        assert nvecd.event(f"ctx1_{tag.value}", names[1], 30) == "OK EVENT"
+        assert nvecd.event(f"ctx1_{tag.value}", names[2], 40) == "OK EVENT"
+        # A second context adds to the same item's score.
+        assert nvecd.event(f"ctx2_{tag.value}", names[1], 20) == "OK EVENT"
+        assert top_ids(nvecd, tag) == [names[1], names[2], names[0]]
+
+    def test_equal_scores_order_by_id(self, nvecd, tag):
+        names = [f"top_{n}_{tag.value}" for n in ("b", "a", "c")]
+        for item in names:
+            tag(item)
+            assert nvecd.event(f"ctx_{tag.value}", item, 50) == "OK EVENT"
+        assert top_ids(nvecd, tag) == sorted(names)
+
+    def test_set_transitions_add_up_and_del_subtracts_nothing(self, nvecd, tag):
+        """SET 80, SET 20, DEL counts as 100: the volume of reactions, not the current value."""
+        churned, steady = f"top_churned_{tag.value}", f"top_steady_{tag.value}"
+        tag(churned)
+        tag(steady)
+        ctx = f"ctx_{tag.value}"
+        assert nvecd.event(ctx, churned, 80, action="SET") == "OK EVENT"
+        assert nvecd.event(ctx, churned, 20, action="SET") == "OK EVENT"
+        assert nvecd.tcp_command(f"EVENT {ctx} DEL {churned}") == "OK EVENT"
+        assert nvecd.event(f"ctx_other_{tag.value}", steady, 100) == "OK EVENT"
+
+        rows = parse_results(nvecd.top(100, filter_expr=f"suite:{tag.value}"))
+        assert [item for item, _ in rows] == sorted([churned, steady])
+        assert rows[0][1] == rows[1][1]
+
+    def test_item_without_events_never_appears(self, nvecd, tag):
+        silent = f"top_silent_{tag.value}"
+        tag(silent)
+        assert nvecd.vecset(silent, [1.0, 0.0, 0.0]) == "OK VECSET"
+        assert top_ids(nvecd, tag) == []
+
+    def test_exclude_drops_named_ids(self, nvecd, tag):
+        names = [f"top_{n}_{tag.value}" for n in ("a", "b")]
+        for item in names:
+            tag(item)
+            assert nvecd.event(f"ctx_{tag.value}", item, 50) == "OK EVENT"
+        assert top_ids(nvecd, tag, exclude=[names[0]]) == [names[1]]
+
+    def test_diversify_caps_each_value(self, nvecd, tag):
+        names = [f"top_{n}_{tag.value}" for n in ("a", "b", "c")]
+        for item, score, group in zip(names, (90, 80, 70), ("x", "x", "y"), strict=True):
+            assert nvecd.metaset(item, {"suite": tag.value, "group": group}) == "OK METASET"
+            assert nvecd.event(f"ctx_{tag.value}", item, score) == "OK EVENT"
+        assert top_ids(nvecd, tag, diversify="group:1") == [names[0], names[2]]
+
+    @pytest.mark.parametrize(
+        ("option", "message"),
+        [
+            ("explain=on", "explain option is not supported"),
+            ("min_score=0.5", "Invalid TOP option: min_score=0.5"),
+            ("using=events", "Invalid TOP option: using=events"),
+            ("adaptive=on", "Invalid TOP option: adaptive=on"),
+        ],
+    )
+    def test_refuses_options_that_have_no_meaning_for_popularity(self, nvecd, option, message):
+        assert_error(nvecd.tcp_command(f"TOP 5 {option}"), message)
+
+    def test_requires_top_k(self, nvecd):
+        assert_error(nvecd.tcp_command("TOP"), "TOP requires at least 1 argument: <top_k>")

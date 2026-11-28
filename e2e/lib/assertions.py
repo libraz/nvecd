@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 _RESULT_LINE = re.compile(r"^(\S+) (-?\d+\.\d{4})$")
+_EXPLAIN_HEADER = re.compile(r"# EXPLAIN (\d+)")
 
 
 def assert_error(resp: str | None, message: str) -> None:
@@ -31,21 +32,47 @@ def assert_block(resp: str | None, header: str) -> list[str]:
     return lines[1:-1]
 
 
-def parse_results(resp: str | None) -> list[tuple[str, float]]:
-    """Parse ``OK RESULTS <n>`` and its ``<id> <score>`` lines, checking n against the rows."""
+def _reply_lines(resp: str | None) -> list[str]:
     assert resp is not None
-    lines = resp.replace("\r\n", "\n").split("\n")
+    return resp.replace("\r\n", "\n").split("\n")
+
+
+def parse_results(resp: str | None) -> list[tuple[str, float]]:
+    """Parse ``OK RESULTS <n>`` and its n ``<id> <score>`` rows.
+
+    Anything after the rows must be a ``# `` block (EXPLAIN, DEBUG), which its
+    own helper reads.
+    """
+    lines = _reply_lines(resp)
     header = re.fullmatch(r"OK RESULTS (\d+)", lines[0])
     assert header, resp
+    count = int(header.group(1))
+    assert len(lines) >= 1 + count, resp
     rows = []
-    for line in lines[1:]:
+    for line in lines[1 : 1 + count]:
         match = _RESULT_LINE.match(line)
         assert match, f"malformed result line {line!r} in {resp!r}"
         rows.append((match.group(1), float(match.group(2))))
-    assert len(rows) == int(header.group(1)), resp
+    tail = lines[1 + count :]
+    assert not tail or tail[0].startswith("# "), resp
     return rows
 
 
+def explain_rows(resp: str | None) -> list[str]:
+    """Lines of the ``# EXPLAIN <n>`` block that follows a reply's result rows."""
+    lines = _reply_lines(resp)
+    start = 1 + len(parse_results(resp))
+    assert len(lines) > start, resp
+    header = _EXPLAIN_HEADER.fullmatch(lines[start])
+    assert header, resp
+    count = int(header.group(1))
+    body = lines[start + 1 : start + 1 + count]
+    assert len(body) == count, resp
+    tail = lines[start + 1 + count :]
+    assert not tail or tail[0].startswith("# DEBUG "), resp
+    return body
+
+
 def result_ids(resp: str | None) -> list[str]:
-    """Ids of a SIM/SIMV reply in rank order."""
+    """Ids of a SIM, SIMV, REC or TOP reply in rank order."""
     return [item for item, _ in parse_results(resp)]
