@@ -167,7 +167,7 @@ gasket 8000.0000\r\n
 
 ## 結果を絞り込む
 
-メタデータはアイテムごとに付与し、既にベクトルを持つアイテムにしか設定できません。
+メタデータはアイテムごとに付与します。ベクトルは要らないので、イベントだけで知られているアイテムにもメタデータを付けられます。
 
 ```bash
 ./build/bin/nvecd-cli -p 11017 METASET widget category:tools
@@ -213,7 +213,7 @@ INFO
 
 # Server
 version: 0.4.0
-uptime_seconds: 15
+uptime_seconds: 0
 
 # Stats
 total_commands_processed: 24
@@ -231,6 +231,9 @@ cmdstat_sim: calls=9,failed=0
 cmdstat_vecset: calls=4,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=4,failed=0
+cmdstat_itemdel: calls=0,failed=0
+cmdstat_rec: calls=0,failed=0
+cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
 cmdstat_config: calls=0,failed=0
 cmdstat_dump: calls=0,failed=0
@@ -253,6 +256,8 @@ id_count: 3
 ctx_count: 3
 vector_count: 4
 event_count: 6
+deleted_items: 0
+deleted_item_events_dropped: 0
 END
 ```
 

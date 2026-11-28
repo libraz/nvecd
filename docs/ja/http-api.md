@@ -25,11 +25,15 @@ network:
 | メソッド | パス | 対応する TCP コマンド | 権限 |
 |---|---|---|---|
 | `POST` | `/event` | `EVENT` | 書き込み |
+| `POST` | `/events` | `EVENT`（要素ごとに 1 回） | 書き込み |
 | `POST` | `/vecset` | `VECSET` | 書き込み |
 | `DELETE` | `/vecset` | `VECDEL` | 書き込み |
 | `POST` | `/metaset` | `METASET` | 書き込み |
+| `DELETE` | `/item` | `ITEMDEL` | 書き込み |
 | `POST` | `/sim` | `SIM` | 読み取り |
 | `POST` | `/simv` | `SIMV` | 読み取り |
+| `POST` | `/rec` | `REC` | 読み取り |
+| `POST` | `/top` | `TOP` | 読み取り |
 | `GET` | `/info` | `INFO` | 読み取り |
 | `GET` | `/config` | `CONFIG SHOW` | 読み取り |
 | `GET` | `/cache/stats` | `CACHE STATS` | 読み取り |
@@ -57,7 +61,7 @@ network:
 
 `security.requirepass` が空の場合、すべてのルートが開放されています。設定した場合、書き込みルートと管理ルートはリクエストごとに資格情報を要求し、読み取りルートとヘルスチェックは開放されたままです。これは TCP の権限区分と一致します。
 
-対象となるのは `POST /event`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status` です。
+対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status` です。
 
 資格情報の形は 2 つ受け付けます。
 
@@ -85,7 +89,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 |---|---|
 | `200` | 成功 |
 | `204` | CORS プリフライト（`OPTIONS`） |
-| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ |
+| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`seeds`・`explain` の値 |
 | `401` | 対象ルートで資格情報がない、または誤っている |
 | `403` | 送信元アドレスが `network.allow_cidrs` の外側、またはハンドラからの権限エラー |
 | `404` | 未知のルートまたはメソッド、未知のアイテム ID、スナップショットや設定ファイルが見つからない |
@@ -97,9 +101,9 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `500` | その他のハンドラエラー |
 | `503` | サーバーが読み込み中、lock モードのスナップショットがストアを掴んでいる間またはパーシステンスのフェイルストップ後の書き込みルート（`error` の文字列は TCP の `READONLY` メッセージと同じ）、WAL が受け付けられなかった書き込み、あるいはサーバーのシャットダウン中に拒否されたスナップショットの保存・読み込み |
 
-ハンドラのエラーはメッセージ文字列を見るのではなく型付きのエラーコードから対応付けられるため、同じ失敗はどのルートでも同じステータスになります。対応は、アイテムやファイルが見つからない条件が `404`、引数・解析・次元・`top_k`・イベントスコアのエラーが `400`、権限拒否が `403`、並行するスナップショット操作が `409`、使えないスナップショットファイルが `422`、WAL の書き込み・ローテーション・未オープンのエラーとシャットダウン中に拒否されたスナップショット操作が `503`、それ以外が `500` です。
+ハンドラのエラーはメッセージ文字列を見るのではなく型付きのエラーコードから対応付けられるため、同じ失敗はどのルートでも同じステータスになります。対応は、アイテムやファイルが見つからない条件が `404`、引数・解析・次元・`top_k`・イベントスコアのエラーが `400`、権限拒否が `403`、並行するスナップショット操作が `409`、`ITEMDEL` で削除したアイテムへの登録系の書き込みが `410`、使えないスナップショットファイルが `422`、WAL の書き込み・ローテーション・未オープンのエラーとシャットダウン中に拒否されたスナップショット操作が `503`、それ以外が `500` です。
 
-ルートが受け取らないボディのフィールドは無視されず、`400` で拒否されます。メッセージは `Unknown field: <name>` で、`/sim` と `/simv` では未知のオプションに対して TCP が返すのと同じ `Invalid SIM option: <name>` ／ `Invalid SIMV option: <name>` です。例外は `POST /cache/clear` で、`scope` 以外のフィールドはすべて無視します。
+ルートが受け取らないボディのフィールドは無視されず、`400` で拒否されます。メッセージは `Unknown field: <name>` で、検索ルートでは未知のオプションに対して TCP が返すのと同じ `Invalid SIM option: <name>`、`Invalid SIMV option: <name>`、`Invalid REC option: <name>`、`Invalid TOP option: <name>` です。例外は `POST /cache/clear` で、`scope` 以外のフィールドはすべて無視します。
 
 エラー本文はすべて 1 フィールドのオブジェクトです。
 
@@ -131,6 +135,28 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 浮動小数点数の `score` は切り詰められずに拒否されるため、整数という契約が TCP と一致します。
 
+### `POST /events`
+
+```json
+{"events": [
+  {"ctx": "user_alice", "id": "item1", "type": "ADD", "score": 100},
+  {"ctx": "user_alice", "id": "item2", "type": "ADD", "score": 101},
+  {"ctx": "user_bob", "id": "item1", "type": "SET", "score": 60, "timestamp": 1730000000}
+]}
+```
+
+1 回の要求で複数のイベントを送ります。`events` の各要素は `POST /event` のフィールドを取ります。ボディはそれ以外のトップレベルのフィールドを取りません。
+
+```json
+{"accepted":2,"rejected":1,"results":[{"status":"ok"},{"error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
+```
+
+外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・空である・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`Field 'events' must not be empty`、`events accepts at most 1000 items, got <n>` のいずれかです。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
+
+この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、WAL レコードも要素ごとに書きます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
+
+レート制限はこの要求を 1 回と数えます。統計は各要素を 1 回の `EVENT` と数えるので、`commandstats` の `event` はバッチの要素数だけ増えます。全体として拒否された要求は、認証情報のないものも含めて、失敗した `EVENT` 1 回と数えます。
+
 ### `POST /vecset`
 
 ```json
@@ -159,7 +185,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 {"status":"ok"}
 ```
 
-ID はパスやクエリ文字列ではなく JSON ボディから読むため、`DELETE` でボディを送らないクライアントライブラリは送るように設定する必要があります。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400`、未知の ID の場合は `404` で `Vector not found: <id>` を返します。
+ID はパスやクエリ文字列ではなく JSON ボディから読むため、`DELETE` でボディを送らないクライアントライブラリは送るように設定する必要があります。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400`、未知の ID の場合は `404` で `Vector not found: <id>` を返します。アイテムのメタデータは残ります。すべてを削除するのは `DELETE /item` です。
 
 ### `POST /metaset`
 
@@ -171,14 +197,27 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 {"status":"ok"}
 ```
 
-ここでの `metadata` は構造化された JSON オブジェクトであり、TCP の `METASET` やクライアントライブラリが取る `key:value,key:value` 文字列ではありません。`id` が空または空白や制御文字を含む場合は `400` です。対象のアイテムはすでにベクトルを持っている必要があり、そうでない場合は `404` で `Vector not found for metadata: <id>` を返します。
+ここでの `metadata` は構造化された JSON オブジェクトであり、TCP の `METASET` やクライアントライブラリが取る `key:value,key:value` 文字列ではありません。`id` が空または空白や制御文字を含む場合は `400` です。アイテムにベクトルは要りません。`ITEMDEL` で削除した `id` は `410` で `Item is deleted: <id>` を返します。
+
+### `DELETE /item`
+
+```json
+{"id": "flange"}
+```
+
+```json
+{"status":"ok"}
+```
+
+TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒久的に削除します。何が消え、削除後に各コマンドがその ID をどう扱うかは [protocol.md](./protocol.md) に記載しています。応答は、nvecd が知らなかった ID でも、すでに削除済みの ID でも同じです。`DELETE /vecset` と同じく ID は JSON ボディから読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
 
 ## 検索ルート
 
 ### `POST /sim`
 
 ```json
-{"id": "item1", "top_k": 3, "mode": "vectors", "filter": "category:books", "min_score": 0.1, "adaptive": true}
+{"id": "item1", "top_k": 3, "mode": "vectors", "filter": "category:books", "min_score": 0.1, "adaptive": true,
+ "exclude": ["item9"], "diversify": {"field": "author", "limit": 2}, "explain": false}
 ```
 
 | フィールド | 型 | 必須 | 既定値 |
@@ -189,6 +228,9 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 | `filter` | 文字列 | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | `0.0` |
 | `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion` |
+| `exclude` | 文字列の配列 | いいえ | 除外なし |
+| `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
+| `explain` | 真偽値 | いいえ | `false` |
 
 ```json
 {"count":1,"mode":"vectors","results":[{"id":"item3","score":0.9333}],"status":"ok"}
@@ -196,7 +238,13 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 
 `count` は `min_score` 適用後の `results` の要素数です。スコアは小数点以下 4 桁に丸められ、これは TCP 面が描画する精度と同じです。
 
-`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。空または空白や制御文字を含む `id` は `400`、ベクトルを持たない `id` は `404` で `Query vector not found: <id>` を返します。
+`"explain": true` では、各結果が `explain` オブジェクトを持ちます。中身は TCP の `# EXPLAIN` ブロックがその行に出す成分と同じです。ソースが出さなかった成分はなく、数値の成分はどれも `score` と同じく小数点以下 4 桁に丸められます。
+
+```json
+{"count":1,"mode":"fusion","results":[{"explain":{"event_norm":1.0,"event_score":10000.0,"event_weight":0.4,"vector_norm":1.0,"vector_score":0.994,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
+```
+
+`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。`exclude`、`diversify`、`explain` は同じ名前の TCP オプションに従います。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく `400` です。`diversify` は `field` と `limit` 以外のキーを取りません。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Missing required field: limit`、`Field 'limit' must be an integer`、`Field 'explain' must be a boolean` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400`、ベクトルを持たない `id` は `vectors` と `fusion` のモードで `404` の `Query vector not found: <id>` を返します。
 
 ### `POST /simv`
 
@@ -210,12 +258,59 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 | `top_k` | 整数 | いいえ | `similarity.default_top_k` |
 | `filter` | 文字列 | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | `0.0` |
+| `exclude` | 文字列の配列 | いいえ | 除外なし |
+| `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
 
 ```json
 {"count":2,"dimension":4,"results":[{"id":"item1","score":1.0},{"id":"item3","score":0.9333}],"status":"ok"}
 ```
 
-`dimension` はクエリベクトルの長さをそのまま返します。`mode` も `adaptive` もありません。このルートは常にベクトル検索を行います。
+`dimension` はクエリベクトルの長さをそのまま返します。`mode`、`adaptive`、`explain` はありません。このルートは常にベクトル検索を行い、報告するスコアの内訳もないためです。
+
+### `POST /rec`
+
+```json
+{"ctx": "carol", "top_k": 10, "mode": "events"}
+```
+
+| フィールド | 型 | 必須 | 既定値 |
+|---|---|---|---|
+| `ctx` | 文字列 | はい | — |
+| `top_k` | 整数 | いいえ | `similarity.default_top_k` |
+| `mode` | 文字列 | いいえ | `fusion`（`events`、`vectors`、`fusion` のいずれか） |
+| `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion` |
+| `filter` | 文字列 | いいえ | フィルタなし |
+| `min_score` | 有限の数値 | いいえ | `0.0` |
+| `seeds` | 整数 | いいえ | すべてのシード（1〜10000） |
+| `exclude_seen` | 真偽値 | いいえ | `true` |
+| `exclude` | 文字列の配列 | いいえ | 除外なし |
+| `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
+| `explain` | 真偽値 | いいえ | `false` |
+
+```json
+{"count":1,"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
+```
+
+`REC` の HTTP の形です。シードの選び方と重み付けは [protocol.md](./protocol.md) で説明します。未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `200` と `"count":0` を返します。`"explain": true` では、各結果の `explain` オブジェクトに `seeds` も入ります。そのイベントスコアに寄与したシードの配列です。真偽値でない `exclude_seen` は `Field 'exclude_seen' must be a boolean` です。数値でない `seeds` は `Field 'seeds' must be an integer`、1〜10000 の範囲外か小数部を持つ数値は `Invalid seeds value: <v> (must be between 1 and 10000)` です。ほかのフィールドは `POST /sim` と同じように読みます。空または空白や制御文字を含む `ctx` は `400` です。
+
+### `POST /top`
+
+```json
+{"top_k": 2, "filter": "in_stock:true", "exclude": ["widget"]}
+```
+
+| フィールド | 型 | 必須 | 既定値 |
+|---|---|---|---|
+| `top_k` | 整数 | いいえ | `similarity.default_top_k` |
+| `filter` | 文字列 | いいえ | フィルタなし |
+| `exclude` | 文字列の配列 | いいえ | 除外なし |
+| `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
+
+```json
+OK METASET
+```
+
+`TOP` の HTTP の形です。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score`、`explain` はこのルートのフィールドではなく、`Invalid TOP option: <name>` で `400` になります。
 
 ## 内省ルート
 
@@ -223,65 +318,68 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 
 ```json
 {
-  "server": "nvecd",
-  "version": "0.4.0",
-  "uptime_seconds": 44,
-  "total_requests": 52,
-  "total_commands_processed": 52,
-  "failed_commands": 12,
-  "wal_replay_records_skipped": 0,
-  "commandstats": {
-    "event": {"calls": 4, "failed": 0},
-    "sim": {"calls": 10, "failed": 6},
-    "vecset": {"calls": 2, "failed": 0},
-    "vecdel": {"calls": 0, "failed": 0},
-    "metaset": {"calls": 0, "failed": 0},
-    "info": {"calls": 3, "failed": 0},
-    "config": {"calls": 4, "failed": 0},
-    "dump": {"calls": 2, "failed": 0},
-    "cache": {"calls": 2, "failed": 0},
-    "other": {"calls": 2, "failed": 2}
-  },
-  "memory": {
-    "used_memory_bytes": 16,
-    "used_memory_human": "16B",
-    "used_memory_stores_bytes": 4240,
-    "used_memory_events": "3.08KB",
-    "used_memory_vectors": "578B",
-    "used_memory_co_occurrence": "504B",
-    "peak_memory_bytes": 9961472,
-    "peak_memory_human": "9.50MB",
-    "process_rss": 9961472,
-    "process_rss_human": "9.50MB",
-    "process_rss_peak": 9961472,
-    "process_rss_peak_human": "9.50MB",
-    "total_system_memory": 137438953472,
-    "total_system_memory_human": "128GB",
-    "available_system_memory": 67508912128,
-    "available_system_memory_human": "62.9GB",
-    "system_memory_usage_ratio": 0.5088080167770386,
-    "memory_health": "HEALTHY"
-  },
-  "stores": {
-    "event_store": {"contexts": 1, "total_events": 4},
-    "vector_store": {"vectors": 1, "dimension": 4},
-    "co_index": {"tracked_ids": 2}
-  },
   "cache": {
-    "enabled": true,
-    "total_queries": 10,
     "cache_hits": 0,
-    "cache_misses": 10,
-    "hit_rate": 0.0,
+    "cache_misses": 0,
     "current_entries": 0,
     "current_memory_bytes": 0,
+    "enabled": true,
     "evictions": 0,
-    "time_saved_ms": 0.0
-  }
+    "hit_rate": 0.0,
+    "time_saved_ms": 0.0,
+    "total_queries": 0
+  },
+  "commandstats": {
+    "cache": {"calls": 0, "failed": 0},
+    "config": {"calls": 0, "failed": 0},
+    "dump": {"calls": 0, "failed": 0},
+    "event": {"calls": 0, "failed": 0},
+    "info": {"calls": 1, "failed": 0},
+    "itemdel": {"calls": 0, "failed": 0},
+    "metaset": {"calls": 0, "failed": 0},
+    "other": {"calls": 0, "failed": 0},
+    "rec": {"calls": 0, "failed": 0},
+    "sim": {"calls": 0, "failed": 0},
+    "top": {"calls": 0, "failed": 0},
+    "vecdel": {"calls": 0, "failed": 0},
+    "vecset": {"calls": 0, "failed": 0}
+  },
+  "failed_commands": 0,
+  "memory": {
+    "available_system_memory": 76718260224,
+    "available_system_memory_human": "71.4GB",
+    "memory_health": "HEALTHY",
+    "peak_memory_bytes": 12189696,
+    "peak_memory_human": "11.6MB",
+    "process_rss": 12189696,
+    "process_rss_human": "11.6MB",
+    "process_rss_peak": 12189696,
+    "process_rss_peak_human": "11.6MB",
+    "system_memory_usage_ratio": 0.44180119037628174,
+    "total_system_memory": 137438953472,
+    "total_system_memory_human": "128GB",
+    "used_memory_bytes": 0,
+    "used_memory_co_occurrence": "296B",
+    "used_memory_events": "952B",
+    "used_memory_human": "0B",
+    "used_memory_stores_bytes": 1664,
+    "used_memory_vectors": "416B"
+  },
+  "server": "nvecd",
+  "stores": {
+    "co_index": {"tracked_ids": 0},
+    "event_store": {"contexts": 0, "deleted_item_events_dropped": 0, "deleted_items": 0, "total_events": 0},
+    "vector_store": {"dimension": 0, "vectors": 0}
+  },
+  "total_commands_processed": 1,
+  "total_requests": 1,
+  "uptime_seconds": 0,
+  "version": "0.4.0",
+  "wal_replay_records_skipped": 0
 }
 ```
 
-`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。
+`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。
 
 ### `GET /config`
 
@@ -529,28 +627,34 @@ JSON オブジェクトでないボディも `400` です。
 ```text
 # HELP nvecd_uptime_seconds Server uptime in seconds
 # TYPE nvecd_uptime_seconds counter
-nvecd_uptime_seconds 61
+nvecd_uptime_seconds 0
 
 # HELP nvecd_commands_total Total commands processed
 # TYPE nvecd_commands_total counter
-nvecd_commands_total{command="event"} 6
-nvecd_commands_total{command="sim"} 14
-nvecd_commands_total{command="vecset"} 3
+nvecd_commands_total{command="event"} 0
+nvecd_commands_total{command="sim"} 0
+nvecd_commands_total{command="vecset"} 0
 nvecd_commands_total{command="vecdel"} 0
 nvecd_commands_total{command="metaset"} 0
-nvecd_commands_total{command="info"} 4
-nvecd_commands_total{command="config"} 2
-nvecd_commands_total{command="dump"} 1
-nvecd_commands_total{command="cache"} 1
+nvecd_commands_total{command="itemdel"} 0
+nvecd_commands_total{command="rec"} 0
+nvecd_commands_total{command="top"} 0
+nvecd_commands_total{command="info"} 0
+nvecd_commands_total{command="config"} 0
+nvecd_commands_total{command="dump"} 0
+nvecd_commands_total{command="cache"} 0
 nvecd_commands_total{command="other"} 0
 
 # HELP nvecd_commands_failed_total Commands that did not succeed
 # TYPE nvecd_commands_failed_total counter
 nvecd_commands_failed_total{command="event"} 0
-nvecd_commands_failed_total{command="sim"} 2
-nvecd_commands_failed_total{command="vecset"} 1
+nvecd_commands_failed_total{command="sim"} 0
+nvecd_commands_failed_total{command="vecset"} 0
 nvecd_commands_failed_total{command="vecdel"} 0
 nvecd_commands_failed_total{command="metaset"} 0
+nvecd_commands_failed_total{command="itemdel"} 0
+nvecd_commands_failed_total{command="rec"} 0
+nvecd_commands_failed_total{command="top"} 0
 nvecd_commands_failed_total{command="info"} 0
 nvecd_commands_failed_total{command="config"} 0
 nvecd_commands_failed_total{command="dump"} 0
@@ -559,25 +663,57 @@ nvecd_commands_failed_total{command="other"} 0
 
 # HELP nvecd_memory_bytes Current memory usage in bytes
 # TYPE nvecd_memory_bytes gauge
-nvecd_memory_bytes 7060
+nvecd_memory_bytes 1664
 
 # HELP nvecd_vectors_total Total vectors stored
 # TYPE nvecd_vectors_total gauge
-nvecd_vectors_total 1
+nvecd_vectors_total 0
 
 # HELP nvecd_events_total Events accepted since start
 # TYPE nvecd_events_total counter
-nvecd_events_total 6
+nvecd_events_total 0
 
 # HELP nvecd_contexts_total Total contexts stored
 # TYPE nvecd_contexts_total gauge
-nvecd_contexts_total 2
+nvecd_contexts_total 0
+
+# HELP nvecd_deleted_items Number of permanently deleted item ids
+# TYPE nvecd_deleted_items gauge
+nvecd_deleted_items 0
+
+# HELP nvecd_deleted_item_events_dropped_total Events dropped because their item was deleted
+# TYPE nvecd_deleted_item_events_dropped_total counter
+nvecd_deleted_item_events_dropped_total 0
+
+# HELP nvecd_cache_queries_total Total cache queries
+# TYPE nvecd_cache_queries_total counter
+nvecd_cache_queries_total 0
+
+# HELP nvecd_cache_hits_total Total cache hits
+# TYPE nvecd_cache_hits_total counter
+nvecd_cache_hits_total 0
+
+# HELP nvecd_cache_misses_total Total cache misses
+# TYPE nvecd_cache_misses_total counter
+nvecd_cache_misses_total 0
+
+# HELP nvecd_cache_hit_rate Cache hit rate
+# TYPE nvecd_cache_hit_rate gauge
+nvecd_cache_hit_rate 0
+
+# HELP nvecd_cache_entries Current cache entries
+# TYPE nvecd_cache_entries gauge
+nvecd_cache_entries 0
+
+# HELP nvecd_cache_memory_bytes Current cache memory usage
+# TYPE nvecd_cache_memory_bytes gauge
+nvecd_cache_memory_bytes 0
 ```
 
 | メトリクス | 型 | 意味 |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | 起動からの秒数 |
-| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
+| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
 | `nvecd_commands_failed_total` | counter | 成功しなかったコマンド数。`command` ラベルは同じ |
 | `nvecd_memory_bytes` | gauge | イベントストア、ベクトルストア、共起索引の合計 |
 | `nvecd_vectors_total` | gauge | 保持しているベクトル数 |
@@ -592,7 +728,7 @@ nvecd_contexts_total 2
 | `nvecd_cache_entries` | gauge | 現在保持しているエントリ数 |
 | `nvecd_cache_memory_bytes` | gauge | キャッシュの使用メモリ |
 
-ストア系の 3 メトリクスはそのストアが接続されている場合にだけ、キャッシュ系の 6 メトリクスはキャッシュが接続されている場合にだけ現れます。キャッシュを無効にした状態でスクレイプすると `nvecd_cache_*` の系列はひとつもないため、ダッシュボードはその状態を許容する必要があります。
+ストア系の 5 メトリクスはそのストアが接続されている場合にだけ、キャッシュ系の 6 メトリクスはキャッシュが接続されている場合にだけ現れます。キャッシュを無効にした状態でスクレイプすると `nvecd_cache_*` の系列はひとつもないため、ダッシュボードはその状態を許容する必要があります。
 
 ラベルなしの合計系列はありません。`command` ごとの系列を合計してください（例: `sum(rate(nvecd_commands_total[5m]))`）。
 

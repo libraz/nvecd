@@ -56,7 +56,7 @@ Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](.
 
 Semantic rules beyond the ranges above: `ctx_buffer_size` must be greater than zero, `min_support` must not be negative, `decay_alpha` must lie in 0.0–1.0, `temporal_half_life_sec` must be greater than zero, and `negative_weight` must lie in 0.0–1.0.
 
-`temporal_half_life_sec` has no effect unless `temporal_cooccurrence` is true, and `negative_weight` none unless `negative_signals` is. `max_contexts`, `max_neighbors_per_item` and `min_support` are the three bounds on graph growth; left at their defaults the graph is unbounded and grows with the data.
+`temporal_half_life_sec` weights co-occurrence pairs only when `temporal_cooccurrence` is true; `REC` uses it to weight its seeds whether or not it is. `negative_weight` has no effect unless `negative_signals` is true. `max_contexts`, `max_neighbors_per_item` and `min_support` are the three bounds on graph growth; left at their defaults the graph is unbounded and grows with the data.
 
 ## `vectors`
 

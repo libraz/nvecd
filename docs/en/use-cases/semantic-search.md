@@ -52,8 +52,6 @@ nvecd-cli -p 11017 METASET doc_indexing lang:en,year:2021
 nvecd-cli -p 11017 METASET doc_billing  lang:ja,year:2024
 ```
 
-`METASET` requires the vector to exist first, so index the document before annotating it.
-
 ## Querying
 
 ```bash

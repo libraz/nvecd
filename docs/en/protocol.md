@@ -64,8 +64,8 @@ Every command carries one of three privilege levels. When `security.requirepass`
 
 | Privilege | Commands |
 |---|---|
-| Read | `SIM`, `SIMV`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES` |
-| Write | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `SET`, `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
+| Read | `SIM`, `SIMV`, `REC`, `TOP`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES` |
+| Write | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL`, `SET`, `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
 | Admin | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`, `DUMP STATUS`, `CONFIG VERIFY` |
 
 Authentication is per connection and is not carried across reconnects.
@@ -120,6 +120,8 @@ OK EVENT
 
 Both identifiers are validated: neither may be empty, and neither may carry a byte at or below `0x20` or the `0x7F` delete byte, because such a byte in an ID lets one ingestion surface corrupt another's framing. Bytes at or above `0x80` are left alone, so multi-byte UTF-8 identifiers work. A space-delimited command cannot carry either violation, so these rejections are reached through the JSON surface rather than from here.
 
+An event for an item that `ITEMDEL` deleted is answered `OK EVENT` and then dropped: nothing is stored, nothing is written to the WAL, and `INFO` counts it in `deleted_item_events_dropped` rather than in `event_count`. A late view beacon for a removed item is therefore not an error for the client that sent it.
+
 ### `VECSET`
 
 ```text
@@ -138,6 +140,13 @@ OK VECSET
 ERROR Vector dimension mismatch: expected 4, got 3
 ```
 
+An ID that `ITEMDEL` deleted cannot be registered again:
+
+```text
+> VECSET removed 0.1 0.2 0.3 0.4
+ERROR Item is deleted: removed
+```
+
 The TCP form carries no metadata; use `METASET` for that.
 
 ### `VECDEL`
@@ -146,7 +155,7 @@ The TCP form carries no metadata; use `METASET` for that.
 VECDEL <id>
 ```
 
-Removes the vector and its metadata. An unknown ID is an error, not a silent success.
+Removes the vector and its ANN entry. The item's metadata stays: metadata belongs to the item, not to the vector, so a later `VECSET` of the same ID finds its metadata still in place. `ITEMDEL` is the command that removes everything. An ID with no vector is an error, not a silent success.
 
 ```text
 > VECDEL item2
@@ -162,17 +171,56 @@ ERROR Vector not found: nope
 METASET <id> <key:value[,key:value...]>
 ```
 
-Attaches metadata to an item that already has a vector. The pairs are one whitespace-free token of `key:value` or `key=value` entries separated by `,`; each becomes one metadata entry. A comparison operator, an `in(...)` value or an empty list is rejected rather than reduced to a stored value. Values are typed by their spelling: `true`/`false` become booleans, a bare integer becomes an integer, a finite decimal literal (optional sign, digits, optional fraction and exponent) becomes a double — including an integer too large for 64 bits — and anything else, `nan`, `inf` and hex spellings included, stays a string.
+Replaces the metadata map of `<id>`. The item needs no vector: an item known only from events can carry metadata, and `filter=` and `diversify=` then apply to it on every search mode. The pairs are one whitespace-free token of `key:value` or `key=value` entries separated by `,`; each becomes one metadata entry. A comparison operator, an `in(...)` or `nin(...)` value or an empty list is rejected rather than reduced to a stored value. Values are typed by their spelling: `true`/`false` become booleans, a bare integer becomes an integer, a finite decimal literal (optional sign, digits, optional fraction and exponent) becomes a double — including an integer too large for 64 bits — and anything else, `nan`, `inf` and hex spellings included, stays a string.
 
 ```text
 > METASET item1 category:books,price:12,active:true
 OK METASET
 
-> METASET nope category:books
-ERROR Vector not found for metadata: nope
+> METASET removed category:books
+ERROR Item is deleted: removed
 ```
 
 Because metadata affects filtered results broadly, a successful `METASET` clears the whole query cache.
+
+### `ITEMDEL`
+
+```text
+ITEMDEL <id>
+```
+
+Permanently deletes an item from every store:
+
+- its events in every context buffer
+- its co-occurrence row and every edge that points at it
+- its popularity score
+- its vector and ANN entry
+- its metadata
+
+A context whose buffer held nothing else disappears with it. The ID then stays on a deleted list with no way back.
+
+```text
+> ITEMDEL flange
+OK ITEMDEL
+```
+
+The reply is the same whether or not nvecd knew the ID. An unknown ID is recorded on the deleted list, so an application can delete ahead of the data, and a repeated `ITEMDEL` of the same ID does nothing. The query cache is cleared only when the command actually removed something.
+
+After the delete, each command treats the ID as follows:
+
+| Command | Result for a deleted ID |
+|---|---|
+| `EVENT` | `OK EVENT`; the event is dropped and counted in `deleted_item_events_dropped` |
+| `VECSET`, `METASET` | `ERROR Item is deleted: <id>` |
+| `VECDEL` | `ERROR Vector not found: <id>` |
+| `SIM <id>` | an empty result in events mode, `Query vector not found` in vectors and fusion mode |
+| `ITEMDEL` | `OK ITEMDEL`, no change |
+
+Registration writes fail loudly because a periodic sync job that re-sends a deleted item is a bug in that job; a refused write keeps the item from coming back silently. Events are dropped quietly because they arrive late from clients that cannot know about the delete.
+
+The stores are cleared one after another, so a search running at the same moment can see the item partly removed — its events gone and its vector still present. A write cannot bring it back in between, because the ID is on the deleted list before any store is touched.
+
+The deleted list is part of the snapshot. Loading a snapshot taken before an `ITEMDEL` brings the item back; [persistence.md](./persistence.md#restoring-after-itemdel) describes what to do about that.
 
 ## Search commands
 
@@ -180,6 +228,7 @@ Because metadata affects filtered results broadly, a successful `METASET` clears
 
 ```text
 SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+                 [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
 ```
 
 Searches for items similar to `<id>`. `top_k` is a positive integer and must not exceed `similarity.max_top_k`. Options may appear in any order after `top_k`; an unrecognised token is rejected rather than ignored.
@@ -190,6 +239,11 @@ Searches for items similar to `<id>`. `top_k` is a positive integer and must not
 | `adaptive=` | `on`, `off` | server's `similarity.adaptive_fusion` |
 | `filter=` | a filter expression (see below) | no filter |
 | `min_score=` | any finite float | `0.0` |
+| `exclude=` | item IDs separated by `\|` | nothing excluded |
+| `diversify=` | `<field>:<n>` | no cap |
+| `explain=` | `on`, `off` | `off` |
+
+When an option appears more than once, the last occurrence wins.
 
 `adaptive=` applies to fusion mode only. `min_score=` is applied after the search, so it trims the result set rather than widening it. The default `0.0` excludes rows with a negative score.
 
@@ -203,14 +257,11 @@ OK RESULTS 1
 item2 0.9947
 ```
 
-Two option tokens are recognised and explicitly refused, so a client using them fails loudly instead of getting an unfiltered answer:
+`candidate_limit=` is recognised and explicitly refused, so a client using it fails loudly instead of getting an unbounded answer:
 
 ```text
 > SIM item1 5 candidate_limit=100
 ERROR candidate_limit option is not supported
-
-> SIM item1 5 explain=1
-ERROR explain option is not supported
 ```
 
 Any other unknown token is a syntax error:
@@ -232,7 +283,7 @@ The three modes are described in [vector-search.md](./vector-search.md) and [fus
 ### `SIMV`
 
 ```text
-SIMV <top_k> [filter=<expr>] [min_score=<float>] <f1> <f2> ... <fN>
+SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|<id>...] [diversify=<field>:<n>] <f1> <f2> ... <fN>
 ```
 
 Searches by a query vector rather than by an existing ID. Every option token must precede the vector: the parser stops treating tokens as options at the first token containing no `=`, and reads the rest as floats. `SIMV` accepts no `using=` and no `adaptive=`; it always searches vectors.
@@ -255,6 +306,130 @@ The query vector's dimension must match the store's:
 ERROR Query vector dimension mismatch: expected 4, got 3
 ```
 
+`SIMV` has a single source and no score breakdown, so it refuses `explain=`:
+
+```text
+> SIMV 3 explain=on 0.1 0.2 0.3 0.4
+ERROR explain option is not supported
+```
+
+### `REC`
+
+```text
+REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+                  [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+```
+
+Recommends items for a context, using the items in that context's event buffer as the query. The reply has the same shape as `SIM`. `using=`, `adaptive=`, `filter=` and `min_score=` behave as they do on `SIM`; the two options only `REC` takes are:
+
+| Option | Values | Default |
+|---|---|---|
+| `seeds=` | integer from 1 to 10000 | every seed |
+| `exclude_seen=` | `on`, `off` | `on` |
+
+The seeds are chosen from the context's event buffer, in arrival order:
+
+- An item is a seed when its latest event in the buffer is not a `DEL` and its weight is positive.
+- Its weight is the sum of the scores of its `ADD` and `SET` events, each decayed by `events.temporal_half_life_sec` relative to the newest timestamp in the buffer. The half-life applies here whether or not `events.temporal_cooccurrence` is on.
+- Seeds are ordered by the arrival of their latest event, newest first, and `seeds=<n>` keeps the first `n`. Arrival order, not the `timestamp=` value, decides both this order and whether a `DEL` cancels an `ADD`.
+- The kept weights are normalized to sum to 1.
+
+Each mode then scores candidates as follows:
+
+- **events**: a candidate's score is the sum, over every seed, of the seed's weight times its co-occurrence score with the candidate. The sum covers each seed's whole neighbour list, so a candidate's score does not depend on `top_k`.
+- **vectors**: one seed with a vector is used exactly as `SIM` would use it. With several, the query is the weighted mean of their vectors (unit-normalized first when the metric is cosine), searched like `SIMV`.
+- **fusion**: both lists are cut to the same per-source depth `SIM` uses and blended the same way. `adaptive=on` takes its maturity from the seeds' neighbour counts, weighted the same way.
+
+With `exclude_seen=on`, every item in the buffer is excluded from the results, a deleted one included. With `off`, buffered items can be returned, and a seed can come back as the neighbour of another seed.
+
+```text
+> EVENT dave ADD widget 100 timestamp=1767225600
+OK EVENT
+
+> EVENT dave ADD flange 95 timestamp=1767225600
+OK EVENT
+
+> EVENT carol ADD widget 100 timestamp=1767225600
+OK EVENT
+
+> EVENT carol ADD gasket 100 timestamp=1767225600
+OK EVENT
+
+> REC carol 10 using=events
+OK RESULTS 1
+flange 4750.0000
+
+> REC carol 10 using=events exclude_seen=off
+OK RESULTS 3
+gasket 5000.0000
+widget 5000.0000
+flange 4750.0000
+```
+
+Both of carol's items have weight 100 at the same timestamp, so each is a seed of weight 0.5. `flange` co-occurs with `widget` at 100 × 95 = 9500 in dave's buffer and scores 0.5 × 9500 = 4750. The two seeds co-occur with each other at 100 × 100 = 10000 in carol's buffer, so with `exclude_seen=off` each comes back as the other's neighbour at 0.5 × 10000 = 5000.
+
+An unknown context, a context with no seeds, and a search with no candidates all answer `OK RESULTS 0`, never an error. `using=vectors` with no seed that has a vector is also an empty result, unlike `SIM`, which reports `Query vector not found` in the same situation. Under the default `using=fusion`, seeds without vectors leave the answer to the events side alone. An application that gets an empty answer can fall back to `TOP`.
+
+When the buffer holds a single item and `SIM` on that item succeeds, `REC` returns exactly what `SIM <item>` returns, in all three modes.
+
+### `TOP`
+
+```text
+TOP <top_k> [filter=<expr>] [exclude=<id>|<id>...] [diversify=<field>:<n>]
+```
+
+Returns the most popular items, score descending and ties by ascending ID. An item's popularity is the sum of the scores of every stored `ADD` and `SET` event for it, across all contexts. `DEL` does not subtract: `SET 80`, then `SET 20`, then `DEL` leaves 100. The score measures how much reaction an item drew, not its current state.
+
+```text
+> TOP 2
+OK RESULTS 2
+widget 300.0000
+gasket 180.0000
+```
+
+Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha` and drops scores below `1e-6`, and with `events.decay_interval_sec: 0` the score is a running total. Pruning does not touch it. An item that has received no event, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
+
+`TOP` takes neither `min_score=`, `using=` nor `adaptive=`, which are answered `Invalid TOP option: <token>`, and it refuses `explain=` with `explain option is not supported`. Its results are not cached.
+
+### `exclude=`
+
+`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. The list may not be empty or contain an empty entry, and it holds at most 1000 IDs, counted before duplicates are collapsed. An ID containing `|` cannot be written here; the HTTP surface takes the list as a JSON array and has no such limit.
+
+A `SIM` or `SIMV` with a non-empty `exclude=` neither reads nor fills the query cache.
+
+### `diversify=`
+
+`diversify=<field>:<n>` caps how many results may share one value of a metadata field. The search walks its candidates in score order and skips an item once `n` items with the same value of `<field>` have been kept. An item without the field is never skipped. Values compare the way `filter=` equality compares them: the integer `1` and the double `1.0` are the same value, the string `"1"` is a different one, and a boolean equals only a boolean.
+
+Diversifying changes which rows remain, never their scores. When one group dominates the candidates, the result can hold fewer than `top_k` rows. A single-source search widens its candidate fetch, up to `similarity.max_top_k`, before giving up. A fusion search does not widen, because a wider fetch would change the normalization and with it the scores. `<n>` runs from 1 to `similarity.max_top_k`. The field follows the metadata key rule, so `diversify=` always splits at its last `:`.
+
+### `explain=`
+
+`explain=on` on `SIM` or `REC` appends a block that breaks each score into its parts. The result rows do not change:
+
+```text
+> SIM item1 2 explain=on
+OK RESULTS 2
+item7 1.0000
+item3 0.0000
+# EXPLAIN 2
+item7 event_score=10000.0000 event_norm=1.0000 vector_score=0.9940 vector_norm=1.0000 event_weight=0.4000 vector_weight=0.6000
+item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0.6000
+```
+
+The block follows every successful reply to an `explain=on` request, as `# EXPLAIN 0` when there are no results, and never an `ERROR`. The reply does not announce it, so a reader decides from its own request whether to expect it, the same way as `# DEBUG`. On a `DEBUG ON` connection, `# DEBUG` follows `# EXPLAIN`.
+
+The block has one line per result row, in the same order:
+
+- A component is omitted when its source produced no candidate for that row.
+- `event_norm` and `vector_norm` are the values the blend used; on a single-source result they equal the raw score.
+- The weights are the effective ones after adaptive weighting.
+- On `REC`, `seeds=` lists the seeds that contributed to the events score, largest contribution first, ties by ascending ID. The line omits it when the events side contributed nothing.
+- A seed is listed even when it fails the filter, because the filter applies to candidates, not to the seeds.
+- An ID containing `|` cannot be told apart from the separator in `seeds=`; the HTTP form returns an array.
+
+A row that `min_score=` drops leaves the block as well. An `explain=on` request neither reads nor fills the query cache. `SIMV` and `TOP` refuse the option.
+
 ### The `filter=` grammar
 
 A filter expression is a comma-separated list of conditions, all of which must match. Each condition is `<field><operator><value>`, with no whitespace anywhere in the token. The field must not be empty and the value must not be empty. Values are typed the same way `METASET` types them.
@@ -269,8 +444,9 @@ A filter expression is a comma-separated list of conditions, all of which must m
 | `>=` | greater than or equal | `filter=price>=20` |
 | `<=` | less than or equal | `filter=price<=5` |
 | `in(a\|b\|c)` | member of the list | `filter=category=in(books\|music)` |
+| `nin(a\|b\|c)` | not a member of the list | `filter=category=nin(books\|music)` |
 
-`in(...)` is written as a value after `=` or `:`, with `|` separating members; an empty member makes the whole expression invalid. Conditions combine with `,` as a conjunction, and there is no disjunction between conditions and no grouping — `in(...)` is the way to express a set.
+`in(...)` and `nin(...)` are written as a value after `=` or `:`, with `|` separating members; an empty member makes the whole expression invalid. `nin(...)` is the conjunction of `!=` against each member. Conditions combine with `,` as a conjunction, and there is no disjunction between conditions and no grouping — `in(...)` is the way to express a set.
 
 ```text
 > SIM item1 5 using=vectors filter=active:true,price>10
@@ -281,7 +457,7 @@ item2 0.9940
 ERROR Invalid filter condition: 'bogus'
 ```
 
-An item with no metadata is evaluated as an empty metadata map: it fails every condition except `!=`, which treats an absent field as different from the value. Unless the filter is made only of `!=` conditions, it therefore narrows results to items that have been through `METASET` or the HTTP `/metaset` and `/vecset` routes.
+An item with no metadata is evaluated as an empty metadata map: it fails every condition except `!=` and `nin(...)`, which treat an absent field as different from every value. Unless the filter is made only of those two, it therefore narrows results to items that have been through `METASET` or the HTTP `/metaset` and `/vecset` routes.
 
 ## Administrative commands
 
@@ -299,50 +475,55 @@ OK INFO
 
 # Server
 version: 0.4.0
-uptime_seconds: 29
+uptime_seconds: 0
 
 # Stats
-total_commands_processed: 29
-failed_commands: 8
-total_connections_received: 3
+total_commands_processed: 1
+failed_commands: 0
+total_connections_received: 1
 active_connections: 1
-event_commands: 4
-sim_commands: 10
-vecset_commands: 2
+event_commands: 0
+sim_commands: 0
+vecset_commands: 0
 wal_replay_records_skipped: 0
 
 # Commandstats
-cmdstat_event: calls=4,failed=0
-cmdstat_sim: calls=10,failed=6
-cmdstat_vecset: calls=2,failed=0
+cmdstat_event: calls=0,failed=0
+cmdstat_sim: calls=0,failed=0
+cmdstat_vecset: calls=0,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=0,failed=0
-cmdstat_info: calls=3,failed=0
-cmdstat_config: calls=4,failed=0
-cmdstat_dump: calls=2,failed=0
-cmdstat_cache: calls=2,failed=0
-cmdstat_other: calls=2,failed=2
+cmdstat_itemdel: calls=0,failed=0
+cmdstat_rec: calls=0,failed=0
+cmdstat_top: calls=0,failed=0
+cmdstat_info: calls=1,failed=0
+cmdstat_config: calls=0,failed=0
+cmdstat_dump: calls=0,failed=0
+cmdstat_cache: calls=0,failed=0
+cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 16
+used_memory_bytes: 0
 used_memory_human: 0.00 MB
 memory_health: HEALTHY
 
 # Cache
 cache_entries: 0
 cache_hits: 0
-cache_misses: 9
+cache_misses: 0
 cache_hit_rate: 0.0000
 
 # Data
-id_count: 2
-ctx_count: 1
-vector_count: 1
-event_count: 4
+id_count: 0
+ctx_count: 0
+vector_count: 0
+event_count: 0
+deleted_items: 0
+deleted_item_events_dropped: 0
 END
 ```
 
-`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md).
+`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it.
 
 ### `CONFIG`
 
@@ -432,21 +613,30 @@ END
 
 The `in_progress` state adds `pid`, and the `failed` state adds `error`.
 
-`DUMP LOAD` replaces the live stores with the snapshot's contents, rebuilds the ANN index and clears the cache. With a WAL configured it also makes that snapshot the recovery base and discards the pre-load WAL tail; without one, restart recovery picks the newest snapshot by modification time as usual. `DUMP VERIFY` checks integrity without loading. `DUMP INFO` reads the header:
+`DUMP LOAD` replaces the live stores with the snapshot's contents, rebuilds the ANN index and clears the cache. With a WAL configured it also makes that snapshot the recovery base and discards the pre-load WAL tail; without one, restart recovery picks the newest snapshot by modification time as usual. `DUMP VERIFY` checks integrity without loading. `DUMP INFO` reads the header. Starting from an empty server:
 
 ```text
+> VECSET item1 0.1 0.2 0.3 0.4
+OK VECSET
+
+> EVENT user_alice ADD item1 100
+OK EVENT
+
+> DUMP SAVE nvecd.nvec
+OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/nvecd.nvec
+
 > DUMP INFO nvecd.nvec
 OK DUMP_INFO /var/lib/nvecd/snapshots/nvecd.nvec
-version: 1
-stores: 4
+version: 2
+stores: 6
 flags: 16
-file_size: 476
-timestamp: 1788427643
+file_size: 374
+timestamp: 1795872917
 has_statistics: false
 END
 ```
 
-While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL` and `METASET` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`/`SIMV` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same four writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
+While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET` and `ITEMDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC` and `TOP` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same five writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
 
 ### `CACHE`
 
@@ -515,7 +705,7 @@ Debug mode is a property of the connection that issued it, not of the server, an
 OK DEBUG_ON
 ```
 
-While it is on, every `SIM` and `SIMV` response carries an extra block after the results:
+While it is on, every `SIM`, `SIMV`, `REC` and `TOP` response carries an extra block after the results:
 
 ```text
 > SIM item1 3 using=vectors
@@ -527,7 +717,7 @@ candidates: 0
 results: 0
 ```
 
-`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vector` for `SIMV`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
+`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vector` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
 
 ### Runtime variables
 
@@ -595,7 +785,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `NOAUTH Authentication required` | write or admin command on an unauthenticated connection |
 | `ERR invalid password` | `AUTH` with the wrong password |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` is publishing |
-| `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL` or `METASET` while a lock-mode `DUMP SAVE` holds the stores |
+| `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL`, `METASET` or `ITEMDEL` while a lock-mode `DUMP SAVE` holds the stores |
 | `READONLY Persistence failure; writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |
 | `AUTH requires 1 argument: <password>` | `AUTH` with nothing after the separator |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` arity |
@@ -609,8 +799,8 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Invalid timestamp value: <v>` | `timestamp=` that is not unsigned decimal digits fitting 64 bits |
 | `Invalid option: <t> (expected timestamp=<value>)` | the token after the score (or after the ID for `DEL`) is not `timestamp=` |
 | `Context cannot be empty` / `ID cannot be empty` | empty `EVENT` context or item ID |
-| `Context must not contain whitespace or control characters` | `EVENT` context carrying a byte at or below `0x20`, or `0x7F` |
-| `ID must not contain whitespace or control characters` | the same rule for an `EVENT` item ID and for the ID of `VECSET`, `VECDEL`, `METASET` or `SIM` |
+| `Context must not contain whitespace or control characters` | `EVENT` or `REC` context carrying a byte at or below `0x20`, or `0x7F` |
+| `ID must not contain whitespace or control characters` | the same rule for an `EVENT` item ID, for the ID of `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `SIM`, and for each `exclude=` entry |
 | `VECSET requires at least 2 arguments: <id> <floats>` | `VECSET` arity |
 | `Invalid float: <t>` | float token with trailing characters (a hex spelling included), a non-finite spelling such as `nan` or `inf`, or a magnitude beyond the float range |
 | `Failed to parse float: <t>` | float token that is not a number at all |

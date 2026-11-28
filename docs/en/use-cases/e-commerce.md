@@ -42,7 +42,7 @@ curl -s -X POST http://127.0.0.1:8080/vecset \
 {"dimension":4,"status":"ok"}
 ```
 
-Over TCP the equivalent is `METASET`, which takes comma-separated pairs and requires the vector to exist first:
+Over TCP the equivalent is `METASET`, which takes comma-separated pairs:
 
 ```bash
 nvecd-cli -p 11017 METASET lamp category:lighting,in_stock:true
@@ -192,9 +192,9 @@ nvecd-cli -p 11017 SIM lamp 5 using=fusion filter=category=lighting,in_stock=tru
 1) bulb (score: 0.9981)
 ```
 
-Conditions are comma-separated and combined with AND. The available operators are `=`, `:` (an alias for `=`), `!=`, `>`, `<`, `>=`, `<=` and `in(a|b|c)`, so `price<50` and `category=in(lighting|decor)` are both valid. Values are typed on the way in: `true` and `false` become booleans, anything parsing as an integer or a float becomes a number, and everything else stays a string.
+Conditions are comma-separated and combined with AND. The available operators are `=`, `:` (an alias for `=`), `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)`, so `price<50` and `category=in(lighting|decor)` are both valid. Values are typed on the way in: `true` and `false` become booleans, anything parsing as an integer or a float becomes a number, and everything else stays a string.
 
-An item with no metadata never matches a non-empty filter. Since `METASET` requires a vector, only items that have vectors are filterable at all.
+An item with no metadata matches a filter only when every condition is `!=` or `nin(...)`. Metadata does not depend on a vector, so a listing that has only events can be filtered once it has been through `METASET`.
 
 The score for `bulb` changed from `1` to `0.9981` when the filter was applied. Normalisation is computed over the candidates that survive filtering, so scores are relative within one result set and are not comparable across queries. Rank the results; do not threshold them against a number remembered from another query.
 

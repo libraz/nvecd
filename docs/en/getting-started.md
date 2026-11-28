@@ -167,7 +167,7 @@ The query vector must have the store's dimension. Nothing is excluded from the c
 
 ## Narrow the results
 
-Metadata is attached per item and is only accepted for an item that already has a vector:
+Metadata is attached per item. The item needs no vector, so an item known only from its events can carry metadata too:
 
 ```bash
 ./build/bin/nvecd-cli -p 11017 METASET widget category:tools
@@ -213,7 +213,7 @@ INFO
 
 # Server
 version: 0.4.0
-uptime_seconds: 15
+uptime_seconds: 0
 
 # Stats
 total_commands_processed: 24
@@ -231,6 +231,9 @@ cmdstat_sim: calls=9,failed=0
 cmdstat_vecset: calls=4,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=4,failed=0
+cmdstat_itemdel: calls=0,failed=0
+cmdstat_rec: calls=0,failed=0
+cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
 cmdstat_config: calls=0,failed=0
 cmdstat_dump: calls=0,failed=0
@@ -253,6 +256,8 @@ id_count: 3
 ctx_count: 3
 vector_count: 4
 event_count: 6
+deleted_items: 0
+deleted_item_events_dropped: 0
 END
 ```
 

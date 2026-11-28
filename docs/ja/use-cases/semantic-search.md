@@ -52,8 +52,6 @@ nvecd-cli -p 11017 METASET doc_indexing lang:en,year:2021
 nvecd-cli -p 11017 METASET doc_billing  lang:ja,year:2024
 ```
 
-`METASET` は先にベクトルが存在していることを求めるので、文書を投入してから注釈を付けます。
-
 ## 検索する
 
 ```bash

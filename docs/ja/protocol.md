@@ -64,8 +64,8 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 | 権限 | コマンド |
 |---|---|
-| 読み取り | `SIM`、`SIMV`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES` |
-| 書き込み | `EVENT`、`VECSET`、`VECDEL`、`METASET`、`SET`、`CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
+| 読み取り | `SIM`、`SIMV`、`REC`、`TOP`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES` |
+| 書き込み | `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`SET`、`CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
 | 管理 | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO`、`DUMP STATUS`、`CONFIG VERIFY` |
 
 認証は接続単位であり、再接続には引き継がれません。
@@ -120,6 +120,8 @@ OK EVENT
 
 2 つの識別子はどちらも検証されます。空であってはならず、`0x20` 以下のバイトと `0x7F` の削除バイトを含んでもなりません。ID にそうしたバイトが入ると、ある取り込み面が別の面のフレーミングを壊せてしまうためです。`0x80` 以上のバイトはそのまま通すので、マルチバイトの UTF-8 識別子は使えます。空白区切りのコマンドではどちらの違反も送れないため、これらの拒否に届くのは JSON 面からです。
 
+`ITEMDEL` で削除したアイテムへのイベントは `OK EVENT` を返したうえで捨てられます。何も保存されず WAL にも書かれず、`INFO` では `event_count` ではなく `deleted_item_events_dropped` に数えられます。削除済みアイテムの閲覧通知が遅れて届いても、送ったクライアントにとってはエラーになりません。
+
 ### `VECSET`
 
 ```text
@@ -138,6 +140,13 @@ OK VECSET
 ERROR Vector dimension mismatch: expected 4, got 3
 ```
 
+`ITEMDEL` で削除した ID は再登録できません。
+
+```text
+> VECSET removed 0.1 0.2 0.3 0.4
+ERROR Item is deleted: removed
+```
+
 TCP の形はメタデータを運びません。メタデータには `METASET` を使います。
 
 ### `VECDEL`
@@ -146,7 +155,7 @@ TCP の形はメタデータを運びません。メタデータには `METASET`
 VECDEL <id>
 ```
 
-ベクトルとそのメタデータを削除します。未知の ID は黙って成功するのではなくエラーになります。
+ベクトルとその ANN エントリを削除します。アイテムのメタデータは残ります。メタデータはベクトルではなくアイテムに属するため、同じ ID を後で `VECSET` し直すとメタデータはそのまま残っています。すべてを消すコマンドは `ITEMDEL` です。ベクトルを持たない ID は黙って成功するのではなくエラーになります。
 
 ```text
 > VECDEL item2
@@ -162,17 +171,56 @@ ERROR Vector not found: nope
 METASET <id> <key:value[,key:value...]>
 ```
 
-すでにベクトルを持つアイテムにメタデータを付けます。組は空白を含まない 1 トークンで、`key:value` または `key=value` を `,` で区切って並べ、それぞれがメタデータの 1 エントリになります。比較演算子、`in(...)` の値、空の並びは、保存値に縮めずに拒否されます。値は綴りから型付けされます。`true`／`false` は真偽値、裸の整数は整数、有限の 10 進リテラル（符号、数字、省略可能な小数部と指数部）は倍精度浮動小数点（64 ビットに収まらない整数も含みます）になり、`nan`、`inf`、16 進表記を含むそれ以外は文字列のままです。
+`<id>` のメタデータマップを置き換えます。アイテムにベクトルは要りません。イベントだけで知られているアイテムにもメタデータを付けられ、そのアイテムにはどの検索モードでも `filter=` と `diversify=` が効きます。組は空白を含まない 1 トークンで、`key:value` または `key=value` を `,` で区切って並べ、それぞれがメタデータの 1 エントリになります。比較演算子、`in(...)` や `nin(...)` の値、空の並びは、保存値に縮めずに拒否されます。値は綴りから型付けされます。`true`／`false` は真偽値、裸の整数は整数、有限の 10 進リテラル（符号、数字、省略可能な小数部と指数部）は倍精度浮動小数点（64 ビットに収まらない整数も含みます）になり、`nan`、`inf`、16 進表記を含むそれ以外は文字列のままです。
 
 ```text
 > METASET item1 category:books,price:12,active:true
 OK METASET
 
-> METASET nope category:books
-ERROR Vector not found for metadata: nope
+> METASET removed category:books
+ERROR Item is deleted: removed
 ```
 
 メタデータは絞り込み結果に広く影響するため、`METASET` が成功するとクエリキャッシュ全体が消去されます。
+
+### `ITEMDEL`
+
+```text
+ITEMDEL <id>
+```
+
+アイテムをすべてのストアから恒久的に削除します。対象は次のとおりです。
+
+- すべてのコンテキストバッファにあるそのアイテムのイベント
+- 共起グラフの行と、そのアイテムを指すすべての辺
+- 人気スコア
+- ベクトルと ANN エントリ
+- メタデータ
+
+バッファがそのアイテムだけだったコンテキストは一緒に消えます。削除後の ID は削除済みリストに残り、元に戻す手段はありません。
+
+```text
+> ITEMDEL flange
+OK ITEMDEL
+```
+
+応答は nvecd がその ID を知っていたかどうかに関係なく同じです。未知の ID も削除済みリストに記録されるので、アプリケーションはデータより先に削除を送れます。同じ ID への `ITEMDEL` の繰り返しは何もしません。クエリキャッシュが消去されるのは、コマンドが実際に何かを取り除いたときだけです。
+
+削除後、各コマンドはその ID を次のように扱います。
+
+| コマンド | 削除済み ID に対する結果 |
+|---|---|
+| `EVENT` | `OK EVENT`。イベントは捨てられ、`deleted_item_events_dropped` に数えられます |
+| `VECSET`、`METASET` | `ERROR Item is deleted: <id>` |
+| `VECDEL` | `ERROR Vector not found: <id>` |
+| `SIM <id>` | イベント検索では空の結果、ベクトル検索と統合検索では `Query vector not found` |
+| `ITEMDEL` | `OK ITEMDEL`。変化なし |
+
+登録系の書き込みをはっきり失敗させるのは、削除済みアイテムを送り直す定期同期ジョブはそのジョブの不具合だからです。書き込みを拒否すれば、アイテムが気付かれずに復活することはありません。イベントを黙って捨てるのは、削除を知りようのないクライアントから遅れて届くものだからです。
+
+ストアは順に消去されるため、同時に走っている検索がアイテムを途中まで削除された状態で見ることがあります。たとえばイベントは消えているのにベクトルはまだ残っている状態です。その間に書き込みでアイテムが復活することはありません。どのストアに触れるよりも前に、ID が削除済みリストに入るためです。
+
+削除済みリストはスナップショットに含まれます。`ITEMDEL` より前に取ったスナップショットを読み込むとアイテムが戻ります。その対処は [persistence.md](./persistence.md#itemdel-後の復元) で説明します。
 
 ## 検索コマンド
 
@@ -180,6 +228,7 @@ ERROR Vector not found for metadata: nope
 
 ```text
 SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+                 [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
 ```
 
 `<id>` に似たアイテムを検索します。`top_k` は正の整数で、`similarity.max_top_k` を超えてはなりません。オプションは `top_k` の後ろであれば任意の順に書けます。認識できないトークンは無視されるのではなく拒否されます。
@@ -190,6 +239,11 @@ SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>]
 | `adaptive=` | `on`、`off` | サーバーの `similarity.adaptive_fusion` |
 | `filter=` | フィルタ式（後述） | フィルタなし |
 | `min_score=` | 有限の浮動小数点数 | `0.0` |
+| `exclude=` | `\|` で区切ったアイテム ID | 除外なし |
+| `diversify=` | `<field>:<n>` | 上限なし |
+| `explain=` | `on`、`off` | `off` |
+
+同じオプションを複数回書いた場合は最後のものが有効です。
 
 `adaptive=` は統合検索にのみ適用されます。`min_score=` は検索後に適用されるため、結果集合を広げるのではなく削ります。既定値の `0.0` はスコアが負の行を除外します。
 
@@ -203,14 +257,11 @@ OK RESULTS 1
 item2 0.9947
 ```
 
-2 つのオプショントークンは認識したうえで明示的に拒否されます。これらを使うクライアントは、絞り込まれていない答えを受け取るのではなく、はっきり失敗します。
+`candidate_limit=` は認識したうえで明示的に拒否されます。これを使うクライアントは、絞り込まれていない答えを受け取るのではなく、はっきり失敗します。
 
 ```text
 > SIM item1 5 candidate_limit=100
 ERROR candidate_limit option is not supported
-
-> SIM item1 5 explain=1
-ERROR explain option is not supported
 ```
 
 その他の未知のトークンは構文エラーです。
@@ -232,7 +283,7 @@ ERROR Query vector not found: nosuch
 ### `SIMV`
 
 ```text
-SIMV <top_k> [filter=<expr>] [min_score=<float>] <f1> <f2> ... <fN>
+SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|<id>...] [diversify=<field>:<n>] <f1> <f2> ... <fN>
 ```
 
 既存の ID ではなくクエリベクトルで検索します。すべてのオプショントークンはベクトルより前に置きます。パーサーは `=` を含まない最初のトークンでオプションの解釈をやめ、それ以降を浮動小数点数として読みます。`SIMV` は `using=` も `adaptive=` も受け付けず、常にベクトル検索を行います。
@@ -255,6 +306,130 @@ item1 1.0000
 ERROR Query vector dimension mismatch: expected 4, got 3
 ```
 
+`SIMV` は単一ソースでスコアの内訳がないため、`explain=` を拒否します。
+
+```text
+> SIMV 3 explain=on 0.1 0.2 0.3 0.4
+ERROR explain option is not supported
+```
+
+### `REC`
+
+```text
+REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+                  [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+```
+
+コンテキストのイベントバッファにあるアイテムをクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じです。`using=`、`adaptive=`、`filter=`、`min_score=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次の 2 つです。
+
+| オプション | 値 | 既定値 |
+|---|---|---|
+| `seeds=` | 1〜10000 の整数 | すべてのシード |
+| `exclude_seen=` | `on`、`off` | `on` |
+
+シードは、コンテキストのイベントバッファから到着順に選ばれます。
+
+- バッファ内で最後のイベントが `DEL` ではなく、重みが正のアイテムがシードになります。
+- 重みは、そのアイテムの `ADD` と `SET` イベントのスコアの和です。各スコアは、バッファ内で最も新しいタイムスタンプを基準に `events.temporal_half_life_sec` で減衰させてから足します。この半減期は `events.temporal_cooccurrence` の設定に関係なく適用されます。
+- シードは最後のイベントの到着が新しい順に並び、`seeds=<n>` は先頭の `n` 個を残します。この並び順も、`DEL` が `ADD` を打ち消すかどうかも、`timestamp=` の値ではなく到着順で決まります。
+- 残したシードの重みは合計が 1 になるよう正規化されます。
+
+各モードは候補を次のように採点します。
+
+- **events**: 候補のスコアは、すべてのシードについて「シードの重み × そのシードと候補の共起スコア」を足したものです。各シードの近傍リスト全体を対象に足すため、候補のスコアは `top_k` に左右されません。
+- **vectors**: ベクトルを持つシードが 1 つなら、`SIM` と同じくそのベクトルをそのまま使います。複数あれば、それらのベクトルの重み付き平均（距離関数が cosine なら各ベクトルを先に単位長にそろえます）をクエリとして `SIMV` と同じように検索します。
+- **fusion**: 両方のリストを `SIM` と同じソースごとの深さで切り、同じ方法で混ぜます。`adaptive=on` の成熟度は、シードの正の近傍数を同じ重みで足して求めます。
+
+`exclude_seen=on` では、バッファにあるすべてのアイテムが結果から除外されます。削除済みのアイテムも含みます。`off` ではバッファ内のアイテムも返りうるので、あるシードが別のシードの近傍として戻ってくることもあります。
+
+```text
+> EVENT dave ADD widget 100 timestamp=1767225600
+OK EVENT
+
+> EVENT dave ADD flange 95 timestamp=1767225600
+OK EVENT
+
+> EVENT carol ADD widget 100 timestamp=1767225600
+OK EVENT
+
+> EVENT carol ADD gasket 100 timestamp=1767225600
+OK EVENT
+
+> REC carol 10 using=events
+OK RESULTS 1
+flange 4750.0000
+
+> REC carol 10 using=events exclude_seen=off
+OK RESULTS 3
+gasket 5000.0000
+widget 5000.0000
+flange 4750.0000
+```
+
+carol の 2 つのアイテムは同じタイムスタンプで重み 100 なので、どちらも重み 0.5 のシードです。`flange` は dave のバッファで `widget` と 100 × 95 = 9500 で共起し、スコアは 0.5 × 9500 = 4750 です。2 つのシードどうしは carol のバッファで 100 × 100 = 10000 で共起するので、`exclude_seen=off` ではそれぞれが相手の近傍として 0.5 × 10000 = 5000 で返ります。
+
+未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `OK RESULTS 0` を返します。ベクトルを持つシードがない状態での `using=vectors` も空の結果です。同じ状況で `Query vector not found` を返す `SIM` とはここが違います。既定の `using=fusion` では、ベクトルを持たないシードについてはイベント側だけで答えます。空の答えを受け取ったアプリケーションは `TOP` に切り替えられます。
+
+バッファにアイテムが 1 つだけあり、そのアイテムでの `SIM` が成功する場合、`REC` は 3 つのモードすべてで `SIM <item>` とまったく同じ結果を返します。
+
+### `TOP`
+
+```text
+TOP <top_k> [filter=<expr>] [exclude=<id>|<id>...] [diversify=<field>:<n>]
+```
+
+人気の高いアイテムを、スコアの降順、同点なら ID の昇順で返します。アイテムの人気は、すべてのコンテキストにわたって、そのアイテムについて保存された `ADD` と `SET` のイベントのスコアをすべて足したものです。`DEL` は差し引きません。`SET 80`、`SET 20`、`DEL` の順に送ると人気は 100 になります。このスコアが測るのは、アイテムが集めた反応の量であって、いまの状態ではありません。
+
+```text
+> TOP 2
+OK RESULTS 2
+widget 300.0000
+gasket 180.0000
+```
+
+人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、`1e-6` 未満になったスコアは消します。`events.decay_interval_sec: 0` ではスコアは単純な累計になります。刈り込みは人気に影響しません。イベントを 1 件も受け取っていないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
+
+`TOP` は `min_score=`、`using=`、`adaptive=` を取らず、これらには `Invalid TOP option: <token>` を返します。`explain=` は `explain option is not supported` で拒否します。結果はキャッシュされません。
+
+### `exclude=`
+
+`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。並びは空であってはならず、空の要素も含められません。ID は最大 1000 個で、重複をまとめる前の個数で数えます。`|` を含む ID はここには書けません。HTTP 面はこの並びを JSON 配列で受け取るため、その制約はありません。
+
+空でない `exclude=` を付けた `SIM` と `SIMV` は、クエリキャッシュを読みも書きもしません。
+
+### `diversify=`
+
+`diversify=<field>:<n>` は、メタデータフィールドの同じ値を持つ結果の数に上限を設けます。検索は候補をスコア順にたどり、`<field>` が同じ値のアイテムを `n` 個残した後は、その値のアイテムを読み飛ばします。そのフィールドを持たないアイテムは読み飛ばしません。値の比較は `filter=` の等価比較と同じです。整数の `1` と倍精度の `1.0` は同じ値、文字列の `"1"` は別の値で、真偽値は真偽値とだけ等しくなります。
+
+多様化で変わるのは残る行で、スコアは変わりません。候補の大半を 1 つのグループが占めると、結果が `top_k` 行に満たないことがあります。単一ソースの検索は、あきらめる前に候補の取得数を `similarity.max_top_k` まで広げます。統合検索は広げません。取得数を広げると正規化が変わり、スコアも変わるためです。`<n>` は 1 から `similarity.max_top_k` までです。フィールドはメタデータのキーの規則に従うので、`diversify=` は常に最後の `:` で分割します。
+
+### `explain=`
+
+`SIM` または `REC` に `explain=on` を付けると、各スコアを成分に分けたブロックが付きます。結果の行は変わりません。
+
+```text
+> SIM item1 2 explain=on
+OK RESULTS 2
+item7 1.0000
+item3 0.0000
+# EXPLAIN 2
+item7 event_score=10000.0000 event_norm=1.0000 vector_score=0.9940 vector_norm=1.0000 event_weight=0.4000 vector_weight=0.6000
+item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0.6000
+```
+
+このブロックは `explain=on` を付けた要求が成功したときに必ず付きます。結果が 0 件なら `# EXPLAIN 0` になり、`ERROR` には付きません。応答はブロックの有無を知らせないため、受け取る側は `# DEBUG` と同じく自分の要求からブロックの有無を判断します。`DEBUG ON` の接続では `# EXPLAIN` の後ろに `# DEBUG` が続きます。
+
+ブロックは結果の行ごとに 1 行で、順序も同じです。
+
+- その行についてソースが候補を出さなかった成分は省きます。
+- `event_norm` と `vector_norm` は混合に使った値です。単一ソースの結果では生のスコアと同じです。
+- 重みは適応的な重み付けを反映した実効値です。
+- `REC` では `seeds=` がイベントスコアに寄与したシードを、寄与の大きい順（同点なら ID の昇順）に並べます。イベント側の寄与がない行には付きません。
+- シードはフィルタに合わなくても並びます。フィルタが適用されるのは候補で、シードではないためです。
+- `|` を含む ID は `seeds=` の区切りと見分けられません。HTTP の形は配列を返します。
+
+`min_score=` で落ちた行はブロックからも消えます。`explain=on` の要求はクエリキャッシュを読みも書きもしません。`SIMV` と `TOP` はこのオプションを拒否します。
+
 ### `filter=` の文法
 
 フィルタ式はカンマ区切りの条件の並びで、そのすべてが一致する必要があります。各条件は `<field><operator><value>` で、トークン内のどこにも空白を置けません。フィールドは空であってはならず、値も空であってはなりません。値の型付けは `METASET` と同じです。
@@ -269,8 +444,9 @@ ERROR Query vector dimension mismatch: expected 4, got 3
 | `>=` | 以上 | `filter=price>=20` |
 | `<=` | 以下 | `filter=price<=5` |
 | `in(a\|b\|c)` | 列挙のいずれか | `filter=category=in(books\|music)` |
+| `nin(a\|b\|c)` | 列挙のどれでもない | `filter=category=nin(books\|music)` |
 
-`in(...)` は `=` または `:` の後ろの値として書き、要素を `|` で区切ります。空の要素があると式全体が無効になります。条件は `,` で連言として結合され、条件どうしの選言もグループ化もありません。集合を表現する手段が `in(...)` です。
+`in(...)` と `nin(...)` は `=` または `:` の後ろの値として書き、要素を `|` で区切ります。空の要素があると式全体が無効になります。`nin(...)` は各要素に対する `!=` の連言です。条件は `,` で連言として結合され、条件どうしの選言もグループ化もありません。集合を表現する手段が `in(...)` です。
 
 ```text
 > SIM item1 5 using=vectors filter=active:true,price>10
@@ -281,7 +457,7 @@ item2 0.9940
 ERROR Invalid filter condition: 'bogus'
 ```
 
-メタデータを持たないアイテムは空のメタデータマップとして評価されます。`!=` 以外のすべての条件に失敗し、`!=` は欠けたフィールドを値と異なるものとして扱います。そのためフィルタが `!=` 条件だけで構成されていない限り、結果は `METASET` または HTTP の `/metaset` と `/vecset` を通ったアイテムに絞り込まれます。
+メタデータを持たないアイテムは空のメタデータマップとして評価されます。`!=` と `nin(...)` 以外のすべての条件に失敗し、この 2 つは欠けたフィールドをどの値とも異なるものとして扱います。そのためフィルタがこの 2 つだけで構成されていない限り、結果は `METASET` または HTTP の `/metaset` と `/vecset` を通ったアイテムに絞り込まれます。
 
 ## 管理コマンド
 
@@ -299,50 +475,55 @@ OK INFO
 
 # Server
 version: 0.4.0
-uptime_seconds: 29
+uptime_seconds: 0
 
 # Stats
-total_commands_processed: 29
-failed_commands: 8
-total_connections_received: 3
+total_commands_processed: 1
+failed_commands: 0
+total_connections_received: 1
 active_connections: 1
-event_commands: 4
-sim_commands: 10
-vecset_commands: 2
+event_commands: 0
+sim_commands: 0
+vecset_commands: 0
 wal_replay_records_skipped: 0
 
 # Commandstats
-cmdstat_event: calls=4,failed=0
-cmdstat_sim: calls=10,failed=6
-cmdstat_vecset: calls=2,failed=0
+cmdstat_event: calls=0,failed=0
+cmdstat_sim: calls=0,failed=0
+cmdstat_vecset: calls=0,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=0,failed=0
-cmdstat_info: calls=3,failed=0
-cmdstat_config: calls=4,failed=0
-cmdstat_dump: calls=2,failed=0
-cmdstat_cache: calls=2,failed=0
-cmdstat_other: calls=2,failed=2
+cmdstat_itemdel: calls=0,failed=0
+cmdstat_rec: calls=0,failed=0
+cmdstat_top: calls=0,failed=0
+cmdstat_info: calls=1,failed=0
+cmdstat_config: calls=0,failed=0
+cmdstat_dump: calls=0,failed=0
+cmdstat_cache: calls=0,failed=0
+cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 16
+used_memory_bytes: 0
 used_memory_human: 0.00 MB
 memory_health: HEALTHY
 
 # Cache
 cache_entries: 0
 cache_hits: 0
-cache_misses: 9
+cache_misses: 0
 cache_hit_rate: 0.0000
 
 # Data
-id_count: 2
-ctx_count: 1
-vector_count: 1
-event_count: 4
+id_count: 0
+ctx_count: 0
+vector_count: 0
+event_count: 0
+deleted_items: 0
+deleted_item_events_dropped: 0
 END
 ```
 
-`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。
+`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数です。
 
 ### `CONFIG`
 
@@ -432,21 +613,30 @@ END
 
 `in_progress` 状態は `pid` を、`failed` 状態は `error` を追加します。
 
-`DUMP LOAD` は稼働中のストアをスナップショットの内容で置き換え、ANN 索引を再構築し、キャッシュを消去します。WAL を設定している場合は、そのスナップショットを復旧の基点にし、読み込み前の WAL の末尾を破棄します。WAL がない場合、再起動時の復旧は通常どおり更新時刻が最も新しいスナップショットを選びます。`DUMP VERIFY` は読み込まずに整合性を検査します。`DUMP INFO` はヘッダを読みます。
+`DUMP LOAD` は稼働中のストアをスナップショットの内容で置き換え、ANN 索引を再構築し、キャッシュを消去します。WAL を設定している場合は、そのスナップショットを復旧の基点にし、読み込み前の WAL の末尾を破棄します。WAL がない場合、再起動時の復旧は通常どおり更新時刻が最も新しいスナップショットを選びます。`DUMP VERIFY` は読み込まずに整合性を検査します。`DUMP INFO` はヘッダを読みます。空のサーバから始めた例です。
 
 ```text
+> VECSET item1 0.1 0.2 0.3 0.4
+OK VECSET
+
+> EVENT user_alice ADD item1 100
+OK EVENT
+
+> DUMP SAVE nvecd.nvec
+OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/nvecd.nvec
+
 > DUMP INFO nvecd.nvec
 OK DUMP_INFO /var/lib/nvecd/snapshots/nvecd.nvec
-version: 1
-stores: 4
+version: 2
+stores: 6
 flags: 16
-file_size: 476
-timestamp: 1788427643
+file_size: 374
+timestamp: 1795872917
 has_statistics: false
 END
 ```
 
-`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`／`SIMV` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 4 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
+`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 5 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
 
 ### `CACHE`
 
@@ -515,7 +705,7 @@ DEBUG OFF
 OK DEBUG_ON
 ```
 
-有効な間は、すべての `SIM` と `SIMV` の応答が結果の後ろに追加のブロックを運びます。
+有効な間は、すべての `SIM`、`SIMV`、`REC`、`TOP` の応答が結果の後ろに追加のブロックを運びます。
 
 ```text
 > SIM item1 3 using=vectors
@@ -527,7 +717,7 @@ candidates: 0
 results: 0
 ```
 
-`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vector`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
+`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vector`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
 
 ### 実行時変数
 
@@ -595,7 +785,7 @@ cache.ttl_seconds=600 (mutable)
 | `NOAUTH Authentication required` | 未認証接続での書き込み／管理コマンド |
 | `ERR invalid password` | `AUTH` のパスワード誤り |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` が反映中 |
-| `READONLY Snapshot in progress` | `lock` モードの `DUMP SAVE` がストアを掴んでいる間の `EVENT`、`VECSET`、`VECDEL`、`METASET` |
+| `READONLY Snapshot in progress` | `lock` モードの `DUMP SAVE` がストアを掴んでいる間の `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL` |
 | `READONLY Persistence failure; writes are refused until restart` | WAL 追記の失敗後の同じ書き込み。再起動でしか解除されない |
 | `AUTH requires 1 argument: <password>` | 区切りの後に何もない `AUTH` |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` の引数個数 |
@@ -609,8 +799,8 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid timestamp value: <v>` | `timestamp=` が 64 ビットに収まる符号なし 10 進数字でない |
 | `Invalid option: <t> (expected timestamp=<value>)` | スコアの後（`DEL` では ID の後）のトークンが `timestamp=` でない |
 | `Context cannot be empty` ／ `ID cannot be empty` | `EVENT` のコンテキストまたはアイテム ID が空 |
-| `Context must not contain whitespace or control characters` | `EVENT` のコンテキストに `0x20` 以下または `0x7F` のバイトがある |
-| `ID must not contain whitespace or control characters` | `EVENT` のアイテム ID と、`VECSET`、`VECDEL`、`METASET`、`SIM` の ID に対する同じ規則 |
+| `Context must not contain whitespace or control characters` | `EVENT` または `REC` のコンテキストに `0x20` 以下のバイトか `0x7F` が含まれる |
+| `ID must not contain whitespace or control characters` | 同じ規則を、`EVENT` のアイテム ID、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`SIM` の ID、`exclude=` の各要素に適用 |
 | `VECSET requires at least 2 arguments: <id> <floats>` | `VECSET` の引数個数 |
 | `Invalid float: <t>` | 末尾に余分な文字が付いた浮動小数点トークン（16 進表記を含む）、`nan` や `inf` などの非有限の綴り、または浮動小数点の範囲を超える大きさ |
 | `Failed to parse float: <t>` | そもそも数値でない浮動小数点トークン |

@@ -105,6 +105,9 @@ The destructor disconnects.
 | `Expected<void, Error> Vecset(const std::string& id, const std::vector<float>& vector) const` | success or error |
 | `Expected<void, Error> Vecdel(const std::string& id) const` | success or error |
 | `Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const` | success or error |
+| `Expected<void, Error> Itemdel(const std::string& id) const` | success or error |
+
+`Itemdel` sends `ITEMDEL`, which permanently deletes the item from every store; afterwards the server refuses `Vecset` and `Metaset` for that ID and drops its events. [protocol.md](./protocol.md) describes the command.
 
 `type` must be exactly `"ADD"`, `"SET"` or `"DEL"`, upper case; the client rejects anything else locally with `kClientInvalidArgument` rather than sending it. For `ADD` and `SET` the score must lie in 0–100, also checked locally. `DEL` ignores `score` and omits it from the wire command.
 
@@ -122,9 +125,18 @@ Every string argument is checked for bytes the line protocol cannot carry — NU
 
 ```cpp
 struct SearchOptions {
-  std::string filter;              // metadata filter expression
-  std::optional<float> min_score;  // minimum score threshold
-  std::optional<bool> adaptive;    // adaptive fusion toggle; SIM fusion only
+  std::string filter;                // metadata filter expression
+  std::optional<float> min_score;    // minimum score threshold
+  std::optional<bool> adaptive;      // adaptive fusion toggle; SIM and REC fusion only
+  std::vector<std::string> exclude;  // item IDs to leave out of the results
+  std::string diversify;             // per-value cap in "<field>:<n>" form
+  bool explain = false;              // request the score breakdown (SIM and REC)
+};
+
+struct RecOptions {
+  SearchOptions search;              // search filters and result controls
+  std::optional<uint32_t> seeds;     // maximum number of seeds
+  std::optional<bool> exclude_seen;  // leave the context's own items out
 };
 ```
 
@@ -132,10 +144,16 @@ struct SearchOptions {
 |---|
 | `Expected<SimResponse, Error> Sim(const std::string& id, uint32_t top_k = 10, const std::string& mode = "fusion", const SearchOptions& options = {}) const` |
 | `Expected<SimResponse, Error> Simv(const std::vector<float>& vector, uint32_t top_k = 10, const std::string& mode = "vectors", const SearchOptions& options = {}) const` |
+| `Expected<SimResponse, Error> Rec(const std::string& ctx, uint32_t top_k = 10, const std::string& mode = "fusion", const RecOptions& options = {}) const` |
+| `Expected<SimResponse, Error> Top(uint32_t top_k = 10, const SearchOptions& options = {}) const` |
 
 ```cpp
 struct SimResultItem { std::string id; float score; };
-struct SimResponse { std::vector<SimResultItem> results; std::string mode; };
+struct SimResponse {
+  std::vector<SimResultItem> results;
+  std::string mode;
+  std::vector<std::string> explain;  // one raw line per result, empty unless requested
+};
 ```
 
 An unset `SearchOptions` field is omitted from the command, which leaves the server's default in force. `filter` uses the grammar documented in [protocol.md](./protocol.md).
@@ -143,6 +161,10 @@ An unset `SearchOptions` field is omitted from the command, which leaves the ser
 `Sim` sends `using=<mode>` when `mode` is non-empty, and `adaptive=on|off` when `options.adaptive` is set. `Simv` sends neither: the wire command has no mode and no adaptive option, so a vector search is the only search it can run. Its `mode` must be empty or `"vectors"`; any other value, such as `"events"` or `"fusion"`, is rejected with `kClientInvalidArgument` before anything is sent, and `SimResponse::mode` is always `"vectors"`.
 
 An empty query vector is rejected locally with `kClientInvalidArgument`.
+
+`exclude` is sent as one `exclude=` list joined with `|`, and `diversify` as the `diversify=` token unchanged. With `explain` set, the reply's `# EXPLAIN` lines are stored in `SimResponse::explain` as received, one per result in result order; the client does not parse them. `Simv` and `Top` forward `explain` too, and the server refuses it with `kClientServerError`.
+
+`Rec` sends `REC` for the context `ctx`, with `using=<mode>` when `mode` is non-empty and `seeds=` and `exclude_seen=on|off` only when those fields are set. A context with no history is an empty `results`, not an error. `Top` sends `TOP`, and its `SimResponse::mode` is always `"popularity"`. `TOP` takes neither `min_score` nor `adaptive`; the client sends them when set and the server answers `kClientServerError`, so leave them unset.
 
 ### Administration
 
@@ -178,6 +200,8 @@ struct ServerInfo {
   uint64_t vector_count;
   uint64_t id_count;
   uint64_t ctx_count;
+  uint64_t deleted_items;                 // number of IDs on the deleted list
+  uint64_t deleted_item_events_dropped;   // number of events dropped because their item was on the deleted list
 };
 ```
 
@@ -310,11 +334,14 @@ int nvecdclient_vecset(NvecdClient_C* client, const char* id,
                        const float* vector, size_t dimension);
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
+int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 ```
 
 `type` is `"ADD"`, `"SET"` or `"DEL"`; `score` is ignored for `"DEL"`. `vector` points at `dimension` floats and is copied before the call returns.
 
 `metadata` is the same string expression the C++ `Metaset` takes — `"category:books,active:true"` — not JSON. A binding that mirrors the HTTP `/metaset` route's object argument has to flatten it first.
+
+`nvecdclient_itemdel` sends `ITEMDEL` and returns `0` whether or not the server knew the ID.
 
 ### Search
 
@@ -325,7 +352,18 @@ typedef struct {
   int         has_min_score;
   int         adaptive;
   int         has_adaptive;
+  const char* exclude;     /* NULL or "" = none; otherwise IDs joined with '|' */
+  const char* diversify;   /* NULL or "" = none; otherwise "<field>:<n>" */
+  int         explain;     /* non-zero requests the score breakdown */
 } NvecdSearchOptions_C;
+
+typedef struct {
+  NvecdSearchOptions_C search;
+  uint32_t             seeds;
+  int                  has_seeds;
+  int                  exclude_seen;
+  int                  has_exclude_seen;
+} NvecdRecOptions_C;
 
 typedef struct { char* id; float score; } NvecdSimResultItem_C;
 
@@ -333,6 +371,7 @@ typedef struct {
   NvecdSimResultItem_C* results;
   size_t                count;
   char*                 mode;
+  char**                explain;  /* count raw lines, or NULL when not requested */
 } NvecdSimResponse_C;
 
 int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k,
@@ -346,11 +385,18 @@ int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimen
                         uint32_t top_k, const char* mode,
                         const NvecdSearchOptions_C* options,
                         NvecdSimResponse_C** result);
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k,
+                    const char* mode, const NvecdRecOptions_C* options,
+                    NvecdSimResponse_C** result);
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k,
+                    const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
 ```
 
-A `NULL` `mode` means `"fusion"` for the two `sim` functions and `"vectors"` for the two `simv` functions. The `_ex` variants add filtering; `options` may be `NULL`, and `min_score` and `adaptive` are read only when their `has_` companion is non-zero. `adaptive` reaches the wire only from `sim_ex`, because `SIMV` has no adaptive option.
+A `NULL` `mode` means `"fusion"` for the two `sim` functions and `"vectors"` for the two `simv` functions. The `_ex` variants add filtering; `options` may be `NULL`, and `min_score` and `adaptive` are read only when their `has_` companion is non-zero. `adaptive` reaches the wire only from `sim_ex` and `nvecdclient_rec`, because `SIMV` has no adaptive option and `TOP` refuses it.
 
-On success `*result` receives a heap-allocated response the caller owns. Free it with `nvecdclient_free_sim_response`, which frees each `id`, the `results` array, `mode` and the response itself in one call; freeing any member individually is a double free. On failure `*result` is set to `NULL`.
+`nvecdclient_rec` treats a `NULL` `mode` as `"fusion"` and a `NULL` `options` as the server defaults; `seeds` and `exclude_seen` are read only when their `has_` companion is non-zero. `nvecdclient_top` takes the same options struct as the search functions and reports `mode` as `"popularity"`. When `explain` was requested, `explain` holds one string per result; otherwise it is `NULL`.
+
+On success `*result` receives a heap-allocated response the caller owns. Free it with `nvecdclient_free_sim_response`, which frees each `id`, the `results` array, `mode` and the response itself in one call; freeing any member individually is a double free. It frees the `explain` lines as well. On failure `*result` is set to `NULL`.
 
 ### Administration
 
@@ -390,7 +436,7 @@ Every `-1` return from a call with a non-`NULL` handle leaves a message describi
 | Producer | Free with |
 |---|---|
 | `nvecdclient_create` | `nvecdclient_destroy` |
-| `nvecdclient_sim`, `nvecdclient_sim_ex`, `nvecdclient_simv`, `nvecdclient_simv_ex` | `nvecdclient_free_sim_response` |
+| `nvecdclient_sim`, `nvecdclient_sim_ex`, `nvecdclient_simv`, `nvecdclient_simv_ex`, `nvecdclient_rec`, `nvecdclient_top` | `nvecdclient_free_sim_response` |
 | `nvecdclient_info` | `nvecdclient_free_server_info` |
 | `nvecdclient_get_config`, `nvecdclient_save`, `nvecdclient_load`, `nvecdclient_verify`, `nvecdclient_dump_info`, `nvecdclient_dump_status`, `nvecdclient_cache_stats` | `nvecdclient_free_string` |
 | `nvecdclient_get_last_error` | do not free |

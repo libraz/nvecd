@@ -56,7 +56,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 上の範囲に加えて意味の面で検査される規則があります。`ctx_buffer_size` は 0 より大きく、`min_support` は負でなく、`decay_alpha` は 0.0〜1.0 に収まり、`temporal_half_life_sec` は 0 より大きく、`negative_weight` は 0.0〜1.0 に収まる必要があります。
 
-`temporal_half_life_sec` は `temporal_cooccurrence` が true でなければ効かず、`negative_weight` は `negative_signals` が true でなければ効きません。グラフの成長を抑える境界は `max_contexts`、`max_neighbors_per_item`、`min_support` の 3 つです。既定値のままではグラフは無制限で、データに比例して増えます。
+`temporal_half_life_sec` が共起の組を重み付けるのは `temporal_cooccurrence` が true のときだけですが、`REC` はその設定に関係なくシードの重み付けにこの値を使います。`negative_weight` は `negative_signals` が true でなければ効きません。グラフの成長を抑える境界は `max_contexts`、`max_neighbors_per_item`、`min_support` の 3 つです。既定値のままではグラフは無制限で、データに比例して増えます。
 
 ## `vectors`
 

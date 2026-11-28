@@ -199,7 +199,7 @@ therefore keeps paying for the deleted rows until the ratio crosses.
 
 ## Metadata and filtering
 
-Metadata is registered per item and requires the vector to exist:
+Metadata is registered per item. It does not need a vector, and `VECDEL` leaves it in place:
 
 ```bash
 METASET item42 category:shoes,price:8900,in_stock:true

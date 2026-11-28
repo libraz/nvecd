@@ -11,7 +11,7 @@ nvecd keeps its data in memory. Two mechanisms put that data on disk: a snapshot
 | `fork` (default) | The process forks; the child serializes the copy-on-write image while the parent keeps serving | Write traffic during the child's run dirties pages, and each dirtied page is copied |
 | `lock` | The server publishes a read-only flag, drains in-flight writes, and serializes in the calling thread | Every write is refused for the whole serialization; searches keep being served |
 
-Fork is the default because the parent excludes writers only across the sequence capture and the `fork()` call, not across the serialization. Lock mode has no copy-on-write memory cost, but a client that sends `EVENT`, `VECSET`, `VECDEL` or `METASET` during a lock-mode save receives `ERROR READONLY Snapshot in progress`.
+Fork is the default because the parent excludes writers only across the sequence capture and the `fork()` call, not across the serialization. Lock mode has no copy-on-write memory cost, but a client that sends `EVENT`, `VECSET`, `VECDEL`, `METASET` or `ITEMDEL` during a lock-mode save receives `ERROR READONLY Snapshot in progress`.
 
 `snapshot.mode` governs `DUMP SAVE`. Automated snapshots — the scheduler's and the decay maintenance snapshot written without a WAL — always use the fork writer regardless of the setting.
 
@@ -73,7 +73,18 @@ Store data        store_count uint32
 
 The whole-file CRC32 lives in the header, not at the end of the file. The writer emits the header with that field zeroed, writes every section, seeks back to record the real total size, then recomputes the CRC32 over the complete file with the field still zeroed and patches it in at its fixed offset.
 
-There are **four** store sections, written in this order: `events`, `co_occurrence`, `vectors`, `metadata`. The reader accepts three (a snapshot written with no metadata store) or four, rejects any other name, and rejects a repeated name.
+The current format is version 2. It always writes **six** store sections, in this order: `events`, `co_occurrence`, `vectors`, `metadata`, `deleted_items`, `item_scores`. A version 2 file must carry exactly those six in that order. A version 1 file, written before the last two existed, carries three sections (no metadata store) or four, and is still read. The reader rejects an unknown name, a repeated name, and a section out of order.
+
+| Section | Contents |
+|---|---|
+| `deleted_items` | `uint32` count, then that many item IDs as length-prefixed strings |
+| `item_scores` | `uint32` count, then that many entries of an item ID (length-prefixed string) and its popularity as a little-endian `float64` |
+
+The load also checks what the two sections mean, not only their checksums. A repeated ID in `deleted_items` and a repeated ID in `item_scores` are each rejected. So is a popularity that is not finite or not above zero. A deleted ID that still has state in any other section — an event, a co-occurrence row, a vector, metadata or a popularity score — fails the load with `Deleted item '<id>' has live state`, because a snapshot that holds both contradicts itself.
+
+Loading a version 1 file starts with an empty deleted list and no popularity scores. `TOP` then counts only the events applied after the load.
+
+A release that predates version 2 refuses such a file with `Unsupported version: 2`. To move back to that release, restore a version 1 snapshot taken before the upgrade.
 
 The flags word carries `kWithCRC` (`0x10`), which is always set, and `kWithStatistics` (`0x08`), set only when the caller supplies statistics. Neither the server's save paths nor the fork child supplies them, so snapshots written by a running server report `flags: 16` and `has_statistics: false`.
 
@@ -83,7 +94,7 @@ The format rejects a file larger than 3 GiB.
 
 `DUMP VERIFY` runs the fast check: the file exists and is readable, the magic and version are right, the length on disk equals `total_file_size`, and the whole-file CRC32 matches. It does not verify individual section checksums and does not deserialize anything, which makes it cheap enough for a periodic health check.
 
-A load is the full check. It repeats everything above and additionally verifies the CRC32 of the config section, the statistics section, each store's statistics, and each store's data, and it fails on trailing bytes inside any section. A failure reports which section failed — the error names the config, statistics, event store, co-occurrence, vector store or metadata store checksum specifically.
+A load is the full check. It repeats everything above and additionally verifies the CRC32 of the config section, the statistics section, each store's statistics, and each store's data, and it fails on trailing bytes inside any section. A failure reports which section failed — the error names the config, statistics, event store, co-occurrence, vector store, metadata store, deleted items or item scores checksum specifically.
 
 Both size validation and CRC32 verification catch a truncated file, which is the shape a snapshot takes when the disk fills mid-write. The atomic rename means a partially written snapshot never appears under its final name in the first place.
 
@@ -97,15 +108,15 @@ Segments are files named `wal-NNNNNN.log` in `wal.dir`. Each starts with an 8-by
 [body_length uint32] [crc32 uint32] [sequence uint64] [timestamp_us uint64] [op uint8] [payload]
 ```
 
-Sequence numbers are contiguous across segments; replay treats a gap as corruption. The record kinds written are an event add, an event delete, a vector set, a vector delete, a metadata set, and a co-occurrence maintenance epoch that records a decay factor and whether the pass also pruned.
+Sequence numbers are contiguous across segments; replay treats a gap as corruption. The record kinds written are an event add, an event delete, a vector set, a vector delete, a metadata set, an item delete, and a co-occurrence maintenance epoch that records a decay factor and whether the pass also pruned.
 
 ### Ordering
 
-**The record is appended before the in-memory mutation, not after.** A write handler validates the command, appends the record, and only then applies it to the stores. A refused append propagates as an error, so a client never receives `OK` for a write the log would not accept; the server also latches a fail-stop state, because a WAL that cannot accept a record can no longer describe what the server did. Until a restart, `EVENT`, `VECSET`, `VECDEL` and `METASET` are refused with `ERROR READONLY Persistence failure; writes are refused until restart` on both surfaces; the latch is separate from the lock-mode snapshot flag, so a save finishing does not clear it.
+**The record is appended before the in-memory mutation, not after.** A write handler validates the command, appends the record, and only then applies it to the stores. A refused append propagates as an error, so a client never receives `OK` for a write the log would not accept; the server also latches a fail-stop state, because a WAL that cannot accept a record can no longer describe what the server did. Until a restart, `EVENT`, `VECSET`, `VECDEL`, `METASET` and `ITEMDEL` are refused with `ERROR READONLY Persistence failure; writes are refused until restart` on both surfaces; the latch is separate from the lock-mode snapshot flag, so a save finishing does not clear it.
 
-An event that the deduplication window rejects is applied as a no-op and writes no record.
+An event that the deduplication window rejects is applied as a no-op and writes no record. An event for an item that `ITEMDEL` deleted is dropped the same way and writes no record either.
 
-The mutation and its append run together under a serialization mutex shared by the TCP and HTTP surfaces. WAL order therefore matches dependency order across both: a `METASET` that observed a vector cannot be replayed before the `VECSET` that created it.
+The mutation and its append run together under a serialization mutex shared by the TCP and HTTP surfaces. WAL order therefore matches dependency order across both: a `VECDEL` cannot be replayed before the `VECSET` that created the vector it removed, and a `VECSET` refused after an `ITEMDEL` never reaches the log at all.
 
 ### fsync policy
 
@@ -125,7 +136,7 @@ Truncation is the only thing that reclaims WAL space, and it runs solely as part
 
 `wal.include_vectors: false` omits the vector payload: a `VECSET` writes no record, unless it carries metadata (the HTTP `/vecset` form), in which case that metadata is logged as the equivalent `METASET` record. Operators choose it when snapshots are their intended durability boundary for vector data and the log only needs to carry events and metadata.
 
-The consequence is direct: **a vector written while that setting was off cannot be recovered from the WAL.** Only a snapshot taken after the write holds it. Replay tolerates the resulting gap narrowly — a `VECDEL` or `METASET` whose subject vector is missing is a deliberate absence rather than corruption, so it is skipped and counted. `INFO` reports the running total as `wal_replay_records_skipped`, so the size of the gap survives log rotation. Replay likewise skips and counts a record that validation added after it was logged now rejects: a `VECSET` whose item ID would break the line protocol (empty, or carrying whitespace or a control byte) or whose components the store refuses, and a legacy text `METASET` record whose pairs used a comparison or `in(...)`, which the `METASET` grammar now rejects instead of storing one value. Every other operation and every other failure, including a CRC mismatch, a truncation anywhere but the end of the newest segment, a decode failure or a dimension mismatch, stops recovery.
+The consequence is direct: **a vector written while that setting was off cannot be recovered from the WAL.** Only a snapshot taken after the write holds it. Replay tolerates the resulting gap narrowly — a `VECDEL` whose subject vector is missing is a deliberate absence rather than corruption, so it is skipped and counted. A `METASET` no longer depends on a vector, so it replays whether or not one exists, and an `ITEMDEL` is never skipped. `INFO` reports the running total as `wal_replay_records_skipped`, so the size of the gap survives log rotation. Replay likewise skips and counts a record that validation added after it was logged now rejects: a `VECSET` whose item ID would break the line protocol (empty, or carrying whitespace or a control byte) or whose components the store refuses, and a legacy text `METASET` record whose pairs used a comparison or `in(...)`, which the `METASET` grammar now rejects instead of storing one value. Every other operation and every other failure, including a CRC mismatch, a truncation anywhere but the end of the newest segment, a decode failure or a dimension mismatch, stops recovery.
 
 ## Restart recovery
 
@@ -174,13 +185,15 @@ One snapshot session runs at a time: a lock-mode save, a load, or a background s
 nvecd-cli DUMP INFO backup.nvec
 ```
 
+For a snapshot of a server that holds one four-dimensional vector and one event (`VECSET item1 0.1 0.2 0.3 0.4`, then `EVENT user_alice ADD item1 100`), the header reads:
+
 ```text
 OK DUMP_INFO /var/lib/nvecd/snapshots/backup.nvec
-version: 1
-stores: 4
+version: 2
+stores: 6
 flags: 16
-file_size: 20481
-timestamp: 1767225600
+file_size: 374
+timestamp: 1795872917
 has_statistics: false
 END
 ```
@@ -253,3 +266,17 @@ Copy only the snapshot file. The `.walseq` sidecar is bound to the WAL of the ma
 In fork mode `DUMP SAVE` returns before the file is complete, so a script that copies immediately copies a partial file. Poll `DUMP STATUS` until it reports `completed` for that path, or use `DUMP VERIFY` on the destination before loading — which is worth doing regardless, since it is the only check that the transfer itself was clean.
 
 For a backup, copying a completed snapshot file is sufficient: it is a self-contained image whose integrity is verifiable offline. The WAL is not a backup artifact — it is truncated against each snapshot and describes only the interval since the last one.
+
+### Restoring after ITEMDEL
+
+The deleted list lives in the snapshot, so restoring a snapshot taken before an `ITEMDEL` brings the item back with everything it had at that time. With a WAL configured, `DUMP LOAD` also discards the WAL tail that held the delete. Restart recovery is not affected: it replays the `ITEMDEL` records written after the snapshot it loads.
+
+After restoring an older snapshot, the application re-issues its deletions. `ITEMDEL` succeeds for an ID that is already deleted and for one nvecd has never seen, so re-sending the application's whole deletion list is safe.
+
+### Upgrading from a release without ITEMDEL
+
+Take a `DUMP SAVE` before stopping the old server, and let the new one start from that snapshot.
+
+In a release without `ITEMDEL`, `VECDEL` also removed the item's metadata. Now `VECDEL` removes only the vector. A WAL written by the older release still holds its `VECDEL` records, and replaying them on the new server keeps the metadata those deletes had removed. A snapshot taken just before the upgrade truncates the WAL, so no such record is replayed.
+
+The older snapshot itself loads as version 1, as described under [Snapshot file format](#snapshot-file-format). The first snapshot the new server writes is version 2, which the older release cannot read.

@@ -13,7 +13,9 @@ described alongside its range in [configuration.md](./configuration.md).
 
 Complete `SIM` and `SIMV` result lists, as returned by the engine — the IDs and
 their scores, before `min_score` is applied. Nothing else is cached: writes,
-`INFO`, `CONFIG` and the snapshot commands never consult it.
+`INFO`, `CONFIG` and the snapshot commands never consult it, and neither do
+`REC` and `TOP`. A `SIM` or `SIMV` with a non-empty `exclude=`, or with
+`explain=on`, neither reads nor fills the cache.
 
 Each entry is classified into one of three search types, which carry independent
 policies:
@@ -35,14 +37,14 @@ The key is the MD5 digest of a string built from the query and the state it was
 answered against. For `SIM`:
 
 ```text
-SIM:<id>:<top_k>:<mode>:a<adaptive>:g<co_occurrence_gen>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<filter>]
+SIM:<id_len>:<id>:<top_k>:<mode_len>:<mode>:a<adaptive>:g<co_occurrence_gen>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<filter_len>:<filter>][:x<field_len>:<field>:<limit>]
 ```
 
 For `SIMV` the item ID is replaced by an MD5 digest of the raw bytes of the query
 vector, and the co-occurrence generation and mode are absent:
 
 ```text
-SIMV:<vector_digest>:<top_k>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<filter>]
+SIMV:<vector_digest>:<top_k>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<filter_len>:<filter>][:x<field_len>:<field>:<limit>]
 ```
 
 `<adaptive>` is `on`, `off`, or `default` when the query did not specify it —
@@ -58,11 +60,16 @@ matter of checking whether any component differs:
 - A different `using=` mode is a different key.
 - The filter expression enters the key **verbatim**, as the caller wrote it.
   `filter=a=1,b=2` and `filter=b=2,a=1` are different keys for the same filter.
+- A `diversify=` cap is part of the key, field and limit together; a query
+  without one has no `:x` part.
 - Four generation counters are in the key. `co_occurrence_gen` advances on any
   event that changes a co-occurrence score, and on each decay cycle;
   `vector_gen` on any `VECSET` or `VECDEL`; `metadata_gen` on any `METASET` and
   on any write that carries metadata; `dataset_gen` on a `DUMP LOAD` and on
   startup recovery.
+
+Each free-form field is written as its byte length, a colon, and the bytes, so
+no ID, mode or filter text can run into the field after it.
 
 `min_score` is deliberately absent. It is applied to the result after the cache
 returns it, so one cached list serves every cutoff — a query at `min_score=0.5`
@@ -150,7 +157,8 @@ limited to repeats of a query issued between two such writes.
 Two writes are broader. `METASET`, and a `VECSET` that carries metadata, clear
 the cache outright: a metadata change alters which items *any* filtered query
 returns, and metadata is not what the reverse index tracks, so there is no
-narrower set of entries to erase.
+narrower set of entries to erase. An `ITEMDEL` that removed anything clears the
+cache as well, because the deleted item can sit anywhere in a cached list.
 
 The insert side is guarded to match. A result is stored only if the cache is
 still the same published instance it was looked up in, still enabled, and all

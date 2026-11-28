@@ -105,6 +105,9 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 | `Expected<void, Error> Vecset(const std::string& id, const std::vector<float>& vector) const` | 成功またはエラー |
 | `Expected<void, Error> Vecdel(const std::string& id) const` | 成功またはエラー |
 | `Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const` | 成功またはエラー |
+| `Expected<void, Error> Itemdel(const std::string& id) const` | 成功またはエラー |
+
+`Itemdel` は `ITEMDEL` を送り、アイテムをすべてのストアから恒久的に削除します。削除後、サーバーはその ID への `Vecset` と `Metaset` を拒否し、イベントを捨てます。コマンドの説明は [protocol.md](./protocol.md) にあります。
 
 `type` は大文字の `"ADD"`、`"SET"`、`"DEL"` のいずれかでなければなりません。それ以外はクライアント側で `kClientInvalidArgument` として拒否し、送信しません。`ADD` と `SET` のスコアは 0〜100 に収まる必要があり、これもクライアント側で検査します。`DEL` は `score` を無視し、ワイヤ上のコマンドからも省きます。
 
@@ -122,9 +125,18 @@ client.Metaset("item1", "category:books,active:true");
 
 ```cpp
 struct SearchOptions {
-  std::string filter;              // メタデータのフィルタ式
-  std::optional<float> min_score;  // スコアの下限
-  std::optional<bool> adaptive;    // 適応的な統合の切り替え。SIM の統合検索のみ
+  std::string filter;                // メタデータのフィルタ式
+  std::optional<float> min_score;    // スコアの下限
+  std::optional<bool> adaptive;      // 適応的な統合の切り替え。SIM と REC の統合検索のみ
+  std::vector<std::string> exclude;  // 結果から除くアイテム ID
+  std::string diversify;             // "<field>:<n>" 形式の値ごとの上限
+  bool explain = false;              // スコアの内訳を求める（SIM と REC）
+};
+
+struct RecOptions {
+  SearchOptions search;              // 検索の絞り込みと結果の制御
+  std::optional<uint32_t> seeds;     // シード数の上限
+  std::optional<bool> exclude_seen;  // コンテキスト自身のアイテムを除く
 };
 ```
 
@@ -132,10 +144,16 @@ struct SearchOptions {
 |---|
 | `Expected<SimResponse, Error> Sim(const std::string& id, uint32_t top_k = 10, const std::string& mode = "fusion", const SearchOptions& options = {}) const` |
 | `Expected<SimResponse, Error> Simv(const std::vector<float>& vector, uint32_t top_k = 10, const std::string& mode = "vectors", const SearchOptions& options = {}) const` |
+| `Expected<SimResponse, Error> Rec(const std::string& ctx, uint32_t top_k = 10, const std::string& mode = "fusion", const RecOptions& options = {}) const` |
+| `Expected<SimResponse, Error> Top(uint32_t top_k = 10, const SearchOptions& options = {}) const` |
 
 ```cpp
 struct SimResultItem { std::string id; float score; };
-struct SimResponse { std::vector<SimResultItem> results; std::string mode; };
+struct SimResponse {
+  std::vector<SimResultItem> results;
+  std::string mode;
+  std::vector<std::string> explain;  // 結果ごとに 1 行の生の文字列。求めなければ空
+};
 ```
 
 `SearchOptions` の未設定フィールドはコマンドから省かれ、サーバーの既定値がそのまま効きます。`filter` は [protocol.md](./protocol.md) に記載した文法を使います。
@@ -143,6 +161,10 @@ struct SimResponse { std::vector<SimResultItem> results; std::string mode; };
 `Sim` は `mode` が空でなければ `using=<mode>` を、`options.adaptive` が設定されていれば `adaptive=on|off` を送ります。`Simv` はどちらも送りません。ワイヤ上のコマンドにモードも adaptive オプションも存在しないため、実行できるのはベクトル検索だけです。`mode` は空文字列か `"vectors"` でなければならず、`"events"` や `"fusion"` などそれ以外の値は、何も送信せずに `kClientInvalidArgument` で拒否されます。`SimResponse::mode` は常に `"vectors"` です。
 
 空のクエリベクトルはクライアント側で `kClientInvalidArgument` として拒否されます。
+
+`exclude` は `|` でつないだ 1 つの `exclude=` の並びとして、`diversify` は `diversify=` のトークンとしてそのまま送ります。`explain` を立てると、応答の `# EXPLAIN` の行が受け取ったままの形で `SimResponse::explain` に入ります。結果ごとに 1 行で、順序は結果と同じです。クライアントはこの行を解析しません。`Simv` と `Top` も `explain` をそのまま送り、サーバーが `kClientServerError` で拒否します。
+
+`Rec` はコンテキスト `ctx` に対して `REC` を送ります。`mode` が空でなければ `using=<mode>` を付け、`seeds=` と `exclude_seen=on|off` は対応するフィールドが設定されているときだけ付けます。履歴のないコンテキストはエラーではなく、空の `results` になります。`Top` は `TOP` を送り、その `SimResponse::mode` は常に `"popularity"` です。`TOP` は `min_score` も `adaptive` も取りません。クライアントは設定されていれば送り、サーバーが `kClientServerError` を返すので、この 2 つは設定しないでください。
 
 ### 管理
 
@@ -178,6 +200,8 @@ struct ServerInfo {
   uint64_t vector_count;
   uint64_t id_count;
   uint64_t ctx_count;
+  uint64_t deleted_items;                 // 削除済みリストにある ID の数
+  uint64_t deleted_item_events_dropped;   // アイテムが削除済みリストにあったために捨てたイベントの数
 };
 ```
 
@@ -310,11 +334,14 @@ int nvecdclient_vecset(NvecdClient_C* client, const char* id,
                        const float* vector, size_t dimension);
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
+int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 ```
 
 `type` は `"ADD"`、`"SET"`、`"DEL"` のいずれかで、`"DEL"` では `score` は無視されます。`vector` は `dimension` 個の float を指し、呼び出しが返る前にコピーされます。
 
 `metadata` は C++ の `Metaset` と同じ文字列の式（`"category:books,active:true"`）であって、JSON ではありません。HTTP の `/metaset` のオブジェクト引数を模したバインディングは、先に平坦化する必要があります。
+
+`nvecdclient_itemdel` は `ITEMDEL` を送り、サーバーがその ID を知っていたかどうかにかかわらず `0` を返します。
 
 ### 検索
 
@@ -325,7 +352,18 @@ typedef struct {
   int         has_min_score;
   int         adaptive;
   int         has_adaptive;
+  const char* exclude;     /* NULL または "" = なし。それ以外は '|' でつないだ ID */
+  const char* diversify;   /* NULL または "" = なし。それ以外は "<field>:<n>" */
+  int         explain;     /* 非ゼロでスコアの内訳を求める */
 } NvecdSearchOptions_C;
+
+typedef struct {
+  NvecdSearchOptions_C search;
+  uint32_t             seeds;
+  int                  has_seeds;
+  int                  exclude_seen;
+  int                  has_exclude_seen;
+} NvecdRecOptions_C;
 
 typedef struct { char* id; float score; } NvecdSimResultItem_C;
 
@@ -333,6 +371,7 @@ typedef struct {
   NvecdSimResultItem_C* results;
   size_t                count;
   char*                 mode;
+  char**                explain;  /* count 行の生の文字列。求めなければ NULL */
 } NvecdSimResponse_C;
 
 int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k,
@@ -346,11 +385,18 @@ int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimen
                         uint32_t top_k, const char* mode,
                         const NvecdSearchOptions_C* options,
                         NvecdSimResponse_C** result);
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k,
+                    const char* mode, const NvecdRecOptions_C* options,
+                    NvecdSimResponse_C** result);
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k,
+                    const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
 ```
 
-`mode` が `NULL` の場合、`sim` 系の 2 関数では `"fusion"`、`simv` 系の 2 関数では `"vectors"` になります。`_ex` 系は絞り込みを加えます。`options` は `NULL` でもよく、`min_score` と `adaptive` はそれぞれの `has_` が非ゼロのときにだけ読まれます。`adaptive` がワイヤに届くのは `sim_ex` からだけです。`SIMV` には adaptive オプションがないためです。
+`mode` が `NULL` の場合、`sim` 系の 2 関数では `"fusion"`、`simv` 系の 2 関数では `"vectors"` になります。`_ex` 系は絞り込みを加えます。`options` は `NULL` でもよく、`min_score` と `adaptive` はそれぞれの `has_` が非ゼロのときにだけ読まれます。`adaptive` がワイヤに届くのは `sim_ex` と `nvecdclient_rec` からだけです。`SIMV` には adaptive オプションがなく、`TOP` はこれを拒否するためです。
 
-成功時、`*result` にはヒープ上に確保された応答が入り、その所有権は呼び出し側にあります。解放には `nvecdclient_free_sim_response` を使います。この 1 回の呼び出しで各 `id`、`results` 配列、`mode`、そして応答自身が解放されるため、メンバを個別に解放すると二重解放になります。失敗時、`*result` は `NULL` になります。
+`nvecdclient_rec` は `NULL` の `mode` を `"fusion"`、`NULL` の `options` をサーバーの既定値として扱います。`seeds` と `exclude_seen` は、それぞれの `has_` が非ゼロのときにだけ読まれます。`nvecdclient_top` は検索関数と同じオプション構造体を取り、`mode` を `"popularity"` として返します。`explain` を求めた場合、`explain` は結果ごとに 1 つの文字列を持ち、求めなかった場合は `NULL` です。
+
+成功時、`*result` にはヒープ上に確保された応答が入り、その所有権は呼び出し側にあります。解放には `nvecdclient_free_sim_response` を使います。この 1 回の呼び出しで各 `id`、`results` 配列、`mode`、そして応答自身が解放されるため、メンバを個別に解放すると二重解放になります。`explain` の各行もこの呼び出しで解放されます。失敗時、`*result` は `NULL` になります。
 
 ### 管理
 
@@ -390,7 +436,7 @@ int nvecdclient_debug_off(NvecdClient_C* client);
 | 生成する関数 | 解放に使う関数 |
 |---|---|
 | `nvecdclient_create` | `nvecdclient_destroy` |
-| `nvecdclient_sim`、`nvecdclient_sim_ex`、`nvecdclient_simv`、`nvecdclient_simv_ex` | `nvecdclient_free_sim_response` |
+| `nvecdclient_sim`、`nvecdclient_sim_ex`、`nvecdclient_simv`、`nvecdclient_simv_ex`、`nvecdclient_rec`、`nvecdclient_top` | `nvecdclient_free_sim_response` |
 | `nvecdclient_info` | `nvecdclient_free_server_info` |
 | `nvecdclient_get_config`、`nvecdclient_save`、`nvecdclient_load`、`nvecdclient_verify`、`nvecdclient_dump_info`、`nvecdclient_dump_status`、`nvecdclient_cache_stats` | `nvecdclient_free_string` |
 | `nvecdclient_get_last_error` | 解放しない |

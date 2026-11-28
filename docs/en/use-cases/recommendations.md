@@ -144,17 +144,33 @@ nvecd-cli -p 11017 SIM sprocket 10 using=events
 
 There is no fallback: no amount of tuning makes an unobserved item recommendable from events. That is the cold-start limit, and it is the reason to add vectors.
 
-Metadata filtering is also unavailable in an events-only deployment. `METASET` requires the item to already have a vector, and fails otherwise:
+Metadata filtering works without vectors. `METASET` attaches metadata to any item, including one known only from its events:
 
 ```bash
 nvecd-cli -p 11017 METASET sprocket category:tools
 ```
 
 ```text
-(error) Vector not found for metadata: sprocket
+METASET
 ```
 
-With no metadata stored, any `filter=` on a query matches nothing.
+`filter=` then applies to events-only results as it does to vector results. An item that has never been through `METASET` has no metadata and fails every condition except `!=` and `nin(...)`.
+
+## Recommending for a session
+
+`SIM` answers "what goes with this item". `REC` answers "what goes with what this user has been doing", using the context's own event buffer as the query:
+
+```bash
+nvecd-cli -p 11017 REC alice 5 using=events
+```
+
+The items in the buffer are excluded from the answer by default, so the user is not recommended what they just viewed. A context with no usable history answers with no results rather than an error; `TOP` is the fallback for that case, ranking items by the reactions they have collected across every context:
+
+```bash
+nvecd-cli -p 11017 TOP 5
+```
+
+A removed listing goes away with `ITEMDEL`, which purges it from every buffer and from the graph and keeps late events for it from bringing it back. [Protocol](../protocol.md) has the full option list for all three commands.
 
 ## When vectors start to pay
 
