@@ -8,10 +8,12 @@ from lib.assertions import assert_error, explain_rows, parse_results, result_ids
 
 
 @pytest.fixture
-def ids():
+def ids(created_items):
     """Ids unique to one test, so the shared server's earlier state never leaks in."""
     tag = uuid4().hex
-    return {name: f"rec_{name}_{tag}" for name in ("a", "b", "c", "novec", "ctx", "user")}
+    names = {name: f"rec_{name}_{tag}" for name in ("a", "b", "c", "novec", "ctx", "user")}
+    created_items.extend(names[item] for item in ("a", "b", "c", "novec"))
+    return names
 
 
 @pytest.mark.commands
@@ -84,11 +86,17 @@ class TestRec:
         resp = nvecd.rec(ids["user"], 100, mode="events", explain=False)
         assert "# EXPLAIN" not in resp, resp
 
-    def test_seeds_limits_the_seed_count(self, nvecd, ids):
+    def test_an_operand_spelled_like_explain_is_not_the_option(self, nvecd):
+        """Operand slots hold ids even when they read explain=on, so no EXPLAIN block follows."""
+        assert nvecd.tcp_command("REC explain=on 1") == "OK RESULTS 0"
+        assert nvecd.tcp_command("SIM explain=on 1 using=events") == "OK RESULTS 0"
+
+    def test_seeds_limits_the_seed_count(self, nvecd, ids, created_items):
         """seeds=1 keeps only the latest arrival, so only its neighbours score."""
         tag = uuid4().hex
         early, early_peer = f"rec_early_{tag}", f"rec_early_peer_{tag}"
         late, late_peer = f"rec_late_{tag}", f"rec_late_peer_{tag}"
+        created_items.extend((early, early_peer, late, late_peer))
         for ctx, pair in (
             (f"rec_ctx_early_{tag}", (early, early_peer)),
             (f"rec_ctx_late_{tag}", (late, late_peer)),

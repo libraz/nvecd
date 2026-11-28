@@ -72,11 +72,12 @@ class TestSim:
             nvecd.tcp_command("SIMV 10 explain=on 1 0 0"), "explain option is not supported"
         )
 
-    def test_sim_diversify_caps_each_value(self, nvecd):
+    def test_sim_diversify_caps_each_value(self, nvecd, created_items):
         tag = uuid4().hex
         query, top, second, other = (
             f"sim_div_{name}_{tag}" for name in ("q", "top", "second", "other")
         )
+        created_items.extend((query, top, second, other))
         ctx = f"sim_div_ctx_{tag}"
         for item, score in ((query, 100), (top, 90), (second, 80), (other, 70)):
             assert nvecd.event(ctx, item, score) == "OK EVENT"

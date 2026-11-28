@@ -58,21 +58,27 @@ def _complete_value_length(data: bytes, start: int = 0, depth: int = 0) -> int |
     return line_end
 
 
-_EXPLAIN_VERBS = ("SIM", "REC")
+# Positional operands before the options: SIM/REC take <id|ctx> <top_k>, SIMV/TOP take <top_k>.
+_SEARCH_OPERANDS = {"SIM": 2, "REC": 2, "SIMV": 1, "TOP": 1}
 
 
 def _explain_requested(command: str) -> bool:
     """Whether the server will append an EXPLAIN block, read with the server's option rules.
 
-    The key is case-sensitive and the last ``explain=`` wins; only the exact
-    value ``on`` produces a block. Verbs that refuse ``explain=`` answer ERROR,
-    which ends the frame before any block.
+    Tokens split on the literal space the wire uses. The verb and its operands
+    are skipped, so an id spelled ``explain=on`` is not an option. The key is
+    case-sensitive and the last ``explain=`` wins; only the exact value ``on``
+    produces a block. Verbs that refuse ``explain=`` answer ERROR, which ends
+    the frame before any block.
     """
-    tokens = command.split()
-    if not tokens or tokens[0].upper() not in _EXPLAIN_VERBS:
+    tokens = [token for token in command.strip().split(" ") if token]
+    if not tokens:
+        return False
+    operands = _SEARCH_OPERANDS.get(tokens[0].upper())
+    if operands is None:
         return False
     value = None
-    for token in tokens[1:]:
+    for token in tokens[1 + operands :]:
         if token.startswith("explain="):
             value = token[len("explain=") :]
     return value == "on"
@@ -232,6 +238,9 @@ class NvecdClient:
             return None
 
     def event(self, ctx: str, item: str, score: int | float, action: str = "ADD") -> str | None:
+        """Send an event; DEL carries no score on the wire, so ``score`` is ignored for it."""
+        if action == "DEL":
+            return self.tcp_command(f"EVENT {ctx} DEL {item}")
         return self.tcp_command(f"EVENT {ctx} {action} {item} {score}")
 
     def vecset(self, item: str, vector: list[float]) -> str | None:

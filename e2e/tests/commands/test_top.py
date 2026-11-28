@@ -12,11 +12,12 @@ from lib.assertions import assert_error, parse_results, result_ids
 
 
 @pytest.fixture
-def tag(nvecd):
-    """A metadata tag unique to one test, and a helper that labels an item with it."""
+def tag(nvecd, created_items):
+    """A metadata tag unique to one test, and a helper that labels and registers an item."""
     value = f"top{uuid4().hex}"
 
     def label(item: str) -> None:
+        created_items.append(item)
         assert nvecd.metaset(item, {"suite": value}) == "OK METASET"
 
     label.value = value
@@ -55,7 +56,7 @@ class TestTop:
         ctx = f"ctx_{tag.value}"
         assert nvecd.event(ctx, churned, 80, action="SET") == "OK EVENT"
         assert nvecd.event(ctx, churned, 20, action="SET") == "OK EVENT"
-        assert nvecd.tcp_command(f"EVENT {ctx} DEL {churned}") == "OK EVENT"
+        assert nvecd.event(ctx, churned, 0, action="DEL") == "OK EVENT"
         assert nvecd.event(f"ctx_other_{tag.value}", steady, 100) == "OK EVENT"
 
         rows = parse_results(nvecd.top(100, filter_expr=f"suite:{tag.value}"))
@@ -75,9 +76,10 @@ class TestTop:
             assert nvecd.event(f"ctx_{tag.value}", item, 50) == "OK EVENT"
         assert top_ids(nvecd, tag, exclude=[names[0]]) == [names[1]]
 
-    def test_diversify_caps_each_value(self, nvecd, tag):
+    def test_diversify_caps_each_value(self, nvecd, tag, created_items):
         names = [f"top_{n}_{tag.value}" for n in ("a", "b", "c")]
         for item, score, group in zip(names, (90, 80, 70), ("x", "x", "y"), strict=True):
+            created_items.append(item)
             assert nvecd.metaset(item, {"suite": tag.value, "group": group}) == "OK METASET"
             assert nvecd.event(f"ctx_{tag.value}", item, score) == "OK EVENT"
         assert top_ids(nvecd, tag, diversify="group:1") == [names[0], names[2]]

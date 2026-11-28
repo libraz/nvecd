@@ -86,3 +86,12 @@ def nvecd(nvecd_process: tuple[subprocess.Popen, int]) -> Generator[NvecdClient,
         yield client
     finally:
         client.close()
+
+
+@pytest.fixture
+def created_items(nvecd: NvecdClient) -> Generator[list[str], None, None]:
+    """Item ids a test creates in the shared server; each is removed with ITEMDEL at teardown."""
+    items: list[str] = []
+    yield items
+    for item in dict.fromkeys(items):
+        assert nvecd.itemdel(item) == "OK ITEMDEL", item

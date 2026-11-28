@@ -44,9 +44,10 @@ class TestMetaset:
         # Vector search still cannot return an item that has no vector.
         assert filtered_ids(nvecd, "category:electronics") == ["meta_b"]
 
-    def test_vecdel_keeps_metadata(self, nvecd):
+    def test_vecdel_keeps_metadata(self, nvecd, created_items):
         tag = uuid4().hex
         dropped = f"meta_dropped_{tag}"
+        created_items.append(dropped)
         assert nvecd.vecset(dropped, [0.85, 0.15, 0.0]) == "OK VECSET"
         assert nvecd.metaset(dropped, {"category": tag}) == "OK METASET"
         assert nvecd.tcp_command(f"VECDEL {dropped}") == "OK VECDEL"
@@ -130,7 +131,8 @@ class TestMetaset:
         assert "meta_b" not in found
         assert "meta_c" not in found
 
-    def test_filter_nin_keeps_items_without_the_field(self, nvecd):
+    def test_filter_nin_keeps_items_without_the_field(self, nvecd, created_items):
         unlabelled = f"meta_nolabel_{uuid4().hex}"
+        created_items.append(unlabelled)
         assert nvecd.vecset(unlabelled, [0.95, 0.05, 0.0]) == "OK VECSET"
         assert unlabelled in filtered_ids(nvecd, "category:nin(books)", top_k=100)

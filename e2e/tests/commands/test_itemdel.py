@@ -18,10 +18,11 @@ def doomed_id() -> str:
 @pytest.mark.commands
 class TestItemdel:
     @pytest.fixture
-    def scene(self, nvecd):
+    def scene(self, nvecd, created_items):
         """A doomed item with events, a vector and metadata, next to a live neighbour."""
         tag = uuid4().hex
         doomed, neighbour = doomed_id(), f"itemdel_peer_{tag}"
+        created_items.extend((doomed, neighbour))
         ctx = f"itemdel_ctx_{tag}"
         assert nvecd.event(ctx, doomed, 100) == "OK EVENT"
         assert nvecd.event(ctx, neighbour, 90) == "OK EVENT"
