@@ -13,11 +13,14 @@ namespace nvecd::vectors {
 
 namespace {
 
+/// Comparison result for two values with no ordering between them.
+constexpr int kNotComparable = -2;
+
 /// Three-way double comparison; NaN (which an older snapshot may still hold)
 /// is unordered against everything, so it never compares equal.
 int CompareDoubles(double lhs, double rhs) {
   if (std::isnan(lhs) || std::isnan(rhs))
-    return -2;  // Sentinel for "not comparable"
+    return kNotComparable;
   if (lhs < rhs)
     return -1;
   if (lhs > rhs)
@@ -29,7 +32,7 @@ int CompareDoubles(double lhs, double rhs) {
 /// double or converting an out-of-range double to int64.
 int CompareInt64ToDouble(int64_t lhs, double rhs) {
   if (std::isnan(rhs)) {
-    return -2;  // Sentinel for "not comparable"
+    return kNotComparable;
   }
 
   constexpr double kInt64Min = -0x1p63;
@@ -62,7 +65,7 @@ int CompareInt64ToDouble(int64_t lhs, double rhs) {
 
 int CompareDoubleToInt64(double lhs, int64_t rhs) {
   const int comparison = CompareInt64ToDouble(rhs, lhs);
-  return comparison == -2 ? -2 : -comparison;
+  return comparison == kNotComparable ? kNotComparable : -comparison;
 }
 
 /// Compare two MetadataValue instances using < ordering.
@@ -79,7 +82,7 @@ int CompareValues(const MetadataValue& lhs, const MetadataValue& rhs) {
       return CompareDoubleToInt64(std::get<double>(lhs), std::get<int64_t>(rhs));
     }
     // Other type mismatches: not comparable
-    return -2;  // Sentinel for "not comparable"
+    return kNotComparable;
   }
 
   return std::visit(
@@ -95,9 +98,15 @@ int CompareValues(const MetadataValue& lhs, const MetadataValue& rhs) {
             return 1;
           return 0;
         }
-        return -2;  // Different types (shouldn't reach here due to index check)
+        return kNotComparable;  // Different types (shouldn't reach here due to index check)
       },
       lhs, rhs);
+}
+
+/// The kNe rule: the two values are comparable and not equal.
+bool IsComparableAndDifferent(const MetadataValue& lhs, const MetadataValue& rhs) {
+  const int cmp = CompareValues(lhs, rhs);
+  return cmp != 0 && cmp != kNotComparable;
 }
 
 }  // namespace
@@ -109,8 +118,7 @@ bool FilterCondition::Match(const MetadataValue& meta_value) const {
       return cmp == 0;
     }
     case FilterOp::kNe: {
-      int cmp = CompareValues(meta_value, value);
-      return cmp != 0 && cmp != -2;  // Not equal and comparable
+      return IsComparableAndDifferent(meta_value, value);
     }
     case FilterOp::kGt: {
       int cmp = CompareValues(meta_value, value);
@@ -134,10 +142,8 @@ bool FilterCondition::Match(const MetadataValue& meta_value) const {
     }
     case FilterOp::kNotIn: {
       // Logical AND of per-member kNe
-      return std::all_of(values.begin(), values.end(), [&meta_value](const MetadataValue& v) {
-        const int cmp = CompareValues(meta_value, v);
-        return cmp != 0 && cmp != -2;
-      });
+      return std::all_of(values.begin(), values.end(),
+                         [&meta_value](const MetadataValue& v) { return IsComparableAndDifferent(meta_value, v); });
     }
   }
   return false;

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -57,6 +58,16 @@ constexpr const char* kItemScoresStoreName = "item_scores";
 constexpr std::array<const char*, 6> kVersion2StoreOrder = {kEventsStoreName,       kCoOccurrenceStoreName,
                                                             kVectorsStoreName,      kMetadataStoreName,
                                                             kDeletedItemsStoreName, kItemScoresStoreName};
+
+/// Format version whose snapshots hold only the first kVersion1StoreCount stores, in any order.
+constexpr uint32_t kVersion1 = 1;
+constexpr size_t kVersion1StoreCount = 4;
+
+/// Whether @p name is one of the first @p store_count entries of kVersion2StoreOrder.
+bool IsKnownStore(const std::string& name, size_t store_count) {
+  const auto end = kVersion2StoreOrder.begin() + static_cast<std::ptrdiff_t>(store_count);
+  return std::find(kVersion2StoreOrder.begin(), end, name) != end;
+}
 
 enum class MetadataValueType : uint8_t {
   kString = 1,
@@ -1315,10 +1326,17 @@ Expected<void, Error> DeserializeItemScores(std::istream& input_stream, events::
 }
 
 /// Keep the smaller of the current candidate and @p item_id, so the report does not depend on hash order.
+void KeepSmallestOffender(const std::string& item_id, std::string& offending) {
+  if (offending.empty() || item_id < offending) {
+    offending = item_id;
+  }
+}
+
+/// KeepSmallestOffender() for an id that may or may not be deleted.
 void NoteLiveDeletedItem(const std::unordered_set<std::string>& deleted, const std::string& item_id,
                          std::string& offending) {
-  if (deleted.count(item_id) != 0 && (offending.empty() || item_id < offending)) {
-    offending = item_id;
+  if (deleted.count(item_id) != 0) {
+    KeepSmallestOffender(item_id, offending);
   }
 }
 
@@ -1338,11 +1356,9 @@ Expected<void, Error> CheckDeletedItemsHaveNoLiveState(const events::EventStore&
       NoteLiveDeletedItem(deleted, event.item_id, offending);
     }
   }
+  // Edges are restored symmetrically, so a deleted neighbour also has its own row.
   for (const auto& item_id : co_index.GetAllItems()) {
     NoteLiveDeletedItem(deleted, item_id, offending);
-    for (const auto& neighbor : co_index.GetAllNeighbors(item_id)) {
-      NoteLiveDeletedItem(deleted, neighbor.first, offending);
-    }
   }
   for (const auto& entry : co_index.GetAllItemScores()) {
     NoteLiveDeletedItem(deleted, entry.first, offending);
@@ -1352,7 +1368,7 @@ Expected<void, Error> CheckDeletedItemsHaveNoLiveState(const events::EventStore&
     const auto& all_metadata = metadata_store.GetAll();
     for (const auto& item_id : deleted_list) {
       if (vector_store.HasVector(item_id) || all_metadata.count(item_id) != 0) {
-        NoteLiveDeletedItem(deleted, item_id, offending);
+        KeepSmallestOffender(item_id, offending);
       }
     }
   }
@@ -1867,14 +1883,15 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
     if (!ReadFolded(input_stream, file_crc, store_count)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read store count"));
     }
-    const bool is_version1 = opened.version == 1;
-    if (is_version1 && (store_count < 3 || store_count > 4)) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kStorageDumpReadError, "Snapshot store count must be between 3 and 4"));
+    const bool is_version1 = opened.version == kVersion1;
+    if (is_version1 && (store_count < 3 || store_count > kVersion1StoreCount)) {
+      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Snapshot store count must be between 3 and " +
+                                                                            std::to_string(kVersion1StoreCount)));
     }
     if (!is_version1 && store_count != kVersion2StoreOrder.size()) {
       return MakeUnexpected(
-          MakeError(ErrorCode::kStorageDumpReadError, "Snapshot store count must be 6 for version 2"));
+          MakeError(ErrorCode::kStorageDumpReadError,
+                    "Snapshot store count must be " + std::to_string(kVersion2StoreOrder.size()) + " for version 2"));
     }
 
     std::unordered_set<std::string> seen_stores;
@@ -1885,11 +1902,7 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
       if (!ReadStringFolded(input_stream, file_crc, store_name)) {
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read store name"));
       }
-      const bool is_version1_store = store_name == kEventsStoreName || store_name == kCoOccurrenceStoreName ||
-                                     store_name == kVectorsStoreName || store_name == kMetadataStoreName;
-      const bool is_version2_store =
-          is_version1_store || store_name == kDeletedItemsStoreName || store_name == kItemScoresStoreName;
-      if (is_version1 ? !is_version1_store : !is_version2_store) {
+      if (!IsKnownStore(store_name, is_version1 ? kVersion1StoreCount : kVersion2StoreOrder.size())) {
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Unknown store name: '" + store_name + "'"));
       }
       // Each reader clears its own store, so a later events or co_occurrence

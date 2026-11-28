@@ -24,6 +24,7 @@
 #include "events/validated.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/wire_limits.h"
 
 namespace nvecd::events {
 
@@ -38,9 +39,9 @@ inline bool IsValidDecayAlpha(double alpha) {
   return std::isfinite(alpha) && alpha >= 0.0 && alpha <= 1.0;
 }
 
-/// Popularity entries kept ordered so GetTopItems needs no scan within this many: the schema
-/// maximum of max_top_k (10000) plus the exclude-list limit (1000).
-inline constexpr size_t kTopItemsCacheCapacity = 11000;
+/// Popularity entries kept ordered so GetTopItems needs no scan within this many: the largest
+/// top_k plus the most ids one search may exclude.
+inline constexpr size_t kTopItemsCacheCapacity = utils::kMaxTopKSchemaMax + utils::kMaxExcludeIds;
 
 class CoOccurrenceEdgeValidator;
 
@@ -91,6 +92,23 @@ struct CoOccurrenceIndexStatistics {
 };
 
 /**
+ * @brief One seed's share of a weighted neighbour sum: its weight times its co-occurrence score
+ */
+struct SeedContribution {
+  std::string seed_id;  ///< Seed item ID
+  double value{0.0};    ///< Seed weight x co-occurrence score
+};
+
+/**
+ * @brief Weighted co-occurrence sums over a seed list
+ */
+struct WeightedNeighborSums {
+  std::unordered_map<std::string, double> sums;  ///< Neighbour ID -> sum over seeds of weight x score
+  /// Neighbour ID -> per-seed contributions; filled only when requested
+  std::unordered_map<std::string, std::vector<SeedContribution>> contributions;
+};
+
+/**
  * @brief Co-occurrence index for event-based similarity
  *
  * Maintains a symmetric matrix of co-occurrence scores between items.
@@ -117,23 +135,6 @@ struct CoOccurrenceIndexStatistics {
  * auto similar = index.GetSimilar("item1", 10);
  * @endcode
  */
-/**
- * @brief One seed's share of a weighted neighbour sum: its weight times its co-occurrence score
- */
-struct SeedContribution {
-  std::string seed_id;  ///< Seed item ID
-  double value{0.0};    ///< Seed weight x co-occurrence score
-};
-
-/**
- * @brief Weighted co-occurrence sums over a seed list
- */
-struct WeightedNeighborSums {
-  std::unordered_map<std::string, double> sums;  ///< Neighbour ID -> sum over seeds of weight x score
-  /// Neighbour ID -> per-seed contributions; filled only when requested
-  std::unordered_map<std::string, std::vector<SeedContribution>> contributions;
-};
-
 class CoOccurrenceIndex {
  public:
   /**
@@ -474,6 +475,15 @@ class CoOccurrenceIndex {
   /// @brief Prune a single item's neighbor list (caller must hold write lock)
   /// @return true if the index changed
   bool PruneItemLocked(const std::string& item_id);
+
+  /**
+   * @brief Erase @p item_id from @p neighbor_id's row, dropping the row if it empties
+   *
+   * Skipped when the neighbour's row is @p row itself (a self-edge), so the caller's
+   * iterator into that row stays valid. Caller holds the write lock.
+   */
+  void EraseReverseEdgeLocked(std::unordered_map<std::string, std::unordered_map<std::string, float>>::iterator row,
+                              const std::string& neighbor_id, const std::string& item_id);
 
   /// @brief Estimate memory usage assuming the caller already holds the lock
   size_t MemoryUsageLocked() const;

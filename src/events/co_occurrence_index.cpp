@@ -477,14 +477,7 @@ bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
   auto row = co_scores_.find(item_id);
   if (row != co_scores_.end()) {
     for (const auto& [neighbor_id, score] : row->second) {
-      auto reverse = co_scores_.find(neighbor_id);
-      if (reverse == co_scores_.end() || reverse == row) {
-        continue;
-      }
-      reverse->second.erase(item_id);
-      if (reverse->second.empty()) {
-        co_scores_.erase(reverse);
-      }
+      EraseReverseEdgeLocked(row, neighbor_id, item_id);
     }
     // Erasing other rows never invalidates this iterator.
     co_scores_.erase(row);
@@ -708,6 +701,19 @@ void CoOccurrenceIndex::Prune() {
   }
 }
 
+void CoOccurrenceIndex::EraseReverseEdgeLocked(
+    std::unordered_map<std::string, std::unordered_map<std::string, float>>::iterator row,
+    const std::string& neighbor_id, const std::string& item_id) {
+  auto reverse = co_scores_.find(neighbor_id);
+  if (reverse == co_scores_.end() || reverse == row) {
+    return;
+  }
+  reverse->second.erase(item_id);
+  if (reverse->second.empty()) {
+    co_scores_.erase(reverse);
+  }
+}
+
 bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
   auto it = co_scores_.find(item_id);
   if (it == co_scores_.end()) {
@@ -721,17 +727,8 @@ bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
   if (config_.min_support > 0.0F) {
     for (auto nit = neighbors.begin(); nit != neighbors.end();) {
       if (std::abs(nit->second) < config_.min_support) {
-        // Also remove reverse entry. A self-edge would make the reverse entry
-        // this very node: erasing it here would invalidate `neighbors` and the
-        // iterator still being walked, so leave the node to the single erase at
-        // the end of this function.
-        auto rev_it = co_scores_.find(nit->first);
-        if (rev_it != co_scores_.end() && rev_it != it) {
-          rev_it->second.erase(item_id);
-          if (rev_it->second.empty()) {
-            co_scores_.erase(rev_it);
-          }
-        }
+        // A self-edge's reverse entry is this very node; the erase at the end of this function covers it.
+        EraseReverseEdgeLocked(it, nit->first, item_id);
         nit = neighbors.erase(nit);
         state_changed = true;
       } else {
@@ -760,16 +757,8 @@ bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
       const auto& removed_id = sorted_neighbors[i].first;
       neighbors.erase(removed_id);
       state_changed = true;
-      // Also remove reverse entry, except when it is this node (self-edge):
-      // erasing it here would leave `neighbors` dangling for the rest of the
-      // loop, and the trailing erase below already covers that case.
-      auto rev_it = co_scores_.find(removed_id);
-      if (rev_it != co_scores_.end() && rev_it != it) {
-        rev_it->second.erase(item_id);
-        if (rev_it->second.empty()) {
-          co_scores_.erase(rev_it);
-        }
-      }
+      // A self-edge's reverse entry is this node; the trailing erase below covers it.
+      EraseReverseEdgeLocked(it, removed_id, item_id);
     }
   }
 

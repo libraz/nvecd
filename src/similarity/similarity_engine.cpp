@@ -70,6 +70,7 @@ ContextQueryVector BuildContextQueryVector(vectors::VectorStore* vector_store,
   std::vector<StoredSeed> stored_seeds;
   stored_seeds.reserve(seeds.size());
   double available_weight = 0.0;
+  bool unusable_row_norm = false;
   for (size_t seed_index = 0; seed_index < seeds.size(); ++seed_index) {
     const auto found = snap.id_to_idx->find(seeds[seed_index].item_id);
     if (found == snap.id_to_idx->end() || snap.IsDeleted(found->second)) {
@@ -77,6 +78,8 @@ ContextQueryVector BuildContextQueryVector(vectors::VectorStore* vector_store,
     }
     stored_seeds.push_back({seed_index, found->second});
     available_weight += seeds[seed_index].weight;
+    const float row_norm = snap.norms[found->second];
+    unusable_row_norm = unusable_row_norm || (normalize_rows && (!std::isfinite(row_norm) || row_norm <= 0.0F));
   }
 
   if (stored_seeds.size() == 1) {
@@ -89,7 +92,8 @@ ContextQueryVector BuildContextQueryVector(vectors::VectorStore* vector_store,
     query.available = true;
     return query;
   }
-  if (stored_seeds.empty() || !std::isfinite(available_weight) || available_weight <= 0.0) {
+  // A lone seed is used as stored; a centroid needs every row normalizable.
+  if (stored_seeds.empty() || unusable_row_norm || !std::isfinite(available_weight) || available_weight <= 0.0) {
     return query;
   }
 
@@ -99,9 +103,6 @@ ContextQueryVector BuildContextQueryVector(vectors::VectorStore* vector_store,
     const double weight = seed.weight / available_weight;
     const float* row = snap.matrix + stored.vector_index * snap.dim;
     const float row_norm = snap.norms[stored.vector_index];
-    if (normalize_rows && (!std::isfinite(row_norm) || row_norm <= 0.0F)) {
-      return query;
-    }
     for (size_t component = 0; component < snap.dim; ++component) {
       const double value = normalize_rows ? static_cast<double>(row[component]) / row_norm : row[component];
       centroid[component] += weight * value;
@@ -352,37 +353,6 @@ void SimilarityEngine::JoinTrainThread() {
 // Candidate admission and diversification
 // ============================================================================
 
-namespace {
-
-/// Breakdown of a row whose score came from one source taken at weight one.
-ScoreBreakdown SingleSourceBreakdown(float score, bool from_events) {
-  ScoreBreakdown breakdown;
-  if (from_events) {
-    breakdown.event_score = score;
-    breakdown.event_norm = score;
-    breakdown.event_weight = 1.0F;
-  } else {
-    breakdown.vector_score = score;
-    breakdown.vector_norm = score;
-    breakdown.vector_weight = 1.0F;
-  }
-  return breakdown;
-}
-
-SearchResults FinishSingleSource(std::vector<SimilarityResult> rows, bool explain, bool from_events) {
-  SearchResults out;
-  if (explain) {
-    out.breakdown.reserve(rows.size());
-    for (const auto& row : rows) {
-      out.breakdown.push_back(SingleSourceBreakdown(row.score, from_events));
-    }
-  }
-  out.results = std::move(rows);
-  return out;
-}
-
-}  // namespace
-
 bool SimilarityEngine::Admits(const std::string& item_id, const SearchOptions& options, bool metadata_locked) const {
   if (options.excluded_ids.count(item_id) != 0) {
     return false;
@@ -403,10 +373,15 @@ std::vector<size_t> SimilarityEngine::SelectCapped(const std::vector<SimilarityR
   std::vector<size_t> kept;
   // One group per distinct value; equality is the filter's kEq rule.
   std::vector<std::pair<vectors::FilterCondition, int>> groups;
+  // One metadata read lock for the whole selection instead of one per row.
+  std::shared_lock<std::shared_mutex> metadata_lock;
+  if (metadata_store_ != nullptr) {
+    metadata_lock = metadata_store_->AcquireReadLock();
+  }
   for (size_t idx = 0; idx < candidates.size() && static_cast<int>(kept.size()) < top_k; ++idx) {
     std::optional<vectors::MetadataValue> value;
-    if (metadata_store_ != nullptr) {
-      value = metadata_store_->GetField(candidates[idx].item_id, cap.field);
+    if (metadata_lock.owns_lock()) {
+      value = metadata_store_->GetFieldLocked(candidates[idx].item_id, cap.field);
     }
     if (!value.has_value()) {
       kept.push_back(idx);
@@ -431,7 +406,7 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::R
     return fetch(top_k);
   }
   const auto max_fetch = static_cast<int64_t>(config_.max_top_k);
-  auto fetch_k = static_cast<int>(std::min<int64_t>(static_cast<int64_t>(top_k) * kOversamplingFactor, max_fetch));
+  int fetch_k = OversampledFetchCount(top_k);
   while (true) {
     auto candidates = fetch(fetch_k);
     if (!candidates) {
@@ -451,35 +426,60 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::R
   }
 }
 
+utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchSingleSource(int top_k,
+                                                                                  const SearchOptions& options,
+                                                                                  bool explain, ScoreSource source,
+                                                                                  const CandidateFetch& fetch) const {
+  auto rows = RunSingleSource(top_k, options, fetch);
+  if (!rows) {
+    return utils::MakeUnexpected(rows.error());
+  }
+  SearchResults out;
+  if (explain) {
+    // The lone source is taken at weight one, so its normalized score is the raw one.
+    out.breakdown.resize(rows->size());
+    for (size_t row_index = 0; row_index < rows->size(); ++row_index) {
+      const float score = (*rows)[row_index].score;
+      ScoreBreakdown& breakdown = out.breakdown[row_index];
+      if (source == ScoreSource::kEvents) {
+        breakdown.event_score = score;
+        breakdown.event_norm = score;
+        breakdown.event_weight = 1.0F;
+      } else {
+        breakdown.vector_score = score;
+        breakdown.vector_norm = score;
+        breakdown.vector_weight = 1.0F;
+      }
+    }
+  }
+  out.results = std::move(*rows);
+  return out;
+}
+
 // ============================================================================
 // Events-based Search
 // ============================================================================
 
-utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::EventCandidates(
-    const std::string& item_id, int top_k, const SearchOptions& options) const {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
-  }
-
+std::vector<SimilarityResult> SimilarityEngine::EventCandidates(const std::string& item_id, int top_k,
+                                                                const SearchOptions& options) const {
   std::vector<SimilarityResult> results;
   const bool filtering = Filtering(options);
   const size_t neighbor_count = co_index_->GetPositiveNeighborCount(item_id);
-  int fetch_k = validated_top_k.value();
+  int fetch_k = top_k;
   while (true) {
     auto co_results = co_index_->GetSimilar(item_id, fetch_k);
     results.clear();
-    results.reserve(std::min(co_results.size(), static_cast<size_t>(validated_top_k.value())));
+    results.reserve(std::min(co_results.size(), static_cast<size_t>(top_k)));
     for (const auto& [candidate_id, score] : co_results) {
       if (!filtering || Admits(candidate_id, options)) {
         results.emplace_back(candidate_id, score);
-        if (static_cast<int>(results.size()) >= validated_top_k.value()) {
+        if (static_cast<int>(results.size()) >= top_k) {
           break;
         }
       }
     }
-    if (!filtering || static_cast<int>(results.size()) >= validated_top_k.value() ||
-        co_results.size() < static_cast<size_t>(fetch_k) || static_cast<size_t>(fetch_k) >= neighbor_count) {
+    if (!filtering || static_cast<int>(results.size()) >= top_k || co_results.size() < static_cast<size_t>(fetch_k) ||
+        static_cast<size_t>(fetch_k) >= neighbor_count) {
       break;
     }
     const size_t doubled = static_cast<size_t>(fetch_k) * 2;
@@ -496,12 +496,8 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdEvents(
   if (!validated_top_k) {
     return utils::MakeUnexpected(validated_top_k.error());
   }
-  auto rows = RunSingleSource(validated_top_k.value(), options,
-                              [&](int fetch_k) { return EventCandidates(item_id, fetch_k, options); });
-  if (!rows) {
-    return utils::MakeUnexpected(rows.error());
-  }
-  return FinishSingleSource(std::move(*rows), options.explain, true);
+  return SearchSingleSource(validated_top_k.value(), options, options.explain, ScoreSource::kEvents,
+                            [&](int fetch_k) { return EventCandidates(item_id, fetch_k, options); });
 }
 
 // ============================================================================
@@ -537,12 +533,8 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdVectors
   snap.lock.unlock();
 
   const QueryVector query{query_copy.data(), query_copy.size(), query_norm, &item_id};
-  auto rows = RunSingleSource(validated_top_k.value(), options,
-                              [&](int fetch_k) { return SearchByQuery(query, fetch_k, options); });
-  if (!rows) {
-    return utils::MakeUnexpected(rows.error());
-  }
-  return FinishSingleSource(std::move(*rows), options.explain, false);
+  return SearchSingleSource(validated_top_k.value(), options, options.explain, ScoreSource::kVectors,
+                            [&](int fetch_k) { return SearchByQuery(query, fetch_k, options); });
 }
 
 // ============================================================================
@@ -558,9 +550,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   }
 
   // Get results from both sources (request more to ensure good coverage).
-  // The oversampling product is computed in int64_t and clamped to max_top_k so
-  // it cannot overflow int even if a large top_k slips through.
-  int fetch_k = FusionFetchCount(validated_top_k.value());
+  int fetch_k = OversampledFetchCount(validated_top_k.value());
 
   auto event_results = EventCandidates(item_id, fetch_k, options);
 
@@ -568,16 +558,8 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   // co-occurrence index directly (true neighbor count), NOT from the truncated
   // event_results list: a small top_k must not make a mature item look new and
   // suppress the vector weight. The neighbor count is independent of fetch_k.
-  bool use_adaptive = adaptive.value_or(config_.adaptive_fusion);
-  float alpha;
-  float beta;
-  if (use_adaptive) {
-    size_t neighbor_count = co_index_->GetPositiveNeighborCount(item_id);
-    std::tie(alpha, beta) = ComputeAdaptiveWeights(neighbor_count);
-  } else {
-    alpha = static_cast<float>(config_.fusion_alpha);
-    beta = static_cast<float>(config_.fusion_beta);
-  }
+  const auto [alpha, beta] =
+      ResolveFusionWeights(adaptive, [&] { return co_index_->GetPositiveNeighborCount(item_id); });
 
   // Additive fusion: run the vector search over the FULL store (top-fetch_k) and
   // UNION it with the event/co-occurrence candidates. The two signals are
@@ -591,7 +573,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   source_options.excluded_ids = options.excluded_ids;
   auto vector_results = SearchByIdVectors(item_id, fetch_k, source_options);
 
-  const bool has_event_candidates = event_results && !event_results->empty();
+  const bool has_event_candidates = !event_results.empty();
   const bool has_vector_candidates = vector_results && !vector_results->results.empty();
 
   // A typo / missing query ID has no candidates in the co-occurrence index and
@@ -601,26 +583,6 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
     return utils::MakeUnexpected(vector_results.error());
   }
 
-  // If both sources actually failed for another reason, preserve the aggregate
-  // failure. Empty-but-valid sources remain a valid empty fusion response.
-  if (!event_results && !vector_results) {
-    auto error = utils::MakeError(utils::ErrorCode::kSimilaritySearchFailed,
-                                  "Both event and vector searches failed for ID: " + item_id);
-    return utils::MakeUnexpected(error);
-  }
-
-  // Only one source failed: the fusion can still proceed on the surviving
-  // signal, but the failure must not be swallowed silently. Emit a warning so
-  // operators can see that the result is single-source (and thus weighted only
-  // by one side) rather than a true fusion.
-  if (!event_results) {
-    utils::StructuredLog()
-        .Event("fusion_source_failed")
-        .Field("item_id", item_id)
-        .Field("source", "events")
-        .Field("error", event_results.error().message())
-        .Warn();
-  }
   // A vectorless item is an expected cold-start case: event-only fusion is a
   // supported query mode, so logging it once per query would create a WARN
   // storm under normal traffic. Preserve warnings for genuine vector failures.
@@ -634,14 +596,15 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   }
 
   SearchResults fused =
-      FuseCandidates(has_event_candidates ? std::move(*event_results) : std::vector<SimilarityResult>{},
+      FuseCandidates(std::move(event_results),
                      has_vector_candidates ? std::move(vector_results->results) : std::vector<SimilarityResult>{},
                      alpha, beta, options.explain);
 
   return SelectFusionResults(std::move(fused), validated_top_k.value(), options);
 }
 
-int SimilarityEngine::FusionFetchCount(int top_k) const {
+int SimilarityEngine::OversampledFetchCount(int top_k) const {
+  // Computed in int64_t and clamped to max_top_k so the product cannot overflow int.
   return static_cast<int>(std::min<int64_t>(static_cast<int64_t>(top_k) * kOversamplingFactor, config_.max_top_k));
 }
 
@@ -749,6 +712,14 @@ SearchResults SimilarityEngine::FuseCandidates(std::vector<SimilarityResult> eve
   return out;
 }
 
+std::pair<float, float> SimilarityEngine::ResolveFusionWeights(std::optional<bool> adaptive,
+                                                               const std::function<size_t()>& neighbor_count) const {
+  if (adaptive.value_or(config_.adaptive_fusion)) {
+    return ComputeAdaptiveWeights(neighbor_count());
+  }
+  return {static_cast<float>(config_.fusion_alpha), static_cast<float>(config_.fusion_beta)};
+}
+
 std::pair<float, float> SimilarityEngine::ComputeAdaptiveWeights(size_t neighbor_count) const {
   auto threshold = static_cast<double>(config_.adaptive_maturity_threshold);
   double ratio = std::min(1.0, static_cast<double>(neighbor_count) / threshold);
@@ -845,15 +816,14 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   };
 
   if (query.mode == RecMode::kEvents) {
-    auto rows = RunSingleSource(validated_top_k.value(), rec_options, [&](int fetch_k) {
-      const size_t count = std::min(event_rows.size(), static_cast<size_t>(fetch_k));
-      return std::vector<SimilarityResult>(event_rows.begin(), event_rows.begin() + count);
-    });
-    if (!rows) {
-      return utils::MakeUnexpected(rows.error());
+    auto results = SearchSingleSource(
+        validated_top_k.value(), rec_options, options.explain, ScoreSource::kEvents, [&](int fetch_k) {
+          const size_t count = std::min(event_rows.size(), static_cast<size_t>(fetch_k));
+          return std::vector<SimilarityResult>(event_rows.begin(), event_rows.begin() + count);
+        });
+    if (results) {
+      add_seed_explanations(*results);
     }
-    auto results = FinishSingleSource(std::move(*rows), options.explain, true);
-    add_seed_explanations(results);
     return results;
   }
 
@@ -863,19 +833,17 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     }
     const QueryVector vector_query{context_vector.data.data(), context_vector.dim, context_vector.norm,
                                    query_excluded_id};
-    auto rows = RunSingleSource(validated_top_k.value(), rec_options,
-                                [&](int fetch_k) { return SearchByQuery(vector_query, fetch_k, vector_options); });
-    if (!rows) {
-      if (rows.error().code() == utils::ErrorCode::kVectorNotFound) {
-        return SearchResults{};
-      }
-      return utils::MakeUnexpected(rows.error());
+    auto results =
+        SearchSingleSource(validated_top_k.value(), rec_options, options.explain, ScoreSource::kVectors,
+                           [&](int fetch_k) { return SearchByQuery(vector_query, fetch_k, vector_options); });
+    if (!results && results.error().code() == utils::ErrorCode::kVectorNotFound) {
+      return SearchResults{};
     }
-    return FinishSingleSource(std::move(*rows), options.explain, false);
+    return results;
   }
 
   std::vector<SimilarityResult> vector_rows;
-  const int fusion_fetch_count = FusionFetchCount(validated_top_k.value());
+  const int fusion_fetch_count = OversampledFetchCount(validated_top_k.value());
   if (context_vector.available) {
     const QueryVector vector_query{context_vector.data.data(), context_vector.dim, context_vector.norm,
                                    query_excluded_id};
@@ -900,19 +868,16 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   }
   std::vector<SimilarityResult> event_candidates = std::move(event_rows);
 
-  float alpha = static_cast<float>(config_.fusion_alpha);
-  float beta = static_cast<float>(config_.fusion_beta);
-  if (query.adaptive.value_or(config_.adaptive_fusion)) {
+  const auto [alpha, beta] = ResolveFusionWeights(query.adaptive, [&] {
     double weighted_neighbor_count = 0.0;
     for (const auto& seed : seeds) {
       weighted_neighbor_count += seed.weight * static_cast<double>(co_index_->GetPositiveNeighborCount(seed.item_id));
     }
     const double rounded_count = std::round(weighted_neighbor_count);
-    const size_t neighbor_count = rounded_count >= static_cast<double>(std::numeric_limits<size_t>::max())
-                                      ? std::numeric_limits<size_t>::max()
-                                      : static_cast<size_t>(rounded_count);
-    std::tie(alpha, beta) = ComputeAdaptiveWeights(neighbor_count);
-  }
+    return rounded_count >= static_cast<double>(std::numeric_limits<size_t>::max())
+               ? std::numeric_limits<size_t>::max()
+               : static_cast<size_t>(rounded_count);
+  });
 
   auto fused = FuseCandidates(std::move(event_candidates), std::move(vector_rows), alpha, beta, options.explain);
   auto results = SelectFusionResults(std::move(fused), validated_top_k.value(), options);
@@ -928,14 +893,14 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByPopularit
   }
 
   const size_t item_count = co_index_->GetItemScoreCount();
-  auto rows = RunSingleSource(validated_top_k.value(), options, [&](int fetch_k) {
+  return SearchSingleSource(validated_top_k.value(), options, false, ScoreSource::kEvents, [&](int fetch_k) {
     std::vector<SimilarityResult> admitted;
     if (item_count == 0) {
       return admitted;
     }
 
     size_t current_fetch = std::min(static_cast<size_t>(fetch_k), item_count);
-    while (current_fetch > 0) {
+    while (true) {
       const auto top_items = co_index_->GetTopItems(current_fetch);
       admitted.clear();
       admitted.reserve(std::min(top_items.size(), static_cast<size_t>(fetch_k)));
@@ -955,10 +920,6 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByPopularit
     }
     return admitted;
   });
-  if (!rows) {
-    return utils::MakeUnexpected(rows.error());
-  }
-  return FinishSingleSource(std::move(*rows), false, false);
 }
 
 // ============================================================================
@@ -1003,12 +964,8 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByVector(co
   }
 
   const QueryVector query{query_vector.data(), query_vector.size(), query_norm, nullptr};
-  auto rows = RunSingleSource(validated_top_k.value(), options,
-                              [&](int fetch_k) { return SearchByQuery(query, fetch_k, options); });
-  if (!rows) {
-    return utils::MakeUnexpected(rows.error());
-  }
-  return FinishSingleSource(std::move(*rows), options.explain, false);
+  return SearchSingleSource(validated_top_k.value(), options, options.explain, ScoreSource::kVectors,
+                            [&](int fetch_k) { return SearchByQuery(query, fetch_k, options); });
 }
 
 utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::SearchByQuery(

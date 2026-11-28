@@ -261,15 +261,16 @@ TEST(RingBufferTest, RemoveIfKeepsOrder) {
   EXPECT_EQ(buf.GetAll(), (std::vector<int>{10}));
 }
 
-/// Element that counts every copy and assignment made of it.
+/// Element that counts copies and moves of it separately, constructions and assignments alike.
 struct CopyCounted {
   static int copies;
+  static int moves;
   int value = 0;
 
   CopyCounted() = default;
   explicit CopyCounted(int initial) : value(initial) {}
   CopyCounted(const CopyCounted& other) : value(other.value) { ++copies; }
-  CopyCounted(CopyCounted&& other) noexcept : value(other.value) { ++copies; }
+  CopyCounted(CopyCounted&& other) noexcept : value(other.value) { ++moves; }
   CopyCounted& operator=(const CopyCounted& other) {
     value = other.value;
     ++copies;
@@ -277,13 +278,20 @@ struct CopyCounted {
   }
   CopyCounted& operator=(CopyCounted&& other) noexcept {
     value = other.value;
-    ++copies;
+    ++moves;
     return *this;
   }
   ~CopyCounted() = default;
 };
 
 int CopyCounted::copies = 0;
+int CopyCounted::moves = 0;
+
+std::vector<int> Values(const RingBuffer<CopyCounted>& buf) {
+  std::vector<int> values;
+  buf.ForEach([&](const CopyCounted& item) { values.push_back(item.value); });
+  return values;
+}
 
 TEST(RingBufferTest, RemoveIfWithoutMatchLeavesBufferUntouched) {
   RingBuffer<CopyCounted> buf(4);
@@ -292,8 +300,10 @@ TEST(RingBufferTest, RemoveIfWithoutMatchLeavesBufferUntouched) {
   }
 
   CopyCounted::copies = 0;
+  CopyCounted::moves = 0;
   EXPECT_EQ(buf.RemoveIf([](const CopyCounted& item) { return item.value > 100; }), 0U);
   EXPECT_EQ(CopyCounted::copies, 0);
+  EXPECT_EQ(CopyCounted::moves, 0);
 
   std::vector<int> values;
   buf.ForEach([&](const CopyCounted& item) { values.push_back(item.value); });
@@ -305,6 +315,33 @@ TEST(RingBufferTest, RemoveIfWithoutMatchLeavesBufferUntouched) {
   values.clear();
   buf.ForEach([&](const CopyCounted& item) { values.push_back(item.value); });
   EXPECT_EQ(values, (std::vector<int>{3, 4, 5}));
+}
+
+TEST(RingBufferTest, RemoveIfCompactsWithoutCopying) {
+  // Full with a wrapped head: holds 4 5 6 7 8, oldest at slot 3.
+  RingBuffer<CopyCounted> wrapped(5);
+  for (int value = 1; value <= 8; ++value) {
+    wrapped.Push(CopyCounted(value));
+  }
+  CopyCounted::copies = 0;
+  EXPECT_EQ(wrapped.RemoveIf([](const CopyCounted& item) { return item.value % 2 == 0; }), 3U);
+  EXPECT_EQ(CopyCounted::copies, 0);
+  EXPECT_EQ(Values(wrapped), (std::vector<int>{5, 7}));
+  EXPECT_EQ(wrapped.Size(), 2U);
+
+  // Not full: holds 1 2 3 4.
+  RingBuffer<CopyCounted> partial(6);
+  for (int value = 1; value <= 4; ++value) {
+    partial.Push(CopyCounted(value));
+  }
+  CopyCounted::copies = 0;
+  EXPECT_EQ(partial.RemoveIf([](const CopyCounted& item) { return item.value == 2; }), 1U);
+  EXPECT_EQ(CopyCounted::copies, 0);
+  EXPECT_EQ(Values(partial), (std::vector<int>{1, 3, 4}));
+
+  // A push after a removal lands after the survivors.
+  wrapped.Push(CopyCounted(9));
+  EXPECT_EQ(Values(wrapped), (std::vector<int>{5, 7, 9}));
 }
 
 }  // namespace

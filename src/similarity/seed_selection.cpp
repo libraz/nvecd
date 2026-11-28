@@ -55,13 +55,19 @@ std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::Event>& ev
     state.weight += static_cast<double>(event.score) * decay;
   }
 
-  std::vector<std::pair<size_t, const std::string*>> order;
+  struct Candidate {
+    size_t last_position;
+    const std::string* item_id;
+    double weight;
+  };
+  std::vector<Candidate> order;
   for (const auto& [item_id, state] : states) {
     if (!state.last_is_del && state.weight > 0.0) {
-      order.emplace_back(state.last_position, &item_id);
+      order.push_back({state.last_position, &item_id, state.weight});
     }
   }
-  std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::sort(order.begin(), order.end(),
+            [](const Candidate& a, const Candidate& b) { return a.last_position > b.last_position; });
   if (max_seeds.has_value() && *max_seeds >= 0 && static_cast<size_t>(*max_seeds) < order.size()) {
     order.resize(static_cast<size_t>(*max_seeds));
   }
@@ -69,18 +75,14 @@ std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::Event>& ev
     return seeds;
   }
 
-  if (order.size() == 1) {
-    seeds.push_back({*order.front().second, 1.0});
-    return seeds;
-  }
-
+  // A lone seed gets exactly 1.0: w / w is exact for any finite positive w.
   double total = 0.0;
   for (const auto& entry : order) {
-    total += states.at(*entry.second).weight;
+    total += entry.weight;
   }
   seeds.reserve(order.size());
   for (const auto& entry : order) {
-    seeds.push_back({*entry.second, states.at(*entry.second).weight / total});
+    seeds.push_back({*entry.item_id, entry.weight / total});
   }
   return seeds;
 }

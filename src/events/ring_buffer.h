@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -179,22 +181,17 @@ size_t RingBuffer<T>::RemoveIf(Pred&& pred) {
     return 0;
   }
 
-  std::vector<T> kept;
-  kept.reserve(size_);
-  ForEach([&](const T& item) {
-    if (!pred(item)) {
-      kept.push_back(item);
-    }
-  });
-  const size_t removed = size_ - kept.size();
-  if (removed == 0) {
-    return 0;
+  // Linearize a full buffer so the oldest element sits at index 0, then compact the survivors in place.
+  const auto first = buffer_.begin();
+  if (size_ == capacity_) {
+    std::rotate(first, first + static_cast<std::ptrdiff_t>(head_), first + static_cast<std::ptrdiff_t>(capacity_));
   }
-  for (size_t i = 0; i < kept.size(); ++i) {
-    buffer_[i] = std::move(kept[i]);
-  }
-  size_ = kept.size();
-  head_ = size_;  // size_ < capacity_ here, so the not-full layout [0, size_) holds
+  const auto kept_end =
+      std::remove_if(first, first + static_cast<std::ptrdiff_t>(size_), [&pred](const T& item) { return pred(item); });
+  const auto kept = static_cast<size_t>(kept_end - first);
+  const size_t removed = size_ - kept;
+  size_ = kept;
+  head_ = size_;  // at least one element went, so the not-full layout [0, size_) holds
   return removed;
 }
 

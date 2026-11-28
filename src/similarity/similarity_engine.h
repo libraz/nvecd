@@ -348,9 +348,9 @@ class SimilarityEngine {
   /// @brief True when candidates can be rejected, so a short fetch must be widened
   bool Filtering(const SearchOptions& options) const;
 
-  /// @brief Co-occurrence candidates for @p item_id, admitted, at most @p top_k
-  utils::Expected<std::vector<SimilarityResult>, utils::Error> EventCandidates(const std::string& item_id, int top_k,
-                                                                               const SearchOptions& options) const;
+  /// @brief Co-occurrence candidates for @p item_id, admitted, at most @p top_k (1 to max_top_k)
+  std::vector<SimilarityResult> EventCandidates(const std::string& item_id, int top_k,
+                                                const SearchOptions& options) const;
 
   /**
    * @brief Run a single-source search, diversified when requested
@@ -361,6 +361,16 @@ class SimilarityEngine {
    */
   utils::Expected<std::vector<SimilarityResult>, utils::Error> RunSingleSource(int top_k, const SearchOptions& options,
                                                                                const CandidateFetch& fetch) const;
+
+  /// Source a single-source search's scores come from, as its explanation reports them.
+  enum class ScoreSource { kEvents, kVectors };
+
+  /**
+   * @brief RunSingleSource() and the result rows, with a weight-one breakdown when @p explain
+   */
+  utils::Expected<SearchResults, utils::Error> SearchSingleSource(int top_k, const SearchOptions& options, bool explain,
+                                                                  ScoreSource source,
+                                                                  const CandidateFetch& fetch) const;
 
   /**
    * @brief Indices of the score-ordered candidates that survive the cap, at most top_k
@@ -388,8 +398,8 @@ class SimilarityEngine {
   /// @brief Keep the top-k fused rows and their aligned explanations
   SearchResults SelectFusionResults(SearchResults fused, int top_k, const SearchOptions& options) const;
 
-  /// @brief Candidate count used by fusion searches before merging sources
-  int FusionFetchCount(int top_k) const;
+  /// @brief Oversampled candidate count, min(top_k * 3, max_top_k), for fusion and diversified fetches
+  int OversampledFetchCount(int top_k) const;
 
   /// Query handed to SearchByQuery. @p data must outlive the call.
   struct QueryVector {
@@ -423,6 +433,13 @@ class SimilarityEngine {
    * @return Pair of (alpha, beta) weights
    */
   std::pair<float, float> ComputeAdaptiveWeights(size_t neighbor_count) const;
+
+  /**
+   * @brief Fusion (alpha, beta): adaptive when @p adaptive (or the configured default) says so, else configured
+   * @param neighbor_count Maturity input, evaluated only for adaptive weighting
+   */
+  std::pair<float, float> ResolveFusionWeights(std::optional<bool> adaptive,
+                                               const std::function<size_t()>& neighbor_count) const;
 
   [[maybe_unused]] events::EventStore* event_store_;  ///< Event store (not owned)
   events::CoOccurrenceIndex* co_index_;               ///< Co-occurrence index (not owned)

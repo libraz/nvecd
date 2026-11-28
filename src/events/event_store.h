@@ -410,6 +410,9 @@ class EventStore {
    */
   void EvictLeastRecentlyUsedContextLocked();
 
+  /// Drop @p ctx's LRU entry, if any, while holding mutex_ exclusively.
+  void DropLruEntryLocked(const std::string& ctx);
+
   /// Record context activity while holding mutex_ exclusively.
   void TouchContextLocked(const std::string& ctx);
 

@@ -195,11 +195,7 @@ EventStore::ItemDeletion EventStore::DeleteItem(const std::string& item_id) {
       ++it;
       continue;
     }
-    auto pos = ctx_lru_pos_.find(it->first);
-    if (pos != ctx_lru_pos_.end()) {
-      ctx_lru_.erase(pos->second);
-      ctx_lru_pos_.erase(pos);
-    }
+    DropLruEntryLocked(it->first);
     it = ctx_events_.erase(it);
     ++deletion.contexts_removed;
   }
@@ -470,8 +466,15 @@ void EventStore::EvictLeastRecentlyUsedContextLocked() {
 
   const std::string victim = ctx_lru_.front();
   ctx_events_.erase(victim);
-  ctx_lru_pos_.erase(victim);
-  ctx_lru_.pop_front();
+  DropLruEntryLocked(victim);
+}
+
+void EventStore::DropLruEntryLocked(const std::string& ctx) {
+  auto pos = ctx_lru_pos_.find(ctx);
+  if (pos != ctx_lru_pos_.end()) {
+    ctx_lru_.erase(pos->second);
+    ctx_lru_pos_.erase(pos);
+  }
 }
 
 void EventStore::TouchContextLocked(const std::string& ctx) {

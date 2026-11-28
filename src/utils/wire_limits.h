@@ -20,6 +20,9 @@ constexpr size_t kMaxPasswordBytes = 4096;
 /// Most IDs one search may exclude, counted before duplicates are folded.
 constexpr size_t kMaxExcludeIds = 1000;
 
+/// Largest similarity.max_top_k the configuration schema accepts.
+constexpr size_t kMaxTopKSchemaMax = 10000;
+
 /// Largest seed count a recommendation accepts; matches the ctx_buffer_size schema maximum.
 constexpr int kMaxRecSeeds = 10000;
 

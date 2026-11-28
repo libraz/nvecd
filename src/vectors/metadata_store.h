@@ -87,6 +87,14 @@ class MetadataStore {
   bool MatchesLocked(const std::string& id, const MetadataFilter& filter) const;
 
   /**
+   * @brief GetField() for a caller that already holds AcquireReadLock()
+   * @param id Item's stable external ID
+   * @param field Metadata field name
+   * @return The field's value (nullopt if the item or the field is missing)
+   */
+  std::optional<MetadataValue> GetFieldLocked(const std::string& id, const std::string& field) const;
+
+  /**
    * @brief Get number of items with metadata
    */
   uint32_t Size() const;
