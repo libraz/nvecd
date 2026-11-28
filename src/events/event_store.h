@@ -16,6 +16,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "config/config.h"
@@ -107,11 +108,13 @@ class EventValidator {
  * @brief Event store statistics
  */
 struct EventStoreStatistics {
-  size_t active_contexts = 0;   ///< Number of contexts with events
-  uint64_t total_events = 0;    ///< Events processed since start (a restore counts the restored events)
-  uint64_t deduped_events = 0;  ///< Total deduplicated events (ignored)
-  size_t stored_events = 0;     ///< Current number of stored events
-  size_t memory_bytes = 0;      ///< Estimated memory usage in bytes
+  size_t active_contexts = 0;                ///< Number of contexts with events
+  uint64_t total_events = 0;                 ///< Events processed since start (a restore counts the restored events)
+  uint64_t deduped_events = 0;               ///< Total deduplicated events (ignored)
+  size_t stored_events = 0;                  ///< Current number of stored events
+  size_t memory_bytes = 0;                   ///< Estimated memory usage in bytes
+  size_t deleted_items = 0;                  ///< Number of permanently deleted item ids
+  uint64_t deleted_item_events_dropped = 0;  ///< Events dropped because their item was deleted
 };
 
 /**
@@ -167,13 +170,24 @@ class EventStore {
    */
   struct IngestResult {
     bool deduped = false;             ///< True if the event was a duplicate and not stored
+    bool deleted_item = false;        ///< True if the item is deleted; nothing was stored
     Event stored_event;               ///< The event as stored (populated when !deduped)
     std::vector<Event> prior_events;  ///< Context buffer contents immediately before the append
   };
 
   struct PreparedEvent {
     bool deduped = false;
+    bool deleted_item = false;  ///< The item is deleted; accepting would store nothing
     Event event;
+  };
+
+  /**
+   * @brief Outcome of DeleteItem()
+   */
+  struct ItemDeletion {
+    bool newly_deleted = false;   ///< False when the item was already deleted
+    size_t events_removed = 0;    ///< Events purged from context buffers
+    size_t contexts_removed = 0;  ///< Contexts dropped because their buffer became empty
   };
 
   /** Validate and preview an event without mutating store or dedup state. */
@@ -244,6 +258,37 @@ class EventStore {
    *         prior_events populated
    */
   utils::Expected<IngestResult, utils::Error> ReplayEvent(const std::string& ctx, const Event& event);
+
+  /**
+   * @brief Permanently delete an item
+   *
+   * Records the id as deleted and purges its events from every context buffer;
+   * a context whose buffer becomes empty is dropped together with its recency
+   * entry. Later live events for the id are dropped and counted instead of
+   * stored. The dedup and state caches are left alone: their entries for the
+   * id are never consulted again. Idempotent.
+   *
+   * @param item_id Item to delete (validated by the caller)
+   * @return What changed
+   */
+  ItemDeletion DeleteItem(const std::string& item_id);
+
+  /// @brief Whether @p item_id has been deleted
+  bool IsItemDeleted(const std::string& item_id) const;
+
+  /// @brief Every deleted item id in ascending order (snapshot serialization)
+  std::vector<std::string> GetDeletedItems() const;
+
+  /**
+   * @brief Record a deleted item id read from a snapshot
+   *
+   * Only the id rules are checked; the buffers are not purged because the
+   * snapshot writer never stores events of a deleted item.
+   *
+   * @param item_id Deleted item id
+   * @return Expected<void, Error> Success, or the id rule the value breaks
+   */
+  utils::Expected<void, utils::Error> RestoreDeletedItem(const std::string& item_id);
 
   /**
    * @brief Get all events for a context
@@ -384,6 +429,9 @@ class EventStore {
 
   std::atomic<uint64_t> total_events_{0};    ///< Total events processed
   std::atomic<uint64_t> deduped_events_{0};  ///< Total deduplicated events
+
+  std::unordered_set<std::string> deleted_items_;         ///< Permanently deleted item ids
+  std::atomic<uint64_t> deleted_item_events_dropped_{0};  ///< Live events dropped for a deleted item
 
   // All access from EventStore takes mutex_ before these caches' internal
   // mutexes. Clear follows the same order; SwapState swaps cache ownership

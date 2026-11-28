@@ -234,5 +234,31 @@ TEST(RingBufferTest, StructType) {
   EXPECT_EQ(all[1].id, 3);
 }
 
+TEST(RingBufferTest, RemoveIfKeepsOrder) {
+  RingBuffer<int> buf(4);
+  for (int value = 1; value <= 6; ++value) {
+    buf.Push(value);  // wrapped: holds 3 4 5 6
+  }
+
+  EXPECT_EQ(buf.RemoveIf([](int value) { return value % 2 == 0; }), 2U);
+  EXPECT_EQ(buf.GetAll(), (std::vector<int>{3, 5}));
+  EXPECT_EQ(buf.Size(), 2U);
+
+  EXPECT_EQ(buf.RemoveIf([](int value) { return value > 100; }), 0U);
+  EXPECT_EQ(buf.GetAll(), (std::vector<int>{3, 5}));
+
+  // Eviction resumes from the oldest survivor once the buffer fills again.
+  buf.Push(7);
+  buf.Push(8);
+  EXPECT_EQ(buf.GetAll(), (std::vector<int>{3, 5, 7, 8}));
+  buf.Push(9);
+  EXPECT_EQ(buf.GetAll(), (std::vector<int>{5, 7, 8, 9}));
+
+  EXPECT_EQ(buf.RemoveIf([](int /*value*/) { return true; }), 4U);
+  EXPECT_TRUE(buf.GetAll().empty());
+  buf.Push(10);
+  EXPECT_EQ(buf.GetAll(), (std::vector<int>{10}));
+}
+
 }  // namespace
 }  // namespace nvecd::events

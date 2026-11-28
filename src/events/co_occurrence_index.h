@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "events/event_store.h"
+#include "events/seed_weight.h"
 #include "events/validated.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -110,6 +111,23 @@ struct CoOccurrenceIndexStatistics {
  * auto similar = index.GetSimilar("item1", 10);
  * @endcode
  */
+/**
+ * @brief One seed's share of a weighted neighbour sum: its weight times its co-occurrence score
+ */
+struct SeedContribution {
+  std::string seed_id;  ///< Seed item ID
+  double value{0.0};    ///< Seed weight x co-occurrence score
+};
+
+/**
+ * @brief Weighted co-occurrence sums over a seed list
+ */
+struct WeightedNeighborSums {
+  std::unordered_map<std::string, double> sums;  ///< Neighbour ID -> sum over seeds of weight x score
+  /// Neighbour ID -> per-seed contributions; filled only when requested
+  std::unordered_map<std::string, std::vector<SeedContribution>> contributions;
+};
+
 class CoOccurrenceIndex {
  public:
   /**
@@ -218,7 +236,9 @@ class CoOccurrenceIndex {
    * prior buffer state and the newly stored event (as returned by
    * EventStore::AddEventAndGetPrior), this adds only the new pairs once and,
    * for DEL events with negative signals enabled, applies the negative signal
-   * against the prior buffer. The whole update runs under a single write lock.
+   * against the prior buffer. A stored ADD or SET with a positive score is also
+   * added to the item's popularity score. The whole update runs under a single
+   * write lock.
    *
    * @param ctx Context identifier (used for logging, not stored)
    * @param prior_events Buffer contents before the new event was appended
@@ -274,7 +294,8 @@ class CoOccurrenceIndex {
    *
    * Multiplies all scores by alpha; 0 clears the index. An alpha outside
    * IsValidDecayAlpha() is ignored. This favors recent co-occurrences over
-   * old ones.
+   * old ones. Popularity scores are scaled by the same alpha in the same call
+   * and dropped below 1e-6.
    *
    * @param alpha Decay factor (typically 0.99)
    */
@@ -285,6 +306,45 @@ class CoOccurrenceIndex {
    * @return Number of items with at least one co-occurrence
    */
   size_t GetItemCount() const;
+
+  /**
+   * @brief Remove an item's row, every edge pointing at it and its popularity score
+   *
+   * Rows left without neighbours are dropped. The generation advances only when
+   * an edge was removed. Idempotent.
+   *
+   * @param item_id Item to remove
+   * @return true if anything was removed
+   */
+  bool RemoveItem(const std::string& item_id);
+
+  /**
+   * @brief Sum weight x co-occurrence score over every seed's full row
+   *
+   * Only positive scores contribute. A seed that is a neighbour of another seed
+   * appears in the sums like any other item.
+   *
+   * @param seeds Seeds and their weights
+   * @param with_contributions Also record each seed's contribution per neighbour
+   * @return Sums keyed by neighbour ID
+   */
+  WeightedNeighborSums GetWeightedNeighborSums(const std::vector<SeedWeight>& seeds, bool with_contributions) const;
+
+  /**
+   * @brief Highest popularity scores
+   * @param max_items Maximum number of items
+   * @return (item_id, score) pairs, score descending, ties by ascending ID
+   */
+  std::vector<std::pair<std::string, double>> GetTopItems(size_t max_items) const;
+
+  /// @brief Every popularity score in ascending ID order (snapshot serialization)
+  std::vector<std::pair<std::string, double>> GetAllItemScores() const;
+
+  /// @brief Set a popularity score read from a snapshot (the reader validates it)
+  void RestoreItemScore(const std::string& item_id, double score);
+
+  /// @brief Number of items with a popularity score
+  size_t GetItemScoreCount() const;
 
   /**
    * @brief Get all item IDs
@@ -333,7 +393,7 @@ class CoOccurrenceIndex {
   void Prune();
 
   /**
-   * @brief Clear all co-occurrence data
+   * @brief Clear all co-occurrence data and popularity scores
    */
   void Clear();
 
@@ -369,8 +429,9 @@ class CoOccurrenceIndex {
   // Stored as symmetric matrix (both id1->id2 and id2->id1)
   mutable std::shared_mutex mutex_;
   std::unordered_map<std::string, std::unordered_map<std::string, float>> co_scores_;
-  std::atomic<uint64_t> generation_{0};  ///< Generation counter for cache invalidation
-  Config config_;                        ///< Pruning configuration
+  std::unordered_map<std::string, double> item_scores_;  ///< Item ID -> decayed popularity score
+  std::atomic<uint64_t> generation_{0};                  ///< Generation counter for cache invalidation (edges only)
+  Config config_;                                        ///< Pruning configuration
 
   /// @brief Internal implementation of UpdateFromEvents (no locking)
   void UpdateFromEventsInternal(const std::string& ctx, const std::vector<Event>& events, bool temporal_enabled,

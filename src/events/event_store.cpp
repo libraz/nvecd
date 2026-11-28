@@ -114,6 +114,12 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
 
   std::shared_lock lock(mutex_);
   PreparedEvent prepared;
+  prepared.event = validated->Get().event;
+  // A deleted item is decided before either cache is consulted.
+  if (deleted_items_.count(id) != 0) {
+    prepared.deleted_item = true;
+    return prepared;
+  }
   switch (type) {
     case EventType::ADD:
       prepared.deduped =
@@ -126,7 +132,6 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
       prepared.deduped = state_cache_ != nullptr && state_cache_->WouldDeduplicateDel(StateKey(ctx, id));
       break;
   }
-  prepared.event = validated->Get().event;
   return prepared;
 }
 
@@ -180,6 +185,49 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(
   return result;
 }
 
+EventStore::ItemDeletion EventStore::DeleteItem(const std::string& item_id) {
+  std::unique_lock lock(mutex_);
+  ItemDeletion deletion;
+  deletion.newly_deleted = deleted_items_.insert(item_id).second;
+  for (auto it = ctx_events_.begin(); it != ctx_events_.end();) {
+    deletion.events_removed += it->second.RemoveIf([&item_id](const Event& event) { return event.item_id == item_id; });
+    if (it->second.Size() != 0) {
+      ++it;
+      continue;
+    }
+    auto pos = ctx_lru_pos_.find(it->first);
+    if (pos != ctx_lru_pos_.end()) {
+      ctx_lru_.erase(pos->second);
+      ctx_lru_pos_.erase(pos);
+    }
+    it = ctx_events_.erase(it);
+    ++deletion.contexts_removed;
+  }
+  return deletion;
+}
+
+bool EventStore::IsItemDeleted(const std::string& item_id) const {
+  std::shared_lock lock(mutex_);
+  return deleted_items_.count(item_id) != 0;
+}
+
+std::vector<std::string> EventStore::GetDeletedItems() const {
+  std::shared_lock lock(mutex_);
+  std::vector<std::string> items(deleted_items_.begin(), deleted_items_.end());
+  std::sort(items.begin(), items.end());
+  return items;
+}
+
+utils::Expected<void, utils::Error> EventStore::RestoreDeletedItem(const std::string& item_id) {
+  auto id_valid = ValidateIdentifier("ID", item_id);
+  if (!id_valid) {
+    return utils::MakeUnexpected(id_valid.error());
+  }
+  std::unique_lock lock(mutex_);
+  deleted_items_.insert(item_id);
+  return {};
+}
+
 std::vector<Event> EventStore::GetEvents(const std::string& ctx) const {
   std::shared_lock lock(mutex_);
 
@@ -209,6 +257,8 @@ void EventStore::Clear() {
   ctx_lru_pos_.clear();
   total_events_.store(0, std::memory_order_relaxed);
   deduped_events_.store(0, std::memory_order_relaxed);
+  deleted_items_.clear();
+  deleted_item_events_dropped_.store(0, std::memory_order_relaxed);
   if (dedup_cache_) {
     dedup_cache_->Clear();
   }
@@ -234,6 +284,11 @@ void EventStore::SwapState(EventStore& other) {
   const uint64_t this_deduped = deduped_events_.load(std::memory_order_relaxed);
   deduped_events_.store(other.deduped_events_.load(std::memory_order_relaxed), std::memory_order_relaxed);
   other.deduped_events_.store(this_deduped, std::memory_order_relaxed);
+  deleted_items_.swap(other.deleted_items_);
+  const uint64_t this_dropped = deleted_item_events_dropped_.load(std::memory_order_relaxed);
+  deleted_item_events_dropped_.store(other.deleted_item_events_dropped_.load(std::memory_order_relaxed),
+                                     std::memory_order_relaxed);
+  other.deleted_item_events_dropped_.store(this_dropped, std::memory_order_relaxed);
   dedup_cache_.swap(other.dedup_cache_);
   state_cache_.swap(other.state_cache_);
 }
@@ -245,6 +300,8 @@ EventStoreStatistics EventStore::GetStatistics() const {
   stats.active_contexts = ctx_events_.size();
   stats.total_events = total_events_.load(std::memory_order_relaxed);
   stats.deduped_events = deduped_events_.load(std::memory_order_relaxed);
+  stats.deleted_items = deleted_items_.size();
+  stats.deleted_item_events_dropped = deleted_item_events_dropped_.load(std::memory_order_relaxed);
 
   // Count currently stored events
   size_t stored = 0;
@@ -291,6 +348,11 @@ size_t EventStore::MemoryUsageLocked() const {
     total += config_.ctx_buffer_size * sizeof(Event);
   }
 
+  total += utils::UnorderedBookkeeping(deleted_items_);
+  for (const auto& item_id : deleted_items_) {
+    total += sizeof(std::string) + item_id.capacity();
+  }
+
   if (dedup_cache_) {
     total += dedup_cache_->MemoryUsage();
   }
@@ -304,6 +366,15 @@ size_t EventStore::MemoryUsageLocked() const {
 void EventStore::IngestValidatedLocked(const ValidatedEvent& validated, IngestResult* result) {
   const ContextEvent& pair = *validated;
   const Event& event = pair.event;
+
+  // Checked before any counter or cache moves: a deleted item's event is neither processed nor deduplicated.
+  if (deleted_items_.count(event.item_id) != 0) {
+    deleted_item_events_dropped_.fetch_add(1, std::memory_order_relaxed);
+    if (result != nullptr) {
+      result->deleted_item = true;
+    }
+    return;
+  }
 
   total_events_.fetch_add(1, std::memory_order_relaxed);
 

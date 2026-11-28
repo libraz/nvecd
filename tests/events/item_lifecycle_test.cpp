@@ -4,3 +4,258 @@
  */
 
 #include <gtest/gtest.h>
+
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "events/co_occurrence_index.h"
+#include "events/event_store.h"
+
+namespace nvecd::events {
+namespace {
+
+config::EventsConfig MakeConfig() {
+  config::EventsConfig config;
+  config.ctx_buffer_size = 8;
+  config.dedup_window_sec = 60;
+  config.dedup_cache_size = 128;
+  return config;
+}
+
+std::vector<std::string> ItemIds(const std::vector<Event>& events) {
+  std::vector<std::string> ids;
+  ids.reserve(events.size());
+  for (const auto& event : events) {
+    ids.push_back(event.item_id);
+  }
+  return ids;
+}
+
+void Ingest(CoOccurrenceIndex& index, const std::string& item_id, int score, EventType type) {
+  index.ApplyIngestedEvent("ctx", {}, Event(item_id, score, 1000, type), CoOccurrenceIndex::IngestOptions{});
+}
+
+using Scores = std::vector<std::pair<std::string, double>>;
+
+TEST(ItemLifecycleTest, DeleteItemPurgesEveryContextBuffer) {
+  EventStore store(MakeConfig());
+  ASSERT_TRUE(store.AddEvent("a", "x", 10, EventType::ADD, 1000));
+  ASSERT_TRUE(store.AddEvent("b", "x", 10, EventType::ADD, 1001));
+  ASSERT_TRUE(store.AddEvent("a", "y", 10, EventType::ADD, 1002));
+  ASSERT_TRUE(store.AddEvent("c", "y", 10, EventType::ADD, 1003));
+  ASSERT_TRUE(store.AddEvent("a", "x", 20, EventType::ADD, 1004));
+
+  const auto deletion = store.DeleteItem("x");
+  EXPECT_TRUE(deletion.newly_deleted);
+  EXPECT_EQ(deletion.events_removed, 3U);
+  EXPECT_EQ(deletion.contexts_removed, 1U);
+
+  EXPECT_EQ(ItemIds(store.GetEvents("a")), (std::vector<std::string>{"y"}));
+  EXPECT_TRUE(store.GetEvents("b").empty());
+  EXPECT_EQ(ItemIds(store.GetEvents("c")), (std::vector<std::string>{"y"}));
+  EXPECT_EQ(store.GetContextCount(), 2U);
+  // The recency list loses the emptied context and keeps the others in order.
+  EXPECT_EQ(store.GetAllContexts(), (std::vector<std::string>{"c", "a"}));
+  EXPECT_TRUE(store.IsItemDeleted("x"));
+  EXPECT_FALSE(store.IsItemDeleted("y"));
+
+  const auto again = store.DeleteItem("x");
+  EXPECT_FALSE(again.newly_deleted);
+  EXPECT_EQ(again.events_removed, 0U);
+  EXPECT_EQ(again.contexts_removed, 0U);
+  EXPECT_EQ(store.GetDeletedItems(), (std::vector<std::string>{"x"}));
+}
+
+TEST(ItemLifecycleTest, RemoveItemErasesRowReverseEdgesAndScore) {
+  CoOccurrenceIndex index;
+  ASSERT_TRUE(index.SetScore("x", "y", 5.0F));
+  ASSERT_TRUE(index.SetScore("x", "z", 3.0F));
+  ASSERT_TRUE(index.SetScore("y", "z", 2.0F));
+  ASSERT_TRUE(index.SetScore("x", "w", 1.0F));
+  Ingest(index, "x", 40, EventType::ADD);
+  Ingest(index, "y", 10, EventType::ADD);
+  const uint64_t generation = index.GetGeneration();
+
+  EXPECT_TRUE(index.RemoveItem("x"));
+  EXPECT_EQ(index.GetGeneration(), generation + 1);
+  EXPECT_TRUE(index.GetAllNeighbors("x").empty());
+  EXPECT_EQ(index.GetScore("y", "x"), 0.0F);
+  EXPECT_EQ(index.GetScore("z", "x"), 0.0F);
+  EXPECT_EQ(index.GetScore("y", "z"), 2.0F);
+  // w had x as its only neighbour, so its row is gone too.
+  EXPECT_TRUE(index.GetAllNeighbors("w").empty());
+  EXPECT_EQ(index.GetItemCount(), 2U);
+  EXPECT_EQ(index.GetAllItemScores(), (Scores{{"y", 10.0}}));
+
+  EXPECT_FALSE(index.RemoveItem("x"));
+  EXPECT_EQ(index.GetGeneration(), generation + 1);
+}
+
+TEST(ItemLifecycleTest, DeletedItemEventIsDroppedAndCounted) {
+  EventStore store(MakeConfig());
+  store.DeleteItem("x");
+
+  auto prepared = store.PrepareEvent("ctx", "x", 10, EventType::ADD, 1000);
+  ASSERT_TRUE(prepared);
+  EXPECT_TRUE(prepared->deleted_item);
+  EXPECT_FALSE(prepared->deduped);
+
+  for (const EventType type : {EventType::ADD, EventType::SET, EventType::DEL}) {
+    auto result = store.AddEventAndGetPrior("ctx", "x", 10, type, 1000);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->deleted_item);
+    EXPECT_FALSE(result->deduped);
+  }
+  ASSERT_TRUE(store.AddEvent("ctx", "x", 10, EventType::ADD, 1001));
+
+  EXPECT_TRUE(store.GetEvents("ctx").empty());
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 0U);
+  EXPECT_EQ(stats.deduped_events, 0U);
+  EXPECT_EQ(stats.deleted_item_events_dropped, 4U);
+  EXPECT_EQ(stats.deleted_items, 1U);
+  EXPECT_EQ(stats.active_contexts, 0U);
+}
+
+TEST(ItemLifecycleTest, DeletedItemEventLeavesDedupAndStateCachesUntouched) {
+  EventStore store(MakeConfig());
+  store.DeleteItem("x");
+  const size_t before = store.MemoryUsage();
+
+  ASSERT_TRUE(store.AddEventAndGetPrior("ctx", "x", 10, EventType::ADD, 1000));
+  ASSERT_TRUE(store.AddEventAndGetPrior("ctx", "x", 50, EventType::SET, 1000));
+  ASSERT_TRUE(store.AddEventAndGetPrior("ctx", "x", 0, EventType::DEL, 1000));
+  EXPECT_EQ(store.MemoryUsage(), before);
+
+  // Control: the same events for a live item do populate the caches and the buffer.
+  ASSERT_TRUE(store.AddEventAndGetPrior("ctx", "y", 10, EventType::ADD, 1000));
+  EXPECT_GT(store.MemoryUsage(), before);
+  auto retry = store.AddEventAndGetPrior("ctx", "y", 10, EventType::ADD, 1000);
+  ASSERT_TRUE(retry);
+  EXPECT_TRUE(retry->deduped);
+}
+
+TEST(ItemLifecycleTest, ClearAndSwapStateCarryDeletedItems) {
+  EventStore live(MakeConfig());
+  live.DeleteItem("x");
+  ASSERT_TRUE(live.AddEvent("ctx", "x", 10, EventType::ADD, 1000));
+  EventStore staged(MakeConfig());
+  ASSERT_TRUE(staged.RestoreDeletedItem("z"));
+  const size_t staged_memory_with_tombstone = staged.MemoryUsage();
+  EXPECT_GT(staged_memory_with_tombstone, EventStore(MakeConfig()).MemoryUsage());
+
+  live.SwapState(staged);
+  EXPECT_EQ(live.GetDeletedItems(), (std::vector<std::string>{"z"}));
+  EXPECT_EQ(live.GetStatistics().deleted_item_events_dropped, 0U);
+  EXPECT_EQ(staged.GetDeletedItems(), (std::vector<std::string>{"x"}));
+  EXPECT_EQ(staged.GetStatistics().deleted_item_events_dropped, 1U);
+
+  live.Clear();
+  EXPECT_TRUE(live.GetDeletedItems().empty());
+  EXPECT_FALSE(live.IsItemDeleted("z"));
+  EXPECT_EQ(live.GetStatistics().deleted_items, 0U);
+  ASSERT_TRUE(live.AddEvent("ctx", "z", 10, EventType::ADD, 1000));
+  EXPECT_EQ(ItemIds(live.GetEvents("ctx")), (std::vector<std::string>{"z"}));
+
+  staged.Clear();
+  EXPECT_EQ(staged.GetStatistics().deleted_item_events_dropped, 0U);
+
+  auto invalid = staged.RestoreDeletedItem("");
+  ASSERT_FALSE(invalid);
+  EXPECT_EQ(invalid.error().message(), "ID cannot be empty");
+}
+
+TEST(ItemLifecycleTest, ItemScoresAccumulateAddAndSetOnly) {
+  CoOccurrenceIndex index;
+  const uint64_t generation = index.GetGeneration();
+  Ingest(index, "x", 10, EventType::ADD);
+  Ingest(index, "x", 80, EventType::SET);
+  Ingest(index, "x", 20, EventType::SET);
+  Ingest(index, "x", 0, EventType::DEL);
+  Ingest(index, "y", 0, EventType::ADD);
+  Ingest(index, "z", 7, EventType::ADD);
+
+  EXPECT_EQ(index.GetAllItemScores(), (Scores{{"x", 110.0}, {"z", 7.0}}));
+  EXPECT_EQ(index.GetItemScoreCount(), 2U);
+  EXPECT_EQ(index.GetGeneration(), generation);
+}
+
+TEST(ItemLifecycleTest, DecayScalesItemScoresAndDropsTiny) {
+  CoOccurrenceIndex index;
+  index.RestoreItemScore("x", 100.0);
+  index.RestoreItemScore("y", 1.5e-6);
+
+  index.ApplyDecay(0.5);
+  EXPECT_EQ(index.GetAllItemScores(), (Scores{{"x", 50.0}}));
+
+  index.ApplyDecay(1.5);  // invalid alpha is ignored
+  EXPECT_EQ(index.GetAllItemScores(), (Scores{{"x", 50.0}}));
+
+  index.ApplyDecay(0.0);
+  EXPECT_TRUE(index.GetAllItemScores().empty());
+}
+
+TEST(ItemLifecycleTest, PruningKeepsItemScores) {
+  CoOccurrenceIndex::Config config;
+  config.min_support = 10.0F;
+  CoOccurrenceIndex index(config);
+  ASSERT_TRUE(index.SetScore("x", "y", 5.0F));
+  index.RestoreItemScore("x", 30.0);
+
+  index.Prune();
+  EXPECT_TRUE(index.GetAllNeighbors("x").empty());
+  EXPECT_EQ(index.GetAllItemScores(), (Scores{{"x", 30.0}}));
+
+  // Decay drops edges below min_support but popularity uses its own floor.
+  ASSERT_TRUE(index.SetScore("x", "y", 12.0F));
+  index.ApplyDecay(0.5);
+  EXPECT_TRUE(index.GetAllNeighbors("x").empty());
+  EXPECT_EQ(index.GetAllItemScores(), (Scores{{"x", 15.0}}));
+}
+
+TEST(ItemLifecycleTest, GetTopItemsOrdersByScoreThenId) {
+  CoOccurrenceIndex index;
+  index.RestoreItemScore("a", 5.0);
+  index.RestoreItemScore("b", 9.0);
+  index.RestoreItemScore("c", 5.0);
+  index.RestoreItemScore("d", 1.0);
+
+  EXPECT_EQ(index.GetTopItems(3), (Scores{{"b", 9.0}, {"a", 5.0}, {"c", 5.0}}));
+  EXPECT_EQ(index.GetTopItems(2), (Scores{{"b", 9.0}, {"a", 5.0}}));
+  EXPECT_EQ(index.GetTopItems(10), (Scores{{"b", 9.0}, {"a", 5.0}, {"c", 5.0}, {"d", 1.0}}));
+  EXPECT_TRUE(index.GetTopItems(0).empty());
+}
+
+TEST(ItemLifecycleTest, WeightedNeighborSumsCoverEverySeedRow) {
+  CoOccurrenceIndex index;
+  ASSERT_TRUE(index.SetScore("s1", "a", 10.0F));
+  ASSERT_TRUE(index.SetScore("s1", "b", 4.0F));
+  ASSERT_TRUE(index.SetScore("s2", "a", 2.0F));
+  ASSERT_TRUE(index.SetScore("s2", "s1", 3.0F));
+  ASSERT_TRUE(index.SetScore("s2", "c", -1.0F));
+  const std::vector<SeedWeight> seeds{{"s1", 0.75}, {"s2", 0.25}, {"s3", 0.0}};
+
+  const auto plain = index.GetWeightedNeighborSums(seeds, false);
+  EXPECT_TRUE(plain.contributions.empty());
+  ASSERT_EQ(plain.sums.size(), 4U);
+  EXPECT_DOUBLE_EQ(plain.sums.at("a"), 0.75 * 10.0 + 0.25 * 2.0);
+  EXPECT_DOUBLE_EQ(plain.sums.at("b"), 0.75 * 4.0);
+  // Each seed is a neighbour of the other and is summed like any item.
+  EXPECT_DOUBLE_EQ(plain.sums.at("s1"), 0.25 * 3.0);
+  EXPECT_DOUBLE_EQ(plain.sums.at("s2"), 0.75 * 3.0);
+  EXPECT_EQ(plain.sums.count("c"), 0U);
+
+  const auto detailed = index.GetWeightedNeighborSums(seeds, true);
+  EXPECT_EQ(detailed.sums, plain.sums);
+  const auto& a_parts = detailed.contributions.at("a");
+  ASSERT_EQ(a_parts.size(), 2U);
+  EXPECT_EQ(a_parts[0].seed_id, "s1");
+  EXPECT_DOUBLE_EQ(a_parts[0].value, 7.5);
+  EXPECT_EQ(a_parts[1].seed_id, "s2");
+  EXPECT_DOUBLE_EQ(a_parts[1].value, 0.5);
+  EXPECT_EQ(detailed.contributions.count("c"), 0U);
+}
+
+}  // namespace
+}  // namespace nvecd::events

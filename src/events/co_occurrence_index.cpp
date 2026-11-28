@@ -123,6 +123,12 @@ void CoOccurrenceIndex::ApplyIngestedEvent(const std::string& ctx [[maybe_unused
                                            const IngestOptions& options) {
   std::unique_lock lock(mutex_);
 
+  // Popularity counts every stored reaction; DEL does not subtract from it.
+  if ((new_event.type == EventType::ADD || new_event.type == EventType::SET) && new_event.score > 0 &&
+      ValidateIdentifier("ID", new_event.item_id)) {
+    item_scores_[new_event.item_id] += static_cast<double>(new_event.score);
+  }
+
   // Incrementally score the new event against the prior buffer (once each).
   AddEventIncrementalInternal(prior_events, new_event, options.temporal_enabled, options.half_life_sec);
 
@@ -396,6 +402,7 @@ void CoOccurrenceIndex::ApplyDecay(double alpha) {
 
   std::unique_lock lock(mutex_);
   if (alpha == 0.0) {
+    item_scores_.clear();
     if (!co_scores_.empty()) {
       co_scores_.clear();
       generation_.fetch_add(1, std::memory_order_acq_rel);
@@ -429,6 +436,16 @@ void CoOccurrenceIndex::ApplyDecay(double alpha) {
     }
   }
 
+  constexpr double kItemScoreThreshold = 1e-6;
+  for (auto score_it = item_scores_.begin(); score_it != item_scores_.end();) {
+    score_it->second *= alpha;
+    if (score_it->second < kItemScoreThreshold) {
+      score_it = item_scores_.erase(score_it);
+    } else {
+      ++score_it;
+    }
+  }
+
   if (state_changed) {
     generation_.fetch_add(1, std::memory_order_release);
   }
@@ -437,6 +454,109 @@ void CoOccurrenceIndex::ApplyDecay(double alpha) {
 size_t CoOccurrenceIndex::GetItemCount() const {
   std::shared_lock lock(mutex_);
   return co_scores_.size();
+}
+
+bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
+  std::unique_lock lock(mutex_);
+  bool edges_changed = false;
+  auto row = co_scores_.find(item_id);
+  if (row != co_scores_.end()) {
+    for (const auto& [neighbor_id, score] : row->second) {
+      auto reverse = co_scores_.find(neighbor_id);
+      if (reverse == co_scores_.end() || reverse == row) {
+        continue;
+      }
+      reverse->second.erase(item_id);
+      if (reverse->second.empty()) {
+        co_scores_.erase(reverse);
+      }
+    }
+    // Erasing other rows never invalidates this iterator.
+    co_scores_.erase(row);
+    edges_changed = true;
+  }
+  const bool score_removed = item_scores_.erase(item_id) != 0;
+  if (edges_changed) {
+    generation_.fetch_add(1, std::memory_order_release);
+  }
+  return edges_changed || score_removed;
+}
+
+WeightedNeighborSums CoOccurrenceIndex::GetWeightedNeighborSums(const std::vector<SeedWeight>& seeds,
+                                                                bool with_contributions) const {
+  WeightedNeighborSums result;
+  std::shared_lock lock(mutex_);
+  for (const auto& seed : seeds) {
+    auto row = co_scores_.find(seed.item_id);
+    if (row == co_scores_.end()) {
+      continue;
+    }
+    for (const auto& [neighbor_id, score] : row->second) {
+      if (!(score > 0.0F)) {
+        continue;
+      }
+      const double value = seed.weight * static_cast<double>(score);
+      result.sums[neighbor_id] += value;
+      if (with_contributions) {
+        result.contributions[neighbor_id].push_back(SeedContribution{seed.item_id, value});
+      }
+    }
+  }
+  return result;
+}
+
+std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetTopItems(size_t max_items) const {
+  if (max_items == 0) {
+    return {};
+  }
+  // "Better" = higher score, then lower id; the heap keeps the worst kept entry on top.
+  const auto better = [](const std::pair<double, const std::string*>& lhs,
+                         const std::pair<double, const std::string*>& rhs) {
+    if (lhs.first != rhs.first) {
+      return lhs.first > rhs.first;
+    }
+    return *lhs.second < *rhs.second;
+  };
+
+  std::shared_lock lock(mutex_);
+  std::vector<std::pair<double, const std::string*>> heap;
+  heap.reserve(std::min(max_items, item_scores_.size()));
+  for (const auto& [item_id, score] : item_scores_) {
+    const std::pair<double, const std::string*> entry{score, &item_id};
+    if (heap.size() < max_items) {
+      heap.push_back(entry);
+      std::push_heap(heap.begin(), heap.end(), better);
+    } else if (better(entry, heap.front())) {
+      std::pop_heap(heap.begin(), heap.end(), better);
+      heap.back() = entry;
+      std::push_heap(heap.begin(), heap.end(), better);
+    }
+  }
+  std::sort(heap.begin(), heap.end(), better);
+
+  std::vector<std::pair<std::string, double>> results;
+  results.reserve(heap.size());
+  for (const auto& [score, item_id] : heap) {
+    results.emplace_back(*item_id, score);
+  }
+  return results;
+}
+
+std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetAllItemScores() const {
+  std::shared_lock lock(mutex_);
+  std::vector<std::pair<std::string, double>> scores(item_scores_.begin(), item_scores_.end());
+  std::sort(scores.begin(), scores.end(), [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+  return scores;
+}
+
+void CoOccurrenceIndex::RestoreItemScore(const std::string& item_id, double score) {
+  std::unique_lock lock(mutex_);
+  item_scores_[item_id] = score;
+}
+
+size_t CoOccurrenceIndex::GetItemScoreCount() const {
+  std::shared_lock lock(mutex_);
+  return item_scores_.size();
 }
 
 std::vector<std::string> CoOccurrenceIndex::GetAllItems() const {
@@ -592,6 +712,7 @@ bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
 
 void CoOccurrenceIndex::Clear() {
   std::unique_lock lock(mutex_);
+  item_scores_.clear();
   if (co_scores_.empty()) {
     return;
   }
@@ -605,6 +726,7 @@ void CoOccurrenceIndex::SwapState(CoOccurrenceIndex& other) {
   }
   std::scoped_lock lock(mutex_, other.mutex_);
   co_scores_.swap(other.co_scores_);
+  item_scores_.swap(other.item_scores_);
   const uint64_t this_generation = generation_.load(std::memory_order_relaxed);
   generation_.store(other.generation_.load(std::memory_order_relaxed), std::memory_order_release);
   other.generation_.store(this_generation, std::memory_order_release);
@@ -653,6 +775,11 @@ size_t CoOccurrenceIndex::MemoryUsageLocked() const {
       total += sizeof(std::string) + item_id_2.capacity();
       total += sizeof(float);
     }
+  }
+
+  total += utils::UnorderedBookkeeping(item_scores_);
+  for (const auto& [item_id, score] : item_scores_) {
+    total += sizeof(std::string) + item_id.capacity() + sizeof(double);
   }
 
   return total;

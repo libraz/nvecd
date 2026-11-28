@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace nvecd::events {
@@ -61,6 +62,19 @@ class RingBuffer {
    */
   template <typename Visitor>
   void ForEach(Visitor&& visitor) const;
+
+  /**
+   * @brief Remove every element matching @p pred, keeping the rest in order
+   *
+   * The survivors are compacted to the front, so the buffer is no longer full
+   * afterwards whenever anything was removed.
+   *
+   * @tparam Pred Callable invoked as pred(const T&), true to remove
+   * @param pred Removal predicate
+   * @return Number of elements removed
+   */
+  template <typename Pred>
+  size_t RemoveIf(Pred&& pred);
 
   /**
    * @brief Get current number of elements
@@ -150,6 +164,28 @@ void RingBuffer<T>::ForEach(Visitor&& visitor) const {
     const size_t idx = (head_ + i) % capacity_;
     visitor(buffer_[idx]);
   }
+}
+
+template <typename T>
+template <typename Pred>
+size_t RingBuffer<T>::RemoveIf(Pred&& pred) {
+  std::vector<T> kept;
+  kept.reserve(size_);
+  ForEach([&](const T& item) {
+    if (!pred(item)) {
+      kept.push_back(item);
+    }
+  });
+  const size_t removed = size_ - kept.size();
+  if (removed == 0) {
+    return 0;
+  }
+  for (size_t i = 0; i < kept.size(); ++i) {
+    buffer_[i] = std::move(kept[i]);
+  }
+  size_ = kept.size();
+  head_ = size_;  // size_ < capacity_ here, so the not-full layout [0, size_) holds
+  return removed;
 }
 
 template <typename T>
