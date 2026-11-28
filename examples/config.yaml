@@ -50,7 +50,7 @@ similarity:
   fusion_alpha: 0.6
   # Weight for the co-occurrence component in fusion mode [0.0-1.0]
   fusion_beta: 0.4
-  # Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = exact search), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses [0-2147483647]
+  # Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses [0-2147483647]
   sample_size: 10000
   # Enable IVF (Inverted File) approximate nearest neighbor search
   ivf_enabled: false
@@ -89,7 +89,7 @@ snapshot:
   default_filename: "nvecd.nvec"
   # Snapshot interval in seconds (0 = disabled) [0-86400]
   interval_sec: 0
-  # Number of automatic snapshots to retain; manual snapshots are never removed (0 = keep every file) [0-100]
+  # Number of automatic snapshots to retain; only files named auto_*.nvec are pruned (0 = keep every file) [0-100]
   retain: 3
   # Snapshot consistency mode: fork (COW, non-blocking) or lock (global write lock, blocking) [fork lock]
   mode: "fork"

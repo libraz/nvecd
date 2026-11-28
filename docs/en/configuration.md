@@ -21,7 +21,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 The path may also be given as a positional argument; giving two config files is an error. Started with no file at all, the server runs on the built-in defaults shown in the tables below with one exception: `network.allow_cidrs` becomes `["127.0.0.1/32"]` instead of the empty deny-all list, so a server started without a file accepts local clients only. `--config-test` without a file is an error.
 
-`examples/config.yaml` is rendered from the same schema and carries every key at its default.
+`examples/config.yaml` is rendered from the same schema and carries every key at its default, except `network.allow_cidrs`, which shows the example value `["127.0.0.1/32"]`.
 
 ## How a file is validated
 
@@ -67,7 +67,7 @@ Semantic rules beyond the ranges above: `ctx_buffer_size` must be greater than z
 | `distance_metric` | string | "cosine" | Distance metric for similarity search (`cosine` `dot` `l2`) |
 <!-- END GENERATED: options vectors -->
 
-`default_dimension` must be greater than zero. It only pre-sizes the ANN index. The first stored vector fixes the dimension the store accepts, and a later `VECSET` whose vector has a different length is rejected with a dimension mismatch. Changing it after data exists means the existing snapshot no longer matches the configuration, so it is a rebuild rather than a tuning change. See [vector-search.md](./vector-search.md).
+`default_dimension` must be greater than zero. It only pre-sizes the ANN index. The first stored vector fixes the dimension the store accepts, and a later `VECSET` whose vector has a different length is rejected with a dimension mismatch. Changing it after data exists does not change the dimension the store accepts: a snapshot restores its vectors at their saved length, and that length stays the store's dimension. See [vector-search.md](./vector-search.md).
 
 ## `similarity`
 
@@ -80,7 +80,7 @@ Search behaviour, fusion weights and the ANN index. See [vector-search.md](./vec
 | `max_top_k` | int | 1000 | Maximum number of results allowed in similarity searches (1-10000) |
 | `fusion_alpha` | float | 0.6 | Weight for the vector-similarity component in fusion mode (0.0-1.0) |
 | `fusion_beta` | float | 0.4 | Weight for the co-occurrence component in fusion mode (0.0-1.0) |
-| `sample_size` | int | 10000 | Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = exact search), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses (0-2147483647) |
+| `sample_size` | int | 10000 | Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses (0-2147483647) |
 | `ivf_enabled` | bool | false | Enable IVF (Inverted File) approximate nearest neighbor search |
 | `ivf_nlist` | int | 256 | Number of Voronoi cells/clusters for IVF index (0 = auto sqrt(n)) (0-65536) |
 | `ivf_nprobe` | int | 8 | Number of clusters to probe at query time (1-65536) |
@@ -106,7 +106,7 @@ Cross-key rules:
 - `ivf_enabled` is the older spelling of `index_type: ivf`. It is applied only when `index_type` is still `flat`; with `index_type` set to `hnsw` or `ivf`, the flag has no effect even though the IVF keys are still range-checked.
 - `fusion_alpha` and `fusion_beta` are independent numbers, not two halves of one budget; they are not required to sum to 1. They must not both be 0, which validation rejects because fusion would have nothing to rank by.
 
-`sample_size` engages sampling only for an unfiltered scan, and only once the live vectors, deleted rows not counted, exceed twice its value. A query with `filter=` always scans every row. See [vector-search.md](./vector-search.md).
+`sample_size` engages sampling only for an unfiltered scan, and only once the live vectors, deleted rows not counted, exceed twice its value. On the flat path a query with `filter=` scans every row; a ready ANN index answers it from the index instead. See [vector-search.md](./vector-search.md).
 
 `hnsw_max_elements` is reserved at startup. Its maximum, 10,000,000, is a plain capacity bound: the index is rebuilt from the vector store on load rather than read from the snapshot, so no loader constrains it.
 
@@ -120,13 +120,13 @@ See [persistence.md](./persistence.md).
 | `dir` | string | "/var/lib/nvecd/snapshots" | Snapshot directory path |
 | `default_filename` | string | "nvecd.nvec" | Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so an absolute or escaping name is refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads |
 | `interval_sec` | int | 0 | Snapshot interval in seconds (0 = disabled) (0-86400) |
-| `retain` | int | 3 | Number of automatic snapshots to retain; manual snapshots are never removed (0 = keep every file) (0-100) |
+| `retain` | int | 3 | Number of automatic snapshots to retain; only files named auto_*.nvec are pruned (0 = keep every file) (0-100) |
 | `mode` | string | "fork" | Snapshot consistency mode: fork (COW, non-blocking) or lock (global write lock, blocking) (`fork` `lock`) |
 <!-- END GENERATED: options snapshot -->
 
 `interval_sec` and `retain` must not be negative, and `mode` must be one of the two values.
 
-`default_filename` is validated exactly like a client-supplied path, so an absolute or escaping name is refused rather than resolved against `dir`; an empty value falls back to a timestamped name. `retain` prunes only snapshots the scheduler wrote — a file produced by an explicit `DUMP SAVE` is never removed.
+`default_filename` is validated exactly like a client-supplied path, so an absolute or escaping name is refused rather than resolved against `dir`; an empty value falls back to a timestamped name. `retain` selects by name: it counts and prunes only files in `dir` named `auto_*.nvec`, the names the scheduler writes, so a file from an explicit `DUMP SAVE` is never removed unless it is given such a name.
 
 `mode: fork` writes in a forked child over a copy-on-write image and does not block writers, at the cost of a memory spike. `mode: lock` blocks writes for the duration and reports the finished file synchronously. The mode changes what `DUMP SAVE` answers: `OK DUMP_SAVE_STARTED` for `fork`, `OK DUMP_SAVED` for `lock`.
 
@@ -280,7 +280,7 @@ The write-ahead log. See [persistence.md](./persistence.md).
 
 `dir` must not be empty when `enabled` is true. `sync_interval_ms` has no effect while `sync_on_write` is true, which is the trade of durability against write throughput.
 
-`include_vectors` interacts directly with recovery. With it false, a `VECSET` writes no record — only metadata sent with it is logged, as the equivalent `METASET` — so a restart restores vectors only as far as the last snapshot; any `VECDEL` or `METASET` in the log that refers to a vector the snapshot does not contain is skipped, counted, and reported by `INFO` as `wal_replay_records_skipped`. Turning it off is a decision to make snapshots the durability boundary for vector data, and it keeps the server startable rather than failing recovery on the resulting gap.
+`include_vectors` interacts directly with recovery. With it false, a `VECSET` writes no record — only metadata sent with it is logged, as the equivalent `METASET` — so a restart restores vectors only as far as the last snapshot; a `VECDEL` in the log for a vector the snapshot does not contain is skipped, counted, and reported by `INFO` as `wal_replay_records_skipped`, while a `METASET` replays whether or not the vector exists. Turning it off is a decision to make snapshots the durability boundary for vector data, and it keeps the server startable rather than failing recovery on the resulting gap.
 
 ## A minimal configuration
 
