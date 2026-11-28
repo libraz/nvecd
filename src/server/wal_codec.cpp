@@ -121,6 +121,11 @@ utils::Error TruncatedError(const char* what) {
                           std::string("WAL payload truncated while decoding ") + what);
 }
 
+/// Bytes left after a record's complete layout; no released writer emits any.
+utils::Error TrailingBytesError(const char* op) {
+  return utils::MakeError(utils::ErrorCode::kStorageCorrupted, std::string(op) + " payload has trailing bytes");
+}
+
 void EncodeTypedMetadata(std::vector<uint8_t>& buf, const vectors::Metadata& metadata) {
   AppendLE<uint32_t>(buf, kTypedMetadataMagic);
   AppendLE<uint32_t>(buf, static_cast<uint32_t>(metadata.size()));
@@ -334,6 +339,9 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         return utils::MakeUnexpected(TruncatedError("EVENT timestamp"));
       }
       cmd.timestamp = timestamp;
+      if (reader.remaining() > 0) {
+        return utils::MakeUnexpected(TrailingBytesError("EVENT"));
+      }
       break;
     }
     case WalOpType::kVecSet: {
@@ -370,12 +378,18 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         }
         cmd.metadata = std::move(*metadata);
       }
+      if (reader.remaining() > 0) {
+        return utils::MakeUnexpected(TrailingBytesError("VECSET"));
+      }
       break;
     }
     case WalOpType::kVecDel: {
       cmd.type = CommandType::kVecdel;
       if (!reader.ReadString(cmd.id)) {
         return utils::MakeUnexpected(TruncatedError("VECDEL id"));
+      }
+      if (reader.remaining() > 0) {
+        return utils::MakeUnexpected(TrailingBytesError("VECDEL"));
       }
       break;
     }
@@ -385,8 +399,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         return utils::MakeUnexpected(TruncatedError("ITEMDEL id"));
       }
       if (reader.remaining() > 0) {
-        return utils::MakeUnexpected(
-            utils::MakeError(utils::ErrorCode::kStorageCorrupted, "ITEMDEL payload has trailing bytes"));
+        return utils::MakeUnexpected(TrailingBytesError("ITEMDEL"));
       }
       break;
     }
@@ -409,6 +422,9 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         if (!reader.ReadString(cmd.filter_expr)) {
           return utils::MakeUnexpected(TruncatedError("METASET filter_expr"));
         }
+      }
+      if (reader.remaining() > 0) {
+        return utils::MakeUnexpected(TrailingBytesError("METASET"));
       }
       break;
     }

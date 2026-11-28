@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <string>
 #include <vector>
 
 #include "server/command_parser.h"
@@ -434,6 +435,58 @@ TEST(WalCodecTest, ItemdelRoundTrips) {
   auto rejected = DecodeWalRecord(trailing);
   ASSERT_FALSE(rejected.has_value());
   EXPECT_EQ(rejected.error().code(), utils::ErrorCode::kStorageCorrupted);
+}
+
+/// Decode @p cmd's record with one extra byte appended and expect the trailing-bytes rejection for @p op.
+void ExpectTrailingByteRejected(const Command& cmd, const std::string& op) {
+  auto record = MakeRecord(cmd);
+  ASSERT_TRUE(DecodeWalRecord(record).has_value()) << op;
+  record.payload.push_back(0);
+  auto rejected = DecodeWalRecord(record);
+  ASSERT_FALSE(rejected.has_value()) << op;
+  EXPECT_EQ(rejected.error().code(), utils::ErrorCode::kStorageCorrupted) << op;
+  EXPECT_EQ(rejected.error().message(), op + " payload has trailing bytes");
+}
+
+TEST(WalCodecTest, VecdelRejectsTrailingBytes) {
+  Command cmd;
+  cmd.type = CommandType::kVecdel;
+  cmd.id = "vec-1";
+  ExpectTrailingByteRejected(cmd, "VECDEL");
+}
+
+TEST(WalCodecTest, EventRejectsTrailingBytes) {
+  Command cmd;
+  cmd.type = CommandType::kEvent;
+  cmd.event_type = EventType::ADD;
+  cmd.ctx = "session-42";
+  cmd.id = "item-7";
+  cmd.score = 5;
+  cmd.timestamp = 1719400000ULL;
+  ExpectTrailingByteRejected(cmd, "EVENT");
+}
+
+TEST(WalCodecTest, VecsetRejectsBytesAfterMetadata) {
+  Command cmd;
+  cmd.type = CommandType::kVecset;
+  cmd.id = "vec-with-metadata";
+  cmd.vector = {1.0F, 2.0F};
+  cmd.metadata = vectors::Metadata{{"category", std::string("news")}};
+  ExpectTrailingByteRejected(cmd, "VECSET");
+}
+
+TEST(WalCodecTest, MetasetRejectsTrailingBytesAfterEitherTail) {
+  Command typed;
+  typed.type = CommandType::kMetaset;
+  typed.id = "doc-typed";
+  typed.metadata = vectors::Metadata{{"status", std::string("active")}};
+  ExpectTrailingByteRejected(typed, "METASET");
+
+  Command legacy;
+  legacy.type = CommandType::kMetaset;
+  legacy.id = "doc-legacy";
+  legacy.filter_expr = "status:active";
+  ExpectTrailingByteRejected(legacy, "METASET");
 }
 
 TEST(WalCodecTest, ItemdelIsNeverAnIntendedReplayGap) {
