@@ -214,7 +214,7 @@ gasket 8000.0000\r\n
 INFO
 
 # Server
-version: 0.6.0
+version: 0.7.0
 uptime_seconds: 0
 
 # Stats

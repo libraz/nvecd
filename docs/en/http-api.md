@@ -445,7 +445,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
   "total_commands_processed": 1,
   "total_requests": 1,
   "uptime_seconds": 0,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "wal_replay_records_skipped": 0
 }
 ```

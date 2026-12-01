@@ -445,7 +445,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
   "total_commands_processed": 1,
   "total_requests": 1,
   "uptime_seconds": 0,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "wal_replay_records_skipped": 0
 }
 ```
