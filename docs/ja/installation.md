@@ -261,7 +261,7 @@ nvecd-cli --password-env NVECD_PASSWORD INFO
 
 ## systemd での運用
 
-サーバーはフォアグラウンドで動作し `SIGTERM` で停止するため、単純なサービスユニットで足ります。
+サーバーはフォアグラウンドで動作し `SIGTERM` で停止するため、単純なサービスユニットで足ります。リポジトリには `support/systemd/nvecd.service` として同梱しています。`/etc/systemd/system/` にコピーし、パスを環境に合わせてください。
 
 ```text
 [Unit]

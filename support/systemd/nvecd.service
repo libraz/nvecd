@@ -1,0 +1,21 @@
+[Unit]
+Description=nvecd vector search engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nvecd
+Group=nvecd
+ExecStart=/usr/local/bin/nvecd -c /etc/nvecd/config.yaml
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/nvecd
+
+[Install]
+WantedBy=multi-user.target

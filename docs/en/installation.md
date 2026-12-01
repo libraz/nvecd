@@ -261,7 +261,7 @@ The two are mutually exclusive. A password containing a carriage return or newli
 
 ## Running under systemd
 
-The server runs in the foreground and stops on `SIGTERM`, so a plain service unit is enough.
+The server runs in the foreground and stops on `SIGTERM`, so a plain service unit is enough. The repository ships it as `support/systemd/nvecd.service`; copy it to `/etc/systemd/system/` and adjust the paths.
 
 ```text
 [Unit]

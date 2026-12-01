@@ -1013,6 +1013,31 @@ def check_required_text(source_root: Path) -> None:
                 fail(f"{language} installation guide is missing: {required}")
 
 
+def check_systemd_unit(source_root: Path) -> None:
+    """Each installation guide shows the shipped service unit verbatim."""
+    unit_path = source_root / "support" / "systemd" / "nvecd.service"
+    if not unit_path.is_file():
+        fail("support/systemd/nvecd.service is missing")
+        return
+    unit = unit_path.read_text(encoding="utf-8")
+    for language in ("en", "ja"):
+        guide = (source_root / "docs" / language / "installation.md").read_text(
+            encoding="utf-8"
+        )
+        section = re.search(
+            r"^## [^\n]*systemd[^\n]*\n(.*?)(?=^## |\Z)", guide, re.M | re.S
+        )
+        if section is None:
+            fail(f"{language} installation guide has no systemd section")
+            continue
+        block = FENCED_BLOCK.search(section.group(1))
+        if block is None or block.group(2) != unit:
+            fail(
+                f"{language} installation guide's systemd unit differs from "
+                "support/systemd/nvecd.service"
+            )
+
+
 def check_cli_help(cli_path: Path) -> None:
     """The CLI advertises the options the installation guide tells people to use."""
     result = subprocess.run(
@@ -1057,6 +1082,7 @@ def main() -> int:
     check_client_api_signatures(source_root)
     check_language_parity(source_root)
     check_error_code_reachability(source_root)
+    check_systemd_unit(source_root)
     check_cli_help(cli_path)
 
     if failures:
