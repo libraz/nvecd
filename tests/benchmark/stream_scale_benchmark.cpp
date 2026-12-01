@@ -266,6 +266,9 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
   std::cout << "ingest_max_write_ms=" << ingest_max_write_ms << '\n';
   std::cout << "contexts_ingested=" << ctx_count << " contexts_resident=" << store.GetContextCount()
             << " items_indexed=" << index.GetItemCount() << '\n';
+  const auto store_stats = store.GetStatistics();
+  std::cout << "contexts_evicted=" << store_stats.contexts_evicted << '\n'
+            << "states_evicted=" << store_stats.states_evicted << '\n';
 
   const auto memory = utils::GetProcessMemoryInfo();
   std::cout << "rss_bytes=" << (memory ? memory->rss_bytes : 0) << '\n';
