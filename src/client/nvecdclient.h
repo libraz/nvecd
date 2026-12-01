@@ -4,11 +4,11 @@
  *
  * Reference: ../mygram-db/src/client/mygramclient.h
  * Reusability: 85% (connection management, PIMPL pattern, common commands)
- * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL)
+ * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, CTXGET)
  *
  * This library provides a high-level C++ interface for connecting to and
  * querying nvecd servers. It supports all nvecd protocol commands including
- * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, INFO, DUMP, and DEBUG.
+ * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, CTXGET, INFO, DUMP, and DEBUG.
  */
 
 #pragma once
@@ -83,6 +83,15 @@ struct SimResponse {
   std::vector<std::string> explain;    ///< Raw explanation lines in result order, empty when absent
 
   SimResponse() = default;
+};
+
+/**
+ * @brief One item state of a context (CTXGET row)
+ */
+struct ContextState {
+  std::string id;         ///< Item ID
+  int score{0};           ///< State score, 0-100
+  uint64_t timestamp{0};  ///< Time of the last change, seconds
 };
 
 /**
@@ -323,6 +332,14 @@ class NvecdClient {
    * @return Expected<void, Error>
    */
   nvecd::utils::Expected<void, nvecd::utils::Error> Ctxdel(const std::string& ctx) const;
+
+  /**
+   * @brief Read a context's item states (CTXGET command).
+   *
+   * @param ctx Context ID
+   * @return States, oldest change first; empty for an unknown context
+   */
+  nvecd::utils::Expected<std::vector<ContextState>, nvecd::utils::Error> Ctxget(const std::string& ctx) const;
 
   /**
    * @brief Replace an item's metadata map (METASET command)

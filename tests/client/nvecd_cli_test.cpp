@@ -258,6 +258,14 @@ TEST(NvecdCliTest, HelpListsFeedCommands) {
   EXPECT_EQ(run.output.find("Delete vector and its metadata"), std::string::npos) << run.output;
 }
 
+TEST(NvecdCliTest, HelpListsCtxget) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
+  EXPECT_NE(run.output.find("CTXGET <ctx>"), std::string::npos) << run.output;
+}
+
 TEST(NvecdCliTest, InteractiveSessionExitsWhenTheServerClosesMidResponse) {
   nvecd::testing::CannedResponseServer server({"OK RESULTS 2\r\nitem 0.9000\r\n"}, /*close_after_script=*/true);
   ASSERT_GT(server.Port(), 0);

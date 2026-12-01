@@ -253,6 +253,53 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
   return 0;
 }
 
+static void free_context_states(NvecdContextStates_C* result) {
+  if (result == nullptr) {
+    return;
+  }
+  if (result->states != nullptr) {
+    for (size_t i = 0; i < result->count; ++i) {
+      free(result->states[i].id);
+    }
+    free(result->states);
+  }
+  free(result);
+}
+
+// Helper: Marshal context states into a freshly allocated C result struct.
+// On failure last_error is set, *out is left untouched, and -1 is returned.
+static int build_context_states(const std::vector<ContextState>& src, NvecdContextStates_C** out,
+                                NvecdClient_C* client) {
+  auto* c_result = static_cast<NvecdContextStates_C*>(calloc(1, sizeof(NvecdContextStates_C)));
+  if (c_result == nullptr) {
+    set_allocation_failed(client);
+    return -1;
+  }
+
+  if (!src.empty()) {
+    c_result->states = static_cast<NvecdContextState_C*>(calloc(src.size(), sizeof(NvecdContextState_C)));
+    if (c_result->states == nullptr) {
+      free_context_states(c_result);
+      set_allocation_failed(client);
+      return -1;
+    }
+    c_result->count = src.size();
+    for (size_t i = 0; i < src.size(); ++i) {
+      c_result->states[i].id = strdup_safe(src[i].id);
+      if (c_result->states[i].id == nullptr) {
+        free_context_states(c_result);
+        set_allocation_failed(client);
+        return -1;
+      }
+      c_result->states[i].score = src[i].score;
+      c_result->states[i].timestamp = src[i].timestamp;
+    }
+  }
+
+  *out = c_result;
+  return 0;
+}
+
 // Helper: Report a failed search through last_error, or marshal a successful one into *out.
 static int finish_search(NvecdClient_C* client, const nvecd::utils::Expected<SimResponse, nvecd::utils::Error>& search,
                          NvecdSimResponse_C** out) {
@@ -292,6 +339,7 @@ static int run_id_command(NvecdClient_C* client, const char* id,
 #define nvecdclient_vecdel nvecdclient_vecdel_impl
 #define nvecdclient_itemdel nvecdclient_itemdel_impl
 #define nvecdclient_ctxdel nvecdclient_ctxdel_impl
+#define nvecdclient_ctxget nvecdclient_ctxget_impl
 #define nvecdclient_metaset nvecdclient_metaset_impl
 #define nvecdclient_sim nvecdclient_sim_impl
 #define nvecdclient_sim_ex nvecdclient_sim_ex_impl
@@ -315,6 +363,7 @@ static int run_id_command(NvecdClient_C* client, const char* id,
 #define nvecdclient_debug_off nvecdclient_debug_off_impl
 #define nvecdclient_get_last_error nvecdclient_get_last_error_impl
 #define nvecdclient_free_sim_response nvecdclient_free_sim_response_impl
+#define nvecdclient_free_context_states nvecdclient_free_context_states_impl
 #define nvecdclient_free_server_info nvecdclient_free_server_info_impl
 #define nvecdclient_free_string nvecdclient_free_string_impl
 
@@ -436,6 +485,19 @@ int nvecdclient_itemdel(NvecdClient_C* client, const char* id) {
 
 int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx) {
   return run_id_command(client, ctx, &NvecdClient::Ctxdel);
+}
+
+int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result) {
+  if (!args_usable(client, {ctx, result})) {
+    return -1;
+  }
+
+  auto states = client->client->Ctxget(ctx);
+  if (!states) {
+    set_last_error(client, states.error());
+    return -1;
+  }
+  return build_context_states(*states, result, client);
 }
 
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata) {
@@ -760,6 +822,10 @@ void nvecdclient_free_sim_response(NvecdSimResponse_C* result) {
   free_sim_response(result);
 }
 
+void nvecdclient_free_context_states(NvecdContextStates_C* result) {
+  free_context_states(result);
+}
+
 void nvecdclient_free_server_info(NvecdServerInfo_C* info) {
   if (info == nullptr) {
     return;
@@ -783,6 +849,7 @@ void nvecdclient_free_string(char* str) {
 #undef nvecdclient_vecdel
 #undef nvecdclient_itemdel
 #undef nvecdclient_ctxdel
+#undef nvecdclient_ctxget
 #undef nvecdclient_metaset
 #undef nvecdclient_sim
 #undef nvecdclient_sim_ex
@@ -806,6 +873,7 @@ void nvecdclient_free_string(char* str) {
 #undef nvecdclient_debug_off
 #undef nvecdclient_get_last_error
 #undef nvecdclient_free_sim_response
+#undef nvecdclient_free_context_states
 #undef nvecdclient_free_server_info
 #undef nvecdclient_free_string
 
@@ -884,6 +952,8 @@ NVECD_C_INT_BARRIER(nvecdclient_vecset, (NvecdClient_C * client, const char* id,
 NVECD_C_INT_BARRIER(nvecdclient_vecdel, (NvecdClient_C * client, const char* id), (client, id), client)
 NVECD_C_INT_BARRIER(nvecdclient_itemdel, (NvecdClient_C * client, const char* id), (client, id), client)
 NVECD_C_INT_BARRIER(nvecdclient_ctxdel, (NvecdClient_C * client, const char* ctx), (client, ctx), client)
+NVECD_C_OUT_BARRIER(nvecdclient_ctxget, (NvecdClient_C * client, const char* ctx, NvecdContextStates_C** result),
+                    (client, ctx, result), result)
 NVECD_C_INT_BARRIER(nvecdclient_metaset, (NvecdClient_C * client, const char* id, const char* metadata),
                     (client, id, metadata), client)
 
@@ -947,6 +1017,13 @@ const char* nvecdclient_get_last_error(const NvecdClient_C* client) {
 void nvecdclient_free_sim_response(NvecdSimResponse_C* result) {
   try {
     nvecdclient_free_sim_response_impl(result);
+  } catch (...) {
+  }
+}
+
+void nvecdclient_free_context_states(NvecdContextStates_C* result) {
+  try {
+    nvecdclient_free_context_states_impl(result);
   } catch (...) {
   }
 }

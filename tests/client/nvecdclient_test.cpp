@@ -298,6 +298,35 @@ TEST(NvecdClientFramingTest, DumpInfoBlockIsCompleteOnlyAtEndUnderSplitDelivery)
   EXPECT_EQ(transport::CompleteResponseLength(reply + next, frame), reply.size());
 }
 
+TEST(NvecdClientFramingTest, CtxgetReadsTheStateBlock) {
+  nvecd::testing::CannedResponseServer server(
+      {"OK CTXGET 2\r\na 100 1700000000\r\nb 0 1700000005\r\nEND\r\n", "OK CTXGET 0\r\nEND\r\n", "OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config = CannedConfig(server);
+  config.timeout_ms = 2000;
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  auto states = client.Ctxget("ctx-a");
+  ASSERT_TRUE(states) << states.error().message();
+  ASSERT_EQ(states->size(), 2U);
+  EXPECT_EQ((*states)[0].id, "a");
+  EXPECT_EQ((*states)[0].score, 100);
+  EXPECT_EQ((*states)[0].timestamp, 1700000000U);
+  EXPECT_EQ((*states)[1].id, "b");
+  EXPECT_EQ((*states)[1].score, 0);
+  EXPECT_EQ((*states)[1].timestamp, 1700000005U);
+
+  auto empty = client.Ctxget("unknown");
+  ASSERT_TRUE(empty) << empty.error().message();
+  EXPECT_TRUE(empty->empty());
+
+  EXPECT_TRUE(client.Vecdel("item")) << "reply of the next command was misaligned";
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"CTXGET ctx-a\r\n", "CTXGET unknown\r\n", "VECDEL item\r\n"}));
+  client.Disconnect();
+}
+
 TEST(NvecdClientFramingTest, DumpInfoLeavesTheStreamAlignedForTheNextCommand) {
   nvecd::testing::CannedResponseServer server(
       {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK\r\n"});

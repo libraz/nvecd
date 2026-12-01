@@ -117,9 +117,9 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
 #ifdef USE_READLINE
 // Command list for tab completion
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
-const char* command_list[] = {"EVENT", "VECSET", "VECDEL", "ITEMDEL", "CTXDEL", "METASET", "SIM",
-                              "SIMV",  "REC",    "TOP",    "INFO",    "CONFIG", "CACHE",   "DUMP",
-                              "DEBUG", "AUTH",   "quit",   "exit",    "help",   nullptr};
+const char* command_list[] = {"EVENT", "VECSET", "VECDEL", "ITEMDEL", "CTXDEL", "CTXGET", "METASET",
+                              "SIM",   "SIMV",   "REC",    "TOP",     "INFO",   "CONFIG", "CACHE",
+                              "DUMP",  "DEBUG",  "AUTH",   "quit",    "exit",   "help",   nullptr};
 
 /**
  * @brief Command name generator for readline completion
@@ -271,6 +271,15 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
 
   // CTXDEL <ctx>
   if (command == "CTXDEL") {
+    if (token_count == 1) {
+      current_keywords = {"<ctx>"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    return nullptr;
+  }
+
+  // CTXGET <ctx>
+  if (command == "CTXGET") {
     if (token_count == 1) {
       current_keywords = {"<ctx>"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
@@ -758,6 +767,7 @@ class NvecdClient {
     std::cout << "  VECDEL <id>                       - Delete vector" << '\n';
     std::cout << "  ITEMDEL <id>                      - Permanently delete an item" << '\n';
     std::cout << "  CTXDEL <ctx>                      - Delete a context and retract its contribution" << '\n';
+    std::cout << "  CTXGET <ctx>                      - Show a context's item states" << '\n';
     std::cout << "  METASET <id> <key:value[,..]>      - Register or update item metadata" << '\n';
     std::cout << "  SIM <id> <top_k> [using=<mode>]   - Search similar items by ID" << '\n';
     std::cout << "  SIMV <top_k> <f1> <f2> ... <fN>   - Search similar items by vector" << '\n';

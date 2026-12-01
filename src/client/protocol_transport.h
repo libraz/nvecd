@@ -256,10 +256,11 @@ inline ResponseFrame FrameForCommand(std::string_view command, bool debug_mode) 
   const bool config = EqualsAsciiIgnoreCase(verb, "CONFIG");
   const bool cache = EqualsAsciiIgnoreCase(verb, "CACHE");
   const bool dump = EqualsAsciiIgnoreCase(verb, "DUMP");
+  const bool ctxget = EqualsAsciiIgnoreCase(verb, "CTXGET");
   frame.similarity_search = EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "SIMV") ||
                             EqualsAsciiIgnoreCase(verb, "REC") || EqualsAsciiIgnoreCase(verb, "TOP");
   frame.end_terminated =
-      info || config || (cache && EqualsAsciiIgnoreCase(subcommand, "STATS")) ||
+      info || config || ctxget || (cache && EqualsAsciiIgnoreCase(subcommand, "STATS")) ||
       (dump && (EqualsAsciiIgnoreCase(subcommand, "INFO") || EqualsAsciiIgnoreCase(subcommand, "STATUS")));
   frame.debug_similarity = debug_mode && frame.similarity_search;
   frame.explain = CommandRequestsExplain(full_command, verb);

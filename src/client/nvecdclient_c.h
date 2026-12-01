@@ -69,6 +69,23 @@ typedef struct {
 } NvecdSimResponse_C;
 
 /**
+ * @brief One item state of a context
+ */
+typedef struct {
+  char* id;            ///< Item ID
+  int score;           ///< State score, 0-100
+  uint64_t timestamp;  ///< Time of the last change, seconds
+} NvecdContextState_C;
+
+/**
+ * @brief States of one context, oldest change first
+ */
+typedef struct {
+  NvecdContextState_C* states;  ///< Array of states, NULL when count is 0
+  size_t count;                 ///< Number of states
+} NvecdContextStates_C;
+
+/**
  * @brief Server information
  *
  * Field names mirror the keys emitted by the server's INFO command.
@@ -219,6 +236,18 @@ int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
  * @return 0 on success, -1 on error
  */
 int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
+
+/**
+ * @brief Read a context's item states (CTXGET command)
+ *
+ * An unknown context yields a result with count 0.
+ *
+ * @param client Client handle
+ * @param ctx Context ID
+ * @param result Output states (caller must free with nvecdclient_free_context_states)
+ * @return 0 on success, -1 on error
+ */
+int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result);
 
 /**
  * @brief Replace an item's metadata map (METASET command)
@@ -472,6 +501,13 @@ const char* nvecdclient_get_last_error(const NvecdClient_C* client);
  * @param result Search response to free
  */
 void nvecdclient_free_sim_response(NvecdSimResponse_C* result);
+
+/**
+ * @brief Free context states
+ *
+ * @param result States to free
+ */
+void nvecdclient_free_context_states(NvecdContextStates_C* result);
 
 /**
  * @brief Free server info

@@ -702,6 +702,53 @@ TEST(NvecdClientCFramingTest, CtxdelSendsTheCommand) {
   nvecdclient_disconnect(client.get());
 }
 
+TEST(NvecdClientCFramingTest, CtxgetReadsTheStateBlock) {
+  nvecd::testing::CannedResponseServer server(
+      {"OK CTXGET 2\r\na 100 1700000000\r\nb 0 1700000005\r\nEND\r\n", "OK CTXGET 0\r\nEND\r\n", "OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  config.timeout_ms = 2000;
+  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
+                                                                        nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdContextStates_C* states = nullptr;
+  ASSERT_EQ(nvecdclient_ctxget(client.get(), "ctx-a", &states), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(states, nullptr);
+  ASSERT_EQ(states->count, 2U);
+  EXPECT_STREQ(states->states[0].id, "a");
+  EXPECT_EQ(states->states[0].score, 100);
+  EXPECT_EQ(states->states[0].timestamp, 1700000000U);
+  EXPECT_STREQ(states->states[1].id, "b");
+  EXPECT_EQ(states->states[1].score, 0);
+  EXPECT_EQ(states->states[1].timestamp, 1700000005U);
+  nvecdclient_free_context_states(states);
+
+  NvecdContextStates_C* empty = nullptr;
+  ASSERT_EQ(nvecdclient_ctxget(client.get(), "unknown", &empty), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(empty, nullptr);
+  EXPECT_EQ(empty->count, 0U);
+  EXPECT_EQ(empty->states, nullptr);
+  nvecdclient_free_context_states(empty);
+
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "item"), 0) << "reply of the next command was misaligned";
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"CTXGET ctx-a\r\n", "CTXGET unknown\r\n", "VECDEL item\r\n"}));
+
+  // NULL arguments are refused like nvecdclient_rec, and freeing NULL is a no-op.
+  NvecdContextStates_C* untouched = nullptr;
+  EXPECT_EQ(nvecdclient_ctxget(nullptr, "ctx-a", &untouched), -1);
+  EXPECT_EQ(untouched, nullptr);
+  EXPECT_EQ(nvecdclient_ctxget(client.get(), nullptr, &untouched), -1);
+  EXPECT_EQ(untouched, nullptr);
+  EXPECT_EQ(nvecdclient_ctxget(client.get(), "ctx-a", nullptr), -1);
+  nvecdclient_free_context_states(nullptr);
+  nvecdclient_disconnect(client.get());
+}
+
 TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   nvecd::testing::CannedResponseServer server({
       "OK ITEMDEL\r\n",

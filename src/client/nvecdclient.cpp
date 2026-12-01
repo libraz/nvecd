@@ -14,6 +14,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
@@ -206,6 +207,58 @@ Expected<SimResponse, Error> ParseSimResponse(std::string_view response, std::st
   }
   result.explain.assign(parsed->explain.begin(), parsed->explain.end());
   return result;
+}
+
+/**
+ * @brief Parse an "OK CTXGET <n>" block: n "<id> <score> <timestamp>" rows, then "END".
+ */
+Expected<std::vector<ContextState>, Error> ParseContextStates(std::string_view response) {
+  const auto malformed = []() {
+    return MakeUnexpected(MakeError(ErrorCode::kClientProtocolError, "Unexpected CTXGET response format"));
+  };
+  std::string_view line;
+  size_t next = 0;
+  if (!transport::ReadResponseLine(response, 0, line, next)) {
+    return malformed();
+  }
+  std::string_view header = line;
+  const std::string_view status = transport::NextToken(header);
+  const std::string_view verb = transport::NextToken(header);
+  const auto count = transport::ParseDecimal(transport::NextToken(header));
+  if (status != "OK" || verb != "CTXGET" || !count || *count < 0 || !transport::NextToken(header).empty()) {
+    return malformed();
+  }
+
+  std::vector<ContextState> states;
+  states.reserve(std::min<size_t>(static_cast<size_t>(*count), 256));
+  for (int64_t index = 0; index < *count; ++index) {
+    if (!transport::ReadResponseLine(response, next, line, next)) {
+      return malformed();
+    }
+    std::string_view row = line;
+    const std::string_view id = transport::NextToken(row);
+    const std::string_view score_token = transport::NextToken(row);
+    const std::string_view timestamp_token = transport::NextToken(row);
+    if (id.empty() || score_token.empty() || timestamp_token.empty() || !transport::NextToken(row).empty()) {
+      return malformed();
+    }
+    ContextState state;
+    state.id = std::string(id);
+    const auto [score_end, score_error] =
+        std::from_chars(score_token.data(), score_token.data() + score_token.size(), state.score);
+    const auto [time_end, time_error] =
+        std::from_chars(timestamp_token.data(), timestamp_token.data() + timestamp_token.size(), state.timestamp);
+    if (score_error != std::errc{} || score_end != score_token.data() + score_token.size() ||
+        time_error != std::errc{} || time_end != timestamp_token.data() + timestamp_token.size()) {
+      return malformed();
+    }
+    states.push_back(std::move(state));
+  }
+
+  if (!transport::ReadResponseLine(response, next, line, next) || line != "END" || next != response.size()) {
+    return malformed();
+  }
+  return states;
 }
 
 }  // namespace
@@ -459,6 +512,18 @@ class NvecdClient::Impl {
   Expected<void, Error> Itemdel(const std::string& id) const { return SendIdCommand("ITEMDEL", id, "item ID"); }
 
   Expected<void, Error> Ctxdel(const std::string& ctx) const { return SendIdCommand("CTXDEL", ctx, "context ID"); }
+
+  Expected<std::vector<ContextState>, Error> Ctxget(const std::string& ctx) const {
+    if (auto err = ValidateIdToken(ctx, "context ID")) {
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+    }
+
+    auto result = SendExpectingBody("CTXGET " + ctx);
+    if (!result) {
+      return MakeUnexpected(result.error());
+    }
+    return ParseContextStates(*result);
+  }
 
   Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const {
     if (auto err = ValidateIdToken(id, "item ID")) {
@@ -953,6 +1018,10 @@ Expected<void, Error> NvecdClient::Itemdel(const std::string& id) const {
 
 Expected<void, Error> NvecdClient::Ctxdel(const std::string& ctx) const {
   return WithImpl(impl_, [&](Impl& impl) { return impl.Ctxdel(ctx); });
+}
+
+Expected<std::vector<ContextState>, Error> NvecdClient::Ctxget(const std::string& ctx) const {
+  return WithImpl(impl_, [&](Impl& impl) { return impl.Ctxget(ctx); });
 }
 
 Expected<void, Error> NvecdClient::Metaset(const std::string& id, const std::string& metadata) const {

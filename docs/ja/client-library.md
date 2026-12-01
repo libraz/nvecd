@@ -107,10 +107,21 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 | `Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const` | 成功またはエラー |
 | `Expected<void, Error> Itemdel(const std::string& id) const` | 成功またはエラー |
 | `Expected<void, Error> Ctxdel(const std::string& ctx) const` | 成功またはエラー |
+| `Expected<std::vector<ContextState>, Error> Ctxget(const std::string& ctx) const` | コンテキストのアイテム状態（変更が古い順） |
 
 `Itemdel` は `ITEMDEL` を送り、アイテムをすべてのストアから恒久的に削除します。削除後、サーバーはその ID への `Vecset` と `Metaset` を拒否し、イベントを捨てます。コマンドの説明は [protocol.md](./protocol.md) にあります。
 
 `Ctxdel` は `CTXDEL` を送り、コンテキストが持つアイテムごとの状態を消して、共起と人気に加えたぶんを引きます。サーバーがそのコンテキストを知っていたかどうかにかかわらず成功します。
+
+`Ctxget` は `CTXGET` を送り、コンテキストが持つアイテムごとに `ContextState` を 1 つ、変更が古い順に返します。サーバーが知らないコンテキストでは空の vector になります。
+
+```cpp
+struct ContextState {
+  std::string id;         // アイテム ID
+  int score;              // 状態のスコア（0-100）
+  uint64_t timestamp;     // 最後に変更された時刻（秒）
+};
+```
 
 `type` は大文字の `"ADD"`、`"SET"`、`"DEL"` のいずれかでなければなりません。それ以外はクライアント側で `kClientInvalidArgument` として拒否し、送信しません。`ADD` と `SET` のスコアは 0〜100 に収まる必要があり、これもクライアント側で検査します。`DEL` は `score` を無視し、ワイヤ上のコマンドからも省きます。
 
@@ -339,6 +350,7 @@ int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
+int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result);
 ```
 
 `type` は `"ADD"`、`"SET"`、`"DEL"` のいずれかで、`"DEL"` では `score` は無視されます。`vector` は `dimension` 個の float を指し、呼び出しが返る前にコピーされます。
@@ -348,6 +360,21 @@ int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 `nvecdclient_itemdel` は `ITEMDEL` を送り、サーバーがその ID を知っていたかどうかにかかわらず `0` を返します。
 
 `nvecdclient_ctxdel` は `CTXDEL` を送り、サーバーがそのコンテキストを知っていたかどうかにかかわらず `0` を返します。
+
+`nvecdclient_ctxget` は `CTXGET` を送り、`*result` にコンテキストの状態を変更が古い順に入れます。サーバーが知らないコンテキストでは `count == 0`、`states == NULL` になります。結果の解放には `nvecdclient_free_context_states` を使います。この関数が各 `id`、`states` 配列、構造体自身を解放します。
+
+```c
+typedef struct {
+  char* id;            /* アイテム ID */
+  int score;           /* 状態のスコア（0-100） */
+  uint64_t timestamp;  /* 最後に変更された時刻（秒） */
+} NvecdContextState_C;
+
+typedef struct {
+  NvecdContextState_C* states;  /* count が 0 のとき NULL */
+  size_t count;
+} NvecdContextStates_C;
+```
 
 ### 検索
 
@@ -443,17 +470,19 @@ int nvecdclient_debug_off(NvecdClient_C* client);
 |---|---|
 | `nvecdclient_create` | `nvecdclient_destroy` |
 | `nvecdclient_sim`、`nvecdclient_sim_ex`、`nvecdclient_simv`、`nvecdclient_simv_ex`、`nvecdclient_rec`、`nvecdclient_top` | `nvecdclient_free_sim_response` |
+| `nvecdclient_ctxget` | `nvecdclient_free_context_states` |
 | `nvecdclient_info` | `nvecdclient_free_server_info` |
 | `nvecdclient_get_config`、`nvecdclient_save`、`nvecdclient_load`、`nvecdclient_verify`、`nvecdclient_dump_info`、`nvecdclient_dump_status`、`nvecdclient_cache_stats` | `nvecdclient_free_string` |
 | `nvecdclient_get_last_error` | 解放しない |
 
 ```c
 void nvecdclient_free_sim_response(NvecdSimResponse_C* result);
+void nvecdclient_free_context_states(NvecdContextStates_C* result);
 void nvecdclient_free_server_info(NvecdServerInfo_C* info);
 void nvecdclient_free_string(char* str);
 ```
 
-3 つとも `NULL` を受け付け、その場合は何もしません。`nvecdclient_free_server_info` は `version` 文字列と構造体を解放します。
+4 つとも `NULL` を受け付け、その場合は何もしません。`nvecdclient_free_server_info` は `version` 文字列と構造体を解放します。
 
 ### エラー処理
 

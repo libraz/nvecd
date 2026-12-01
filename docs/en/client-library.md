@@ -107,10 +107,21 @@ The destructor disconnects.
 | `Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const` | success or error |
 | `Expected<void, Error> Itemdel(const std::string& id) const` | success or error |
 | `Expected<void, Error> Ctxdel(const std::string& ctx) const` | success or error |
+| `Expected<std::vector<ContextState>, Error> Ctxget(const std::string& ctx) const` | the context's item states, oldest change first |
 
 `Itemdel` sends `ITEMDEL`, which permanently deletes the item from every store; afterwards the server refuses `Vecset` and `Metaset` for that ID and drops its events. [protocol.md](./protocol.md) describes the command.
 
 `Ctxdel` sends `CTXDEL`, which removes the context's per-item state and subtracts its contribution from co-occurrence and popularity. It succeeds whether or not the server knew the context.
+
+`Ctxget` sends `CTXGET` and returns one `ContextState` per item the context holds, oldest change first. An unknown context yields an empty vector.
+
+```cpp
+struct ContextState {
+  std::string id;         // item ID
+  int score;              // state score, 0-100
+  uint64_t timestamp;     // time of the last change, seconds
+};
+```
 
 `type` must be exactly `"ADD"`, `"SET"` or `"DEL"`, upper case; the client rejects anything else locally with `kClientInvalidArgument` rather than sending it. For `ADD` and `SET` the score must lie in 0–100, also checked locally. `DEL` ignores `score` and omits it from the wire command.
 
@@ -339,6 +350,7 @@ int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
+int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result);
 ```
 
 `type` is `"ADD"`, `"SET"` or `"DEL"`; `score` is ignored for `"DEL"`. `vector` points at `dimension` floats and is copied before the call returns.
@@ -348,6 +360,21 @@ int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 `nvecdclient_itemdel` sends `ITEMDEL` and returns `0` whether or not the server knew the ID.
 
 `nvecdclient_ctxdel` sends `CTXDEL` and returns `0` whether or not the server knew the context.
+
+`nvecdclient_ctxget` sends `CTXGET` and fills `*result` with the context's states, oldest change first. An unknown context gives `count == 0` and `states == NULL`. Free the result with `nvecdclient_free_context_states`, which frees each `id`, the `states` array and the struct itself.
+
+```c
+typedef struct {
+  char* id;            /* item ID */
+  int score;           /* state score, 0-100 */
+  uint64_t timestamp;  /* time of the last change, seconds */
+} NvecdContextState_C;
+
+typedef struct {
+  NvecdContextState_C* states;  /* NULL when count is 0 */
+  size_t count;
+} NvecdContextStates_C;
+```
 
 ### Search
 
@@ -443,17 +470,19 @@ Every `-1` return from a call with a non-`NULL` handle leaves a message describi
 |---|---|
 | `nvecdclient_create` | `nvecdclient_destroy` |
 | `nvecdclient_sim`, `nvecdclient_sim_ex`, `nvecdclient_simv`, `nvecdclient_simv_ex`, `nvecdclient_rec`, `nvecdclient_top` | `nvecdclient_free_sim_response` |
+| `nvecdclient_ctxget` | `nvecdclient_free_context_states` |
 | `nvecdclient_info` | `nvecdclient_free_server_info` |
 | `nvecdclient_get_config`, `nvecdclient_save`, `nvecdclient_load`, `nvecdclient_verify`, `nvecdclient_dump_info`, `nvecdclient_dump_status`, `nvecdclient_cache_stats` | `nvecdclient_free_string` |
 | `nvecdclient_get_last_error` | do not free |
 
 ```c
 void nvecdclient_free_sim_response(NvecdSimResponse_C* result);
+void nvecdclient_free_context_states(NvecdContextStates_C* result);
 void nvecdclient_free_server_info(NvecdServerInfo_C* info);
 void nvecdclient_free_string(char* str);
 ```
 
-All three accept `NULL` and do nothing with it. `nvecdclient_free_server_info` frees the `version` string and the struct.
+All four accept `NULL` and do nothing with it. `nvecdclient_free_server_info` frees the `version` string and the struct.
 
 ### Error handling
 
