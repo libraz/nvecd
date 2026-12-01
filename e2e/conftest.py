@@ -13,6 +13,7 @@ import pytest
 
 from lib.ids import unique_id
 from lib.nvecd_client import NvecdClient
+from lib.nvecd_http import NvecdHttp
 from lib.wait import wait_until
 
 NVECD_HOST = "127.0.0.1"
@@ -31,8 +32,10 @@ def _unused_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def nvecd_process(tmp_path_factory: pytest.TempPathFactory) -> Generator[tuple[subprocess.Popen, int], None, None]:
-    """Start one owned process on per-run ports and storage paths."""
+def nvecd_process(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Generator[tuple[subprocess.Popen, int, int], None, None]:
+    """Start one owned process on per-run ports and storage paths; yields (process, tcp, http)."""
     if not NVECD_BINARY.exists():
         pytest.fail(f"nvecd binary not found at {NVECD_BINARY}. Run 'make build' first.")
     if not NVECD_CONFIG_TEMPLATE.exists():
@@ -60,7 +63,7 @@ def nvecd_process(tmp_path_factory: pytest.TempPathFactory) -> Generator[tuple[s
             cwd=str(PROJECT_ROOT),
         )
         try:
-            yield proc, tcp_port
+            yield proc, tcp_port, http_port
         finally:
             if proc.poll() is None:
                 proc.send_signal(signal.SIGTERM)
@@ -72,9 +75,9 @@ def nvecd_process(tmp_path_factory: pytest.TempPathFactory) -> Generator[tuple[s
 
 
 @pytest.fixture(scope="session")
-def nvecd(nvecd_process: tuple[subprocess.Popen, int]) -> Generator[NvecdClient, None, None]:
+def nvecd(nvecd_process: tuple[subprocess.Popen, int, int]) -> Generator[NvecdClient, None, None]:
     """Persistent authenticated client owned by the spawned process fixture."""
-    proc, tcp_port = nvecd_process
+    proc, tcp_port, _ = nvecd_process
     client = NvecdClient(host=NVECD_HOST, tcp_port=tcp_port, password=E2E_PASSWORD)
 
     def owned_process_is_ready() -> bool:
@@ -87,6 +90,15 @@ def nvecd(nvecd_process: tuple[subprocess.Popen, int]) -> Generator[NvecdClient,
         yield client
     finally:
         client.close()
+
+
+@pytest.fixture(scope="session")
+def nvecd_http(
+    nvecd_process: tuple[subprocess.Popen, int, int], nvecd: NvecdClient
+) -> NvecdHttp:
+    """HTTP client for the owned process; depends on ``nvecd`` so the server is ready."""
+    _, _, http_port = nvecd_process
+    return NvecdHttp(host=NVECD_HOST, port=http_port, password=E2E_PASSWORD)
 
 
 @pytest.fixture

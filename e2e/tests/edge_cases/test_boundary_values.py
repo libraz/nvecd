@@ -2,6 +2,8 @@
 
 import pytest
 
+from lib.assertions import assert_error
+
 
 @pytest.mark.edge_cases
 class TestBoundaryValues:
@@ -61,3 +63,39 @@ class TestBoundaryValues:
         assert results is not None
         assert results.startswith("OK RESULTS"), results
         assert long_id in results.split()
+
+
+@pytest.mark.edge_cases
+class TestExcludeAndBatchLimits:
+    """An empty exclude list excludes nothing; the list is capped at 10000 ids."""
+
+    def test_empty_exclude_is_accepted_over_tcp(self, nvecd):
+        resp = nvecd.tcp_command("TOP 5 exclude=")
+        assert resp is not None
+        assert resp.startswith("OK RESULTS"), resp
+
+    def test_empty_exclude_is_accepted_over_http(self, nvecd_http):
+        status, payload = nvecd_http.post("/top", {"top_k": 5, "exclude": []})
+        assert status == 200, payload
+        assert payload["status"] == "ok"
+
+    def test_exclude_accepts_ten_thousand_ids(self, nvecd):
+        ids = "|".join(f"excl_{n}" for n in range(10000))
+        resp = nvecd.tcp_command(f"TOP 5 exclude={ids}")
+        assert resp is not None
+        assert resp.startswith("OK RESULTS"), resp
+
+    def test_exclude_rejects_more_than_ten_thousand_ids(self, nvecd):
+        ids = "|".join(f"excl_{n}" for n in range(10001))
+        assert_error(nvecd.tcp_command(f"TOP 5 exclude={ids}"), "exclude accepts at most 10000 IDs, got 10001")
+
+    def test_exclude_cap_applies_over_http(self, nvecd_http):
+        ids = [f"excl_{n}" for n in range(10001)]
+        status, payload = nvecd_http.post("/top", {"top_k": 5, "exclude": ids})
+        assert status == 400, payload
+        assert payload["error"] == "exclude accepts at most 10000 IDs, got 10001"
+
+    def test_empty_events_batch_is_accepted(self, nvecd_http):
+        status, payload = nvecd_http.post("/events", {"events": []})
+        assert status == 200, payload
+        assert payload == {"status": "ok", "accepted": 0, "rejected": 0, "results": []}

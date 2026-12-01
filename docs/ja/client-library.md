@@ -106,8 +106,11 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 | `Expected<void, Error> Vecdel(const std::string& id) const` | 成功またはエラー |
 | `Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const` | 成功またはエラー |
 | `Expected<void, Error> Itemdel(const std::string& id) const` | 成功またはエラー |
+| `Expected<void, Error> Ctxdel(const std::string& ctx) const` | 成功またはエラー |
 
 `Itemdel` は `ITEMDEL` を送り、アイテムをすべてのストアから恒久的に削除します。削除後、サーバーはその ID への `Vecset` と `Metaset` を拒否し、イベントを捨てます。コマンドの説明は [protocol.md](./protocol.md) にあります。
+
+`Ctxdel` は `CTXDEL` を送り、コンテキストが持つアイテムごとの状態を消して、共起と人気に加えたぶんを引きます。サーバーがそのコンテキストを知っていたかどうかにかかわらず成功します。
 
 `type` は大文字の `"ADD"`、`"SET"`、`"DEL"` のいずれかでなければなりません。それ以外はクライアント側で `kClientInvalidArgument` として拒否し、送信しません。`ADD` と `SET` のスコアは 0〜100 に収まる必要があり、これもクライアント側で検査します。`DEL` は `score` を無視し、ワイヤ上のコマンドからも省きます。
 
@@ -335,6 +338,7 @@ int nvecdclient_vecset(NvecdClient_C* client, const char* id,
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
+int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 ```
 
 `type` は `"ADD"`、`"SET"`、`"DEL"` のいずれかで、`"DEL"` では `score` は無視されます。`vector` は `dimension` 個の float を指し、呼び出しが返る前にコピーされます。
@@ -342,6 +346,8 @@ int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 `metadata` は C++ の `Metaset` と同じ文字列の式（`"category:books,active:true"`）であって、JSON ではありません。HTTP の `/metaset` のオブジェクト引数を模したバインディングは、先に平坦化する必要があります。
 
 `nvecdclient_itemdel` は `ITEMDEL` を送り、サーバーがその ID を知っていたかどうかにかかわらず `0` を返します。
+
+`nvecdclient_ctxdel` は `CTXDEL` を送り、サーバーがそのコンテキストを知っていたかどうかにかかわらず `0` を返します。
 
 ### 検索
 

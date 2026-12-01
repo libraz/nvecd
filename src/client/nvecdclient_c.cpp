@@ -291,6 +291,7 @@ static int run_id_command(NvecdClient_C* client, const char* id,
 #define nvecdclient_vecset nvecdclient_vecset_impl
 #define nvecdclient_vecdel nvecdclient_vecdel_impl
 #define nvecdclient_itemdel nvecdclient_itemdel_impl
+#define nvecdclient_ctxdel nvecdclient_ctxdel_impl
 #define nvecdclient_metaset nvecdclient_metaset_impl
 #define nvecdclient_sim nvecdclient_sim_impl
 #define nvecdclient_sim_ex nvecdclient_sim_ex_impl
@@ -431,6 +432,10 @@ int nvecdclient_vecdel(NvecdClient_C* client, const char* id) {
 
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id) {
   return run_id_command(client, id, &NvecdClient::Itemdel);
+}
+
+int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx) {
+  return run_id_command(client, ctx, &NvecdClient::Ctxdel);
 }
 
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata) {
@@ -777,6 +782,7 @@ void nvecdclient_free_string(char* str) {
 #undef nvecdclient_vecset
 #undef nvecdclient_vecdel
 #undef nvecdclient_itemdel
+#undef nvecdclient_ctxdel
 #undef nvecdclient_metaset
 #undef nvecdclient_sim
 #undef nvecdclient_sim_ex
@@ -877,6 +883,7 @@ NVECD_C_INT_BARRIER(nvecdclient_vecset, (NvecdClient_C * client, const char* id,
                     (client, id, vector, dimension), client)
 NVECD_C_INT_BARRIER(nvecdclient_vecdel, (NvecdClient_C * client, const char* id), (client, id), client)
 NVECD_C_INT_BARRIER(nvecdclient_itemdel, (NvecdClient_C * client, const char* id), (client, id), client)
+NVECD_C_INT_BARRIER(nvecdclient_ctxdel, (NvecdClient_C * client, const char* ctx), (client, ctx), client)
 NVECD_C_INT_BARRIER(nvecdclient_metaset, (NvecdClient_C * client, const char* id, const char* metadata),
                     (client, id, metadata), client)
 

@@ -227,6 +227,7 @@ TEST(NvecdCliTest, HelpListsFeedCommands) {
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
   EXPECT_NE(run.output.find("ITEMDEL <id>"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("CTXDEL <ctx>"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("REC <ctx> <top_k> [using=<mode>]"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("TOP <top_k>"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("VECDEL <id>"), std::string::npos) << run.output;

@@ -476,6 +476,8 @@ class NvecdClient::Impl {
 
   Expected<void, Error> Itemdel(const std::string& id) const { return SendIdCommand("ITEMDEL", id, "item ID"); }
 
+  Expected<void, Error> Ctxdel(const std::string& ctx) const { return SendIdCommand("CTXDEL", ctx, "context ID"); }
+
   Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const {
     if (auto err = ValidateIdToken(id, "item ID")) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
@@ -965,6 +967,10 @@ Expected<void, Error> NvecdClient::Vecdel(const std::string& id) const {
 
 Expected<void, Error> NvecdClient::Itemdel(const std::string& id) const {
   return WithImpl(impl_, [&](Impl& impl) { return impl.Itemdel(id); });
+}
+
+Expected<void, Error> NvecdClient::Ctxdel(const std::string& ctx) const {
+  return WithImpl(impl_, [&](Impl& impl) { return impl.Ctxdel(ctx); });
 }
 
 Expected<void, Error> NvecdClient::Metaset(const std::string& id, const std::string& metadata) const {

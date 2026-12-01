@@ -106,8 +106,11 @@ The destructor disconnects.
 | `Expected<void, Error> Vecdel(const std::string& id) const` | success or error |
 | `Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const` | success or error |
 | `Expected<void, Error> Itemdel(const std::string& id) const` | success or error |
+| `Expected<void, Error> Ctxdel(const std::string& ctx) const` | success or error |
 
 `Itemdel` sends `ITEMDEL`, which permanently deletes the item from every store; afterwards the server refuses `Vecset` and `Metaset` for that ID and drops its events. [protocol.md](./protocol.md) describes the command.
+
+`Ctxdel` sends `CTXDEL`, which removes the context's per-item state and subtracts its contribution from co-occurrence and popularity. It succeeds whether or not the server knew the context.
 
 `type` must be exactly `"ADD"`, `"SET"` or `"DEL"`, upper case; the client rejects anything else locally with `kClientInvalidArgument` rather than sending it. For `ADD` and `SET` the score must lie in 0–100, also checked locally. `DEL` ignores `score` and omits it from the wire command.
 
@@ -335,6 +338,7 @@ int nvecdclient_vecset(NvecdClient_C* client, const char* id,
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
+int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 ```
 
 `type` is `"ADD"`, `"SET"` or `"DEL"`; `score` is ignored for `"DEL"`. `vector` points at `dimension` floats and is copied before the call returns.
@@ -342,6 +346,8 @@ int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 `metadata` is the same string expression the C++ `Metaset` takes — `"category:books,active:true"` — not JSON. A binding that mirrors the HTTP `/metaset` route's object argument has to flatten it first.
 
 `nvecdclient_itemdel` sends `ITEMDEL` and returns `0` whether or not the server knew the ID.
+
+`nvecdclient_ctxdel` sends `CTXDEL` and returns `0` whether or not the server knew the context.
 
 ### Search
 

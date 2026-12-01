@@ -327,6 +327,9 @@ class NvecdClient:
     def itemdel(self, item: str) -> str | None:
         return self.tcp_command(f"ITEMDEL {item}")
 
+    def ctxdel(self, ctx: str) -> str | None:
+        return self.tcp_command(f"CTXDEL {ctx}")
+
     def info(self) -> dict[str, Any]:
         resp = self.tcp_command("INFO")
         if not resp:

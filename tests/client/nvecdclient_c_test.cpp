@@ -682,6 +682,26 @@ TEST(NvecdClientCConfigTest, ZeroTimeoutAndBufferSizeUseTheSameDefaultsAsTheCppC
   nvecdclient_destroy(client);
 }
 
+TEST(NvecdClientCFramingTest, CtxdelSendsTheCommand) {
+  nvecd::testing::CannedResponseServer server({"OK CTXDEL\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  config.timeout_ms = 2000;
+  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
+                                                                        nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  EXPECT_EQ(nvecdclient_ctxdel(client.get(), "ctx-a"), 0) << nvecdclient_get_last_error(client.get());
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0], "CTXDEL ctx-a\r\n");
+  nvecdclient_disconnect(client.get());
+}
+
 TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   nvecd::testing::CannedResponseServer server({
       "OK ITEMDEL\r\n",

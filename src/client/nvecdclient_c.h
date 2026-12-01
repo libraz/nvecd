@@ -210,6 +210,17 @@ int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
 
 /**
+ * @brief Delete a context and retract its contribution (CTXDEL command)
+ *
+ * Succeeds whether or not the server knew the context.
+ *
+ * @param client Client handle
+ * @param ctx Context ID
+ * @return 0 on success, -1 on error
+ */
+int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
+
+/**
  * @brief Replace an item's metadata map (METASET command)
  *
  * The item needs no vector. Stored metadata enables filtered searches.

@@ -60,20 +60,19 @@ class TestTop:
             assert nvecd.event(f"ctx_{tag.value}", item, 50) == "OK EVENT"
         assert top_ids(nvecd, tag) == sorted(names)
 
-    def test_set_transitions_add_up_and_del_subtracts_nothing(self, nvecd, tag):
-        """SET 80, SET 20, DEL counts as 100: the volume of reactions, not the current value."""
+    def test_set_and_del_leave_only_the_current_state(self, nvecd, tag):
+        """SET 80, SET 20, DEL ends at 0: the item's contribution is retracted, not accumulated."""
         churned, steady = f"top_churned_{tag.value}", f"top_steady_{tag.value}"
         tag.label(churned)
         tag.label(steady)
         ctx = f"ctx_{tag.value}"
         assert nvecd.event(ctx, churned, 80, action="SET") == "OK EVENT"
         assert nvecd.event(ctx, churned, 20, action="SET") == "OK EVENT"
+        assert top_ids(nvecd, tag) == [churned]
         assert nvecd.event(ctx, churned, 0, action="DEL") == "OK EVENT"
         assert nvecd.event(f"ctx_other_{tag.value}", steady, 100) == "OK EVENT"
 
-        rows = top_rows(nvecd, tag)
-        assert [item for item, _ in rows] == sorted([churned, steady])
-        assert rows[0][1] == rows[1][1]
+        assert top_ids(nvecd, tag) == [steady]
 
     def test_item_without_events_never_appears(self, nvecd, tag):
         silent = f"top_silent_{tag.value}"

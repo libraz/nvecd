@@ -4,11 +4,11 @@
  *
  * Reference: ../mygram-db/src/client/mygramclient.h
  * Reusability: 85% (connection management, PIMPL pattern, common commands)
- * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL)
+ * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL)
  *
  * This library provides a high-level C++ interface for connecting to and
  * querying nvecd servers. It supports all nvecd protocol commands including
- * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, INFO, DUMP, and DEBUG.
+ * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, INFO, DUMP, and DEBUG.
  */
 
 #pragma once
@@ -312,6 +312,17 @@ class NvecdClient {
    * @return Expected<void, Error>
    */
   nvecd::utils::Expected<void, nvecd::utils::Error> Itemdel(const std::string& id) const;
+
+  /**
+   * @brief Delete a context and retract its contribution (CTXDEL command).
+   *
+   * The server removes the context's per-item state and subtracts what it added to
+   * co-occurrence and popularity. Idempotent: an unknown context also succeeds.
+   *
+   * @param ctx Context ID
+   * @return Expected<void, Error>
+   */
+  nvecd::utils::Expected<void, nvecd::utils::Error> Ctxdel(const std::string& ctx) const;
 
   /**
    * @brief Replace an item's metadata map (METASET command)

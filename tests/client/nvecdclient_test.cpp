@@ -936,6 +936,22 @@ TEST(NvecdClientSimProtocolTest, ItemdelBuildsTheWireCommand) {
   client.Disconnect();
 }
 
+TEST(NvecdClientFramingTest, CtxdelSendsTheCommand) {
+  nvecd::testing::CannedResponseServer server({"OK CTXDEL\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config = CannedConfig(server);
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  const auto result = client.Ctxdel("ctx-a");
+  ASSERT_TRUE(result) << result.error().message();
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 1U);
+  EXPECT_EQ(commands[0], "CTXDEL ctx-a\r\n");
+  client.Disconnect();
+}
+
 TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) {
   nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\n"});
   ASSERT_GT(server.Port(), 0);
