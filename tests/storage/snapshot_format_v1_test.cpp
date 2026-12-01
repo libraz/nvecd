@@ -16,7 +16,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -28,9 +30,12 @@
 #include <vector>
 
 #include "../utils/item_store_probes.h"
+#include "../utils/state_oracle.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "events/index_ingest.h"
+#include "events/item_state.h"
 #include "snapshot_format_v1_fixture.h"
 #include "storage/snapshot_format.h"
 #include "vectors/metadata_store.h"
@@ -1380,4 +1385,452 @@ TEST_F(SnapshotFormatV3Test, RejectsStatePositionAboveTheIndex) {
   auto read_result = loaded.Load(path);
   ASSERT_FALSE(read_result.has_value());
   EXPECT_EQ(read_result.error().code(), utils::ErrorCode::kStorageDumpReadError);
+}
+
+// ---------------------------------------------------------------------------
+// Limits enforced after a load, and retraction of what the caps drop.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using nvecd::test::EdgeKey;
+using nvecd::test::ReadIndex;
+using nvecd::test::RecomputeFromStates;
+using nvecd::test::Reference;
+using nvecd::test::Tolerance;
+
+/// A store, index and vector store to read a snapshot into.
+struct LoadedFeed {
+  LoadedFeed(const config::EventsConfig& events_config, const events::CoOccurrenceIndex::Config& index_config)
+      : store(events_config), index(index_config), vectors(vectors_config) {}
+
+  void Load(const std::string& path) {
+    auto read_result = ReadSnapshotV1(path, loaded_config, store, index, vectors);
+    ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
+  }
+
+  config::Config loaded_config;
+  config::VectorsConfig vectors_config;
+  events::EventStore store;
+  events::CoOccurrenceIndex index;
+  vectors::VectorStore vectors;
+};
+
+void ExpectStatesEqual(const std::vector<events::ItemState>& want, const std::vector<events::ItemState>& got,
+                       const std::string& ctx) {
+  ASSERT_EQ(got.size(), want.size()) << ctx;
+  for (size_t i = 0; i < want.size(); ++i) {
+    EXPECT_EQ(got[i].item_id, want[i].item_id) << ctx << " #" << i;
+    EXPECT_EQ(got[i].score, want[i].score) << ctx << " #" << i;
+    EXPECT_EQ(got[i].timestamp, want[i].timestamp) << ctx << " #" << i;
+    EXPECT_EQ(got[i].decay_log, want[i].decay_log) << ctx << " #" << i;
+  }
+}
+
+void ExpectNoNegativeEntries(const events::CoOccurrenceIndex& index) {
+  const Reference actual = ReadIndex(index);
+  for (const auto& [key, value] : actual.edges) {
+    EXPECT_GE(value, 0.0) << "edge " << key.first << " -> " << key.second;
+  }
+  for (const auto& [item, value] : actual.popularity) {
+    EXPECT_GE(value, 0.0) << "popularity " << item;
+  }
+}
+
+// Eviction matrix: pairwise over the flag, the kind of drop, the write that causes it, the score of
+// what is dropped, temporal weighting, the neighbour cap and a decay before the drop.
+
+enum class Eviction { kStateOverflow, kContextLru, kLoadTrimStates, kLoadTrimContexts };
+enum class EvictingWrite { kAdd, kSet, kDelOfNewItem, kNone };
+enum class VictimScore { kPositive, kZero, kLegacyUntracked };
+
+struct EvictionRow {
+  bool retract_on_evict;
+  Eviction eviction;
+  EvictingWrite write;
+  VictimScore victim;
+  bool temporal;
+  bool prunes;
+  bool decay_tick;
+};
+
+constexpr EvictionRow kEvictionRows[] = {
+    {true, Eviction::kStateOverflow, EvictingWrite::kDelOfNewItem, VictimScore::kPositive, true, true, false},
+    {true, Eviction::kContextLru, EvictingWrite::kSet, VictimScore::kLegacyUntracked, false, false, true},
+    {false, Eviction::kLoadTrimContexts, EvictingWrite::kNone, VictimScore::kPositive, false, false, false},
+    {false, Eviction::kLoadTrimStates, EvictingWrite::kNone, VictimScore::kLegacyUntracked, true, true, true},
+    {false, Eviction::kStateOverflow, EvictingWrite::kDelOfNewItem, VictimScore::kLegacyUntracked, false, false, true},
+    {false, Eviction::kContextLru, EvictingWrite::kAdd, VictimScore::kZero, true, false, true},
+    {false, Eviction::kStateOverflow, EvictingWrite::kSet, VictimScore::kZero, true, true, false},
+    {false, Eviction::kLoadTrimStates, EvictingWrite::kNone, VictimScore::kZero, false, false, false},
+    {true, Eviction::kContextLru, EvictingWrite::kAdd, VictimScore::kLegacyUntracked, false, true, false},
+    {true, Eviction::kLoadTrimContexts, EvictingWrite::kNone, VictimScore::kLegacyUntracked, true, true, true},
+    {false, Eviction::kStateOverflow, EvictingWrite::kAdd, VictimScore::kLegacyUntracked, false, true, false},
+    {true, Eviction::kLoadTrimStates, EvictingWrite::kNone, VictimScore::kLegacyUntracked, true, false, false},
+    {false, Eviction::kContextLru, EvictingWrite::kSet, VictimScore::kPositive, true, false, true},
+    {true, Eviction::kLoadTrimContexts, EvictingWrite::kNone, VictimScore::kZero, false, false, true},
+    {true, Eviction::kContextLru, EvictingWrite::kAdd, VictimScore::kPositive, true, true, false},
+    {true, Eviction::kContextLru, EvictingWrite::kDelOfNewItem, VictimScore::kZero, true, false, true},
+    {false, Eviction::kLoadTrimStates, EvictingWrite::kNone, VictimScore::kPositive, true, false, false},
+};
+
+constexpr const char* kVictimContext = "victim";
+constexpr const char* kVictimItem = "v";
+constexpr const char* kNewItem = "x";
+constexpr uint32_t kPrunedNeighbors = 2;
+
+struct SeedState {
+  const char* item;
+  int score;
+  uint64_t timestamp;
+};
+
+// A column drop takes the first state; a context drop takes all four. "w" and "z" are never dropped
+// and share items with the victim context, so a wrong retraction shows on edges that must stay.
+constexpr SeedState kVictimContextStates[] = {{"v", 10, 1000}, {"p1", 60, 1010}, {"p2", 50, 1020}, {"p3", 40, 1030}};
+constexpr SeedState kWitnessStates[] = {{"v", 70, 1100}, {"p1", 20, 1110}, {"q", 30, 1120}};
+constexpr SeedState kThirdStates[] = {{"p2", 30, 1200}, {"q", 40, 1210}};
+
+bool IsLoadTrim(Eviction eviction) {
+  return eviction == Eviction::kLoadTrimStates || eviction == Eviction::kLoadTrimContexts;
+}
+
+bool DropsWholeContext(Eviction eviction) {
+  return eviction == Eviction::kContextLru || eviction == Eviction::kLoadTrimContexts;
+}
+
+/// Events config of a row; @p capped selects the caps that make the row's drop happen.
+config::EventsConfig RowEventsConfig(const EvictionRow& row, bool retract_on_evict, bool capped) {
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.max_contexts = 0;
+  config.retract_on_evict = retract_on_evict;
+  config.temporal_cooccurrence = row.temporal;
+  config.temporal_half_life_sec = 100.0;
+  if (!capped) {
+    return config;
+  }
+  switch (row.eviction) {
+    case Eviction::kStateOverflow:
+    case Eviction::kContextLru:
+      config.ctx_buffer_size = 4;
+      config.max_contexts = 3;
+      break;
+    case Eviction::kLoadTrimStates:
+      config.ctx_buffer_size = 3;
+      break;
+    case Eviction::kLoadTrimContexts:
+      config.max_contexts = 2;
+      break;
+  }
+  return config;
+}
+
+events::CoOccurrenceIndex::Config RowIndexConfig(const EvictionRow& row) {
+  events::CoOccurrenceIndex::Config config;
+  config.max_neighbors_per_item = row.prunes ? kPrunedNeighbors : 0;
+  return config;
+}
+
+/// Build the victim context first (least recently written), then "w" and "z", then the row's decay.
+void BuildRowContexts(test::EventFeed& feed, const EvictionRow& row) {
+  const bool legacy = row.victim == VictimScore::kLegacyUntracked;
+  if (legacy) {
+    // Decay position 1 with floor 0, as an older snapshot version leaves it: position 0 is untracked.
+    ASSERT_TRUE(feed.index.RestoreDecayState({1.0, 0.0, 0, 1.0}).has_value());
+  }
+  for (size_t i = 0; i < std::size(kVictimContextStates); ++i) {
+    const SeedState& seed = kVictimContextStates[i];
+    const bool dropped = DropsWholeContext(row.eviction) || i == 0;
+    if (legacy) {
+      // The kept states are carried over too, so no tracked pair links them to the dropped one.
+      ASSERT_TRUE(feed.store.RestoreState(kVictimContext, events::ItemState{seed.item, seed.score, seed.timestamp, 0.0})
+                      .has_value());
+    } else {
+      const int score = dropped && row.victim == VictimScore::kZero ? 0 : seed.score;
+      feed.Apply(kVictimContext, seed.item, score, events::EventType::SET, seed.timestamp);
+    }
+  }
+  for (const SeedState& seed : kWitnessStates) {
+    feed.Apply("w", seed.item, seed.score, events::EventType::SET, seed.timestamp);
+  }
+  for (const SeedState& seed : kThirdStates) {
+    feed.Apply("z", seed.item, seed.score, events::EventType::SET, seed.timestamp);
+  }
+  ASSERT_EQ(feed.store.GetStates(kVictimContext).size(), std::size(kVictimContextStates));
+  ASSERT_EQ(feed.store.GetContextsByWriteRecency(), (std::vector<std::string>{kVictimContext, "w", "z"}));
+  if (row.decay_tick) {
+    feed.index.ApplyDecay(0.5, 5000);
+  }
+}
+
+/// The write that overflows the victim context, or opens a fourth context.
+void ApplyEvictingWrite(test::EventFeed& feed, const EvictionRow& row) {
+  const std::string ctx = row.eviction == Eviction::kStateOverflow ? kVictimContext : "n";
+  events::EventStore::IngestResult result;
+  switch (row.write) {
+    case EvictingWrite::kAdd:
+      result = feed.Apply(ctx, kNewItem, 30, events::EventType::ADD, 1300);
+      break;
+    case EvictingWrite::kSet:
+      result = feed.Apply(ctx, kNewItem, 30, events::EventType::SET, 1300);
+      break;
+    case EvictingWrite::kDelOfNewItem:
+      result = feed.Apply(ctx, kNewItem, 0, events::EventType::DEL, 1300);
+      break;
+    case EvictingWrite::kNone:
+      FAIL() << "a live row needs an evicting write";
+  }
+  ASSERT_TRUE(result.transition.has_value());
+}
+
+/// Fail unless exactly the row's drop happened, so no row passes without evicting.
+void ExpectOneEviction(const events::EventStore& store, Eviction eviction) {
+  const auto stats = store.GetStatistics();
+  const bool whole = DropsWholeContext(eviction);
+  EXPECT_EQ(stats.contexts_evicted, whole ? 1U : 0U);
+  EXPECT_EQ(stats.states_evicted, whole ? 0U : 1U);
+}
+
+/// @p actual holds what @p before holds minus the row's drop: the victim context, or its first state.
+void ExpectStatesAfterTheDrop(const events::EventStore& before, const events::EventStore& actual, Eviction eviction) {
+  std::vector<std::string> contexts;
+  for (const auto& ctx : before.GetContextsByWriteRecency()) {
+    if (!(DropsWholeContext(eviction) && ctx == kVictimContext)) {
+      contexts.push_back(ctx);
+    }
+  }
+  ASSERT_EQ(actual.GetContextsByWriteRecency(), contexts);
+  for (const auto& ctx : contexts) {
+    auto want = before.GetStates(ctx);
+    if (!DropsWholeContext(eviction) && ctx == kVictimContext) {
+      ASSERT_FALSE(want.empty());
+      EXPECT_EQ(want.front().item_id, kVictimItem);
+      want.erase(want.begin());
+    }
+    ExpectStatesEqual(want, actual.GetStates(ctx), ctx);
+  }
+}
+
+/// Fail unless the neighbour cap removed an edge the states define, so the pruned rows are not vacuous.
+void ExpectNeighbourCapFired(const test::EventFeed& feed) {
+  const Reference defined = RecomputeFromStates(feed.store, feed.index.GetDecayState(), feed.options);
+  EXPECT_LT(ReadIndex(feed.index).edges.size(), defined.edges.size()) << "the neighbour cap pruned nothing";
+}
+
+/// What a retracting store leaves: popularity as the kept states define it, edges bounded by (or equal to) them.
+void ExpectIndexFollowsTheKeptStates(const events::EventStore& store, const events::CoOccurrenceIndex& index,
+                                     const events::CoOccurrenceIndex::IngestOptions& options, const EvictionRow& row) {
+  const Reference expected = RecomputeFromStates(store, index.GetDecayState(), options);
+  const Reference actual = ReadIndex(index);
+  test::ExpectValuesMatch(expected.popularity, actual.popularity, Tolerance::kRelative, "popularity");
+  if (row.prunes) {
+    // A retraction that meets a pruned edge stops at zero.
+    for (const auto& [key, value] : actual.edges) {
+      const auto it = expected.edges.find(key);
+      const double bound = it != expected.edges.end() ? it->second : 0.0;
+      EXPECT_LE(value, bound + 1e-9 * std::max(1.0, std::abs(bound))) << "edge " << key.first << " -> " << key.second;
+    }
+  } else if (row.victim == VictimScore::kPositive) {
+    test::ExpectReferencesMatch(expected, actual, Tolerance::kRelative);
+  }
+}
+
+std::string EvictionRowName(const ::testing::TestParamInfo<EvictionRow>& info) {
+  static const char* const kEvictions[] = {"StateOverflow", "ContextLru", "LoadTrimStates", "LoadTrimContexts"};
+  static const char* const kWrites[] = {"Add", "Set", "DelOfNewItem", ""};
+  static const char* const kVictims[] = {"Positive", "Zero", "Legacy"};
+  const EvictionRow& row = info.param;
+  std::string name = row.retract_on_evict ? "Retract" : "Keep";
+  name += std::string("_") + kEvictions[static_cast<int>(row.eviction)];
+  if (row.write != EvictingWrite::kNone) {
+    name += std::string("_") + kWrites[static_cast<int>(row.write)];
+  }
+  name += std::string("_") + kVictims[static_cast<int>(row.victim)];
+  if (row.temporal) {
+    name += "_Temporal";
+  }
+  if (row.prunes) {
+    name += "_Pruned";
+  }
+  if (row.decay_tick) {
+    name += "_Decayed";
+  }
+  return name;
+}
+
+class EvictionRetractionMatrixTest : public SnapshotFormatV1Test, public ::testing::WithParamInterface<EvictionRow> {
+ protected:
+  /// A write drops a state or a context; compared with the same run under the other flag and without caps.
+  void RunLiveRow(const EvictionRow& row) {
+    const auto index_config = RowIndexConfig(row);
+    const auto events_config = RowEventsConfig(row, row.retract_on_evict, true);
+    const auto options = events::MakeIngestOptions(events_config);
+    test::EventFeed capped(index_config, options, events_config);
+    test::EventFeed flipped(index_config, options, RowEventsConfig(row, !row.retract_on_evict, true));
+    test::EventFeed uncapped(index_config, options, RowEventsConfig(row, row.retract_on_evict, false));
+    for (test::EventFeed* feed : {&capped, &flipped, &uncapped}) {
+      ASSERT_NO_FATAL_FAILURE(BuildRowContexts(*feed, row));
+    }
+    if (row.prunes) {
+      ExpectNeighbourCapFired(capped);
+    }
+    for (test::EventFeed* feed : {&capped, &flipped, &uncapped}) {
+      ASSERT_NO_FATAL_FAILURE(ApplyEvictingWrite(*feed, row));
+    }
+
+    ExpectOneEviction(capped.store, row.eviction);
+    ExpectOneEviction(flipped.store, row.eviction);
+    EXPECT_EQ(uncapped.store.GetStatistics().states_evicted, 0U);
+    EXPECT_EQ(uncapped.store.GetStatistics().contexts_evicted, 0U);
+    ExpectSameStates(flipped.store, capped.store);
+    ExpectStatesAfterTheDrop(uncapped.store, capped.store, row.eviction);
+    ExpectNoNegativeEntries(capped.index);
+
+    const Reference actual = ReadIndex(capped.index);
+    if (row.eviction == Eviction::kStateOverflow) {
+      // The new state arrived after the dropped one left, so the two never formed a pair.
+      EXPECT_EQ(actual.edges.count(EdgeKey{kNewItem, kVictimItem}), 0U);
+      EXPECT_EQ(actual.edges.count(EdgeKey{kVictimItem, kNewItem}), 0U);
+    }
+    if (!row.retract_on_evict || row.victim != VictimScore::kPositive) {
+      // The drop leaves the index as the uncapped run has it, but for the pair the uncapped run alone formed.
+      Reference expected = ReadIndex(uncapped.index);
+      if (row.eviction == Eviction::kStateOverflow) {
+        expected.edges.erase(EdgeKey{kNewItem, kVictimItem});
+        expected.edges.erase(EdgeKey{kVictimItem, kNewItem});
+      }
+      test::ExpectReferencesMatch(expected, actual, Tolerance::kRelative);
+    }
+    if (row.retract_on_evict) {
+      ExpectIndexFollowsTheKeptStates(capped.store, capped.index, options, row);
+    }
+  }
+
+  /// A snapshot written without caps is read into stores with smaller ones.
+  void RunLoadTrimRow(const EvictionRow& row) {
+    const auto index_config = RowIndexConfig(row);
+    const auto written_config = RowEventsConfig(row, row.retract_on_evict, false);
+    const auto options = events::MakeIngestOptions(written_config);
+    test::EventFeed written(index_config, options, written_config);
+    ASSERT_NO_FATAL_FAILURE(BuildRowContexts(written, row));
+    if (row.prunes) {
+      ExpectNeighbourCapFired(written);
+    }
+    const std::string path = TestFilePath("eviction_matrix.dmp");
+    ASSERT_TRUE(WriteSnapshotV1(path, config_, written.store, written.index, *vector_store_).has_value());
+
+    LoadedFeed loaded(RowEventsConfig(row, row.retract_on_evict, true), index_config);
+    LoadedFeed flipped(RowEventsConfig(row, !row.retract_on_evict, true), index_config);
+    ASSERT_NO_FATAL_FAILURE(loaded.Load(path));
+    ASSERT_NO_FATAL_FAILURE(flipped.Load(path));
+
+    ExpectOneEviction(loaded.store, row.eviction);
+    ExpectOneEviction(flipped.store, row.eviction);
+    ExpectSameStates(flipped.store, loaded.store);
+    ExpectStatesAfterTheDrop(written.store, loaded.store, row.eviction);
+    ExpectNoNegativeEntries(loaded.index);
+
+    if (!row.retract_on_evict || row.victim != VictimScore::kPositive) {
+      test::ExpectReferencesMatch(ReadIndex(written.index), ReadIndex(loaded.index), Tolerance::kRelative);
+    }
+    if (row.retract_on_evict) {
+      ExpectIndexFollowsTheKeptStates(loaded.store, loaded.index, options, row);
+    }
+  }
+};
+
+}  // namespace
+
+TEST_P(EvictionRetractionMatrixTest, StateTableAndIndexFollowTheDrop) {
+  const EvictionRow& row = GetParam();
+  if (IsLoadTrim(row.eviction)) {
+    RunLoadTrimRow(row);
+  } else {
+    RunLiveRow(row);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Pairwise, EvictionRetractionMatrixTest, ::testing::ValuesIn(kEvictionRows), EvictionRowName);
+
+namespace {
+
+/// Events config for the shrunk-limit loads: temporal weighting on, caps only when @p shrunk.
+config::EventsConfig ShrinkConfig(bool retract_on_evict, bool shrunk) {
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.retract_on_evict = retract_on_evict;
+  config.temporal_cooccurrence = true;
+  config.temporal_half_life_sec = 100.0;
+  config.max_contexts = shrunk ? 3 : 0;
+  if (shrunk) {
+    config.ctx_buffer_size = 4;
+  }
+  return config;
+}
+
+/// Five contexts of two to seven states with a decay among them; c1 is rewritten last.
+void BuildShrinkableFeed(test::EventFeed& feed) {
+  const std::vector<std::vector<int>> items = {
+      {0, 1, 2}, {1, 3, 4, 5, 6, 7}, {0, 2}, {2, 3, 4, 5, 6, 7, 0}, {4, 5, 6, 7, 1}};
+  for (size_t c = 0; c < items.size(); ++c) {
+    for (size_t k = 0; k < items[c].size(); ++k) {
+      const auto score = static_cast<int>(10 * ((c * 3 + k * 7) % 9 + 1));
+      feed.Apply("c" + std::to_string(c), "i" + std::to_string(items[c][k]), score, events::EventType::SET,
+                 1000 + c * 50 + k * 7);
+    }
+    if (c == 2) {
+      feed.index.ApplyDecay(0.5, 5000);
+    }
+  }
+  feed.Apply("c1", "i3", 95, events::EventType::SET, 1400);
+}
+
+/// The three most recently written contexts remain, each with its last four states.
+void ExpectNewestStatesAndContexts(const events::EventStore& written, const events::EventStore& loaded) {
+  ASSERT_EQ(written.GetContextsByWriteRecency(), (std::vector<std::string>{"c0", "c2", "c3", "c4", "c1"}));
+  ASSERT_EQ(loaded.GetContextsByWriteRecency(), (std::vector<std::string>{"c3", "c4", "c1"}));
+  for (const char* ctx : {"c3", "c4", "c1"}) {
+    auto want = written.GetStates(ctx);
+    ASSERT_GE(want.size(), 4U) << ctx;
+    want.erase(want.begin(), want.end() - 4);
+    ExpectStatesEqual(want, loaded.GetStates(ctx), ctx);
+  }
+  // c0 and c2 dropped whole; c3 loses 3 of 7, c4 1 of 5, c1 2 of 6.
+  const auto stats = loaded.GetStatistics();
+  EXPECT_EQ(stats.contexts_evicted, 2U);
+  EXPECT_EQ(stats.states_evicted, 6U);
+}
+
+}  // namespace
+
+TEST_F(SnapshotFormatV3Test, ShrunkLimitsRetractOnLoad) {
+  const auto written_config = ShrinkConfig(true, false);
+  const auto options = events::MakeIngestOptions(written_config);
+  test::EventFeed written({}, options, written_config);
+  BuildShrinkableFeed(written);
+  test::ExpectReferencesMatch(RecomputeFromStates(written.store, written.index.GetDecayState(), options),
+                              ReadIndex(written.index), Tolerance::kRelative);
+
+  const std::string path = TestFilePath("shrunk_retract.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, written.store, written.index, *vector_store_).has_value());
+  LoadedFeed loaded(ShrinkConfig(true, true), {});
+  ASSERT_NO_FATAL_FAILURE(loaded.Load(path));
+
+  ExpectNewestStatesAndContexts(written.store, loaded.store);
+  const Reference expected = RecomputeFromStates(loaded.store, loaded.index.GetDecayState(), options);
+  test::ExpectReferencesMatch(expected, ReadIndex(loaded.index), Tolerance::kRelative);
+  ExpectNoNegativeEntries(loaded.index);
+}
+
+TEST_F(SnapshotFormatV3Test, ShrunkLimitsKeepTheNewestStatesAndContexts) {
+  const auto written_config = ShrinkConfig(false, false);
+  test::EventFeed written({}, events::MakeIngestOptions(written_config), written_config);
+  BuildShrinkableFeed(written);
+
+  const std::string path = TestFilePath("shrunk_keep.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, written.store, written.index, *vector_store_).has_value());
+  LoadedFeed loaded(ShrinkConfig(false, true), {});
+  ASSERT_NO_FATAL_FAILURE(loaded.Load(path));
+
+  ExpectNewestStatesAndContexts(written.store, loaded.store);
+  ExpectSameIndex(written.index, loaded.index);
 }

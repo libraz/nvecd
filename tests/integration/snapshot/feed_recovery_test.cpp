@@ -17,7 +17,9 @@
 #include <vector>
 
 #include "../../utils/item_store_probes.h"
+#include "../../utils/state_oracle.h"
 #include "config/config.h"
+#include "events/index_ingest.h"
 #include "recovery_instance.h"
 #include "server/wal_codec.h"
 #include "storage/snapshot_format_v1.h"
@@ -505,6 +507,80 @@ TEST(FeedRecovery, CtxdelSurvivesRestart) {
     // What u2 contributed is all that is left: 3 * 4, and its two scores.
     EXPECT_FLOAT_EQ(b.co_index->GetScore("a", "b"), 12.0F);
     EXPECT_EQ(b.co_index->GetAllItemScores(), (std::vector<std::pair<std::string, double>>{{"a", 3.0}, {"b", 4.0}}));
+  }
+
+  fs::remove_all(root);
+}
+
+TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
+  const std::string root = MakeTempDir("evictions");
+  const std::string wal_dir = root + "/wal";
+  fs::create_directories(wal_dir);
+  const std::string snapshot_path = root + "/snap.nvec";
+
+  config::EventsConfig events_cfg;
+  events_cfg.ctx_buffer_size = 3;
+  events_cfg.max_contexts = 2;
+  events_cfg.dedup_cache_size = 0;
+  events_cfg.retract_on_evict = true;
+  events_cfg.temporal_cooccurrence = true;
+  events_cfg.temporal_half_life_sec = 100.0;
+
+  {
+    FeedRecoveryInstance a(root, events_cfg);
+    a.OpenWal(wal_dir);
+    a.EnableWalForLiveWrites();
+    for (const char* event :
+         {"EVENT u1 SET a 10 timestamp=1000", "EVENT u1 SET b 20 timestamp=1010", "EVENT u1 SET c 30 timestamp=1020",
+          "EVENT u2 SET a 40 timestamp=1030", "EVENT u2 SET d 50 timestamp=1040"}) {
+      ASSERT_EQ(a.Dispatch(event), "OK EVENT\r\n") << event;
+    }
+    const uint64_t captured = a.SaveSnapshot(snapshot_path);
+    ASSERT_GT(captured, 0U);
+    ASSERT_TRUE(storage::WriteWalCheckpoint(snapshot_path, captured).has_value());
+    ASSERT_TRUE(a.wal.Truncate(captured).has_value());
+    ASSERT_EQ(a.event_store->GetStatistics().states_evicted, 0U);
+    ASSERT_EQ(a.event_store->GetStatistics().contexts_evicted, 0U);
+
+    // u1 drops a; u3 evicts u2; after a decay u3 drops b; u4 evicts u1.
+    for (const char* event : {"EVENT u1 SET e 60 timestamp=1100", "EVENT u3 ADD b 30 timestamp=1101",
+                              "EVENT u3 DEL f timestamp=1102", "EVENT u1 SET b 70 timestamp=1103"}) {
+      ASSERT_EQ(a.Dispatch(event), "OK EVENT\r\n") << event;
+    }
+    a.LogAndApplyDecay(0.5, /*decay_time_sec=*/10'000);
+    for (const char* event : {"EVENT u3 ADD c 20 timestamp=1104", "EVENT u3 SET g 10 timestamp=1105",
+                              "EVENT u4 SET a 50 timestamp=1106", "EVENT u4 SET d 40 timestamp=1107"}) {
+      ASSERT_EQ(a.Dispatch(event), "OK EVENT\r\n") << event;
+    }
+    a.wal.Close();
+
+    ASSERT_EQ(a.event_store->GetStatistics().states_evicted, 2U);
+    ASSERT_EQ(a.event_store->GetStatistics().contexts_evicted, 2U);
+    ASSERT_EQ(a.event_store->GetContextsByWriteRecency(), (std::vector<std::string>{"u3", "u4"}));
+    // The live side retracted what it evicted: its index is what the kept states define.
+    const auto options = events::MakeIngestOptions(events_cfg);
+    test::ExpectReferencesMatch(test::RecomputeFromStates(*a.event_store, a.co_index->GetDecayState(), options),
+                                test::ReadIndex(*a.co_index), test::Tolerance::kRelative);
+
+    FeedRecoveryInstance b(root, events_cfg);
+    b.LoadSnapshot(snapshot_path);
+    // The snapshot predates every eviction.
+    ASSERT_TRUE(b.event_store->HasContext("u2"));
+    ASSERT_TRUE(b.BufferHolds("u1", "a"));
+
+    b.OpenWal(wal_dir);
+    auto checkpoint = storage::ReadWalCheckpoint(snapshot_path);
+    ASSERT_TRUE(checkpoint.has_value()) << checkpoint.error().message();
+    // 8 state-changing events and 1 decay; the evictions themselves are not logged.
+    EXPECT_EQ(b.Replay(/*from=*/*checkpoint + 1), 9U);
+    EXPECT_EQ(b.stats.wal_replay_records_skipped.load(), 0U);
+    EXPECT_EQ(b.event_store->GetStatistics().states_evicted, 2U);
+    EXPECT_EQ(b.event_store->GetStatistics().contexts_evicted, 2U);
+
+    const auto [edges_compared, popularity_compared] = ExpectRecoveredEqualsLive(a, b);
+    // c-g and a-d, each in both rows; c, g, a and d.
+    EXPECT_GE(edges_compared, 4U);
+    EXPECT_GE(popularity_compared, 4U);
   }
 
   fs::remove_all(root);

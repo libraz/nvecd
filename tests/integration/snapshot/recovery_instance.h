@@ -51,11 +51,12 @@ struct RecoveryInstance {
   server::HandlerContext* ctx = nullptr;
   std::unique_ptr<server::RequestDispatcher> dispatcher;
 
-  explicit RecoveryInstance(const std::string& dump_dir) {
+  explicit RecoveryInstance(const std::string& dump_dir, const config::EventsConfig& events_cfg = {}) {
     config = std::make_unique<config::Config>();
     config->snapshot.mode = "lock";
+    // The store decides what an event evicts and the dispatcher builds its ingest options from config->events.
+    config->events = events_cfg;
 
-    config::EventsConfig events_cfg;
     event_store = std::make_unique<events::EventStore>(events_cfg);
     co_index = std::make_unique<events::CoOccurrenceIndex>();
 
