@@ -761,11 +761,12 @@ TEST_F(RequestDispatcherTest, VectorsSimCacheSurvivesUnrelatedEventMutation) {
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1);
 }
 
-/// Fixture whose store retracts what its buffer cap drops.
+/// Fixture whose store retracts what its buffer and context caps drop.
 class RequestDispatcherRetractTest : public RequestDispatcherTest {
  protected:
   void SetUp() override {
     events_cfg_.ctx_buffer_size = 10;
+    events_cfg_.max_contexts = 2;
     events_cfg_.retract_on_evict = true;
     RequestDispatcherTest::SetUp();
   }
@@ -790,6 +791,28 @@ TEST_F(RequestDispatcherRetractTest, EvictingAStateInvalidatesCachedAnswersForTh
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
   EXPECT_EQ(Dispatch("SIM oldest 20 using=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
+}
+
+TEST_F(RequestDispatcherRetractTest, EvictingAContextInvalidatesCachedAnswersForItsItems) {
+  nvecd::cache::CachePolicy item_policy;
+  item_policy.enabled = true;
+  cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
+
+  ASSERT_NE(Dispatch("EVENT old ADD a 100\r\n").find("OK"), std::string::npos);
+  ASSERT_NE(Dispatch("EVENT old ADD b 100\r\n").find("OK"), std::string::npos);
+  ASSERT_NE(Dispatch("EVENT mid ADD x 100\r\n").find("OK"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM a 10 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  const auto hits_warm = cache_->GetStatistics().cache_hits;
+  ASSERT_NE(Dispatch("SIM a 10 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  ASSERT_EQ(cache_->GetStatistics().cache_hits, hits_warm + 1);
+
+  // A third context evicts the least recently written one, "old", and retracts its pair.
+  ASSERT_NE(Dispatch("EVENT new ADD y 100\r\n").find("OK"), std::string::npos);
+  ASSERT_EQ(event_store_->GetStatistics().contexts_evicted, 1U);
+
+  const auto hits_before = cache_->GetStatistics().cache_hits;
+  EXPECT_EQ(Dispatch("SIM a 10 using=events\r\n"), "OK RESULTS 0\r\n");
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
