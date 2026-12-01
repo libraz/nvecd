@@ -82,8 +82,8 @@ utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::strin
 /**
  * @brief Check an exclude list and collapse duplicates
  *
- * The list must hold 1 to utils::kMaxExcludeIds entries (counted before collapsing),
- * none empty, each a valid item ID.
+ * The list may hold 0 to utils::kMaxExcludeIds entries (counted before collapsing),
+ * none empty, each a valid item ID. An empty list excludes nothing.
  *
  * @return The IDs in first-occurrence order, or kCommandInvalidArgument
  */

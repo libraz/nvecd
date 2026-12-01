@@ -203,6 +203,7 @@ int main(int argc, char* argv[]) {
       std::cout << "    fusion_alpha: " << config.similarity.fusion_alpha << "\n";
       std::cout << "    fusion_beta: " << config.similarity.fusion_beta << "\n";
       std::cout << "  API:\n";
+      std::cout << "    tcp.enable: " << (config.api.tcp.enable ? "true" : "false") << "\n";
       std::cout << "    tcp.bind: " << config.api.tcp.bind << "\n";
       std::cout << "    tcp.port: " << config.api.tcp.port << "\n";
       std::cout << "    http.enable: " << (config.api.http.enable ? "true" : "false") << "\n";
@@ -230,7 +231,9 @@ int main(int argc, char* argv[]) {
   }
 
   spdlog::info("Server is running. Press Ctrl+C to stop.");
-  spdlog::info("Listening on {}:{}", config.api.tcp.bind, server.GetPort());
+  if (config.api.tcp.enable) {
+    spdlog::info("Listening on {}:{}", config.api.tcp.bind, server.GetPort());
+  }
 
   // Main loop: wait for shutdown signal
   while (g_shutdown_requested == 0) {

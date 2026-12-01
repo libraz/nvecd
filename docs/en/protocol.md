@@ -832,9 +832,8 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Invalid using value: <v> (must be events, vectors, or fusion)` | unknown mode |
 | `Invalid <name> value: <v> (must be on or off)` | `adaptive=`, `exclude_seen=` or `explain=` value other than `on` or `off` |
 | `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `using=` and `adaptive=` on `TOP`; `seeds=` and `exclude_seen=` outside `REC`) |
-| `exclude requires at least one ID` | empty `exclude=` list |
 | `exclude contains an empty ID` | `exclude=` list with an empty entry such as `a\|\|b` |
-| `exclude accepts at most 1000 IDs, got <n>` | `exclude=` list longer than 1000 entries (counted before duplicates are collapsed) |
+| `exclude accepts at most 10000 IDs, got <n>` | `exclude=` list longer than 10000 entries (counted before duplicates are collapsed) |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` without a `:`, with an empty field, a field containing `,`, `:`, `=`, `<`, `>` or `!`, or a non-integer limit |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` limit below 1 or above `similarity.max_top_k` |
 | `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` that is not an integer from 1 to 10000 |

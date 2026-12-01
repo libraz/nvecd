@@ -8,9 +8,9 @@
 
 # Event store and co-occurrence tracking configuration
 events:
-  # Number of events to track per context (ring buffer size) [10-10000]
+  # Maximum item states kept per context; when full, the state changed longest ago is dropped [10-10000]
   ctx_buffer_size: 50
-  # Maximum active contexts retained by the LRU; least-recently-active contexts are pruned first (0 = unlimited) [0-1000000]
+  # Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) [0-100000000]
   max_contexts: 0
   # Maximum retained co-occurrence neighbors per item (0 = unlimited) [0-1000000]
   max_neighbors_per_item: 0
@@ -22,7 +22,7 @@ events:
   decay_alpha: 0.99
   # Deduplication time window in seconds (0 = disabled) [0-86400]
   dedup_window_sec: 60
-  # Deduplication cache size (LRU); 0 = disable deduplication entirely, including the SET/DEL idempotency tracking [0-1000000]
+  # Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable [0-1000000]
   dedup_cache_size: 10000
   # Enable time-decay for co-occurrence updates
   temporal_cooccurrence: false
@@ -120,6 +120,8 @@ api:
 
   # TCP server configuration
   tcp:
+    # Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled)
+    enable: true
     # TCP bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # TCP port [1-65535]

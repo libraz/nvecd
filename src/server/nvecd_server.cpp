@@ -122,42 +122,50 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     return true;
   };
 
-  // Create ServerConfig for connection acceptor
-  ServerConfig server_config;
-  server_config.host = config_.api.tcp.bind;
-  server_config.port = static_cast<uint16_t>(config_.api.tcp.port);
-  server_config.max_connections = config_.perf.max_connections;
-  server_config.max_connections_per_ip = config_.perf.max_connections_per_ip;
-  server_config.worker_threads = worker_threads;
-  server_config.recv_buffer_size = config_.perf.recv_buffer_size;
-  server_config.send_buffer_size = config_.perf.send_buffer_size;
-
-  // Parse allowed CIDRs
-  server_config.allow_cidrs = config_.network.allow_cidrs;
-  server_config.parsed_allow_cidrs = utils::ParseCidrList(config_.network.allow_cidrs);
+  // The ACL covers the TCP and HTTP listeners; the Unix socket relies on filesystem permissions.
+  if ((config_.api.tcp.enable || config_.api.http.enable) && config_.network.allow_cidrs.empty()) {
+    utils::StructuredLog()
+        .Event("network_acl_empty")
+        .Field("action", "all connections will be DENIED by default")
+        .Field("hint", "Configure network.allow_cidrs to allow specific IP ranges")
+        .Warn();
+  }
 
   // TCP and Unix socket listeners admit against one connection budget.
   auto connection_budget =
       std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(0, config_.perf.max_connections)));
 
-  // Create connection acceptor
-  acceptor_ = std::make_unique<ConnectionAcceptor>(server_config, thread_pool_.get());
-  acceptor_->SetConnectionBudget(connection_budget);
+  if (config_.api.tcp.enable) {
+    ServerConfig server_config;
+    server_config.host = config_.api.tcp.bind;
+    server_config.port = static_cast<uint16_t>(config_.api.tcp.port);
+    server_config.max_connections = config_.perf.max_connections;
+    server_config.max_connections_per_ip = config_.perf.max_connections_per_ip;
+    server_config.worker_threads = worker_threads;
+    server_config.recv_buffer_size = config_.perf.recv_buffer_size;
+    server_config.send_buffer_size = config_.perf.send_buffer_size;
+    server_config.allow_cidrs = config_.network.allow_cidrs;
+    server_config.parsed_allow_cidrs = utils::ParseCidrList(config_.network.allow_cidrs);
 
-  // Set connection handler
-  acceptor_->SetReactorHandler(register_connection);
+    acceptor_ = std::make_unique<ConnectionAcceptor>(server_config, thread_pool_.get());
+    acceptor_->SetConnectionBudget(connection_budget);
+    acceptor_->SetReactorHandler(register_connection);
 
-  // Start accepting connections
-  auto start_result = acceptor_->Start();
-  if (!start_result) {
-    spdlog::error("Failed to start connection acceptor: {}", start_result.error().message());
-    AbortStart();
-    return start_result;
+    auto start_result = acceptor_->Start();
+    if (!start_result) {
+      spdlog::error("Failed to start connection acceptor: {}", start_result.error().message());
+      AbortStart();
+      return start_result;
+    }
+    spdlog::info("nvecd server started on {}:{}", config_.api.tcp.bind, acceptor_->GetPort());
+  } else {
+    spdlog::info("TCP listener disabled (api.tcp.enable = false)");
   }
 
   running_.store(true);
 
-  spdlog::info("nvecd server started on {}:{}", config_.api.tcp.bind, acceptor_->GetPort());
+  // A listener that fails to start is tolerated only while another one is up.
+  std::optional<utils::Error> listener_error;
 
   // Start Unix domain socket acceptor (if configured)
   if (!config_.api.unix_socket.path.empty()) {
@@ -175,7 +183,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     if (!uds_result) {
       spdlog::warn("Failed to start Unix socket acceptor: {}", uds_result.error().message());
       unix_acceptor_.reset();
-      // Non-fatal: TCP continues to work
+      listener_error = uds_result.error();
     } else {
       spdlog::info("Unix domain socket listening on {}", config_.api.unix_socket.path);
     }
@@ -210,12 +218,18 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     auto http_start_result = http_server_->Start();
     if (!http_start_result) {
       spdlog::error("Failed to start HTTP server: {}", http_start_result.error().message());
-      // Don't fail overall startup if HTTP server fails
-      // TCP server is still running
+      listener_error = http_start_result.error();
       http_server_.reset();
     } else {
       spdlog::info("HTTP server started on {}:{}", config_.api.http.bind, http_server_->GetPort());
     }
+  }
+
+  // Configuration validation guarantees one listener is enabled, so having none up means one failed.
+  if (!acceptor_ && !unix_acceptor_ && !http_server_ && listener_error) {
+    running_.store(false);
+    AbortStart();
+    return utils::MakeUnexpected(*listener_error);
   }
 
   return {};

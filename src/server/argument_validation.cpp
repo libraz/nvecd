@@ -167,10 +167,6 @@ utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::strin
 }
 
 utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const std::vector<std::string>& ids) {
-  if (ids.empty()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "exclude requires at least one ID"));
-  }
   if (ids.size() > utils::kMaxExcludeIds) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                                                   "exclude accepts at most " + std::to_string(utils::kMaxExcludeIds) +

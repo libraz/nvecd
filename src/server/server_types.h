@@ -426,6 +426,12 @@ struct HandlerContext {
   /// loading and read_only.
   SnapshotCoordinator snapshot_coordinator{loading, read_only};
 
+  /// Newest successful snapshot, as reported by INFO, /info and /metrics. Written by whichever
+  /// path observes a completion (see handlers::RecordCompletedSnapshot), hence mutable.
+  mutable std::atomic<uint64_t> snapshot_last_size_bytes{0};
+  mutable std::atomic<uint64_t> snapshot_last_duration_ms{0};
+  mutable std::atomic<uint64_t> snapshot_last_end_time{0};  ///< Unix seconds; orders concurrent observers
+
   // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };
 

@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -284,7 +285,118 @@ TEST_F(HttpInfoParityTest, DumpStatusCompletedUsesTheTcpFieldsAndSpelling) {
   for (const auto& [key, value] : fields) {
     keys.insert(key);
   }
-  EXPECT_EQ(keys, (std::set<std::string>{"status", "filepath", "start_time", "end_time"}));
+  EXPECT_EQ(keys, (std::set<std::string>{"status", "filepath", "start_time", "end_time", "file_size"}));
+  EXPECT_GT(std::stoull(fields.at("file_size")), 0U);
+  EXPECT_EQ(std::stoull(fields.at("file_size")), std::filesystem::file_size(path));
+}
+
+TEST_F(HttpInfoParityTest, MaintenanceFiguresMatchAcrossSurfaces) {
+  // A store with a one-context cap and a two-state list makes every eviction counter move.
+  config::Config capped;
+  capped.events.max_contexts = 1;
+  capped.events.ctx_buffer_size = 2;
+  events::EventStore capped_store(capped.events);
+  handler_ctx_.event_store = &capped_store;
+  const struct Restore {
+    server::HandlerContext& ctx;
+    events::EventStore* original;
+    ~Restore() { ctx.event_store = original; }
+  } restore{handler_ctx_, event_store_.get()};
+  for (const char* id : {"x", "y", "z"}) {
+    json event = {{"ctx", "a"}, {"type", "ADD"}, {"id", id}, {"score", 5}};
+    ASSERT_EQ(client_->Post("/event", event.dump(), "application/json")->status, 200);
+  }
+  json other = {{"ctx", "b"}, {"type", "ADD"}, {"id", "x"}, {"score", 5}};
+  ASSERT_EQ(client_->Post("/event", other.dump(), "application/json")->status, 200);
+  constexpr uint64_t kDecayTime = 1700000000;
+  co_index_->ApplyDecay(0.5, kDecayTime);
+  handler_ctx_.snapshot_last_size_bytes.store(4096);
+  handler_ctx_.snapshot_last_duration_ms.store(1500);
+
+  const auto figures = server::handlers::GatherMaintenanceFigures(handler_ctx_);
+  EXPECT_EQ(figures.decay_runs, 1U);
+  EXPECT_EQ(figures.decay_last_time, kDecayTime);
+  EXPECT_EQ(figures.contexts_evicted, 1U);
+  EXPECT_EQ(figures.context_states_evicted, 1U);
+  EXPECT_GT(figures.co_pairs, 0U);
+  EXPECT_EQ(figures.snapshot_last_size_bytes, 4096U);
+  EXPECT_EQ(figures.snapshot_last_duration_ms, 1500U);
+
+  auto tcp = server::handlers::HandleInfo(handler_ctx_);
+  ASSERT_TRUE(tcp.has_value());
+  auto info = client_->Get("/info");
+  ASSERT_TRUE(info);
+  ASSERT_EQ(info->status, 200);
+  const auto maintenance = json::parse(info->body)["maintenance"];
+  auto metrics = client_->Get("/metrics");
+  ASSERT_TRUE(metrics);
+
+  const auto metric = [&](const std::string& name) {
+    std::istringstream lines(metrics->body);
+    std::string line;
+    while (std::getline(lines, line)) {
+      if (line.rfind(name + " ", 0) == 0) {
+        return std::stod(line.substr(name.size() + 1));
+      }
+    }
+    ADD_FAILURE() << "missing series " << name;
+    return -1.0;
+  };
+
+  // INFO name, /info name, /metrics series, and the factor from the INFO unit to the series unit.
+  struct Figure {
+    const char* info_name;
+    const char* series;
+    double series_per_info;
+  };
+  const Figure counters[] = {
+      {"decay_runs", "nvecd_decay_runs_total", 1.0},
+      {"decay_last_time", "nvecd_decay_last_timestamp_seconds", 1.0},
+      {"co_pairs", "nvecd_cooccurrence_pairs", 1.0},
+      {"sweep_passes", "nvecd_cooccurrence_sweep_passes_total", 1.0},
+      {"sweep_removed", "nvecd_cooccurrence_sweep_removed_total", 1.0},
+      {"contexts_evicted", "nvecd_contexts_evicted_total", 1.0},
+      {"context_states_evicted", "nvecd_context_states_evicted_total", 1.0},
+      {"snapshot_last_size_bytes", "nvecd_snapshot_last_size_bytes", 1.0},
+      {"snapshot_last_duration_ms", "nvecd_snapshot_last_duration_seconds", 0.001},
+      {"decay_last_duration_ms", "nvecd_decay_last_duration_seconds", 0.001},
+  };
+  EXPECT_EQ(maintenance.size(), std::size(counters));
+  for (const auto& figure : counters) {
+    SCOPED_TRACE(figure.info_name);
+    const std::string text = InfoField(*tcp, figure.info_name);
+    ASSERT_FALSE(text.empty());
+    ASSERT_TRUE(maintenance.contains(figure.info_name));
+    const double on_info = std::stod(text);
+    EXPECT_DOUBLE_EQ(maintenance[figure.info_name].get<double>(), on_info);
+    EXPECT_NEAR(metric(figure.series), on_info * figure.series_per_info, 1e-9);
+  }
+  EXPECT_EQ(InfoField(*tcp, "snapshot_last_duration_ms"), "1500");
+}
+
+TEST_F(HttpInfoParityTest, MaintenanceFiguresStartAtZero) {
+  const auto figures = server::handlers::GatherMaintenanceFigures(handler_ctx_);
+  EXPECT_EQ(figures.decay_runs, 0U);
+  EXPECT_EQ(figures.decay_last_time, 0U);
+  EXPECT_EQ(figures.co_pairs, 0U);
+  EXPECT_EQ(figures.contexts_evicted, 0U);
+  EXPECT_EQ(figures.snapshot_last_size_bytes, 0U);
+  auto info = client_->Get("/info");
+  ASSERT_TRUE(info);
+  EXPECT_EQ(json::parse(info->body)["maintenance"]["decay_runs"], 0);
+}
+
+TEST_F(HttpInfoParityTest, CompletedForkSnapshotFeedsTheSnapshotFigures) {
+  AttachForkWriter();
+  const std::string path = (snapshot_dir_ / "figures.nvec").string();
+  ASSERT_TRUE(server::handlers::StartForkSnapshot(handler_ctx_, path).has_value());
+  fork_writer_.WaitForChild(10000);
+  ASSERT_EQ(fork_writer_.GetStatus().status, storage::SnapshotStatus::kCompleted);
+
+  const auto figures = server::handlers::GatherMaintenanceFigures(handler_ctx_);
+  EXPECT_GT(figures.snapshot_last_size_bytes, 0U);
+  EXPECT_EQ(figures.snapshot_last_size_bytes, std::filesystem::file_size(path));
+  EXPECT_EQ(figures.snapshot_last_duration_ms, fork_writer_.GetStatus().duration_ms);
 }
 
 TEST_F(HttpInfoParityTest, DumpStatusFailedUsesTheTcpFieldsAndSpelling) {

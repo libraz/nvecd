@@ -40,14 +40,14 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options events -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `ctx_buffer_size` | int | 50 | コンテキストごとに追跡するイベント数（リングバッファのサイズ） (10-10000) |
-| `max_contexts` | int | 0 | LRU が保持するアクティブコンテキストの最大数。上限に達すると最後にアクセスされてから最も時間が経ったコンテキストから削除される（0 = 無制限） (0-1000000) |
+| `ctx_buffer_size` | int | 50 | コンテキストごとに保持する item の状態の最大数。上限に達すると最後に変更されてから最も時間が経った状態から捨てられる (10-10000) |
+| `max_contexts` | int | 0 | 保持するコンテキストの最大数。上限に達すると最後に書かれてから最も時間が経ったコンテキストから追い出される（0 = 無制限） (0-100000000) |
 | `max_neighbors_per_item` | int | 0 | アイテムごとに保持する共起近傍の最大数（0 = 無制限） (0-1000000) |
 | `min_support` | float | 0.0 | 絶対スコアがこの閾値未満の共起エッジを削除する（0 = 無効） (>= 0.0) |
 | `decay_interval_sec` | int | 3600 | 減衰間隔（秒、0 = 無効） (0-86400) |
 | `decay_alpha` | float | 0.99 | 減衰係数 (0.0-1.0) |
 | `dedup_window_sec` | int | 60 | 重複排除の時間窓（秒、0 = 無効） (0-86400) |
-| `dedup_cache_size` | int | 10000 | 重複排除キャッシュのサイズ（LRU）。0 = 重複排除を完全に無効化する。SET/DEL の冪等性追跡も無効になる (0-1000000) |
+| `dedup_cache_size` | int | 10000 | 重複排除キャッシュのサイズ（LRU）。時間窓の中で繰り返された ADD を捨てる。0 = 無効 (0-1000000) |
 | `temporal_cooccurrence` | bool | false | 共起更新に時間減衰を適用する |
 | `temporal_half_life_sec` | float | 86400.0 | 時間減衰の半減期（秒。経過秒数がこの値になるごとにスコアが半分になる） (> 0.0) |
 | `negative_signals` | bool | false | DEL イベントによる負のシグナル（ランキング低下）を有効にする |
@@ -157,6 +157,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options api.tcp -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
+| `enable` | bool | true | TCP の受け口を有効にする（TCP・HTTP・Unix ソケットのうち少なくとも 1 つを有効にする） |
 | `bind` | string | "127.0.0.1" | TCP バインドアドレス（"0.0.0.0" は全インターフェースで待ち受ける） |
 | `port` | int | 11017 | TCP ポート (1-65535) |
 <!-- END GENERATED: options api.tcp -->

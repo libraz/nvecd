@@ -136,6 +136,7 @@ nlohmann::json ConfigToJson(const Config& config) {
   json["api"] = {
       {"tcp",
        {
+           {"enable", config.api.tcp.enable},
            {"bind", config.api.tcp.bind},
            {"port", config.api.tcp.port},
        }},

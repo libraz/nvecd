@@ -345,6 +345,18 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
     "vecset": {"calls": 0, "failed": 0}
   },
   "failed_commands": 0,
+  "maintenance": {
+    "co_pairs": 0,
+    "context_states_evicted": 0,
+    "contexts_evicted": 0,
+    "decay_last_duration_ms": 0,
+    "decay_last_time": 0,
+    "decay_runs": 0,
+    "snapshot_last_duration_ms": 0,
+    "snapshot_last_size_bytes": 0,
+    "sweep_passes": 0,
+    "sweep_removed": 0
+  },
   "memory": {
     "available_system_memory": 76718260224,
     "available_system_memory_human": "71.4GB",
@@ -379,7 +391,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
 }
 ```
 
-`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone.
+`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone. `maintenance` carries the figures of the `# Maintenance` section of TCP `INFO` under the same names; `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first).
 
 ### `GET /config`
 
@@ -713,7 +725,7 @@ nvecd_cache_memory_bytes 0
 | Metric | Type | Meaning |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | seconds since start |
-| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
+| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `ctxdel`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
 | `nvecd_commands_failed_total` | counter | commands that did not succeed, with the same `command` labels |
 | `nvecd_memory_bytes` | gauge | event store, vector store and co-occurrence index combined |
 | `nvecd_vectors_total` | gauge | vectors stored |
@@ -721,12 +733,24 @@ nvecd_cache_memory_bytes 0
 | `nvecd_contexts_total` | gauge | active contexts |
 | `nvecd_deleted_items` | gauge | item IDs permanently deleted by `ITEMDEL` (`INFO` `deleted_items`) |
 | `nvecd_deleted_item_events_dropped_total` | counter | events dropped because their item was deleted (`INFO` `deleted_item_events_dropped`) |
+| `nvecd_decay_runs_total` | counter | decays applied with `alpha` below 1 since start, a catch-up after downtime counted once and WAL replay included (`INFO` `decay_runs`) |
+| `nvecd_decay_last_duration_seconds` | gauge | how long the newest decay held the co-occurrence index exclusively, the longest a reader waited on it (`INFO` `decay_last_duration_ms`) |
+| `nvecd_decay_last_timestamp_seconds` | gauge | Unix time of the newest decay, 0 when none was applied (`INFO` `decay_last_time`) |
+| `nvecd_cooccurrence_pairs` | gauge | directed co-occurrence edges stored, including those below the threshold the sweep has not yet removed (`INFO` `co_pairs`) |
+| `nvecd_cooccurrence_sweep_passes_total` | counter | full passes of the background sweep over the index (`INFO` `sweep_passes`) |
+| `nvecd_cooccurrence_sweep_removed_total` | counter | edges the background sweep removed (`INFO` `sweep_removed`) |
+| `nvecd_contexts_evicted_total` | counter | contexts evicted by `events.max_contexts` (`INFO` `contexts_evicted`) |
+| `nvecd_context_states_evicted_total` | counter | item states dropped by `events.ctx_buffer_size` (`INFO` `context_states_evicted`) |
+| `nvecd_snapshot_last_size_bytes` | gauge | size of the newest successful snapshot, 0 before the first (`INFO` `snapshot_last_size_bytes`) |
+| `nvecd_snapshot_last_duration_seconds` | gauge | time that snapshot took (`INFO` `snapshot_last_duration_ms`, in milliseconds) |
 | `nvecd_cache_queries_total` | counter | cache lookups |
 | `nvecd_cache_hits_total` | counter | cache hits |
 | `nvecd_cache_misses_total` | counter | cache misses |
 | `nvecd_cache_hit_rate` | gauge | hit ratio |
 | `nvecd_cache_entries` | gauge | entries currently held |
 | `nvecd_cache_memory_bytes` | gauge | cache memory in use |
+
+The ten maintenance metrics (`nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*`) are always present.
 
 The five store metrics appear only when their store is wired, and the six cache metrics only when a cache is attached — a scrape taken with the cache disabled has no `nvecd_cache_*` series at all, which a dashboard has to tolerate.
 

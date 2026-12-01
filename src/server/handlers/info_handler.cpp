@@ -13,7 +13,9 @@
 #include "cache/similarity_cache_controller.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "storage/snapshot_fork.h"
 #include "utils/memory_utils.h"
+#include "utils/number_format.h"
 #include "vectors/vector_store.h"
 #include "version.h"
 
@@ -47,6 +49,46 @@ MemoryFigures GatherMemoryFigures(const HandlerContext& ctx) {
     figures.co_index_bytes = ctx.co_index->MemoryUsage();
   }
   return figures;
+}
+
+MaintenanceFigures GatherMaintenanceFigures(const HandlerContext& ctx) {
+  MaintenanceFigures figures;
+  if (ctx.co_index != nullptr) {
+    const auto stats = ctx.co_index->GetStatistics();
+    figures.decay_runs = stats.decay_runs;
+    figures.decay_last_duration_us = stats.last_decay_duration_us;
+    figures.decay_last_time = ctx.co_index->GetLastDecayTime();
+    figures.co_pairs = stats.directed_pairs;
+    figures.sweep_passes = stats.sweep_passes;
+    figures.sweep_removed = stats.sweep_removed;
+  }
+  if (ctx.event_store != nullptr) {
+    const auto stats = ctx.event_store->GetStatistics();
+    figures.contexts_evicted = stats.contexts_evicted;
+    figures.context_states_evicted = stats.states_evicted;
+  }
+  // A completion nobody has published yet is picked up here, so the figures do not depend on
+  // which path reaps the fork child.
+  if (ctx.fork_snapshot_writer != nullptr) {
+    RecordCompletedSnapshot(ctx, ctx.fork_snapshot_writer->GetStatus());
+  }
+  figures.snapshot_last_size_bytes = ctx.snapshot_last_size_bytes.load(std::memory_order_relaxed);
+  figures.snapshot_last_duration_ms = ctx.snapshot_last_duration_ms.load(std::memory_order_relaxed);
+  return figures;
+}
+
+void RecordCompletedSnapshot(const HandlerContext& ctx, const storage::SnapshotResult& result) {
+  if (result.status != storage::SnapshotStatus::kCompleted) {
+    return;
+  }
+  uint64_t seen = ctx.snapshot_last_end_time.load(std::memory_order_relaxed);
+  do {
+    if (result.end_time < seen) {
+      return;
+    }
+  } while (!ctx.snapshot_last_end_time.compare_exchange_weak(seen, result.end_time, std::memory_order_relaxed));
+  ctx.snapshot_last_size_bytes.store(result.file_size, std::memory_order_relaxed);
+  ctx.snapshot_last_duration_ms.store(result.duration_ms, std::memory_order_relaxed);
 }
 
 utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx) {
@@ -120,6 +162,21 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
       ctx.event_store != nullptr ? ctx.event_store->GetStatistics() : events::EventStoreStatistics{};
   oss << "deleted_items: " << event_stats.deleted_items << "\n";
   oss << "deleted_item_events_dropped: " << event_stats.deleted_item_events_dropped << "\n";
+  oss << "\n";
+
+  // Maintenance section
+  const auto maintenance = GatherMaintenanceFigures(ctx);
+  oss << "# Maintenance\n";
+  oss << "decay_runs: " << maintenance.decay_runs << "\n";
+  oss << "decay_last_duration_ms: " << utils::FormatShortestDouble(DecayLastDurationMs(maintenance)) << "\n";
+  oss << "decay_last_time: " << maintenance.decay_last_time << "\n";
+  oss << "co_pairs: " << maintenance.co_pairs << "\n";
+  oss << "sweep_passes: " << maintenance.sweep_passes << "\n";
+  oss << "sweep_removed: " << maintenance.sweep_removed << "\n";
+  oss << "contexts_evicted: " << maintenance.contexts_evicted << "\n";
+  oss << "context_states_evicted: " << maintenance.context_states_evicted << "\n";
+  oss << "snapshot_last_size_bytes: " << maintenance.snapshot_last_size_bytes << "\n";
+  oss << "snapshot_last_duration_ms: " << maintenance.snapshot_last_duration_ms << "\n";
   oss << "END\r\n";
 
   return oss.str();

@@ -60,6 +60,7 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"cache.eviction_batch_size", false},  // Immutable
 
     // API TCP settings (all immutable - require socket rebind)
+    {"api.tcp.enable", false},
     {"api.tcp.bind", false},
     {"api.tcp.port", false},
 
@@ -380,6 +381,9 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
 
   // API TCP
+  if (variable_name == "api.tcp.enable") {
+    return base_config_.api.tcp.enable ? "true" : "false";
+  }
   if (variable_name == "api.tcp.bind") {
     return base_config_.api.tcp.bind;
   }

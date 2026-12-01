@@ -531,7 +531,8 @@ TEST(ItemLifecycleTest, TopItemsMatchFullSortReference) {
   // Phases with and without removals alternate, so the item count swings about 100 across the
   // capacity and crosses it downward through removals and upward through ingest in every pair.
   constexpr int kPhaseSteps = 4000;
-  constexpr int kRemovalPerMille = 53;
+  // Scaled to the universe so removals outpace first-time ingest by the same margin at any capacity.
+  constexpr int kRemovalPerMille = static_cast<int>(600000 / kUniverse);
   constexpr int kMinChecksPerSide = 5;
   const std::vector<size_t> counts{1, kCapacity / 2, kCapacity, kCapacity + 1};
   int checks_above = 0;

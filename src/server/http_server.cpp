@@ -45,6 +45,7 @@
 #include "storage/wal.h"
 #include "utils/memory_utils.h"
 #include "utils/network_utils.h"
+#include "utils/number_format.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
@@ -542,11 +543,12 @@ void HttpServer::SetupAccessControl() {
       return httplib::Server::HandlerResponse::Handled;
     };
     if (!utils::IsIPAllowed(req.remote_addr, parsed_allow_cidrs_)) {
-      nvecd::utils::StructuredLog()
-          .Event("server_warning")
-          .Field("type", "http_request_rejected_acl")
-          .Field("remote_addr", remote)
-          .Warn();
+      nvecd::utils::StructuredLog rejection;
+      rejection.Event("server_warning").Field("type", "http_request_rejected_acl").Field("remote_addr", remote);
+      if (parsed_allow_cidrs_.empty()) {
+        rejection.Field("reason", utils::kAclEmptyReason);
+      }
+      rejection.Warn();
       return refuse(kHttpForbidden, "Access denied by network.allow_cidrs");
     }
 
@@ -944,6 +946,22 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
 
     response["stores"] = stores_obj;
 
+    // Same figures and names as the TCP INFO Maintenance section.
+    const auto maintenance = handler_context_ != nullptr ? handlers::GatherMaintenanceFigures(*handler_context_)
+                                                         : handlers::MaintenanceFigures{};
+    json maintenance_obj;
+    maintenance_obj["decay_runs"] = maintenance.decay_runs;
+    maintenance_obj["decay_last_duration_ms"] = handlers::DecayLastDurationMs(maintenance);
+    maintenance_obj["decay_last_time"] = maintenance.decay_last_time;
+    maintenance_obj["co_pairs"] = maintenance.co_pairs;
+    maintenance_obj["sweep_passes"] = maintenance.sweep_passes;
+    maintenance_obj["sweep_removed"] = maintenance.sweep_removed;
+    maintenance_obj["contexts_evicted"] = maintenance.contexts_evicted;
+    maintenance_obj["context_states_evicted"] = maintenance.context_states_evicted;
+    maintenance_obj["snapshot_last_size_bytes"] = maintenance.snapshot_last_size_bytes;
+    maintenance_obj["snapshot_last_duration_ms"] = maintenance.snapshot_last_duration_ms;
+    response["maintenance"] = maintenance_obj;
+
     // Cache statistics (matches the field names used by /cache/stats).
     const auto* info_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;
     json cache_obj;
@@ -983,7 +1001,7 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
 
     // Network config summary (no bind/port exposure for security)
     json net_obj;
-    net_obj["tcp_enabled"] = true;  // TCP is always enabled
+    net_obj["tcp_enabled"] = full_config_->api.tcp.enable;
     net_obj["http_enabled"] = full_config_->api.http.enable;
     net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
     response["network"] = net_obj;
@@ -1098,10 +1116,6 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
     }
     if (!events_field->is_array()) {
       refuse_whole(kHttpBadRequest, "Field 'events' must be an array");
-      return;
-    }
-    if (events_field->empty()) {
-      refuse_whole(kHttpBadRequest, "Field 'events' must not be empty");
       return;
     }
     if (events_field->size() > utils::kMaxEventBatch) {
@@ -2018,6 +2032,52 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
       metrics << "# TYPE nvecd_deleted_item_events_dropped_total counter\n";
       metrics << "nvecd_deleted_item_events_dropped_total " << event_stats.deleted_item_events_dropped << "\n\n";
     }
+
+    // Background maintenance
+    const auto maintenance = handler_context_ != nullptr ? handlers::GatherMaintenanceFigures(*handler_context_)
+                                                         : handlers::MaintenanceFigures{};
+    metrics << "# HELP nvecd_decay_runs_total Decays applied with alpha below 1\n";
+    metrics << "# TYPE nvecd_decay_runs_total counter\n";
+    metrics << "nvecd_decay_runs_total " << maintenance.decay_runs << "\n\n";
+
+    metrics << "# HELP nvecd_decay_last_duration_seconds Time the newest decay held the co-occurrence index\n";
+    metrics << "# TYPE nvecd_decay_last_duration_seconds gauge\n";
+    metrics << "nvecd_decay_last_duration_seconds "
+            << utils::FormatShortestDouble(handlers::DecayLastDurationSeconds(maintenance)) << "\n\n";
+
+    metrics << "# HELP nvecd_decay_last_timestamp_seconds Unix time of the newest decay (0 = none)\n";
+    metrics << "# TYPE nvecd_decay_last_timestamp_seconds gauge\n";
+    metrics << "nvecd_decay_last_timestamp_seconds " << maintenance.decay_last_time << "\n\n";
+
+    metrics << "# HELP nvecd_cooccurrence_pairs Stored directed co-occurrence edges\n";
+    metrics << "# TYPE nvecd_cooccurrence_pairs gauge\n";
+    metrics << "nvecd_cooccurrence_pairs " << maintenance.co_pairs << "\n\n";
+
+    metrics << "# HELP nvecd_cooccurrence_sweep_passes_total Full passes the background sweep completed\n";
+    metrics << "# TYPE nvecd_cooccurrence_sweep_passes_total counter\n";
+    metrics << "nvecd_cooccurrence_sweep_passes_total " << maintenance.sweep_passes << "\n\n";
+
+    metrics << "# HELP nvecd_cooccurrence_sweep_removed_total Directed edges the background sweep removed\n";
+    metrics << "# TYPE nvecd_cooccurrence_sweep_removed_total counter\n";
+    metrics << "nvecd_cooccurrence_sweep_removed_total " << maintenance.sweep_removed << "\n\n";
+
+    metrics << "# HELP nvecd_contexts_evicted_total Contexts evicted by events.max_contexts\n";
+    metrics << "# TYPE nvecd_contexts_evicted_total counter\n";
+    metrics << "nvecd_contexts_evicted_total " << maintenance.contexts_evicted << "\n\n";
+
+    metrics << "# HELP nvecd_context_states_evicted_total Item states dropped by events.ctx_buffer_size\n";
+    metrics << "# TYPE nvecd_context_states_evicted_total counter\n";
+    metrics << "nvecd_context_states_evicted_total " << maintenance.context_states_evicted << "\n\n";
+
+    metrics << "# HELP nvecd_snapshot_last_size_bytes Size of the newest successful snapshot\n";
+    metrics << "# TYPE nvecd_snapshot_last_size_bytes gauge\n";
+    metrics << "nvecd_snapshot_last_size_bytes " << maintenance.snapshot_last_size_bytes << "\n\n";
+
+    metrics << "# HELP nvecd_snapshot_last_duration_seconds Time the newest successful snapshot took\n";
+    metrics << "# TYPE nvecd_snapshot_last_duration_seconds gauge\n";
+    metrics << "nvecd_snapshot_last_duration_seconds "
+            << utils::FormatShortestDouble(static_cast<double>(maintenance.snapshot_last_duration_ms) / 1000.0)
+            << "\n\n";
 
     // Cache metrics
     const auto* metrics_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;

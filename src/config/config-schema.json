@@ -14,19 +14,19 @@
       "properties": {
         "ctx_buffer_size": {
           "type": "integer",
-          "description": "Number of events to track per context (ring buffer size)",
-          "description_ja": "コンテキストごとに追跡するイベント数（リングバッファのサイズ）",
+          "description": "Maximum item states kept per context; when full, the state changed longest ago is dropped",
+          "description_ja": "コンテキストごとに保持する item の状態の最大数。上限に達すると最後に変更されてから最も時間が経った状態から捨てられる",
           "default": 50,
           "minimum": 10,
           "maximum": 10000
         },
         "max_contexts": {
           "type": "integer",
-          "description": "Maximum active contexts retained by the LRU; least-recently-active contexts are pruned first (0 = unlimited)",
-          "description_ja": "LRU が保持するアクティブコンテキストの最大数。上限に達すると最後にアクセスされてから最も時間が経ったコンテキストから削除される（0 = 無制限）",
+          "description": "Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited)",
+          "description_ja": "保持するコンテキストの最大数。上限に達すると最後に書かれてから最も時間が経ったコンテキストから追い出される（0 = 無制限）",
           "default": 0,
           "minimum": 0,
-          "maximum": 1000000
+          "maximum": 100000000
         },
         "max_neighbors_per_item": {
           "type": "integer",
@@ -69,8 +69,8 @@
         },
         "dedup_cache_size": {
           "type": "integer",
-          "description": "Deduplication cache size (LRU); 0 = disable deduplication entirely, including the SET/DEL idempotency tracking",
-          "description_ja": "重複排除キャッシュのサイズ（LRU）。0 = 重複排除を完全に無効化する。SET/DEL の冪等性追跡も無効になる",
+          "description": "Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable",
+          "description_ja": "重複排除キャッシュのサイズ（LRU）。時間窓の中で繰り返された ADD を捨てる。0 = 無効",
           "default": 10000,
           "minimum": 0,
           "maximum": 1000000
@@ -428,6 +428,12 @@
           "description_ja": "TCP サーバーの設定",
           "additionalProperties": false,
           "properties": {
+            "enable": {
+              "type": "boolean",
+              "description": "Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled)",
+              "description_ja": "TCP の受け口を有効にする（TCP・HTTP・Unix ソケットのうち少なくとも 1 つを有効にする）",
+              "default": true
+            },
             "bind": {
               "type": "string",
               "description": "TCP bind address (\"0.0.0.0\" listens on every interface)",

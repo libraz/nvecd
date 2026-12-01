@@ -519,11 +519,14 @@ void ConnectionAcceptor::AcceptLoop() {
     // ACL check (skip for Unix domain sockets -- filesystem permissions apply)
     if (!IsUnixSocket()) {
       if (!utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
-        nvecd::utils::StructuredLog()
-            .Event("server_warning")
+        nvecd::utils::StructuredLog rejection;
+        rejection.Event("server_warning")
             .Field("type", "connection_rejected_acl")
-            .Field("client_ip", client_ip.empty() ? "<unknown>" : client_ip)
-            .Warn();
+            .Field("client_ip", client_ip.empty() ? "<unknown>" : client_ip);
+        if (config_.parsed_allow_cidrs.empty()) {
+          rejection.Field("reason", utils::kAclEmptyReason);
+        }
+        rejection.Warn();
         continue;
       }
     }

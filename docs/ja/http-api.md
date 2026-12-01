@@ -345,6 +345,18 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
     "vecset": {"calls": 0, "failed": 0}
   },
   "failed_commands": 0,
+  "maintenance": {
+    "co_pairs": 0,
+    "context_states_evicted": 0,
+    "contexts_evicted": 0,
+    "decay_last_duration_ms": 0,
+    "decay_last_time": 0,
+    "decay_runs": 0,
+    "snapshot_last_duration_ms": 0,
+    "snapshot_last_size_bytes": 0,
+    "sweep_passes": 0,
+    "sweep_removed": 0
+  },
   "memory": {
     "available_system_memory": 76718260224,
     "available_system_memory_human": "71.4GB",
@@ -379,7 +391,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 }
 ```
 
-`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。
+`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。 `maintenance` は TCP の `INFO` の `# Maintenance` セクションと同じ名前で同じ値を持ちます。`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。
 
 ### `GET /config`
 
@@ -713,7 +725,7 @@ nvecd_cache_memory_bytes 0
 | メトリクス | 型 | 意味 |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | 起動からの秒数 |
-| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
+| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`ctxdel`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
 | `nvecd_commands_failed_total` | counter | 成功しなかったコマンド数。`command` ラベルは同じ |
 | `nvecd_memory_bytes` | gauge | イベントストア、ベクトルストア、共起索引の合計 |
 | `nvecd_vectors_total` | gauge | 保持しているベクトル数 |
@@ -721,12 +733,24 @@ nvecd_cache_memory_bytes 0
 | `nvecd_contexts_total` | gauge | アクティブなコンテキスト数 |
 | `nvecd_deleted_items` | gauge | `ITEMDEL` で恒久に削除されたアイテム ID の数（`INFO` の `deleted_items`） |
 | `nvecd_deleted_item_events_dropped_total` | counter | アイテムが削除済みのため捨てられたイベント数（`INFO` の `deleted_item_events_dropped`） |
+| `nvecd_decay_runs_total` | counter | 起動以降に適用した `alpha` が 1 未満の減衰の回数。停止中に見送った分の追い付きは 1 回、WAL の再生分も数える（`INFO` の `decay_runs`） |
+| `nvecd_decay_last_duration_seconds` | gauge | 直近の減衰が共起索引の排他ロックを握っていた時間。読み手が待たされる上限（`INFO` の `decay_last_duration_ms`） |
+| `nvecd_decay_last_timestamp_seconds` | gauge | 直近の減衰の Unix 時刻。一度も適用していなければ 0（`INFO` の `decay_last_time`） |
+| `nvecd_cooccurrence_pairs` | gauge | 保存している有向の共起の辺の数。掃除がまだ消していないしきい値未満の辺を含む（`INFO` の `co_pairs`） |
+| `nvecd_cooccurrence_sweep_passes_total` | counter | 背景の掃除が索引を 1 周した回数（`INFO` の `sweep_passes`） |
+| `nvecd_cooccurrence_sweep_removed_total` | counter | 背景の掃除が消した辺の数（`INFO` の `sweep_removed`） |
+| `nvecd_contexts_evicted_total` | counter | `events.max_contexts` で追い出した context の数（`INFO` の `contexts_evicted`） |
+| `nvecd_context_states_evicted_total` | counter | `events.ctx_buffer_size` で捨てた item の状態の数（`INFO` の `context_states_evicted`） |
+| `nvecd_snapshot_last_size_bytes` | gauge | 直近に成功したスナップショットの大きさ。初回の前は 0（`INFO` の `snapshot_last_size_bytes`） |
+| `nvecd_snapshot_last_duration_seconds` | gauge | そのスナップショットの所要時間（`INFO` の `snapshot_last_duration_ms` はミリ秒） |
 | `nvecd_cache_queries_total` | counter | キャッシュ参照回数 |
 | `nvecd_cache_hits_total` | counter | キャッシュヒット数 |
 | `nvecd_cache_misses_total` | counter | キャッシュミス数 |
 | `nvecd_cache_hit_rate` | gauge | ヒット率 |
 | `nvecd_cache_entries` | gauge | 現在保持しているエントリ数 |
 | `nvecd_cache_memory_bytes` | gauge | キャッシュの使用メモリ |
+
+保守系の 10 メトリクス（`nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*`）は常に現れます。
 
 ストア系の 5 メトリクスはそのストアが接続されている場合にだけ、キャッシュ系の 6 メトリクスはキャッシュが接続されている場合にだけ現れます。キャッシュを無効にした状態でスクレイプすると `nvecd_cache_*` の系列はひとつもないため、ダッシュボードはその状態を許容する必要があります。
 

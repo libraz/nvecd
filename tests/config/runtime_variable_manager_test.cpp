@@ -152,6 +152,20 @@ TEST(RuntimeVariableManagerTest, GetVariable_ImmutableApiTcpPort) {
   EXPECT_EQ(*val, "11017");
 }
 
+TEST(RuntimeVariableManagerTest, GetVariable_ImmutableApiTcpEnable) {
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+  auto val = manager->GetVariable("api.tcp.enable");
+  ASSERT_TRUE(val) << val.error().message();
+  EXPECT_EQ(*val, "true");
+
+  config.api.tcp.enable = false;
+  config.api.http.enable = true;
+  auto disabled = (*RuntimeVariableManager::Create(config))->GetVariable("api.tcp.enable");
+  ASSERT_TRUE(disabled) << disabled.error().message();
+  EXPECT_EQ(*disabled, "false");
+}
+
 TEST(RuntimeVariableManagerTest, GetVariable_ImmutableVectorsDimension) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
@@ -435,6 +449,7 @@ TEST(RuntimeVariableManagerTest, IsMutable_MutableVariables) {
 TEST(RuntimeVariableManagerTest, IsMutable_ImmutableVariables) {
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.port"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.bind"));
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.enable"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("vectors.default_dimension"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("cache.max_memory_mb"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("snapshot.dir"));

@@ -49,6 +49,9 @@ std::optional<uint32_t> ParseIPv4(const std::string& ip_str);
  */
 std::vector<CIDR> ParseCidrList(const std::vector<std::string>& cidr_strs);
 
+/// Log reason attached to an ACL rejection when the allow list is empty.
+inline constexpr const char* kAclEmptyReason = "allow_cidrs_empty";
+
 /**
  * @brief Check if an IP address is allowed by CIDR list
  * @param ip_str IP address string (e.g., "192.168.1.1")

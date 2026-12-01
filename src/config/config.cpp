@@ -368,6 +368,9 @@ ApiConfig ParseApiConfig(const YAML::Node& node) {
   if (node["tcp"]) {
     const auto& tcp_node = node["tcp"];
     const ScalarReader read(tcp_node, "api.tcp");
+    if (tcp_node["enable"]) {
+      config.tcp.enable = read.As<bool>("enable");
+    }
     if (tcp_node["bind"]) {
       config.tcp.bind = read.As<std::string>("bind");
     }
@@ -843,13 +846,17 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   }
 
   // Validate API configuration
-  if (config.api.tcp.port <= 0 || config.api.tcp.port > kMaxPortNumber) {
+  if (config.api.tcp.enable && (config.api.tcp.port <= 0 || config.api.tcp.port > kMaxPortNumber)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.tcp.port must be between 1 and 65535"));
   }
   if (config.api.http.enable && (config.api.http.port <= 0 || config.api.http.port > kMaxPortNumber)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.http.port must be between 1 and 65535"));
+  }
+  if (!config.api.tcp.enable && !config.api.http.enable && config.api.unix_socket.path.empty()) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                                                  "api: at least one of tcp, http or unix_socket must be enabled"));
   }
   if (config.api.http.timeout_sec < 1 || config.api.http.timeout_sec > 300) {
     return utils::MakeUnexpected(

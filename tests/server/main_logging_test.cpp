@@ -55,13 +55,31 @@ class MainLoggingTest : public ::testing::Test {
   }
   void TearDown() override { fs::remove_all(root_); }
 
-  fs::path WriteConfig(const fs::path& log_file) const {
+  fs::path WriteConfig(const fs::path& log_file, const std::string& extra_sections = "") const {
     const fs::path config = root_ / "config.yaml";
     std::ofstream(config) << "api:\n  tcp:\n    bind: \"127.0.0.1\"\n    port: " << port_
                           << "\n  http:\n    enable: false\n"
                           << "snapshot:\n  dir: \"" << (root_ / "snapshots").string() << "\"\n"
-                          << "logging:\n  file: \"" << log_file.string() << "\"\n";
+                          << "logging:\n  file: \"" << log_file.string() << "\"\n"
+                          << extra_sections;
     return config;
+  }
+
+  /// Start the server on @p config until it accepts a connection, stop it, and return the log it wrote.
+  std::string RunUntilAccepting(const fs::path& config, const fs::path& log) {
+    const pid_t child = ::fork();
+    if (child == 0) {
+      ::execl(NVECD_BINARY, NVECD_BINARY, "-c", config.c_str(), static_cast<char*>(nullptr));
+      _exit(127);
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!Accepting() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ::kill(child, SIGTERM);
+    int status = 0;
+    ::waitpid(child, &status, 0);
+    return Read(log);
   }
 
   fs::path WritePreviousLog() const {
@@ -129,23 +147,31 @@ TEST_F(MainLoggingTest, UnopenableLogFileIsAReportedStartupError) {
 
 TEST_F(MainLoggingTest, StartupAppendsToTheExistingLog) {
   const auto log = WritePreviousLog();
-  const auto config = WriteConfig(log);
-  const pid_t child = ::fork();
-  if (child == 0) {
-    ::execl(NVECD_BINARY, NVECD_BINARY, "-c", config.c_str(), static_cast<char*>(nullptr));
-    _exit(127);
-  }
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-  while (!Accepting() && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  }
-  ::kill(child, SIGTERM);
-  int status = 0;
-  ::waitpid(child, &status, 0);
-
-  const std::string contents = Read(log);
+  const std::string contents = RunUntilAccepting(WriteConfig(log), log);
   EXPECT_EQ(contents.rfind(kPreviousLog, 0), 0U) << contents;
   EXPECT_NE(contents.find("Server is running"), std::string::npos) << contents;
+}
+
+TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmpty) {
+  const auto log = root_ / "empty_acl.log";
+  const std::string contents = RunUntilAccepting(WriteConfig(log), log);
+
+  const auto count = [&](const std::string& needle) {
+    size_t found = 0;
+    for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+  EXPECT_EQ(count("network_acl_empty"), 1U) << contents;
+}
+
+TEST_F(MainLoggingTest, NoAclWarningWhenAllowCidrsIsConfigured) {
+  const auto log = root_ / "configured_acl.log";
+  const std::string contents =
+      RunUntilAccepting(WriteConfig(log, "network:\n  allow_cidrs:\n    - \"127.0.0.1/32\"\n"), log);
+  EXPECT_NE(contents.find("Server is running"), std::string::npos) << contents;
+  EXPECT_EQ(contents.find("network_acl_empty"), std::string::npos) << contents;
 }
 
 TEST_F(MainLoggingTest, RepeatedConfigPathIsAnError) {

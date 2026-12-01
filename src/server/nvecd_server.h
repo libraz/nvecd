@@ -107,7 +107,7 @@ class NvecdServer {
   bool IsRunning() const { return running_.load(); }
 
   /**
-   * @brief Get server port
+   * @brief Get the TCP port (0 when TCP is disabled)
    */
   uint16_t GetPort() const { return acceptor_ ? acceptor_->GetPort() : 0; }
 

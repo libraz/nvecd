@@ -557,3 +557,39 @@ TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixLi
   close(tcp);
   server->Stop();
 }
+
+TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {
+  nvecd::config::Config config;
+  config.api.tcp.enable = false;
+  config.api.unix_socket.path = socket_path_;
+  config.perf.thread_pool_size = 2;
+  config.vectors.default_dimension = 3;
+
+  auto server = std::make_unique<nvecd::server::NvecdServer>(config);
+  ASSERT_TRUE(server->Start().has_value());
+  EXPECT_TRUE(server->IsRunning());
+  EXPECT_EQ(server->GetPort(), 0);
+
+  int uds = ConnectUds(socket_path_);
+  ASSERT_GE(uds, 0);
+  EXPECT_TRUE(Roundtrip(uds));
+  close(uds);
+
+  server->Stop();
+  EXPECT_FALSE(server->IsRunning());
+}
+
+TEST_F(ConnectionAcceptorUnixTest, TcpDisabledWithUnstartableUnixSocketFailsToStart) {
+  std::ofstream(socket_path_) << "not a socket";
+  nvecd::config::Config config;
+  config.api.tcp.enable = false;
+  config.api.unix_socket.path = socket_path_;
+  config.perf.thread_pool_size = 2;
+  config.vectors.default_dimension = 3;
+
+  nvecd::server::NvecdServer server(config);
+  auto started = server.Start();
+  EXPECT_FALSE(started.has_value());
+  EXPECT_FALSE(server.IsRunning());
+  EXPECT_TRUE(fs::exists(socket_path_));
+}

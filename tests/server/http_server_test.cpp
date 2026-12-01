@@ -295,6 +295,17 @@ TEST_F(HttpServerTest, Config) {
   EXPECT_TRUE(body.contains("similarity"));
 }
 
+TEST_F(HttpServerTest, ConfigReportsWhetherTcpIsEnabled) {
+  auto enabled = client_->Get("/config");
+  ASSERT_TRUE(enabled);
+  EXPECT_EQ(json::parse(enabled->body)["network"]["tcp_enabled"], true);
+
+  config_->api.tcp.enable = false;
+  auto disabled = client_->Get("/config");
+  ASSERT_TRUE(disabled);
+  EXPECT_EQ(json::parse(disabled->body)["network"]["tcp_enabled"], false);
+}
+
 TEST_F(HttpServerTest, StatelessDebugEndpointsAreExplicitlyUnsupported) {
   auto enabled = client_->Post("/debug/on", "", "application/json");
   ASSERT_TRUE(enabled);
@@ -1728,11 +1739,10 @@ TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
   expect_400("/rec", with(rec, "seeds", 1.5), server::ParseSeeds("1.5").error().message());
   expect_400("/rec", with(rec, "seeds", "x"), "Field 'seeds' must be an integer");
 
-  expect_400("/rec", with(rec, "exclude", json::array()), server::ValidateExcludeIds({}).error().message());
   expect_400("/rec", with(rec, "exclude", json::array({""})), server::ValidateExcludeIds({""}).error().message());
   std::vector<std::string> many;
   json many_json = json::array();
-  for (size_t i = 0; i <= utils::kMaxExcludeIds; ++i) {
+  for (size_t i = 0; i <= utils::kMaxExcludeIds; ++i) {  // one more than the limit
     many.push_back("e" + std::to_string(i));
     many_json.push_back(many.back());
   }
@@ -1962,7 +1972,6 @@ TEST_F(HttpServerTest, EventsBatchRejectsOversizedOrMalformedEnvelope) {
   expect_400(ValidEventsBody(utils::kMaxEventBatch + 1).dump());
   expect_400(R"({"events":{"ctx":"c"}})");
   expect_400(R"({"events":"x"})");
-  expect_400(R"({"events":[]})");
   expect_400(R"({})");
   expect_400(R"([])");
   expect_400("{bad");
@@ -1991,18 +2000,43 @@ TEST_F(HttpServerTest, EventsBatchCountsEachItem) {
   EXPECT_EQ(calls(), calls_before + 3);
   EXPECT_EQ(failed(), failed_before + 1);
 
-  ASSERT_EQ(client_->Post("/events", R"({"events":[]})", "application/json")->status, 400);
-  EXPECT_EQ(calls(), calls_before + 4);
-  EXPECT_EQ(failed(), failed_before + 2);
+  ASSERT_EQ(client_->Post("/events", R"({"events":[]})", "application/json")->status, 200);
+  EXPECT_EQ(calls(), calls_before + 3);
+  EXPECT_EQ(failed(), failed_before + 1);
 
   loading_.store(true, std::memory_order_release);
   auto loading = client_->Post("/events", ValidEventsBody(2).dump(), "application/json");
   loading_.store(false, std::memory_order_release);
   ASSERT_TRUE(loading);
   EXPECT_EQ(loading->status, 503);
-  EXPECT_EQ(calls(), calls_before + 5);
-  EXPECT_EQ(failed(), failed_before + 3);
+  EXPECT_EQ(calls(), calls_before + 4);
+  EXPECT_EQ(failed(), failed_before + 2);
   EXPECT_EQ(event_store_->GetTotalEventCount(), 2U);
+}
+
+TEST_F(HttpServerTest, EmptyEventsBatchIsAccepted) {
+  auto res = client_->Post("/events", R"({"events":[]})", "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(json::parse(res->body), json::parse(R"({"status":"ok","accepted":0,"rejected":0,"results":[]})"));
+  EXPECT_EQ(event_store_->GetTotalEventCount(), 0U);
+
+  // null and a missing field stay refused.
+  EXPECT_EQ(client_->Post("/events", R"({"events":null})", "application/json")->status, 400);
+  EXPECT_EQ(client_->Post("/events", R"({})", "application/json")->status, 400);
+}
+
+TEST_F(HttpServerTest, EmptyExcludeListIsAcceptedOnEveryRoute) {
+  const json rec = {{"ctx", "u"}, {"top_k", 5}, {"mode", "events"}, {"exclude", json::array()}};
+  auto rec_res = client_->Post("/rec", rec.dump(), "application/json");
+  ASSERT_TRUE(rec_res);
+  EXPECT_EQ(rec_res->status, 200) << rec_res->body;
+  auto top_res = client_->Post("/top", R"({"top_k":3,"exclude":[]})", "application/json");
+  ASSERT_TRUE(top_res);
+  EXPECT_EQ(top_res->status, 200) << top_res->body;
+  auto sim_res = client_->Post("/sim", R"({"id":"a","top_k":3,"exclude":[]})", "application/json");
+  ASSERT_TRUE(sim_res);
+  EXPECT_NE(sim_res->status, 400) << sim_res->body;
 }
 
 TEST_F(HttpServerTest, EventsBatchReportsMidBatchReadOnlyPerItem) {

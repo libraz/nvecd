@@ -832,9 +832,8 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid using value: <v> (must be events, vectors, or fusion)` | モードが未知 |
 | `Invalid <name> value: <v> (must be on or off)` | `adaptive=`、`exclude_seen=`、`explain=` の値が `on` でも `off` でもない |
 | `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`using=`・`adaptive=`、`REC` 以外の `seeds=`・`exclude_seen=`） |
-| `exclude requires at least one ID` | `exclude=` のリストが空 |
 | `exclude contains an empty ID` | `a\|\|b` のように空の要素を含む `exclude=` のリスト |
-| `exclude accepts at most 1000 IDs, got <n>` | 1000 件を超える `exclude=` のリスト（重複を畳む前の件数で数える） |
+| `exclude accepts at most 10000 IDs, got <n>` | 10000 件を超える `exclude=` のリスト（重複を畳む前の件数で数える） |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` に `:` がない、フィールドが空、フィールドに `,`・`:`・`=`・`<`・`>`・`!` を含む、または上限が整数でない |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` の上限が 1 未満、または `similarity.max_top_k` 超過 |
 | `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` が 1 から 10000 の整数でない |

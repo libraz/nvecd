@@ -97,12 +97,8 @@ TEST(ArgumentValidationTest, ExcludeListRules) {
   auto too_many = ParseExcludeList(repeated + "|dup");
   ASSERT_FALSE(too_many.has_value());
   EXPECT_EQ(too_many.error().code(), utils::ErrorCode::kCommandInvalidArgument);
-  EXPECT_EQ(too_many.error().message(), "exclude accepts at most 1000 IDs, got 1001");
+  EXPECT_EQ(too_many.error().message(), "exclude accepts at most 10000 IDs, got 10001");
 
-  auto empty = ParseExcludeList("");
-  ASSERT_FALSE(empty.has_value());
-  EXPECT_EQ(empty.error().code(), utils::ErrorCode::kCommandInvalidArgument);
-  EXPECT_EQ(empty.error().message(), "exclude requires at least one ID");
   for (const char* text : {"a||b", "a|", "|a", "|"}) {
     auto result = ParseExcludeList(text);
     ASSERT_FALSE(result.has_value()) << text;
@@ -115,10 +111,37 @@ TEST(ArgumentValidationTest, ExcludeListRules) {
   EXPECT_EQ(bad_id.error().code(), utils::ErrorCode::kCommandInvalidArgument);
   EXPECT_EQ(bad_id.error().message(), ValidateItemId("b\tc").error().message());
   EXPECT_EQ(ValidateItemId("b\tc").error().code(), utils::ErrorCode::kCommandInvalidArgument);
+}
 
+TEST(ArgumentValidationTest, EmptyExcludeMeansNoExclusion) {
   auto none = ValidateExcludeIds({});
-  ASSERT_FALSE(none.has_value());
-  EXPECT_EQ(none.error().message(), "exclude requires at least one ID");
+  ASSERT_TRUE(none.has_value());
+  EXPECT_TRUE(none->empty());
+
+  auto text = ParseExcludeList("");
+  ASSERT_TRUE(text.has_value());
+  EXPECT_TRUE(text->empty());
+}
+
+TEST(ArgumentValidationTest, AcceptsTenThousandExcludeIdsAndRejectsOneMore) {
+  ASSERT_EQ(utils::kMaxExcludeIds, 10000U);
+  std::vector<std::string> ids;
+  for (size_t i = 0; i < utils::kMaxExcludeIds; ++i) {
+    ids.push_back("id" + std::to_string(i));
+  }
+  auto at_limit = ValidateExcludeIds(ids);
+  ASSERT_TRUE(at_limit.has_value());
+  EXPECT_EQ(at_limit->size(), 10000U);
+
+  ids.push_back("one_more");
+  auto over = ValidateExcludeIds(ids);
+  ASSERT_FALSE(over.has_value());
+  EXPECT_EQ(over.error().code(), utils::ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(over.error().message(), "exclude accepts at most 10000 IDs, got 10001");
+
+  auto one = ValidateExcludeIds({"x"});
+  ASSERT_TRUE(one.has_value());
+  EXPECT_EQ(one->size(), 1U);
 }
 
 TEST(ArgumentValidationTest, DiversifyRules) {

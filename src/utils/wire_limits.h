@@ -18,7 +18,7 @@ namespace nvecd::utils {
 constexpr size_t kMaxPasswordBytes = 4096;
 
 /// Most IDs one search may exclude, counted before duplicates are folded.
-constexpr size_t kMaxExcludeIds = 1000;
+constexpr size_t kMaxExcludeIds = 10000;
 
 /// Largest similarity.max_top_k the configuration schema accepts.
 constexpr size_t kMaxTopKSchemaMax = 10000;

@@ -40,14 +40,14 @@ Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](.
 <!-- BEGIN GENERATED: options events -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `ctx_buffer_size` | int | 50 | Number of events to track per context (ring buffer size) (10-10000) |
-| `max_contexts` | int | 0 | Maximum active contexts retained by the LRU; least-recently-active contexts are pruned first (0 = unlimited) (0-1000000) |
+| `ctx_buffer_size` | int | 50 | Maximum item states kept per context; when full, the state changed longest ago is dropped (10-10000) |
+| `max_contexts` | int | 0 | Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) (0-100000000) |
 | `max_neighbors_per_item` | int | 0 | Maximum retained co-occurrence neighbors per item (0 = unlimited) (0-1000000) |
 | `min_support` | float | 0.0 | Prune co-occurrence edges with absolute score below this threshold (0 = disabled) (>= 0.0) |
 | `decay_interval_sec` | int | 3600 | Decay interval in seconds (0 = disabled) (0-86400) |
 | `decay_alpha` | float | 0.99 | Decay factor (0.0-1.0) |
 | `dedup_window_sec` | int | 60 | Deduplication time window in seconds (0 = disabled) (0-86400) |
-| `dedup_cache_size` | int | 10000 | Deduplication cache size (LRU); 0 = disable deduplication entirely, including the SET/DEL idempotency tracking (0-1000000) |
+| `dedup_cache_size` | int | 10000 | Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable (0-1000000) |
 | `temporal_cooccurrence` | bool | false | Enable time-decay for co-occurrence updates |
 | `temporal_half_life_sec` | float | 86400.0 | Half-life in seconds for temporal decay (score halves per this many seconds of age) (> 0.0) |
 | `negative_signals` | bool | false | Enable negative signal (down-ranking) on DEL events |
@@ -157,6 +157,7 @@ These keys are not TCP-only. The HTTP server derives its own limits from them: `
 <!-- BEGIN GENERATED: options api.tcp -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
+| `enable` | bool | true | Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled) |
 | `bind` | string | "127.0.0.1" | TCP bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 11017 | TCP port (1-65535) |
 <!-- END GENERATED: options api.tcp -->

@@ -417,6 +417,7 @@ TEST_F(HandlerTest, Info_ContainsAllSections) {
   EXPECT_THAT(*result, HasSubstr("# Memory"));
   EXPECT_THAT(*result, HasSubstr("# Cache"));
   EXPECT_THAT(*result, HasSubstr("# Data"));
+  EXPECT_THAT(*result, HasSubstr("# Maintenance"));
 }
 
 TEST_F(HandlerTest, Info_GoldenEnvelopeMatchesMygramOracle) {

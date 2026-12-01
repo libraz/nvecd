@@ -16,6 +16,10 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 
+namespace nvecd::storage {
+struct SnapshotResult;
+}  // namespace nvecd::storage
+
 namespace nvecd::server::handlers {
 
 /**
@@ -36,6 +40,45 @@ struct MemoryFigures {
 
 /// Read the memory figures from the stores in @p ctx; absent stores count as zero.
 MemoryFigures GatherMemoryFigures(const HandlerContext& ctx);
+
+/**
+ * @brief Background-maintenance figures reported by INFO, HTTP /info and /metrics
+ *
+ * Computed in one place so the surfaces cannot disagree on what a name means.
+ */
+struct MaintenanceFigures {
+  uint64_t decay_runs = 0;                 ///< Decays applied with alpha < 1
+  uint64_t decay_last_duration_us = 0;     ///< Time the newest such decay held the index's exclusive lock
+  uint64_t decay_last_time = 0;            ///< Unix seconds of the newest decay; 0 when none
+  uint64_t co_pairs = 0;                   ///< Stored directed edges, sub-threshold ones included
+  uint64_t sweep_passes = 0;               ///< Full sweeper passes over the index
+  uint64_t sweep_removed = 0;              ///< Directed edges the sweeper removed
+  uint64_t contexts_evicted = 0;           ///< Contexts dropped by events.max_contexts
+  uint64_t context_states_evicted = 0;     ///< States dropped by events.ctx_buffer_size
+  uint64_t snapshot_last_size_bytes = 0;   ///< Size of the newest successful snapshot
+  uint64_t snapshot_last_duration_ms = 0;  ///< Time that snapshot took
+};
+
+/// Read the maintenance figures from @p ctx; absent stores count as zero.
+MaintenanceFigures GatherMaintenanceFigures(const HandlerContext& ctx);
+
+/// decay_last_duration_us in milliseconds, as INFO and /info report it.
+inline double DecayLastDurationMs(const MaintenanceFigures& figures) {
+  return static_cast<double>(figures.decay_last_duration_us) / 1000.0;
+}
+
+/// decay_last_duration_us in seconds, as /metrics reports it.
+inline double DecayLastDurationSeconds(const MaintenanceFigures& figures) {
+  return static_cast<double>(figures.decay_last_duration_us) / 1e6;
+}
+
+/**
+ * @brief Remember @p result as the newest successful snapshot
+ *
+ * Ignores results that are not completed, and results older than the one already
+ * remembered, so every path that observes a completion may call it.
+ */
+void RecordCompletedSnapshot(const HandlerContext& ctx, const storage::SnapshotResult& result);
 
 /// MemoryFigures::vector_matrix_bytes alone, without walking any store.
 uint64_t VectorMatrixBytes(const HandlerContext& ctx);

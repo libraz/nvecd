@@ -565,3 +565,75 @@ TEST(ConfigTest, IvfEnabledFoldsIntoIndexType) {
   EXPECT_EQ(hnsw_result->similarity.index_type, "hnsw");
   std::remove("ivf_fold_test_config.yaml");
 }
+
+/**
+ * @brief A configuration needs at least one listener: TCP, HTTP or the Unix socket
+ */
+TEST(ConfigTest, RejectsConfigWithNoListener) {
+  Config config;
+  EXPECT_TRUE(config.api.tcp.enable);
+  EXPECT_TRUE(ValidateConfig(config));
+
+  config.api.tcp.enable = false;
+  auto none = ValidateConfig(config);
+  ASSERT_FALSE(none);
+  EXPECT_EQ(none.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+  EXPECT_EQ(none.error().message(), "api: at least one of tcp, http or unix_socket must be enabled");
+
+  config.api.http.enable = true;
+  EXPECT_TRUE(ValidateConfig(config));
+  config.api.http.enable = false;
+  config.api.unix_socket.path = "/tmp/nvecd_listener_test.sock";
+  EXPECT_TRUE(ValidateConfig(config));
+
+  std::ofstream("no_listener_test_config.yaml") << "api:\n  tcp:\n    enable: false\n";
+  auto loaded = LoadConfig("no_listener_test_config.yaml");
+  ASSERT_FALSE(loaded);
+  EXPECT_NE(loaded.error().message().find("at least one of tcp, http or unix_socket"), std::string::npos)
+      << loaded.error().message();
+  std::ofstream("no_listener_test_config.yaml") << "api:\n  tcp:\n    enable: false\n  http:\n    enable: true\n";
+  loaded = LoadConfig("no_listener_test_config.yaml");
+  ASSERT_TRUE(loaded) << loaded.error().message();
+  EXPECT_FALSE(loaded->api.tcp.enable);
+  std::remove("no_listener_test_config.yaml");
+}
+
+/**
+ * @brief api.tcp.enable is a boolean that defaults to true; no other type is accepted
+ */
+TEST(ConfigTest, TcpEnableIsABooleanThatDefaultsToTrue) {
+  std::ofstream("tcp_enable_test_config.yaml") << "api:\n  tcp:\n    port: 11018\n";
+  auto loaded = LoadConfig("tcp_enable_test_config.yaml");
+  ASSERT_TRUE(loaded) << loaded.error().message();
+  EXPECT_TRUE(loaded->api.tcp.enable);
+
+  for (const char* value : {"\"false\"", "0", "1.5"}) {
+    std::ofstream("tcp_enable_test_config.yaml")
+        << "api:\n  tcp:\n    enable: " << value << "\n  http:\n    enable: true\n";
+    auto bad = LoadConfig("tcp_enable_test_config.yaml");
+    ASSERT_FALSE(bad) << value;
+    EXPECT_EQ(bad.error().code(), nvecd::utils::ErrorCode::kConfigValidationError) << value;
+  }
+  std::remove("tcp_enable_test_config.yaml");
+}
+
+/**
+ * @brief events.max_contexts accepts 0 through 100000000 and nothing else
+ */
+TEST(ConfigTest, MaxContextsBoundary) {
+  const auto load = [](const std::string& value) {
+    std::ofstream("max_contexts_test_config.yaml") << "events:\n  max_contexts: " << value << "\n";
+    return LoadConfig("max_contexts_test_config.yaml");
+  };
+  for (const char* value : {"0", "1", "100000000"}) {
+    auto loaded = load(value);
+    ASSERT_TRUE(loaded) << value << ": " << loaded.error().message();
+  }
+  EXPECT_EQ(load("100000000")->events.max_contexts, 100000000U);
+  for (const char* value : {"100000001", "-1", "2147483648", "4294967296", "1.5", "true", "\"5\""}) {
+    auto loaded = load(value);
+    ASSERT_FALSE(loaded) << value;
+    EXPECT_EQ(loaded.error().code(), nvecd::utils::ErrorCode::kConfigValidationError) << value;
+  }
+  std::remove("max_contexts_test_config.yaml");
+}

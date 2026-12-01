@@ -20,6 +20,7 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/handlers/info_handler.h"
 #include "similarity/similarity_engine.h"
 #include "storage/snapshot_fork.h"
 #include "storage/snapshot_format_v1.h"
@@ -175,9 +176,10 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
     }
 
     uint64_t captured_wal_sequence = 0;
-    auto result =
-        storage::WriteSnapshotWithLock(resolved_path, *ctx.config, *ctx.event_store, *ctx.co_index, *ctx.vector_store,
-                                       nullptr, nullptr, ctx.metadata_store, ctx.wal, &captured_wal_sequence);
+    storage::SnapshotResult write_result;
+    auto result = storage::WriteSnapshotWithLock(resolved_path, *ctx.config, *ctx.event_store, *ctx.co_index,
+                                                 *ctx.vector_store, nullptr, nullptr, ctx.metadata_store, ctx.wal,
+                                                 &captured_wal_sequence, &write_result);
 
     // Hand the write result to a session so lock mode runs exactly the same
     // durability handshake as fork mode, and reports the same failures. A
@@ -191,6 +193,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotSaveFailed, error_msg));
     }
 
+    RecordCompletedSnapshot(ctx, write_result);
     utils::LogStorageInfo("dump_save", "Successfully saved snapshot to: " + resolved_path);
     return std::string("OK DUMP_SAVED " + resolved_path + "\r\n");
   }
@@ -374,6 +377,7 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
       result << "filepath: " << status.filepath << "\r\n";
       result << "start_time: " << status.start_time << "\r\n";
       result << "end_time: " << status.end_time << "\r\n";
+      result << "file_size: " << status.file_size << "\r\n";
       break;
     case storage::SnapshotStatus::kFailed:
       result << "status: failed\r\n";

@@ -771,7 +771,17 @@ TEST(CommandParserTest, SimAcceptsExcludeDiversifyExplain) {
   ASSERT_FALSE(bad.has_value());
   EXPECT_EQ(bad.error().message(), "Invalid explain value: maybe (must be on or off)");
   EXPECT_EQ(ParseCommand("SIM item1 10 diversify=group:0").error().code(), ErrorCode::kCommandInvalidArgument);
-  EXPECT_EQ(ParseCommand("SIM item1 10 exclude=").error().message(), "exclude requires at least one ID");
+}
+
+TEST(CommandParserTest, EmptyExcludeOptionExcludesNothing) {
+  for (const char* line : {"SIM item1 10 exclude=", "REC u 5 exclude=", "TOP 5 exclude="}) {
+    auto result = ParseCommand(line);
+    ASSERT_TRUE(result.has_value()) << line;
+    EXPECT_TRUE(result->exclude_ids.empty()) << line;
+  }
+  auto cleared = ParseCommand("SIM item1 10 exclude=a|b exclude=");
+  ASSERT_TRUE(cleared.has_value());
+  EXPECT_TRUE(cleared->exclude_ids.empty());
 }
 
 TEST(CommandParserTest, SimvAcceptsExcludeAndDiversifyButRefusesExplain) {
