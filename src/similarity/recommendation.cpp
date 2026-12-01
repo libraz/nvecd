@@ -109,7 +109,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   }
 
   const auto context_states = event_store_->GetStates(ctx);
-  const auto seeds = SelectSeeds(context_states, query.half_life_sec, query.max_seeds);
+  const auto seeds = SelectSeeds(context_states, query.half_life_sec, query.seed_recency_floor, query.max_seeds);
   if (seeds.empty()) {
     return SearchResults{};
   }

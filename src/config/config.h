@@ -28,6 +28,7 @@ constexpr uint32_t kDecayIntervalSec = 3600;
 constexpr double kDecayAlpha = 0.99;
 constexpr uint32_t kDedupWindowSec = 60;     // 60 seconds deduplication window
 constexpr uint32_t kDedupCacheSize = 10000;  // 10k entries in dedup cache
+constexpr double kSeedRecencyFloor = 1e-6;   // Lower bound of a seed's recency factor
 
 // Vector store defaults
 constexpr uint32_t kDefaultDimension = 768;
@@ -83,8 +84,9 @@ struct EventsConfig {
   uint32_t dedup_cache_size = defaults::kDedupCacheSize;      ///< Deduplication cache size (LRU)
   bool temporal_cooccurrence = false;                         ///< Enable time-decay for co-occurrence updates
   double temporal_half_life_sec = 86400.0;  ///< Half-life in seconds for temporal decay (default: 1 day)
-  bool negative_signals = false;            ///< Enable negative signal on DEL events
-  double negative_weight = 0.5;             ///< Reduction weight for negative signals (0.0-1.0)
+  double seed_recency_floor = defaults::kSeedRecencyFloor;  ///< Lower bound of a seed's recency factor (1e-6-1)
+  bool negative_signals = false;                            ///< Enable negative signal on DEL events
+  double negative_weight = 0.5;                             ///< Reduction weight for negative signals (0.0-1.0)
 };
 
 /**

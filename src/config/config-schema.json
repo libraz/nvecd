@@ -94,6 +94,14 @@
           "default": 86400.0,
           "exclusiveMinimum": 0.0
         },
+        "seed_recency_floor": {
+          "type": "number",
+          "description": "Lower bound of a REC seed's recency factor, so old states keep at least this share of their score",
+          "description_ja": "REC のシードの新しさの係数の下限。古い状態でもスコアのこの割合は保たれる",
+          "default": 1e-6,
+          "minimum": 1e-6,
+          "maximum": 1
+        },
         "negative_signals": {
           "type": "boolean",
           "description": "Enable negative signal (down-ranking) on DEL events",

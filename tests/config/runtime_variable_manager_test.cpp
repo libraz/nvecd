@@ -181,6 +181,21 @@ TEST(RuntimeVariableManagerTest, GetVariable_ImmutableEventsRetractOnEvict) {
   EXPECT_FALSE(manager->SetVariable("events.retract_on_evict", "false"));
 }
 
+TEST(RuntimeVariableManagerTest, GetVariable_ImmutableEventsSeedRecencyFloor) {
+  Config config = MakeDefaultConfig();
+  auto val = (*RuntimeVariableManager::Create(config))->GetVariable("events.seed_recency_floor");
+  ASSERT_TRUE(val) << val.error().message();
+  EXPECT_EQ(std::stod(*val), 1e-6);
+
+  config.events.seed_recency_floor = 0.25;
+  auto manager = *RuntimeVariableManager::Create(config);
+  auto set = manager->GetVariable("events.seed_recency_floor");
+  ASSERT_TRUE(set) << set.error().message();
+  EXPECT_EQ(*set, "0.25");
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("events.seed_recency_floor"));
+  EXPECT_FALSE(manager->SetVariable("events.seed_recency_floor", "0.5"));
+}
+
 TEST(RuntimeVariableManagerTest, GetVariable_ImmutableVectorsDimension) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);

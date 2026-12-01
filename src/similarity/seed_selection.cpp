@@ -12,7 +12,7 @@
 namespace nvecd::similarity {
 
 std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::ItemState>& states, double half_life_sec,
-                                            std::optional<int> max_seeds) {
+                                            double recency_floor, std::optional<int> max_seeds) {
   std::vector<events::SeedWeight> seeds;
   if (states.empty()) {
     return seeds;
@@ -23,7 +23,6 @@ std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::ItemState>
     t_ref = std::max(t_ref, state.timestamp);
   }
 
-  constexpr double kMinDecay = 1e-6;
   const bool decay_enabled = half_life_sec > 0.0;
   const double inv_half_life = decay_enabled ? 1.0 / half_life_sec : 0.0;
 
@@ -42,7 +41,7 @@ std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::ItemState>
     double decay = 1.0;
     if (decay_enabled && state.timestamp != t_ref) {
       const double age = static_cast<double>(t_ref - state.timestamp);
-      decay = std::max(std::exp2(-age * inv_half_life), kMinDecay);
+      decay = std::max(std::exp2(-age * inv_half_life), recency_floor);
     }
     order.push_back({state.timestamp, pos, &state.item_id, static_cast<double>(state.score) * decay});
   }

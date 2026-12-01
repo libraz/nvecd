@@ -125,6 +125,7 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"api.http.timeout_sec", false},
     {"api.unix_socket.path", false},
     {"events.temporal_half_life_sec", false},
+    {"events.seed_recency_floor", false},
     {"events.negative_weight", false},
     {"similarity.sample_size", false},
     {"similarity.adaptive_min_alpha", false},
@@ -543,6 +544,8 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return base_config_.api.unix_socket.path;
   if (variable_name == "events.temporal_half_life_sec")
     return utils::FormatShortestDouble(base_config_.events.temporal_half_life_sec);
+  if (variable_name == "events.seed_recency_floor")
+    return utils::FormatShortestDouble(base_config_.events.seed_recency_floor);
   if (variable_name == "events.negative_weight")
     return utils::FormatShortestDouble(base_config_.events.negative_weight);
   if (variable_name == "similarity.sample_size")

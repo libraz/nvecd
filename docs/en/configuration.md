@@ -51,6 +51,7 @@ Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](.
 | `dedup_cache_size` | int | 10000 | Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable (0-1000000) |
 | `temporal_cooccurrence` | bool | false | Enable time-decay for co-occurrence updates |
 | `temporal_half_life_sec` | float | 86400.0 | Half-life in seconds for temporal decay (score halves per this many seconds of age) (> 0.0) |
+| `seed_recency_floor` | float | 1e-06 | Lower bound of a REC seed's recency factor, so old states keep at least this share of their score (1e-06-1) |
 | `negative_signals` | bool | false | Enable negative signal (down-ranking) on DEL events |
 | `negative_weight` | float | 0.5 | Reduction weight applied for negative signals (0.0-1.0) |
 <!-- END GENERATED: options events -->

@@ -30,6 +30,8 @@ events:
   temporal_cooccurrence: false
   # Half-life in seconds for temporal decay (score halves per this many seconds of age) [> 0.0]
   temporal_half_life_sec: 86400.0
+  # Lower bound of a REC seed's recency factor, so old states keep at least this share of their score [1e-06-1]
+  seed_recency_floor: 1e-06
   # Enable negative signal (down-ranking) on DEL events
   negative_signals: false
   # Reduction weight applied for negative signals [0.0-1.0]

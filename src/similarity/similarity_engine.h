@@ -62,11 +62,12 @@ enum class RecMode { kEvents, kVectors, kFusion };
  * @brief Options for a context recommendation search
  */
 struct ContextQuery {
-  RecMode mode = RecMode::kFusion;  ///< Recommendation source
-  std::optional<bool> adaptive;     ///< Adaptive fusion weight override
-  std::optional<int> max_seeds;     ///< Maximum seeds to use
-  bool exclude_seen = true;         ///< Exclude every item in the context buffer
-  double half_life_sec = 0.0;       ///< Seed event decay half-life
+  RecMode mode = RecMode::kFusion;                                  ///< Recommendation source
+  std::optional<bool> adaptive;                                     ///< Adaptive fusion weight override
+  std::optional<int> max_seeds;                                     ///< Maximum seeds to use
+  bool exclude_seen = true;                                         ///< Exclude every item in the context buffer
+  double half_life_sec = 0.0;                                       ///< Seed event decay half-life
+  double seed_recency_floor = config::defaults::kSeedRecencyFloor;  ///< Lower bound of a seed's recency factor
 };
 
 /**

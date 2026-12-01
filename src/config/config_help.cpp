@@ -84,6 +84,7 @@ nlohmann::json ConfigToJson(const Config& config) {
       {"dedup_cache_size", config.events.dedup_cache_size},
       {"temporal_cooccurrence", config.events.temporal_cooccurrence},
       {"temporal_half_life_sec", config.events.temporal_half_life_sec},
+      {"seed_recency_floor", config.events.seed_recency_floor},
       {"negative_signals", config.events.negative_signals},
       {"negative_weight", config.events.negative_weight},
   };

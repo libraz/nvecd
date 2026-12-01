@@ -648,6 +648,8 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
       query.exclude_seen = cmd.exclude_seen;
       // The engine treats 0.0 as "no temporal decay", so the configured value must be passed.
       query.half_life_sec = ctx.config != nullptr ? ctx.config->events.temporal_half_life_sec : 0.0;
+      query.seed_recency_floor =
+          ctx.config != nullptr ? ctx.config->events.seed_recency_floor : config::defaults::kSeedRecencyFloor;
       searched = ctx.similarity_engine->SearchByContext(cmd.ctx, cmd.top_k, query, search_options);
     } else {
       searched = ctx.similarity_engine->SearchByPopularity(cmd.top_k, search_options);

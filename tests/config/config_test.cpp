@@ -643,6 +643,44 @@ TEST(ConfigTest, RetractOnEvictIsABooleanThatDefaultsToFalse) {
 }
 
 /**
+ * @brief events.seed_recency_floor defaults to 1e-6, accepts 1e-6 through 1 and nothing else
+ */
+TEST(ConfigTest, SeedRecencyFloorDefaultsToOneMillionthAndAcceptsOneMillionthThroughOne) {
+  EXPECT_EQ(Config{}.events.seed_recency_floor, 1e-6);
+  EXPECT_EQ(defaults::kSeedRecencyFloor, 1e-6);
+
+  const auto load = [](const std::string& value) {
+    std::ofstream("seed_recency_floor_test_config.yaml") << "events:\n  seed_recency_floor: " << value << "\n";
+    return LoadConfig("seed_recency_floor_test_config.yaml");
+  };
+  for (const auto& [text, expected] : {std::pair{"1e-6", 1e-6}, std::pair{"0.25", 0.25}, std::pair{"1", 1.0}}) {
+    auto accepted = load(text);
+    ASSERT_TRUE(accepted) << text << ": " << accepted.error().message();
+    EXPECT_EQ(accepted->events.seed_recency_floor, expected) << text;
+  }
+
+  for (const char* value : {"9e-7", "0", "-0.5", "1.0000001", "2", ".nan", ".inf", "-.inf", "\"0.5\"", "true"}) {
+    EXPECT_FALSE(load(value)) << value;
+  }
+  std::remove("seed_recency_floor_test_config.yaml");
+}
+
+TEST(ConfigTest, ValidateConfigChecksTheSeedRecencyFloorRangeAndFiniteness) {
+  Config config;
+  for (const double bad : {9e-7, 0.0, 1.0000001, std::numeric_limits<double>::quiet_NaN(),
+                           std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity()}) {
+    config.events.seed_recency_floor = bad;
+    auto result = ValidateConfig(config);
+    ASSERT_FALSE(result) << bad;
+    EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue) << bad;
+  }
+  for (const double good : {1e-6, 0.5, 1.0}) {
+    config.events.seed_recency_floor = good;
+    EXPECT_TRUE(ValidateConfig(config)) << good;
+  }
+}
+
+/**
  * @brief events.max_contexts accepts 0 through 100000000 and nothing else
  */
 TEST(ConfigTest, MaxContextsBoundary) {

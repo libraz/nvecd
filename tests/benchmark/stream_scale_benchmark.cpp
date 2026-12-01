@@ -249,7 +249,8 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
     while (read_ms.size() < kMinReads || !done.load(std::memory_order_acquire)) {
       const auto start = Clock::now();
       const auto states = store.GetStates("ctx_" + std::to_string(pick(reader_rng)));
-      const auto seeds = similarity::SelectSeeds(states, kSeedHalfLifeSec, static_cast<int>(kSeedsPerRead));
+      const auto seeds = similarity::SelectSeeds(states, kSeedHalfLifeSec, config::defaults::kSeedRecencyFloor,
+                                                 static_cast<int>(kSeedsPerRead));
       const auto sums_start = Clock::now();
       const auto neighbours = index.GetWeightedNeighborSums(seeds, false);
       sums_ms.push_back(ElapsedMs(sums_start));

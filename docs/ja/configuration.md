@@ -51,6 +51,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 | `dedup_cache_size` | int | 10000 | 重複排除キャッシュのサイズ（LRU）。時間窓の中で繰り返された ADD を捨てる。0 = 無効 (0-1000000) |
 | `temporal_cooccurrence` | bool | false | 共起更新に時間減衰を適用する |
 | `temporal_half_life_sec` | float | 86400.0 | 時間減衰の半減期（秒。経過秒数がこの値になるごとにスコアが半分になる） (> 0.0) |
+| `seed_recency_floor` | float | 1e-06 | REC のシードの新しさの係数の下限。古い状態でもスコアのこの割合は保たれる (1e-06-1) |
 | `negative_signals` | bool | false | DEL イベントによる負のシグナル（ランキング低下）を有効にする |
 | `negative_weight` | float | 0.5 | 負のシグナルに適用する減少の重み (0.0-1.0) |
 <!-- END GENERATED: options events -->

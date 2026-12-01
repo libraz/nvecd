@@ -197,6 +197,9 @@ EventsConfig ParseEventsConfig(const YAML::Node& node) {
   if (node["temporal_half_life_sec"]) {
     config.temporal_half_life_sec = read.As<double>("temporal_half_life_sec");
   }
+  if (node["seed_recency_floor"]) {
+    config.seed_recency_floor = read.As<double>("seed_recency_floor");
+  }
   if (node["negative_signals"]) {
     config.negative_signals = read.As<bool>("negative_signals");
   }
@@ -664,6 +667,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   for (const auto& [value, name] : {std::pair{config.events.min_support, "events.min_support"},
                                     std::pair{config.events.decay_alpha, "events.decay_alpha"},
                                     std::pair{config.events.temporal_half_life_sec, "events.temporal_half_life_sec"},
+                                    std::pair{config.events.seed_recency_floor, "events.seed_recency_floor"},
                                     std::pair{config.events.negative_weight, "events.negative_weight"},
                                     std::pair{config.similarity.fusion_alpha, "similarity.fusion_alpha"},
                                     std::pair{config.similarity.fusion_beta, "similarity.fusion_beta"},
@@ -692,6 +696,10 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   if (config.events.temporal_half_life_sec <= 0.0) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "events.temporal_half_life_sec must be greater than 0"));
+  }
+  if (config.events.seed_recency_floor < defaults::kSeedRecencyFloor || config.events.seed_recency_floor > 1.0) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                                                  "events.seed_recency_floor must be between 1e-6 and 1.0"));
   }
   if (config.events.negative_weight < 0.0 || config.events.negative_weight > 1.0) {
     return utils::MakeUnexpected(
