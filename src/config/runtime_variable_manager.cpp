@@ -140,6 +140,7 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"similarity.hnsw_ef_search", false},
     {"similarity.hnsw_max_elements", false},
     {"network.allow_cidrs", false},
+    {"network.monitoring_allow_cidrs", false},
     {"security.requirepass", false},
     {"wal.enabled", false},
     {"wal.dir", false},
@@ -572,12 +573,14 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.similarity.hnsw_ef_search);
   if (variable_name == "similarity.hnsw_max_elements")
     return std::to_string(base_config_.similarity.hnsw_max_elements);
-  if (variable_name == "network.allow_cidrs") {
+  if (variable_name == "network.allow_cidrs" || variable_name == "network.monitoring_allow_cidrs") {
+    const auto& cidrs = variable_name == "network.allow_cidrs" ? base_config_.network.allow_cidrs
+                                                               : base_config_.network.monitoring_allow_cidrs;
     std::string value;
-    for (size_t i = 0; i < base_config_.network.allow_cidrs.size(); ++i) {
+    for (size_t i = 0; i < cidrs.size(); ++i) {
       if (i != 0)
         value += ',';
-      value += base_config_.network.allow_cidrs[i];
+      value += cidrs[i];
     }
     return value;
   }

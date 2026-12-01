@@ -223,6 +223,7 @@ The three numeric keys are checked for positivity only when `enable` is true. Ra
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `allow_cidrs` | list | [] | Allow CIDR list (empty = deny all) |
+| `monitoring_allow_cidrs` | list | [] | CIDR list admitted to the HTTP health probes and /metrics only (empty = none) |
 <!-- END GENERATED: options network -->
 
 The list is fail-closed: an empty list denies every address, so a deployment that omits it accepts no TCP or HTTP traffic at all. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener and to every HTTP route, and does not apply to the Unix socket.

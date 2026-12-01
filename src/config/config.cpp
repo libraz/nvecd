@@ -449,6 +449,11 @@ NetworkConfig ParseNetworkConfig(const YAML::Node& node) {
       config.allow_cidrs.push_back(cidr_node.as<std::string>());
     }
   }
+  if (node["monitoring_allow_cidrs"] && node["monitoring_allow_cidrs"].IsSequence()) {
+    for (const auto& cidr_node : node["monitoring_allow_cidrs"]) {
+      config.monitoring_allow_cidrs.push_back(cidr_node.as<std::string>());
+    }
+  }
 
   return config;
 }
@@ -890,10 +895,16 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
 
   // Validate network configuration: the ACL parser skips an entry it cannot read,
   // which would silently narrow access.
-  for (const auto& cidr : config.network.allow_cidrs) {
-    if (!utils::CIDR::Parse(cidr)) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                    "network.allow_cidrs entry is not a valid CIDR: " + cidr));
+  const std::pair<const char*, const std::vector<std::string>*> cidr_lists[] = {
+      {"network.allow_cidrs", &config.network.allow_cidrs},
+      {"network.monitoring_allow_cidrs", &config.network.monitoring_allow_cidrs},
+  };
+  for (const auto& [key, cidrs] : cidr_lists) {
+    for (const auto& cidr : *cidrs) {
+      if (!utils::CIDR::Parse(cidr)) {
+        return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                                                      std::string(key) + " entry is not a valid CIDR: " + cidr));
+      }
     }
   }
 

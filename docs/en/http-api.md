@@ -92,7 +92,7 @@ with status `401`. The check runs before the handler reads any state or assemble
 | `204` | CORS preflight (`OPTIONS`) |
 | `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds` or `explain` value the matching TCP option rejects |
 | `401` | credentials missing or wrong on a gated route |
-| `403` | source address outside `network.allow_cidrs`, or a permission-denied error from a handler |
+| `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
 | `404` | unknown route or method; unknown item ID; snapshot or configuration file not found |
 | `409` | a snapshot save or load while another snapshot operation is running |
 | `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
@@ -411,13 +411,20 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
 
 ```json
 {
-  "network": {"tcp_enabled": true, "http_enabled": true, "allow_cidrs_configured": true},
+  "network": {
+    "tcp_enabled": true,
+    "http_enabled": true,
+    "allow_cidrs_configured": true,
+    "monitoring_allow_cidrs_configured": false
+  },
   "events": {
     "ctx_buffer_size": 50,
     "max_contexts": 0,
     "max_neighbors_per_item": 0,
     "min_support": 0.0,
-    "decay_interval_sec": 3600
+    "decay_interval_sec": 3600,
+    "retract_on_evict": false,
+    "seed_recency_floor": 1e-6
   },
   "vectors": {"default_dimension": 4},
   "similarity": {"default_top_k": 100, "fusion_alpha": 0.6},

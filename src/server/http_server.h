@@ -26,6 +26,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "config/config.h"
@@ -50,7 +51,8 @@ struct HttpServerConfig {
   bool enable_cors = false;
   std::string cors_allow_origin;
   std::vector<std::string> allow_cidrs;
-  std::string requirepass;  ///< Required password for write/admin endpoints (empty = no auth)
+  std::vector<std::string> monitoring_allow_cidrs;  ///< Admitted to the monitoring routes only
+  std::string requirepass;                          ///< Required password for write/admin endpoints (empty = no auth)
   /// Maximum accepted HTTP request body size in bytes. Requests with a larger
   /// payload are rejected by httplib before reaching a handler. Defaults to 8MB.
   size_t max_payload_bytes = 8UL * 1024UL * 1024UL;
@@ -147,6 +149,7 @@ class HttpServer {
   const config::Config* full_config_;
 
   std::vector<utils::CIDR> parsed_allow_cidrs_;
+  std::vector<utils::CIDR> parsed_monitoring_allow_cidrs_;
   std::atomic<bool>* loading_;  // Shared loading flag (owned by TcpServer)
   ServerStats* tcp_stats_;      // Pointer to TCP server's statistics (for /info)
   /// Shared with TCP when constructed by NvecdServer; owned fallback supports
@@ -165,6 +168,12 @@ class HttpServer {
 
   static std::string_view RouteMethodName(RouteMethod method);
   static std::string RouteKey(std::string_view method, std::string_view path);
+
+  /// RouteKey() of each route reachable from network.monitoring_allow_cidrs; filled before Start().
+  std::unordered_set<std::string> monitoring_routes_;
+
+  /// True when the request targets a monitoring route (HEAD is matched as GET, as httplib routes it).
+  bool IsMonitoringRoute(const httplib::Request& req) const;
 
   /// Command the request's route mirrors, or nullopt for an uncounted or unknown path.
   std::optional<CommandType> RouteCommand(const httplib::Request& req) const;
@@ -212,6 +221,14 @@ class HttpServer {
    * an explicit declaration rather than an omission.
    */
   void RegisterUncountedRoute(RouteMethod method, const std::string& path, RouteHandler handler);
+
+  /**
+   * @brief Register an uncounted route that network.monitoring_allow_cidrs may reach
+   *
+   * Access is decided by monitoring_routes_, separately from the statistics
+   * exemption RegisterUncountedRoute() declares.
+   */
+  void RegisterMonitoringRoute(const std::string& path, RouteHandler handler);
 
   /// Bind an already-wrapped handler to @p path under @p method.
   void RegisterHandler(RouteMethod method, const std::string& path, httplib::Server::Handler handler);

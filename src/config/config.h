@@ -198,6 +198,8 @@ struct ApiConfig {
  */
 struct NetworkConfig {
   std::vector<std::string> allow_cidrs;  ///< Allowed CIDR ranges (empty = deny all, fail-closed)
+  /// Extra CIDR ranges admitted to the HTTP health probes and /metrics only (empty = none)
+  std::vector<std::string> monitoring_allow_cidrs;
 };
 
 /**

@@ -168,6 +168,8 @@ network:
   # Example value; the default is [].
   allow_cidrs:
     - "127.0.0.1/32"
+  # CIDR list admitted to the HTTP health probes and /metrics only (empty = none)
+  monitoring_allow_cidrs: []
 
 # Logging configuration
 logging:

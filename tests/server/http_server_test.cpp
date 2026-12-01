@@ -28,6 +28,7 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -129,6 +130,23 @@ class HttpServerTest : public ::testing::Test {
   }
 
   virtual void ConfigureHttpServer(server::HttpServerConfig* /* config */) {}
+
+  /// Start a second listener on an OS-assigned port with the given ACL lists; @p port receives its port.
+  std::unique_ptr<server::HttpServer> StartAclServer(const std::vector<std::string>& allow_cidrs,
+                                                     const std::vector<std::string>& monitoring_allow_cidrs,
+                                                     int* port) {
+    server::HttpServerConfig acl_config;
+    acl_config.bind = "127.0.0.1";
+    acl_config.port = 0;
+    acl_config.allow_cidrs = allow_cidrs;
+    acl_config.monitoring_allow_cidrs = monitoring_allow_cidrs;
+    auto acl_server =
+        std::make_unique<server::HttpServer>(acl_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+    auto started = acl_server->Start();
+    EXPECT_TRUE(started) << (started ? "" : started.error().message());
+    *port = acl_server->GetPort();
+    return acl_server;
+  }
 
   /// Base URL of the server on the port the OS assigned.
   std::string BaseUrl() const { return "http://127.0.0.1:" + std::to_string(port_); }
@@ -728,6 +746,123 @@ TEST_F(HttpServerTest, RestartOnTheSamePortSucceedsWhileEarlierSocketsLinger) {
   ASSERT_TRUE(after_restart);
   EXPECT_EQ(after_restart->status, 200);
   restarted.Stop();
+}
+
+TEST_F(HttpServerTest, MonitoringCidrsReachOnlyProbesAndMetrics) {
+  // Tests connect from 127.0.0.1: outside allow_cidrs, inside monitoring_allow_cidrs.
+  int port = 0;
+  auto monitoring_only = StartAclServer({"10.0.0.0/8"}, {"127.0.0.0/8"}, &port);
+  ASSERT_GT(port, 0);
+  httplib::Client monitor("http://127.0.0.1:" + std::to_string(port));
+
+  for (const char* path : {"/metrics", "/health", "/health/live", "/health/ready", "/health/detail"}) {
+    auto res = monitor.Get(path);
+    ASSERT_TRUE(res) << path;
+    EXPECT_EQ(res->status, 200) << path;
+  }
+  auto head = monitor.Head("/metrics");
+  ASSERT_TRUE(head);
+  EXPECT_EQ(head->status, 200);
+
+  auto expect_denied = [](httplib::Client& client, const char* label) {
+    auto rec = client.Post("/rec", R"({"id":"a"})", "application/json");
+    ASSERT_TRUE(rec) << label;
+    EXPECT_EQ(rec->status, 403) << label << " POST /rec";
+    auto context = client.Get("/context");
+    ASSERT_TRUE(context) << label;
+    EXPECT_EQ(context->status, 403) << label << " GET /context";
+    auto info = client.Get("/info");
+    ASSERT_TRUE(info) << label;
+    EXPECT_EQ(info->status, 403) << label << " GET /info";
+    auto metrics_post = client.Post("/metrics", "", "application/json");
+    ASSERT_TRUE(metrics_post) << label;
+    EXPECT_EQ(metrics_post->status, 403) << label << " POST /metrics";
+  };
+  expect_denied(monitor, "monitoring-only source");
+
+  // A source in neither list is refused everywhere, probes and metrics included.
+  int neither_port = 0;
+  auto neither = StartAclServer({"10.0.0.0/8"}, {"10.0.0.0/8"}, &neither_port);
+  ASSERT_GT(neither_port, 0);
+  httplib::Client outsider("http://127.0.0.1:" + std::to_string(neither_port));
+  for (const char* path : {"/metrics", "/health", "/health/live", "/health/ready", "/health/detail"}) {
+    auto res = outsider.Get(path);
+    ASSERT_TRUE(res) << path;
+    EXPECT_EQ(res->status, 403) << path;
+  }
+  expect_denied(outsider, "outsider");
+
+  neither->Stop();
+  monitoring_only->Stop();
+}
+
+TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
+  // No accessor exposes the set, so observe it: a monitoring-only source is
+  // answered something other than 403 on exactly the monitoring routes.
+  int port = 0;
+  auto monitoring_only = StartAclServer({"10.0.0.0/8"}, {"127.0.0.0/8"}, &port);
+  ASSERT_GT(port, 0);
+  httplib::Client monitor("http://127.0.0.1:" + std::to_string(port));
+
+  struct Candidate {
+    const char* method;
+    const char* path;
+  };
+  const Candidate candidates[] = {
+      {"POST", "/event"},         {"POST", "/events"},        {"POST", "/vecset"},       {"DELETE", "/vecset"},
+      {"POST", "/metaset"},       {"DELETE", "/item"},        {"DELETE", "/context"},    {"POST", "/sim"},
+      {"POST", "/simv"},          {"POST", "/rec"},           {"POST", "/top"},          {"GET", "/info"},
+      {"GET", "/config"},         {"GET", "/cache/stats"},    {"POST", "/cache/clear"},  {"POST", "/cache/enable"},
+      {"POST", "/cache/disable"}, {"POST", "/dump/save"},     {"POST", "/dump/load"},    {"POST", "/dump/verify"},
+      {"POST", "/dump/info"},     {"GET", "/dump/status"},    {"POST", "/debug/on"},     {"POST", "/debug/off"},
+      {"GET", "/health"},         {"GET", "/health/live"},    {"GET", "/health/ready"},  {"GET", "/health/detail"},
+      {"GET", "/metrics"},        {"POST", "/metrics"},       {"GET", "/metrics/"},      {"OPTIONS", "/metrics"},
+      {"POST", "/health"},        {"DELETE", "/health/live"}, {"GET", "/health/ready/"}, {"GET", "/context"},
+  };
+  std::set<std::string> reachable;
+  for (const auto& candidate : candidates) {
+    const std::string method = candidate.method;
+    const auto res = [&]() -> httplib::Result {
+      if (method == "GET") {
+        return monitor.Get(candidate.path);
+      }
+      if (method == "POST") {
+        return monitor.Post(candidate.path, "{}", "application/json");
+      }
+      if (method == "DELETE") {
+        return monitor.Delete(candidate.path, "{}", "application/json");
+      }
+      return monitor.Options(candidate.path);
+    }();
+    ASSERT_TRUE(res) << method << " " << candidate.path;
+    if (res->status != 403) {
+      reachable.insert(method + " " + candidate.path);
+    }
+  }
+  const std::set<std::string> expected = {"GET /health", "GET /health/live", "GET /health/ready", "GET /health/detail",
+                                          "GET /metrics"};
+  EXPECT_EQ(reachable, expected);
+
+  monitoring_only->Stop();
+}
+
+TEST_F(HttpServerTest, ConfigSummaryReportsMonitoringListAndRetractionKnobs) {
+  auto res = client_->Get("/config");
+  ASSERT_TRUE(res);
+  auto body = json::parse(res->body);
+  EXPECT_EQ(body["network"]["monitoring_allow_cidrs_configured"], false);
+  EXPECT_EQ(body["events"]["retract_on_evict"], false);
+  EXPECT_DOUBLE_EQ(body["events"]["seed_recency_floor"].get<double>(), config::defaults::kSeedRecencyFloor);
+
+  config_->network.monitoring_allow_cidrs = {"127.0.0.0/8"};
+  config_->events.retract_on_evict = true;
+  config_->events.seed_recency_floor = 0.25;
+  auto changed = client_->Get("/config");
+  ASSERT_TRUE(changed);
+  auto changed_body = json::parse(changed->body);
+  EXPECT_EQ(changed_body["network"]["monitoring_allow_cidrs_configured"], true);
+  EXPECT_EQ(changed_body["events"]["retract_on_evict"], true);
+  EXPECT_DOUBLE_EQ(changed_body["events"]["seed_recency_floor"].get<double>(), 0.25);
 }
 
 // Cache management tests

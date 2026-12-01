@@ -235,6 +235,22 @@ TEST(RuntimeVariableManagerTest, GetVariable_KnownEmptyAndSensitiveValuesAreHand
   EXPECT_EQ(*manager->GetVariable("wal.enabled"), "true");
 }
 
+TEST(RuntimeVariableManagerTest, GetVariable_MonitoringAllowCidrsIsImmutableAndJoinedLikeAllowCidrs) {
+  Config config = MakeDefaultConfig();
+  auto defaulted = *RuntimeVariableManager::Create(config);
+  auto empty = defaulted->GetVariable("network.monitoring_allow_cidrs");
+  ASSERT_TRUE(empty) << empty.error().message();
+  EXPECT_TRUE(empty->empty());
+
+  config.network.monitoring_allow_cidrs = {"127.0.0.0/8", "10.0.0.0/8"};
+  auto manager = *RuntimeVariableManager::Create(config);
+  EXPECT_EQ(*manager->GetVariable("network.monitoring_allow_cidrs"), "127.0.0.0/8,10.0.0.0/8");
+
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("network.allow_cidrs"));
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("network.monitoring_allow_cidrs"));
+  EXPECT_FALSE(manager->SetVariable("network.monitoring_allow_cidrs", "10.0.0.0/8"));
+}
+
 // ============================================================================
 // GetVariable: unknown variable fails
 // ============================================================================

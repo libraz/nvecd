@@ -167,6 +167,7 @@ nlohmann::json ConfigToJson(const Config& config) {
   // Keep optional and empty values visible so CONFIG SHOW has the same
   // introspection surface as SHOW VARIABLES.
   json["network"]["allow_cidrs"] = config.network.allow_cidrs;
+  json["network"]["monitoring_allow_cidrs"] = config.network.monitoring_allow_cidrs;
 
   // Logging configuration
   json["logging"] = {

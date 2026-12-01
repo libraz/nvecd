@@ -92,7 +92,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `204` | CORS プリフライト（`OPTIONS`） |
 | `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`seeds`・`explain` の値 |
 | `401` | 対象ルートで資格情報がない、または誤っている |
-| `403` | 送信元アドレスが `network.allow_cidrs` の外側、またはハンドラからの権限エラー |
+| `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
 | `404` | 未知のルートまたはメソッド、未知のアイテム ID、スナップショットや設定ファイルが見つからない |
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み |
 | `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
@@ -411,13 +411,20 @@ TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキ
 
 ```json
 {
-  "network": {"tcp_enabled": true, "http_enabled": true, "allow_cidrs_configured": true},
+  "network": {
+    "tcp_enabled": true,
+    "http_enabled": true,
+    "allow_cidrs_configured": true,
+    "monitoring_allow_cidrs_configured": false
+  },
   "events": {
     "ctx_buffer_size": 50,
     "max_contexts": 0,
     "max_neighbors_per_item": 0,
     "min_support": 0.0,
-    "decay_interval_sec": 3600
+    "decay_interval_sec": 3600,
+    "retract_on_evict": false,
+    "seed_recency_floor": 1e-6
   },
   "vectors": {"default_dimension": 4},
   "similarity": {"default_top_k": 100, "fusion_alpha": 0.6},

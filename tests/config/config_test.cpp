@@ -531,6 +531,54 @@ TEST(ConfigTest, MalformedCidrEntryFailsValidation) {
 }
 
 /**
+ * @brief monitoring_allow_cidrs defaults to empty and is parsed from the network section
+ */
+TEST(ConfigTest, MonitoringAllowCidrsDefaultsEmptyAndLoads) {
+  EXPECT_TRUE(Config{}.network.monitoring_allow_cidrs.empty());
+
+  std::ofstream("monitoring_cidr_test_config.yaml")
+      << "network:\n  allow_cidrs:\n    - \"10.0.0.0/8\"\n  monitoring_allow_cidrs:\n    - \"127.0.0.0/8\"\n";
+  auto config_result = LoadConfig("monitoring_cidr_test_config.yaml");
+  ASSERT_TRUE(config_result) << config_result.error().message();
+  ASSERT_EQ(config_result->network.monitoring_allow_cidrs.size(), 1U);
+  EXPECT_EQ(config_result->network.monitoring_allow_cidrs[0], "127.0.0.0/8");
+  EXPECT_EQ(config_result->network.allow_cidrs, std::vector<std::string>{"10.0.0.0/8"});
+  std::remove("monitoring_cidr_test_config.yaml");
+}
+
+/**
+ * @brief monitoring_allow_cidrs is validated like allow_cidrs: /0 and /32 pass, /33 and non-CIDR entries fail
+ */
+TEST(ConfigTest, MonitoringAllowCidrsAreValidatedLikeAllowCidrs) {
+  Config config;
+  config.network.monitoring_allow_cidrs = {"0.0.0.0/0", "127.0.0.1/32"};
+  EXPECT_TRUE(ValidateConfig(config));
+
+  for (const char* bad : {"10.0.0.0/33", "999.9.9.9/8", "10.0.0.0", "10.0.0.0/"}) {
+    config.network.monitoring_allow_cidrs = {"127.0.0.1/32", bad};
+    auto result = ValidateConfig(config);
+    ASSERT_FALSE(result) << bad;
+    EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue) << bad;
+    EXPECT_NE(result.error().message().find("network.monitoring_allow_cidrs"), std::string::npos)
+        << result.error().message();
+  }
+
+  std::ofstream("monitoring_cidr_bad_config.yaml") << "network:\n  monitoring_allow_cidrs:\n    - \"10.0.0.0/33\"\n";
+  EXPECT_FALSE(LoadConfig("monitoring_cidr_bad_config.yaml"));
+  std::remove("monitoring_cidr_bad_config.yaml");
+}
+
+/**
+ * @brief A non-array monitoring_allow_cidrs value does not silently load as a list
+ */
+TEST(ConfigTest, MonitoringAllowCidrsRejectsNonArrayString) {
+  std::ofstream("monitoring_cidr_scalar_config.yaml") << "network:\n  monitoring_allow_cidrs: \"127.0.0.0/8\"\n";
+  auto config_result = LoadConfig("monitoring_cidr_scalar_config.yaml");
+  EXPECT_FALSE(config_result);
+  std::remove("monitoring_cidr_scalar_config.yaml");
+}
+
+/**
  * @brief requirepass is accepted only when a TCP client can send it in AUTH
  */
 TEST(ConfigTest, RequirepassMustBeSendableOverTcpAuth) {

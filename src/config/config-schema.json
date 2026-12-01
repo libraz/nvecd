@@ -584,6 +584,16 @@
           "example": [
             "127.0.0.1/32"
           ]
+        },
+        "monitoring_allow_cidrs": {
+          "type": "array",
+          "description": "CIDR list admitted to the HTTP health probes and /metrics only (empty = none)",
+          "description_ja": "HTTP のヘルスプローブと /metrics だけに接続を許可する CIDR のリスト（空 = なし）",
+          "items": {
+            "type": "string",
+            "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"
+          },
+          "default": []
         }
       }
     },

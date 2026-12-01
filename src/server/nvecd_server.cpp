@@ -201,6 +201,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     http_config.enable_cors = config_.api.http.enable_cors;
     http_config.cors_allow_origin = config_.api.http.cors_allow_origin;
     http_config.allow_cidrs = config_.network.allow_cidrs;
+    http_config.monitoring_allow_cidrs = config_.network.monitoring_allow_cidrs;
     http_config.requirepass = config_.security.requirepass;
     http_config.worker_threads = static_cast<size_t>(worker_threads);
     http_config.max_connections = static_cast<size_t>(std::max(0, config_.perf.max_connections));

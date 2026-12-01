@@ -300,6 +300,7 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
       rate_limiter_(rate_limiter) {
   bound_port_.store(config_.port, std::memory_order_release);
   parsed_allow_cidrs_ = utils::ParseCidrList(config_.allow_cidrs);
+  parsed_monitoring_allow_cidrs_ = utils::ParseCidrList(config_.monitoring_allow_cidrs);
 
   // Standalone HTTP users do not have NvecdServer's shared limiter. Build a
   // local one from the same config instead of silently bypassing rate limits.
@@ -479,6 +480,16 @@ void HttpServer::RegisterUncountedRoute(RouteMethod method, const std::string& p
                   [this, handler](const httplib::Request& req, httplib::Response& res) { (this->*handler)(req, res); });
 }
 
+void HttpServer::RegisterMonitoringRoute(const std::string& path, RouteHandler handler) {
+  RegisterUncountedRoute(RouteMethod::kGet, path, handler);
+  monitoring_routes_.insert(RouteKey(RouteMethodName(RouteMethod::kGet), path));
+}
+
+bool HttpServer::IsMonitoringRoute(const httplib::Request& req) const {
+  const std::string_view method = req.method == "HEAD" ? std::string_view("GET") : std::string_view(req.method);
+  return monitoring_routes_.count(RouteKey(method, req.path)) != 0;
+}
+
 void HttpServer::SetupRoutes() {
   // Each route names the TCP command it is the HTTP form of. That single
   // declaration decides both the authorization gate (via GetCommandPrivilege)
@@ -522,11 +533,11 @@ void HttpServer::SetupRoutes() {
   // Endpoints without a TCP counterpart: liveness/readiness probes and the
   // metrics scrape are transport concerns, not protocol commands, so they are
   // neither gated nor counted as commands.
-  RegisterUncountedRoute(RouteMethod::kGet, "/health", &HttpServer::HandleHealth);
-  RegisterUncountedRoute(RouteMethod::kGet, "/health/live", &HttpServer::HandleHealthLive);
-  RegisterUncountedRoute(RouteMethod::kGet, "/health/ready", &HttpServer::HandleHealthReady);
-  RegisterUncountedRoute(RouteMethod::kGet, "/health/detail", &HttpServer::HandleHealthDetail);
-  RegisterUncountedRoute(RouteMethod::kGet, "/metrics", &HttpServer::HandleMetrics);
+  RegisterMonitoringRoute("/health", &HttpServer::HandleHealth);
+  RegisterMonitoringRoute("/health/live", &HttpServer::HandleHealthLive);
+  RegisterMonitoringRoute("/health/ready", &HttpServer::HandleHealthReady);
+  RegisterMonitoringRoute("/health/detail", &HttpServer::HandleHealthDetail);
+  RegisterMonitoringRoute("/metrics", &HttpServer::HandleMetrics);
 }
 
 void HttpServer::SetupAccessControl() {
@@ -542,7 +553,10 @@ void HttpServer::SetupAccessControl() {
       SendError(res, status, message);
       return httplib::Server::HandlerResponse::Handled;
     };
-    if (!utils::IsIPAllowed(req.remote_addr, parsed_allow_cidrs_)) {
+    const bool allowed =
+        utils::IsIPAllowed(req.remote_addr, parsed_allow_cidrs_) ||
+        (IsMonitoringRoute(req) && utils::IsIPAllowed(req.remote_addr, parsed_monitoring_allow_cidrs_));
+    if (!allowed) {
       nvecd::utils::StructuredLog rejection;
       rejection.Event("server_warning").Field("type", "http_request_rejected_acl").Field("remote_addr", remote);
       if (parsed_allow_cidrs_.empty()) {
@@ -1004,6 +1018,7 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
     net_obj["tcp_enabled"] = full_config_->api.tcp.enable;
     net_obj["http_enabled"] = full_config_->api.http.enable;
     net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
+    net_obj["monitoring_allow_cidrs_configured"] = !full_config_->network.monitoring_allow_cidrs.empty();
     response["network"] = net_obj;
 
     // Event store config
@@ -1013,6 +1028,8 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
     events_obj["max_neighbors_per_item"] = full_config_->events.max_neighbors_per_item;
     events_obj["min_support"] = full_config_->events.min_support;
     events_obj["decay_interval_sec"] = full_config_->events.decay_interval_sec;
+    events_obj["retract_on_evict"] = full_config_->events.retract_on_evict;
+    events_obj["seed_recency_floor"] = full_config_->events.seed_recency_floor;
     response["events"] = events_obj;
 
     // Vector store config
