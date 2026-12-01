@@ -1544,6 +1544,11 @@ TEST_F(RequestDispatcherTest, CtxgetListsStatesOldestChangeFirst) {
   EXPECT_EQ(Dispatch("CTXGET u\r\n"), "OK CTXGET 3\r\nb 100 1001\r\nc 0 1002\r\na 50 1003\r\nEND\r\n");
 }
 
+TEST_F(RequestDispatcherTest, CtxgetServesANonAsciiContextName) {
+  ASSERT_EQ(Dispatch("EVENT \xE3\x81\x82 ADD seen 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("CTXGET \xE3\x81\x82\r\n"), "OK CTXGET 1\r\nseen 10 1000\r\nEND\r\n");
+}
+
 TEST_F(RequestDispatcherTest, CtxgetOfUnknownContextIsAnEmptyBlock) {
   EXPECT_EQ(Dispatch("CTXGET nobody\r\n"), "OK CTXGET 0\r\nEND\r\n");
   EXPECT_EQ(Dispatch("CTXGET 0\r\n"), "OK CTXGET 0\r\nEND\r\n");

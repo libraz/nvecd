@@ -207,6 +207,13 @@ TEST(CommandParserTest, ParseCtxgetAppliesTheContextIdRule) {
   EXPECT_EQ(result.error().message(), ValidateContextId("a\x01").error().message());
 }
 
+TEST(CommandParserTest, ParseCtxgetAcceptsANonAsciiContextName) {
+  auto result = ParseCommand("CTXGET \xE3\x81\x82");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->type, CommandType::kCtxget);
+  EXPECT_EQ(result->ctx, "\xE3\x81\x82");
+}
+
 // METASET command tests
 TEST(CommandParserTest, ParseMetaset_Valid) {
   auto result = ParseCommand("METASET item123 category:electronics,active:true");

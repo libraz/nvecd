@@ -2298,6 +2298,67 @@ TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidated) {
   }
 }
 
+TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidatedOnEveryDeleteRoute) {
+  const std::array<std::pair<const char*, char>, 2> escapes = {{{"%00", '\0'}, {"%0A", '\n'}}};
+  struct Route {
+    const char* path;
+    const char* field;
+    bool context;
+  };
+  for (const Route& route :
+       {Route{"/context", "ctx", true}, Route{"/item", "id", false}, Route{"/vecset", "id", false}}) {
+    for (const auto& [escape, decoded] : escapes) {
+      const std::string value = std::string("a") + decoded;
+      const std::string message = route.context ? server::ValidateContextId(value).error().message()
+                                                : server::ValidateItemId(value).error().message();
+      const std::string target = std::string(route.path) + "?" + route.field + "=a" + escape;
+      auto res = Send("DELETE", target);
+      ASSERT_TRUE(res) << target;
+      EXPECT_EQ(res->status, 400) << target;
+      EXPECT_EQ(json::parse(res->body), json({{"error", message}})) << target;
+    }
+  }
+  ExpectUntouched("control characters on DELETE");
+}
+
+TEST_F(HttpIdentifierSourceTest, NonAsciiContextMatchesTheTcpBlock) {
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  ASSERT_EQ(dispatcher.Dispatch("EVENT \xE3\x81\x82 ADD seen 10 timestamp=1000\r\n", conn), "OK EVENT\r\n");
+  EXPECT_EQ(dispatcher.Dispatch("CTXGET \xE3\x81\x82\r\n", conn), "OK CTXGET 1\r\nseen 10 1000\r\nEND\r\n");
+
+  auto res = Send("GET", "/context?ctx=%E3%81%82");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(json::parse(res->body), json::parse("{\"status\":\"ok\",\"ctx\":\"\xE3\x81\x82\",\"count\":1,"
+                                                "\"states\":[{\"id\":\"seen\",\"score\":10,\"timestamp\":1000}]}"));
+}
+
+TEST_F(HttpIdentifierSourceTest, EqualsSignInTheValueIsPartOfTheIdentifier) {
+  // The value starts after the first '='; "a=b" has no space or control byte, so ValidateContextId accepts it.
+  ASSERT_TRUE(server::ValidateContextId("a=b").has_value());
+  auto res = Send("GET", "/context?ctx=a=b");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(json::parse(res->body), json::parse(R"({"status":"ok","ctx":"a=b","count":0,"states":[]})"));
+  ExpectUntouched("equals sign in value");
+}
+
+TEST_F(HttpIdentifierSourceTest, EmptyKeyIsNotTheField) {
+  auto res = Send("GET", "/context?=a");
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 400);
+  EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: "}}));
+  ExpectUntouched("empty key on GET");
+
+  // Without the field in the query, DELETE reads its identifier from the body.
+  auto removed = Send("DELETE", "/context?=a", R"({"ctx":"a"})");
+  ASSERT_TRUE(removed);
+  EXPECT_EQ(removed->status, 200) << removed->body;
+  EXPECT_EQ(json::parse(removed->body), json({{"status", "ok"}}));
+  EXPECT_FALSE(event_store_->HasContext("a"));
+}
+
 TEST_F(HttpIdentifierSourceTest, QueryWithNoPairsNamesNoField) {
   // The trailing '?' and the empty segments reach the server as written.
   for (const char* target : {"/context?", "/context?&", "/context?&&"}) {
