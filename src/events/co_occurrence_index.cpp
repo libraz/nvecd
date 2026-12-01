@@ -6,6 +6,7 @@
 #include "events/co_occurrence_index.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <iterator>
@@ -205,7 +206,7 @@ void CoOccurrenceIndex::RetractContext(std::vector<ItemState> states, const Inge
 
 void CoOccurrenceIndex::RetractLeadingStates(std::vector<ItemState> states, size_t count,
                                              const IngestOptions& options) {
-  count = std::min(count, states.size());
+  assert(count <= states.size());
   for (size_t i = 0; i < count; ++i) {
     ItemState cleared = states[i];
     cleared.score = 0;

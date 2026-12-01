@@ -3,8 +3,9 @@
  * @brief Applies what the event store reports for one event to the co-occurrence index
  *
  * The store decides what an event changed and which states it dropped; the
- * server, the snapshot loader and the benchmarks all hand that report to the
- * index through these helpers, so the order of the updates is defined once.
+ * server and the test feed hand that report to the index through
+ * ApplyIngestResult, so the order of the updates is defined once. The snapshot
+ * loader shares MakeIngestOptions.
  */
 
 #pragma once

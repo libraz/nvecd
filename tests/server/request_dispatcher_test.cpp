@@ -50,9 +50,8 @@ class RequestDispatcherTest : public ::testing::Test {
  protected:
   void SetUp() override {
     config_ = std::make_unique<nvecd::config::Config>();
-
-    nvecd::config::EventsConfig events_cfg;
-    event_store_ = std::make_unique<nvecd::events::EventStore>(events_cfg);
+    config_->events = events_cfg_;
+    event_store_ = std::make_unique<nvecd::events::EventStore>(events_cfg_);
 
     co_index_ = std::make_unique<nvecd::events::CoOccurrenceIndex>();
 
@@ -111,6 +110,8 @@ class RequestDispatcherTest : public ::testing::Test {
     return dispatcher_->Dispatch(request, conn_ctx);
   }
 
+  /// Events settings both the store and the server read; set before SetUp to vary them.
+  nvecd::config::EventsConfig events_cfg_;
   ServerStats stats_;
   std::atomic<bool> loading_{false};
   std::atomic<bool> read_only_{false};
@@ -758,6 +759,38 @@ TEST_F(RequestDispatcherTest, VectorsSimCacheSurvivesUnrelatedEventMutation) {
   const auto hits_before = cache_->GetStatistics().cache_hits;
   EXPECT_NE(Dispatch("SIM query 5 using=vectors\r\n").find("OK RESULTS 1"), std::string::npos);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1);
+}
+
+/// Fixture whose store retracts what its buffer cap drops.
+class RequestDispatcherRetractTest : public RequestDispatcherTest {
+ protected:
+  void SetUp() override {
+    events_cfg_.ctx_buffer_size = 10;
+    events_cfg_.retract_on_evict = true;
+    RequestDispatcherTest::SetUp();
+  }
+};
+
+TEST_F(RequestDispatcherRetractTest, EvictingAStateInvalidatesCachedAnswersForTheEvictedItem) {
+  nvecd::cache::CachePolicy item_policy;
+  item_policy.enabled = true;
+  cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
+
+  for (const char* item : {"oldest", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9"}) {
+    ASSERT_NE(Dispatch(std::string("EVENT c ADD ") + item + " 100\r\n").find("OK"), std::string::npos) << item;
+  }
+  ASSERT_NE(Dispatch("SIM oldest 20 using=events\r\n").find("OK RESULTS 9"), std::string::npos);
+  const auto hits_warm = cache_->GetStatistics().cache_hits;
+  ASSERT_NE(Dispatch("SIM oldest 20 using=events\r\n").find("OK RESULTS 9"), std::string::npos);
+  ASSERT_EQ(cache_->GetStatistics().cache_hits, hits_warm + 1);
+
+  // A tenth item in the full context drops "oldest" and retracts everything it contributed.
+  ASSERT_NE(Dispatch("EVENT c ADD newcomer 100\r\n").find("OK"), std::string::npos);
+  ASSERT_EQ(event_store_->GetStatistics().states_evicted, 1U);
+
+  const auto hits_before = cache_->GetStatistics().cache_hits;
+  EXPECT_EQ(Dispatch("SIM oldest 20 using=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
 TEST_F(RequestDispatcherTest, EventsSimCacheSurvivesUnrelatedVectorMutation) {
