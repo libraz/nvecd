@@ -1660,6 +1660,54 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
   EXPECT_EQ(json::parse(unknown->body)["error"], "Unknown field: extra");
 }
 
+TEST_F(HttpServerTest, CtxdelMirrorsTcp) {
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  // Two contexts with the same content, one removed over each surface, and a third that stays.
+  for (const char* ctx : {"u_tcp", "u_http"}) {
+    ASSERT_EQ(dispatcher.Dispatch(std::string("EVENT ") + ctx + " ADD a 10\r\n", conn), "OK EVENT\r\n");
+    ASSERT_EQ(dispatcher.Dispatch(std::string("EVENT ") + ctx + " ADD b 20\r\n", conn), "OK EVENT\r\n");
+  }
+  ASSERT_EQ(dispatcher.Dispatch("EVENT keep ADD a 3\r\n", conn), "OK EVENT\r\n");
+  ASSERT_EQ(dispatcher.Dispatch("EVENT keep ADD b 4\r\n", conn), "OK EVENT\r\n");
+  ASSERT_FLOAT_EQ(co_index_->GetScore("a", "b"), 412.0F);
+
+  ASSERT_EQ(dispatcher.Dispatch("CTXDEL u_tcp\r\n", conn), "OK CTXDEL\r\n");
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 212.0F);
+
+  auto removed = client_->Delete("/context", R"({"ctx":"u_http"})", "application/json");
+  ASSERT_TRUE(removed);
+  ASSERT_EQ(removed->status, 200) << removed->body;
+  EXPECT_EQ(json::parse(removed->body), json({{"status", "ok"}}));
+  EXPECT_FALSE(event_store_->HasContext("u_http"));
+  EXPECT_TRUE(event_store_->HasContext("keep"));
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 12.0F);
+
+  // A repeated and an unknown context succeed and change nothing.
+  const auto generation = co_index_->GetGeneration();
+  EXPECT_EQ(client_->Delete("/context", R"({"ctx":"u_http"})", "application/json")->status, 200);
+  EXPECT_EQ(client_->Delete("/context", R"({"ctx":"never_existed"})", "application/json")->status, 200);
+  EXPECT_EQ(co_index_->GetGeneration(), generation);
+
+  auto top = client_->Post("/top", R"({"top_k":3})", "application/json");
+  ASSERT_TRUE(top);
+  ASSERT_EQ(top->status, 200) << top->body;
+  const auto tcp_top = TcpRows(dispatcher.Dispatch("TOP 3\r\n", conn));
+  ASSERT_TRUE(tcp_top.has_value());
+  ASSERT_EQ(tcp_top->size(), 2U);
+  ExpectSameRows(tcp_top, HttpRows(json::parse(top->body)), "TOP after CTXDEL");
+
+  auto bad_ctx = client_->Delete("/context", R"({"ctx":"bad ctx"})", "application/json");
+  ASSERT_TRUE(bad_ctx);
+  EXPECT_EQ(bad_ctx->status, 400);
+  EXPECT_EQ(json::parse(bad_ctx->body)["error"], server::ValidateContextId("bad ctx").error().message());
+  auto wrong_field = client_->Delete("/context", R"({"id":"keep"})", "application/json");
+  ASSERT_TRUE(wrong_field);
+  EXPECT_EQ(wrong_field->status, 400);
+  EXPECT_EQ(json::parse(wrong_field->body)["error"], "Unknown field: id");
+  EXPECT_TRUE(event_store_->HasContext("keep"));
+}
+
 TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
   const auto expect_400 = [&](const std::string& path, const json& body, const std::string& message) {
     auto res = client_->Post(path, body.dump(), "application/json");
@@ -2142,13 +2190,14 @@ struct GatedRoute {
 /// Every route whose command type carries a write or admin privilege. The
 /// route table derives the gate from GetCommandPrivilege, so this list is the
 /// externally observable form of that classification.
-const std::array<GatedRoute, 14> kGatedRoutes = {
+const std::array<GatedRoute, 15> kGatedRoutes = {
     GatedRoute{"POST", "/event", R"({"ctx":"c","id":"gated","type":"ADD","score":1})"},
     GatedRoute{"POST", "/events", R"({"events":[{"ctx":"c","id":"gated","type":"ADD","score":1}]})"},
     GatedRoute{"POST", "/vecset", R"({"id":"gated","vector":[0.1,0.2,0.3,0.4]})"},
     GatedRoute{"DELETE", "/vecset", R"({"id":"seeded"})"},
     GatedRoute{"POST", "/metaset", R"({"id":"seeded","metadata":{"k":"v"}})"},
     GatedRoute{"DELETE", "/item", R"({"id":"seeded"})"},
+    GatedRoute{"DELETE", "/context", R"({"ctx":"c"})"},
     GatedRoute{"POST", "/dump/save", R"({"filepath":"gated.dmp"})"},
     GatedRoute{"POST", "/dump/load", R"({"filepath":"gated.dmp"})"},
     GatedRoute{"POST", "/dump/verify", R"({"filepath":"gated.dmp"})"},

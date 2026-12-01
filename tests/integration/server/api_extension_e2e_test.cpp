@@ -273,6 +273,61 @@ TEST_F(ApiExtensionE2ETest, BackwardCompatSIMVWithoutParams) {
   EXPECT_TRUE(response.find("OK") != std::string::npos);
 }
 
+// --- CTXDEL over both surfaces ---
+
+TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
+  server_->Stop();
+  config_.api.http.enable = true;
+  config_.api.http.bind = "127.0.0.1";
+  config_.api.http.port = 0;
+  server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
+  ASSERT_TRUE(server_->Start().has_value());
+  port_ = server_->GetPort();
+  ASSERT_GT(server_->GetHttpPort(), 0);
+  httplib::Client http("127.0.0.1", server_->GetHttpPort());
+  TcpClient tcp("127.0.0.1", port_);
+
+  // Two disjoint item sets with the same shape: one context to remove and one to keep in each.
+  for (const std::string side : {"tcp", "http"}) {
+    ASSERT_EQ(tcp.SendCommand("EVENT gone_" + side + " ADD " + side + "_a 10"), "OK EVENT\r\n");
+    ASSERT_EQ(tcp.SendCommand("EVENT gone_" + side + " ADD " + side + "_b 20"), "OK EVENT\r\n");
+    ASSERT_EQ(tcp.SendCommand("EVENT keep_" + side + " ADD " + side + "_a 3"), "OK EVENT\r\n");
+    ASSERT_EQ(tcp.SendCommand("EVENT keep_" + side + " ADD " + side + "_b 4"), "OK EVENT\r\n");
+    ASSERT_EQ(tcp.SendCommand("SIM " + side + "_a 10 using=events"), "OK RESULTS 1\r\n" + side + "_b 212.0000\r\n");
+  }
+  ASSERT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "4");
+
+  EXPECT_EQ(tcp.SendCommand("CTXDEL gone_tcp"), "OK CTXDEL\r\n");
+  auto removed = http.Delete("/context", R"({"ctx":"gone_http"})", "application/json");
+  ASSERT_TRUE(removed);
+  ASSERT_EQ(removed->status, 200) << removed->body;
+  EXPECT_EQ(nlohmann::json::parse(removed->body), nlohmann::json({{"status", "ok"}}));
+
+  // Each side keeps exactly what its other context contributed: 3 * 4, and scores 3 and 4.
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "2");
+  for (const std::string side : {"tcp", "http"}) {
+    EXPECT_EQ(tcp.SendCommand("SIM " + side + "_a 10 using=events"), "OK RESULTS 1\r\n" + side + "_b 12.0000\r\n");
+    EXPECT_EQ(tcp.SendCommand("REC gone_" + side + " 10 using=events"), "OK RESULTS 0\r\n");
+  }
+  EXPECT_EQ(tcp.SendCommand("TOP 10"),
+            "OK RESULTS 4\r\nhttp_b 4.0000\r\ntcp_b 4.0000\r\nhttp_a 3.0000\r\ntcp_a 3.0000\r\n");
+
+  // Removing a context that does not exist succeeds on both surfaces and changes nothing.
+  EXPECT_EQ(tcp.SendCommand("CTXDEL gone_tcp"), "OK CTXDEL\r\n");
+  auto repeated = http.Delete("/context", R"({"ctx":"gone_http"})", "application/json");
+  ASSERT_TRUE(repeated);
+  EXPECT_EQ(repeated->status, 200);
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "2");
+
+  // The same context id rule refuses the request on both surfaces.
+  const std::string tcp_error = tcp.SendCommand("CTXDEL bad\x01id");
+  ASSERT_EQ(tcp_error.rfind("ERROR ", 0), 0U) << tcp_error;
+  auto refused = http.Delete("/context", nlohmann::json({{"ctx", "bad\x01id"}}).dump(), "application/json");
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->status, 400);
+  EXPECT_EQ("ERROR " + nlohmann::json::parse(refused->body)["error"].get<std::string>() + "\r\n", tcp_error);
+}
+
 // --- HTTP surface through the real NvecdServer wiring ---
 
 /**

@@ -12,6 +12,7 @@
 #include <sys/types.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,8 @@ struct SnapshotResult {
   uint64_t start_time = 0;    ///< When snapshot started (unix timestamp)
   uint64_t end_time = 0;      ///< When snapshot completed (unix timestamp)
   uint64_t wal_sequence = 0;  ///< WAL sequence captured under the pre-fork barrier (0 = WAL disabled)
+  uint64_t file_size = 0;     ///< Size of the published file in bytes (completed snapshots only)
+  uint64_t duration_ms = 0;   ///< Milliseconds from start to completion (completed snapshots only)
 };
 
 /**
@@ -150,6 +153,9 @@ class ForkSnapshotWriter {
    */
   bool IsInProgress() const;
 
+  /// True while a snapshot child has not finished its handshake; never publishes the outcome.
+  bool IsChildRunning() const;
+
   /**
    * @brief Wait for the active snapshot to reach a terminal state (blocking)
    *
@@ -168,6 +174,7 @@ class ForkSnapshotWriter {
 
   mutable std::mutex status_mutex_;
   SnapshotResult current_result_;
+  std::chrono::steady_clock::time_point started_at_;  ///< Monotonic start of the current snapshot
 
   /// Durability handshake of the snapshot currently in flight (null when idle).
   std::shared_ptr<SnapshotSession> session_;

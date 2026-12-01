@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iterator>
 
 #include "events/id_validation.h"
 #include "utils/container_memory.h"
@@ -20,19 +21,9 @@ EventStore::EventStore(const config::EventsConfig& config) : config_(config) {
   if (config_.dedup_window_sec > 0 && config_.dedup_cache_size > 0) {
     dedup_cache_ = std::make_unique<DedupCache>(config_.dedup_cache_size, config_.dedup_window_sec);
   }
-
-  // Initialize state cache for SET/DEL type (last-value based)
-  if (config_.dedup_cache_size > 0) {
-    state_cache_ = std::make_unique<StateCache>(config_.dedup_cache_size);
-  }
 }
 
 namespace {
-
-/// @brief Minimum valid event score (inclusive).
-constexpr int kMinEventScore = 0;
-/// @brief Maximum valid event score (inclusive).
-constexpr int kMaxEventScore = 100;
 
 /// @brief Resolve a request timestamp, substituting current time for 0.
 uint64_t ResolveTimestamp(uint64_t timestamp) {
@@ -43,11 +34,46 @@ uint64_t ResolveTimestamp(uint64_t timestamp) {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count());
 }
 
-/// @brief Resolve and validate a live request; DEL carries no weight and is stored with score 0.
+/// @brief Resolve and validate a live request; DEL carries no weight and is applied with score 0.
 utils::Expected<ValidatedEvent, utils::Error> ValidateLiveEvent(const std::string& ctx, const std::string& id,
                                                                 int score, EventType type, uint64_t timestamp) {
   const int stored_score = (type == EventType::DEL) ? 0 : score;
   return EventValidator::Validate(ctx, Event(id, stored_score, ResolveTimestamp(timestamp), type));
+}
+
+/// @brief The state an event leads to and whether that differs from the current one.
+struct NextState {
+  int score{0};
+  uint64_t timestamp{0};
+  bool changes{true};
+};
+
+/// @brief Apply @p event's verb to @p old (null when the item has no state in the context).
+NextState ComputeNextState(const ItemState* old, const Event& event) {
+  NextState next;
+  switch (event.type) {
+    case EventType::ADD:
+      next.score = std::min(kMaxStateScore, (old != nullptr ? old->score : 0) + event.score);
+      break;
+    case EventType::SET:
+      next.score = event.score;
+      break;
+    case EventType::DEL:
+      next.score = 0;
+      break;
+  }
+  // A late event never moves the state's recency backwards.
+  next.timestamp = old != nullptr ? std::max(old->timestamp, event.timestamp) : event.timestamp;
+  next.changes = old == nullptr || next.score != old->score || next.timestamp != old->timestamp;
+  return next;
+}
+
+/// @brief The state of @p item_id in @p states, or null.
+template <typename States>
+auto FindState(States& states, const std::string& item_id) -> decltype(states.data()) {
+  const auto found = std::find_if(states.begin(), states.end(),
+                                  [&item_id](const ItemState& state) { return state.item_id == item_id; });
+  return found == states.end() ? nullptr : &*found;
 }
 
 }  // namespace
@@ -73,33 +99,20 @@ utils::Expected<ValidatedEvent, utils::Error> EventValidator::Validate(const std
                            "Invalid event type: " + std::to_string(static_cast<unsigned int>(event.type))));
   }
 
-  // Score range. DEL carries no weight, so it is stored as exactly 0; ADD and
-  // SET are bounded so the co-occurrence product (score1 * score2) cannot be
-  // driven out of its expected [0, 10000] range.
+  // Score range. DEL carries no weight, so it is exactly 0; ADD and SET are
+  // bounded so the co-occurrence product (score1 * score2) cannot be driven
+  // out of its expected [0, 10000] range.
   if (event.type == EventType::DEL) {
     if (event.score != 0) {
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventInvalidScore,
                                                     "DEL score must be 0, got " + std::to_string(event.score)));
     }
-  } else if (event.score < kMinEventScore || event.score > kMaxEventScore) {
+  } else if (event.score < kMinStateScore || event.score > kMaxStateScore) {
     return utils::MakeUnexpected(utils::MakeError(
         utils::ErrorCode::kEventInvalidScore, "Score must be in range [0, 100], got " + std::to_string(event.score)));
   }
 
   return ValidatedEvent(ContextEvent{ctx, event});
-}
-
-utils::Expected<void, utils::Error> EventStore::AddEvent(const std::string& ctx, const std::string& id, int score,
-                                                         EventType type, uint64_t timestamp) {
-  auto validated = ValidateLiveEvent(ctx, id, score, type, timestamp);
-  if (!validated) {
-    utils::LogEventStoreError("add_event", ctx, validated.error().message());
-    return utils::MakeUnexpected(validated.error());
-  }
-
-  std::unique_lock lock(mutex_);
-  IngestValidatedLocked(*validated, nullptr);
-  return {};
 }
 
 utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEvent(const std::string& ctx,
@@ -110,66 +123,43 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
   if (!validated) {
     return utils::MakeUnexpected(validated.error());
   }
-  const uint64_t resolved_timestamp = validated->Get().event.timestamp;
+  const Event& event = validated->Get().event;
 
   std::shared_lock lock(mutex_);
   PreparedEvent prepared;
-  prepared.event = validated->Get().event;
-  // A deleted item is decided before either cache is consulted.
+  prepared.event = event;
+  // A deleted item is decided before the dedup window or the state is consulted.
   if (deleted_items_.count(id) != 0) {
     prepared.deleted_item = true;
     return prepared;
   }
-  switch (type) {
-    case EventType::ADD:
-      prepared.deduped =
-          dedup_cache_ != nullptr && dedup_cache_->WouldDeduplicate(EventKey(ctx, id, score), resolved_timestamp);
-      break;
-    case EventType::SET:
-      prepared.deduped = state_cache_ != nullptr && state_cache_->WouldDeduplicateSet(StateKey(ctx, id), score);
-      break;
-    case EventType::DEL:
-      prepared.deduped = state_cache_ != nullptr && state_cache_->WouldDeduplicateDel(StateKey(ctx, id));
-      break;
+  const auto states = ctx_states_.find(ctx);
+  const ItemState* old = states != ctx_states_.end() ? FindState(states->second, id) : nullptr;
+  if (!ComputeNextState(old, event).changes) {
+    prepared.deduped = true;
+  } else if (type == EventType::ADD) {
+    prepared.deduped =
+        dedup_cache_ != nullptr && dedup_cache_->WouldDeduplicate(EventKey(ctx, id, event.score), event.timestamp);
   }
   return prepared;
 }
 
-utils::Expected<EventStore::IngestResult, utils::Error> EventStore::AddEventAndGetPrior(const std::string& ctx,
-                                                                                        const std::string& id,
-                                                                                        int score, EventType type,
-                                                                                        uint64_t timestamp) {
+utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ApplyEvent(const std::string& ctx,
+                                                                               const std::string& id, int score,
+                                                                               EventType type, uint64_t timestamp,
+                                                                               double decay_log) {
   auto validated = ValidateLiveEvent(ctx, id, score, type, timestamp);
   if (!validated) {
-    utils::LogEventStoreError("add_event", ctx, validated.error().message());
+    utils::LogEventStoreError("apply_event", ctx, validated.error().message());
     return utils::MakeUnexpected(validated.error());
   }
 
   std::unique_lock lock(mutex_);
-  IngestResult result;
-  IngestValidatedLocked(*validated, &result);
-  return result;
-}
-
-utils::Expected<void, utils::Error> EventStore::RestoreEvent(const std::string& ctx, const Event& event) {
-  // Same validator as the live path: the score value, type and timestamp are
-  // preserved verbatim, but an untrusted snapshot or WAL record cannot use that
-  // to plant something the live path would have refused.
-  auto validated = EventValidator::Validate(ctx, event);
-  if (!validated) {
-    utils::LogEventStoreError("restore_event", ctx, validated.error().message());
-    return utils::MakeUnexpected(validated.error());
-  }
-
-  std::unique_lock lock(mutex_);
-  total_events_.fetch_add(1, std::memory_order_relaxed);
-  AppendValidatedLocked(*validated, nullptr);
-  SeedCachesLocked(*validated);
-  return {};
+  return ApplyValidatedLocked(*validated, decay_log, DedupMode::kJudge);
 }
 
 utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(const std::string& ctx,
-                                                                                const Event& event) {
+                                                                                const Event& event, double decay_log) {
   auto validated = EventValidator::Validate(ctx, event);
   if (!validated) {
     utils::LogEventStoreError("replay_event", ctx, validated.error().message());
@@ -177,26 +167,72 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(
   }
 
   std::unique_lock lock(mutex_);
+  return ApplyValidatedLocked(*validated, decay_log, DedupMode::kSeed);
+}
+
+utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& ctx, const ItemState& state) {
+  auto ctx_valid = ValidateIdentifier("Context", ctx);
+  if (!ctx_valid) {
+    utils::LogEventStoreError("restore_state", ctx, ctx_valid.error().message());
+    return utils::MakeUnexpected(ctx_valid.error());
+  }
+  auto state_valid = ValidateItemState(state);
+  if (!state_valid) {
+    utils::LogEventStoreError("restore_state", ctx, state_valid.error().message());
+    return utils::MakeUnexpected(state_valid.error());
+  }
+
+  std::unique_lock lock(mutex_);
+  const auto existing = ctx_states_.find(ctx);
+  if (existing != ctx_states_.end() && FindState(existing->second, state.item_id) != nullptr) {
+    auto error = utils::MakeError(utils::ErrorCode::kEventStoreError,
+                                  "Context already holds a state for item: " + state.item_id);
+    utils::LogEventStoreError("restore_state", ctx, error.message());
+    return utils::MakeUnexpected(error);
+  }
+
+  auto& states = ContextStatesLocked(ctx);
+  TouchContextLocked(ctx);
+  if (!states.empty() && states.size() >= config_.ctx_buffer_size) {
+    states.erase(states.begin());
+    states_evicted_.fetch_add(1, std::memory_order_relaxed);
+  }
+  states.push_back(state);
   total_events_.fetch_add(1, std::memory_order_relaxed);
-  IngestResult result;
-  result.stored_event = event;
-  AppendValidatedLocked(*validated, &result.prior_events);
-  SeedCachesLocked(*validated);
-  return result;
+  return {};
+}
+
+utils::Expected<void, utils::Error> EventStore::RestoreLegacyEvent(const std::string& ctx, const Event& event) {
+  // Same validator as the live path: an untrusted snapshot cannot plant
+  // something the live path would have refused.
+  auto validated = EventValidator::Validate(ctx, event);
+  if (!validated) {
+    utils::LogEventStoreError("restore_event", ctx, validated.error().message());
+    return utils::MakeUnexpected(validated.error());
+  }
+
+  std::unique_lock lock(mutex_);
+  // Position 0.0 marks the state as carried over: its contribution is not tracked.
+  ApplyValidatedLocked(*validated, 0.0, DedupMode::kSkip);
+  return {};
 }
 
 EventStore::ItemDeletion EventStore::DeleteItem(const std::string& item_id) {
   std::unique_lock lock(mutex_);
   ItemDeletion deletion;
   deletion.newly_deleted = deleted_items_.insert(item_id).second;
-  for (auto it = ctx_events_.begin(); it != ctx_events_.end();) {
-    deletion.events_removed += it->second.RemoveIf([&item_id](const Event& event) { return event.item_id == item_id; });
-    if (it->second.Size() != 0) {
+  for (auto it = ctx_states_.begin(); it != ctx_states_.end();) {
+    auto& states = it->second;
+    const auto kept = std::remove_if(states.begin(), states.end(),
+                                     [&item_id](const ItemState& state) { return state.item_id == item_id; });
+    deletion.states_removed += static_cast<size_t>(std::distance(kept, states.end()));
+    states.erase(kept, states.end());
+    if (!states.empty()) {
       ++it;
       continue;
     }
     DropLruEntryLocked(it->first);
-    it = ctx_events_.erase(it);
+    it = ctx_states_.erase(it);
     ++deletion.contexts_removed;
   }
   return deletion;
@@ -224,23 +260,42 @@ utils::Expected<void, utils::Error> EventStore::RestoreDeletedItem(const std::st
   return {};
 }
 
-std::vector<Event> EventStore::GetEvents(const std::string& ctx) const {
+std::vector<ItemState> EventStore::GetStates(const std::string& ctx) const {
   std::shared_lock lock(mutex_);
 
-  auto it = ctx_events_.find(ctx);
-  if (it == ctx_events_.end()) {
+  auto it = ctx_states_.find(ctx);
+  if (it == ctx_states_.end()) {
     return {};
   }
 
-  return it->second.GetAll();
+  return it->second;
+}
+
+std::optional<std::vector<ItemState>> EventStore::RemoveContext(const std::string& ctx) {
+  std::unique_lock lock(mutex_);
+
+  auto it = ctx_states_.find(ctx);
+  if (it == ctx_states_.end()) {
+    return std::nullopt;
+  }
+
+  std::vector<ItemState> states = std::move(it->second);
+  ctx_states_.erase(it);
+  DropLruEntryLocked(ctx);
+  return states;
+}
+
+bool EventStore::HasContext(const std::string& ctx) const {
+  std::shared_lock lock(mutex_);
+  return ctx_states_.count(ctx) != 0;
 }
 
 size_t EventStore::GetContextCount() const {
   std::shared_lock lock(mutex_);
-  return ctx_events_.size();
+  return ctx_states_.size();
 }
 
-std::vector<std::string> EventStore::GetAllContexts() const {
+std::vector<std::string> EventStore::GetContextsByWriteRecency() const {
   std::shared_lock lock(mutex_);
 
   return std::vector<std::string>(ctx_lru_.begin(), ctx_lru_.end());
@@ -248,7 +303,7 @@ std::vector<std::string> EventStore::GetAllContexts() const {
 
 void EventStore::Clear() {
   std::unique_lock lock(mutex_);
-  ctx_events_.clear();
+  ctx_states_.clear();
   ctx_lru_.clear();
   ctx_lru_pos_.clear();
   total_events_.store(0, std::memory_order_relaxed);
@@ -258,9 +313,6 @@ void EventStore::Clear() {
   if (dedup_cache_) {
     dedup_cache_->Clear();
   }
-  if (state_cache_) {
-    state_cache_->Clear();
-  }
 }
 
 void EventStore::SwapState(EventStore& other) {
@@ -268,7 +320,7 @@ void EventStore::SwapState(EventStore& other) {
     return;
   }
   std::scoped_lock lock(mutex_, other.mutex_);
-  ctx_events_.swap(other.ctx_events_);
+  ctx_states_.swap(other.ctx_states_);
   // std::list::swap keeps iterators valid, so the position map stays paired
   // with its list as long as both are swapped together.
   ctx_lru_.swap(other.ctx_lru_);
@@ -286,25 +338,30 @@ void EventStore::SwapState(EventStore& other) {
                                      std::memory_order_relaxed);
   other.deleted_item_events_dropped_.store(this_dropped, std::memory_order_relaxed);
   dedup_cache_.swap(other.dedup_cache_);
-  state_cache_.swap(other.state_cache_);
+  // Eviction counters are cumulative for the process: evictions made while staging count here.
+  contexts_evicted_.fetch_add(other.contexts_evicted_.exchange(0, std::memory_order_relaxed),
+                              std::memory_order_relaxed);
+  states_evicted_.fetch_add(other.states_evicted_.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
 }
 
 EventStoreStatistics EventStore::GetStatistics() const {
   std::shared_lock lock(mutex_);
 
   EventStoreStatistics stats;
-  stats.active_contexts = ctx_events_.size();
+  stats.active_contexts = ctx_states_.size();
   stats.total_events = total_events_.load(std::memory_order_relaxed);
   stats.deduped_events = deduped_events_.load(std::memory_order_relaxed);
   stats.deleted_items = deleted_items_.size();
   stats.deleted_item_events_dropped = deleted_item_events_dropped_.load(std::memory_order_relaxed);
+  stats.contexts_evicted = contexts_evicted_.load(std::memory_order_relaxed);
+  stats.states_evicted = states_evicted_.load(std::memory_order_relaxed);
 
-  // Count currently stored events
+  // Count currently stored states
   size_t stored = 0;
-  for (const auto& [ctx, ring_buffer] : ctx_events_) {
-    stored += ring_buffer.Size();
+  for (const auto& [ctx, states] : ctx_states_) {
+    stored += states.size();
   }
-  stats.stored_events = stored;
+  stats.stored_states = stored;
 
   // Estimate memory usage
   stats.memory_bytes = MemoryUsageLocked();
@@ -323,10 +380,10 @@ size_t EventStore::MemoryUsageLocked() const {
   // Base container overhead
   total += sizeof(*this);
 
-  total += utils::UnorderedBookkeeping(ctx_events_) + utils::UnorderedBookkeeping(ctx_lru_pos_);
+  total += utils::UnorderedBookkeeping(ctx_states_) + utils::UnorderedBookkeeping(ctx_lru_pos_);
 
-  // Ring buffers and context strings
-  for (const auto& [ctx, ring_buffer] : ctx_events_) {
+  // State lists and context strings
+  for (const auto& [ctx, states] : ctx_states_) {
     // Context string
     total += sizeof(std::string) + ctx.capacity();
 
@@ -335,13 +392,14 @@ size_t EventStore::MemoryUsageLocked() const {
     total += sizeof(std::string) + ctx.capacity() + utils::kListNodeOverhead;
     total += sizeof(std::string) + ctx.capacity() + sizeof(std::list<std::string>::iterator);
 
-    // Heap storage behind each event's item_id. Traversed in place: materializing
-    // events with GetAll() would deep-copy each one on every statistics read.
-    ring_buffer.ForEach([&total](const Event& event) { total += event.item_id.capacity(); });
+    // Heap storage behind each state's item_id.
+    for (const auto& state : states) {
+      total += state.item_id.capacity();
+    }
 
-    // Ring buffer overhead; the event slots themselves are counted once, here.
-    total += sizeof(RingBuffer<Event>);
-    total += config_.ctx_buffer_size * sizeof(Event);
+    // The list is allocated lazily, so what counts is what it actually reserved.
+    total += sizeof(std::vector<ItemState>);
+    total += states.capacity() * sizeof(ItemState);
   }
 
   total += utils::UnorderedBookkeeping(deleted_items_);
@@ -352,112 +410,81 @@ size_t EventStore::MemoryUsageLocked() const {
   if (dedup_cache_) {
     total += dedup_cache_->MemoryUsage();
   }
-  if (state_cache_) {
-    total += state_cache_->MemoryUsage();
-  }
 
   return total;
 }
 
-void EventStore::IngestValidatedLocked(const ValidatedEvent& validated, IngestResult* result) {
+EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& validated, double decay_log,
+                                                          DedupMode dedup) {
   const ContextEvent& pair = *validated;
   const Event& event = pair.event;
+  IngestResult result;
 
   // Checked before any counter or cache moves: a deleted item's event is neither processed nor deduplicated.
-  if (deleted_items_.count(event.item_id) != 0) {
+  if (dedup != DedupMode::kSkip && deleted_items_.count(event.item_id) != 0) {
     deleted_item_events_dropped_.fetch_add(1, std::memory_order_relaxed);
-    if (result != nullptr) {
-      result->deleted_item = true;
+    result.deleted_item = true;
+    return result;
+  }
+
+  const auto existing = ctx_states_.find(pair.ctx);
+  const ItemState* old = existing != ctx_states_.end() ? FindState(existing->second, event.item_id) : nullptr;
+  const NextState next = ComputeNextState(old, event);
+
+  // The window records accepted events only, so an event that changes nothing never enters it.
+  bool deduped = !next.changes;
+  if (!deduped && event.type == EventType::ADD && dedup_cache_ != nullptr) {
+    const EventKey key(pair.ctx, event.item_id, event.score);
+    if (dedup == DedupMode::kJudge) {
+      deduped = dedup_cache_->CheckAndInsert(key, event.timestamp);
+    } else if (dedup == DedupMode::kSeed) {
+      dedup_cache_->Seed(key, event.timestamp);
     }
-    return;
+  }
+  if (deduped) {
+    deduped_events_.fetch_add(1, std::memory_order_relaxed);
+    result.deduped = true;
+    return result;
   }
 
   total_events_.fetch_add(1, std::memory_order_relaxed);
 
-  bool deduped = false;
-  switch (event.type) {
-    case EventType::ADD:
-      deduped = dedup_cache_ != nullptr &&
-                dedup_cache_->CheckAndInsert(EventKey(pair.ctx, event.item_id, event.score), event.timestamp);
-      break;
-    case EventType::SET:
-      deduped =
-          state_cache_ != nullptr && state_cache_->CheckAndUpdateSet(StateKey(pair.ctx, event.item_id), event.score);
-      break;
-    case EventType::DEL:
-      deduped = state_cache_ != nullptr && state_cache_->CheckAndMarkDeleted(StateKey(pair.ctx, event.item_id));
-      break;
+  StateTransition transition;
+  if (old != nullptr) {
+    transition.before = *old;
   }
+  // A timestamp-only change keeps the position, so it never rewinds the decay.
+  const bool score_changed = old == nullptr || old->score != next.score;
+  transition.after = ItemState{event.item_id, next.score, next.timestamp, score_changed ? decay_log : old->decay_log};
+  transition.negative_signal = event.type == EventType::DEL && (old == nullptr || old->score > 0);
 
-  if (deduped) {
-    deduped_events_.fetch_add(1, std::memory_order_relaxed);
-    if (result != nullptr) {
-      result->deduped = true;
-    }
-    return;
-  }
-
-  // An accepted ADD makes the item present again, so the next DEL is a new removal.
-  if (event.type == EventType::ADD && state_cache_ != nullptr) {
-    state_cache_->ClearDeleted(StateKey(pair.ctx, event.item_id));
-  }
-
-  if (result != nullptr) {
-    result->stored_event = event;
-  }
-  AppendValidatedLocked(validated, result != nullptr ? &result->prior_events : nullptr);
-}
-
-void EventStore::SeedCachesLocked(const ValidatedEvent& validated) {
-  const ContextEvent& pair = *validated;
-  const Event& event = pair.event;
-
-  // Recovery bypasses the dedup decision, so without this a replayed event
-  // would look new and a client retry after restart would be accepted twice.
-  switch (event.type) {
-    case EventType::ADD:
-      if (dedup_cache_ != nullptr) {
-        dedup_cache_->Seed(EventKey(pair.ctx, event.item_id, event.score), event.timestamp);
-      }
-      if (state_cache_ != nullptr) {
-        state_cache_->ClearDeleted(StateKey(pair.ctx, event.item_id));
-      }
-      break;
-    case EventType::SET:
-      if (state_cache_ != nullptr) {
-        state_cache_->UpdateScore(StateKey(pair.ctx, event.item_id), event.score);
-      }
-      break;
-    case EventType::DEL:
-      if (state_cache_ != nullptr) {
-        state_cache_->MarkDeleted(StateKey(pair.ctx, event.item_id));
-      }
-      break;
-  }
-}
-
-void EventStore::AppendValidatedLocked(const ValidatedEvent& validated, std::vector<Event>* prior_events) {
-  const ContextEvent& pair = *validated;
-
-  // Create ring buffer for context if it doesn't exist.
-  auto it = ctx_events_.find(pair.ctx);
-  if (it == ctx_events_.end()) {
-    EvictLeastRecentlyUsedContextLocked();
-    auto [new_it, inserted] = ctx_events_.emplace(pair.ctx, RingBuffer<Event>(config_.ctx_buffer_size));
-    it = new_it;
-  }
+  auto& states = ContextStatesLocked(pair.ctx);
   TouchContextLocked(pair.ctx);
-
-  if (prior_events != nullptr) {
-    // Capture immediately before append while the caller holds mutex_.
-    *prior_events = it->second.GetAll();
+  if (old != nullptr) {
+    states.erase(states.begin() + (old - states.data()));
+  } else if (!states.empty() && states.size() >= config_.ctx_buffer_size) {
+    // The dropped state's contribution stays in the index and fades with decay.
+    states.erase(states.begin());
+    states_evicted_.fetch_add(1, std::memory_order_relaxed);
   }
+  transition.others = states;
+  states.push_back(transition.after);
 
-  it->second.Push(pair.event);
+  result.transition = std::move(transition);
+  return result;
 }
 
-void EventStore::EvictLeastRecentlyUsedContextLocked() {
-  if (config_.max_contexts == 0 || ctx_events_.size() < config_.max_contexts) {
+std::vector<ItemState>& EventStore::ContextStatesLocked(const std::string& ctx) {
+  auto it = ctx_states_.find(ctx);
+  if (it == ctx_states_.end()) {
+    EvictLeastRecentlyWrittenContextLocked();
+    it = ctx_states_.try_emplace(ctx).first;
+  }
+  return it->second;
+}
+
+void EventStore::EvictLeastRecentlyWrittenContextLocked() {
+  if (config_.max_contexts == 0 || ctx_states_.size() < config_.max_contexts) {
     return;
   }
   if (ctx_lru_.empty()) {
@@ -465,8 +492,9 @@ void EventStore::EvictLeastRecentlyUsedContextLocked() {
   }
 
   const std::string victim = ctx_lru_.front();
-  ctx_events_.erase(victim);
+  ctx_states_.erase(victim);
   DropLruEntryLocked(victim);
+  contexts_evicted_.fetch_add(1, std::memory_order_relaxed);
 }
 
 void EventStore::DropLruEntryLocked(const std::string& ctx) {

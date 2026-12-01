@@ -20,6 +20,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../utils/item_store_probes.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "utils/random_sampling.h"
@@ -163,7 +164,7 @@ TEST_F(SimilarityEngineTest, SearchByIdEvents_WithCoOccurrence) {
   // Add events to create co-occurrences
   std::vector<events::Event> events = {{"item1", 10, 1000}, {"item2", 20, 1001}, {"item3", 15, 1002}};
 
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   auto results = engine_->SearchByIdEvents("item1", 10);
   ASSERT_TRUE(results.has_value());
@@ -180,7 +181,7 @@ TEST_F(SimilarityEngineTest, SearchByIdEvents_TopK) {
     events.emplace_back("item" + std::to_string(i), i, 1000 + i);
   }
 
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   auto results = engine_->SearchByIdEvents("item1", 5);
   ASSERT_TRUE(results.has_value());
@@ -260,7 +261,7 @@ TEST_F(SimilarityEngineTest, SearchByIdFusion_BothEmpty) {
 TEST_F(SimilarityEngineTest, SearchByIdFusion_OnlyEvents) {
   // Add events
   std::vector<events::Event> events = {{"item1", 10, 1000}, {"item2", 20, 1001}, {"item3", 15, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   auto results = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(results.has_value());
@@ -280,7 +281,7 @@ TEST_F(SimilarityEngineTest, SearchByIdFusion_OnlyVectors) {
 TEST_F(SimilarityEngineTest, SearchByIdFusion_BothSources) {
   // Add events
   std::vector<events::Event> events = {{"item1", 10, 1000}, {"item2", 20, 1001}, {"item3", 15, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   // Add vectors
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
@@ -976,7 +977,7 @@ TEST_F(SimilarityEngineTest, ScoresAreDescending) {
 TEST_F(SimilarityEngineTest, NoDuplicatesInFusion) {
   // Add events and vectors for same items
   std::vector<events::Event> events = {{"item1", 10, 1000}, {"item2", 20, 1001}, {"item3", 15, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("item2", {0.15f, 0.25f, 0.35f}).has_value());
@@ -1008,7 +1009,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaOnly) {
 
   // Add both events and vectors
   std::vector<events::Event> events = {{"item1", 100, 1000}, {"item2", 50, 1001}, {"item3", 25, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("item2", {0.9f, 0.8f, 0.7f}).has_value());
@@ -1053,7 +1054,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaOnly) {
 
   // Add both events and vectors
   std::vector<events::Event> events = {{"item1", 100, 1000}, {"item2", 50, 1001}, {"item3", 25, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("item2", {0.9f, 0.8f, 0.7f}).has_value());
@@ -1085,7 +1086,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_Balanced) {
   // Add events and vectors
   std::vector<events::Event> events = {
       {"item1", 100, 1000}, {"item2", 80, 1001}, {"item3", 50, 1002}, {"item4", 20, 1003}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("item2", {0.5f, 0.6f, 0.7f}).has_value());
@@ -1114,7 +1115,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaDominant) {
   // Item with high event score but low vector similarity
   std::vector<events::Event> events = {
       {"item1", 10, 1000}, {"item_high_event", 100, 1001}, {"item_high_vector", 5, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("item_high_event", {0.9f, 0.8f, 0.7f}).has_value());      // Different vector
@@ -1158,7 +1159,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaDominant) {
   // Item with high vector similarity but low event score
   std::vector<events::Event> events = {
       {"item1", 10, 1000}, {"item_high_event", 100, 1001}, {"item_high_vector", 5, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("item_high_event", {0.9f, 0.8f, 0.7f}).has_value());      // Different vector
@@ -1297,7 +1298,7 @@ TEST_F(SimilarityEngineTest, FusionNormalization_SingleResult) {
 
   // Only one co-occurrence pair
   std::vector<events::Event> events = {{"item1", 10, 1000}, {"item2", 20, 1001}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   // Multiple vectors for contrast
   ASSERT_TRUE(vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f}).has_value());
@@ -1496,7 +1497,7 @@ TEST_F(SimilarityEngineTest, FusionWithoutEventsKeepsVectorScoreScale) {
 TEST_F(SimilarityEngineTest, FusionSurfacesContentSimilarNonNeighbor) {
   // The query "q" co-occurs only with "co_a" and "co_b" (its event neighbors).
   std::vector<events::Event> events = {{"q", 10, 1000}, {"co_a", 20, 1001}, {"co_b", 15, 1002}};
-  co_index_->UpdateFromEvents("ctx1", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
 
   // Vectors: "content" is nearly identical to "q" but has NO co-occurrence with
   // it. The co-occurrence neighbors point in a different direction.
@@ -1658,7 +1659,7 @@ class SearchOptionsTest : public ::testing::Test {
       const float angle = 0.05F * static_cast<float>(index + 1);
       ASSERT_TRUE(vector_store_->SetVector(Id(index), {std::cos(angle), std::sin(angle), 0.0F}).has_value());
     }
-    co_index_->UpdateFromEvents("ctx1", events);
+    ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
     engine_->RebuildAnnFromStore();
   }
 

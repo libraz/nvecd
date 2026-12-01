@@ -8,66 +8,52 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <unordered_map>
 
 namespace nvecd::similarity {
 
-namespace {
-
-struct ItemState {
-  double weight{0.0};
-  size_t last_position{0};
-  bool last_is_del{false};
-};
-
-}  // namespace
-
-std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::Event>& events, double half_life_sec,
+std::vector<events::SeedWeight> SelectSeeds(const std::vector<events::ItemState>& states, double half_life_sec,
                                             std::optional<int> max_seeds) {
   std::vector<events::SeedWeight> seeds;
-  if (events.empty()) {
+  if (states.empty()) {
     return seeds;
   }
 
   uint64_t t_ref = 0;
-  for (const auto& event : events) {
-    t_ref = std::max(t_ref, event.timestamp);
+  for (const auto& state : states) {
+    t_ref = std::max(t_ref, state.timestamp);
   }
 
   constexpr double kMinDecay = 1e-6;
   const bool decay_enabled = half_life_sec > 0.0;
   const double inv_half_life = decay_enabled ? 1.0 / half_life_sec : 0.0;
 
-  std::unordered_map<std::string, ItemState> states;
-  for (size_t pos = 0; pos < events.size(); ++pos) {
-    const auto& event = events[pos];
-    ItemState& state = states[event.item_id];
-    state.last_position = pos;
-    state.last_is_del = event.type == events::EventType::DEL;
-    if (state.last_is_del) {
-      continue;
-    }
-    double decay = 1.0;
-    if (decay_enabled && event.timestamp != t_ref) {
-      const double age = static_cast<double>(t_ref - event.timestamp);
-      decay = std::max(std::exp2(-age * inv_half_life), kMinDecay);
-    }
-    state.weight += static_cast<double>(event.score) * decay;
-  }
-
   struct Candidate {
-    size_t last_position;
+    uint64_t timestamp;
+    size_t position;
     const std::string* item_id;
     double weight;
   };
   std::vector<Candidate> order;
-  for (const auto& [item_id, state] : states) {
-    if (!state.last_is_del && state.weight > 0.0) {
-      order.push_back({state.last_position, &item_id, state.weight});
+  for (size_t pos = 0; pos < states.size(); ++pos) {
+    const auto& state = states[pos];
+    if (state.score <= 0) {
+      continue;
     }
+    double decay = 1.0;
+    if (decay_enabled && state.timestamp != t_ref) {
+      const double age = static_cast<double>(t_ref - state.timestamp);
+      decay = std::max(std::exp2(-age * inv_half_life), kMinDecay);
+    }
+    order.push_back({state.timestamp, pos, &state.item_id, static_cast<double>(state.score) * decay});
   }
-  std::sort(order.begin(), order.end(),
-            [](const Candidate& a, const Candidate& b) { return a.last_position > b.last_position; });
+  // Ranked by timestamp rather than list position, so a late import stamped in the past does not
+  // push live activity out of the seeds.
+  std::sort(order.begin(), order.end(), [](const Candidate& a, const Candidate& b) {
+    if (a.timestamp != b.timestamp) {
+      return a.timestamp > b.timestamp;
+    }
+    return a.position > b.position;
+  });
   if (max_seeds.has_value() && *max_seeds >= 0 && static_cast<size_t>(*max_seeds) < order.size()) {
     order.resize(static_cast<size_t>(*max_seeds));
   }

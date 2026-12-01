@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
 
 #include "events/co_occurrence_index.h"
 #include "server/decay_scheduler.h"
@@ -10,7 +11,10 @@ namespace {
 
 TEST(DecaySchedulerShutdownTest, StopWakesTheWorkerInsteadOfWaitingOutTheInterval) {
   events::CoOccurrenceIndex index;
-  DecayScheduler scheduler(&index, 10, 0.5);
+  DecayScheduler scheduler(&index, 10, 0.5, [&index](double alpha, uint64_t decay_time_sec) {
+    index.ApplyDecay(alpha, decay_time_sec);
+    return utils::Expected<void, utils::Error>{};
+  });
   scheduler.Start();
   ASSERT_TRUE(scheduler.IsRunning());
 

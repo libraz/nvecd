@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -128,10 +129,12 @@ class RequestDispatcherTest : public ::testing::Test {
   std::unique_ptr<RequestDispatcher> dispatcher_;
 };
 
-TEST_F(RequestDispatcherTest, ReplaysDurableCoOccurrenceMaintenance) {
+TEST_F(RequestDispatcherTest, ReplaysLegacyCoOccurrenceMaintenanceRecord) {
+  // The 9-byte form carries no decay time; the record's own timestamp stands in for it.
   co_index_->SetScore("item1", "item2", 100.0F);
   nvecd::storage::WalRecord record;
   record.op = nvecd::storage::WalOpType::kCoOccurrenceMaintenance;
+  record.timestamp_us = 1'700'000'000'900'000ULL;
   const double alpha = 0.5;
   record.payload.resize(sizeof(alpha) + sizeof(uint8_t));
   std::memcpy(record.payload.data(), &alpha, sizeof(alpha));
@@ -140,6 +143,7 @@ TEST_F(RequestDispatcherTest, ReplaysDurableCoOccurrenceMaintenance) {
   auto replayed = dispatcher_->ReplayRecord(record);
   ASSERT_TRUE(replayed.has_value()) << replayed.error().message();
   EXPECT_FLOAT_EQ(co_index_->GetScore("item1", "item2"), 50.0F);
+  EXPECT_EQ(co_index_->GetLastDecayTime(), 1'700'000'000ULL);
 }
 
 TEST_F(RequestDispatcherTest, RejectsMalformedCoOccurrenceMaintenanceWalRecord) {
@@ -189,7 +193,7 @@ TEST_F(RequestDispatcherTest, WalFailureLeavesEveryMutationTypeUnchanged) {
   ctx_->durability_failed.store(false, std::memory_order_release);
   EXPECT_NE(Dispatch("VECDEL existing\r\n").find("WAL is not open"), std::string::npos);
 
-  EXPECT_TRUE(event_store_->GetEvents("ctx").empty());
+  EXPECT_TRUE(event_store_->GetStates("ctx").empty());
   ASSERT_TRUE(metadata_store_->Get("existing").has_value());
   EXPECT_EQ(std::get<std::string>(metadata_store_->Get("existing")->at("state")), "before");
   EXPECT_TRUE(vector_store_->HasVector("existing"));
@@ -226,10 +230,10 @@ namespace {
 /// Sized by CommandType::kCount so the table cannot silently fall behind the
 /// enum: an added command type that is not listed here fails the size check
 /// below, and a value listed twice or not at all fails the coverage check.
-constexpr std::array<CommandType, 9> kWriteCommands = {
-    CommandType::kEvent,      CommandType::kVecset,      CommandType::kVecdel,
-    CommandType::kMetaset,    CommandType::kItemdel,     CommandType::kSet,
-    CommandType::kCacheClear, CommandType::kCacheEnable, CommandType::kCacheDisable};
+constexpr std::array<CommandType, 10> kWriteCommands = {
+    CommandType::kEvent,       CommandType::kVecset,      CommandType::kVecdel, CommandType::kMetaset,
+    CommandType::kItemdel,     CommandType::kCtxdel,      CommandType::kSet,    CommandType::kCacheClear,
+    CommandType::kCacheEnable, CommandType::kCacheDisable};
 constexpr std::array<CommandType, 6> kAdminCommands = {CommandType::kDumpSave,   CommandType::kDumpLoad,
                                                        CommandType::kDumpVerify, CommandType::kDumpInfo,
                                                        CommandType::kDumpStatus, CommandType::kConfigVerify};
@@ -930,7 +934,7 @@ TEST_F(RequestDispatcherTest, DurabilityLatchNamesItsOwnCause) {
 TEST_F(RequestDispatcherTest, NegativeTimestampIsRejectedBeforeTheStore) {
   EXPECT_NE(Dispatch("EVENT ctx ADD item 10 timestamp=-1\r\n").find("ERROR Invalid timestamp value: -1"),
             std::string::npos);
-  EXPECT_TRUE(event_store_->GetEvents("ctx").empty());
+  EXPECT_TRUE(event_store_->GetStates("ctx").empty());
 }
 
 TEST_F(RequestDispatcherTest, MetasetRejectsNonEqualityPairsWithoutTouchingMetadata) {
@@ -1009,10 +1013,10 @@ TEST_F(RequestDispatcherTest, SearchTheCacheWouldNotStoreTakesNoWriteGate) {
 // ============================================================================
 
 namespace {
-nvecd::storage::WalRecord MaintenanceWalRecord(double alpha) {
+nvecd::storage::WalRecord MaintenanceWalRecord(double alpha, uint64_t decay_time_sec = 0) {
   nvecd::storage::WalRecord record;
   record.op = nvecd::storage::WalOpType::kCoOccurrenceMaintenance;
-  record.payload = EncodeMaintenance(alpha, /*prune=*/false);
+  record.payload = EncodeMaintenance(alpha, decay_time_sec);
   return record;
 }
 
@@ -1040,6 +1044,40 @@ TEST_F(RequestDispatcherTest, ReplayAppliesEveryConfigValidDecayAlpha) {
     ASSERT_FALSE(rejected.has_value()) << invalid;
     EXPECT_EQ(rejected.error().code(), nvecd::utils::ErrorCode::kWalCorrupted);
   }
+}
+
+TEST_F(RequestDispatcherTest, ReplayedDecayAdvancesThePositionAndRecordsItsOwnTime) {
+  co_index_->SetScore("item1", "item2", 100.0F);
+  auto record = MaintenanceWalRecord(0.5, 1'700'000'000ULL);
+  record.timestamp_us = 1'800'000'000'000'000ULL;  // the payload's time wins over the record's
+
+  ASSERT_TRUE(dispatcher_->ReplayRecord(record).has_value());
+  ASSERT_TRUE(dispatcher_->ReplayRecord(record).has_value());
+
+  EXPECT_DOUBLE_EQ(co_index_->GetDecayLog(), 2.0 * -std::log(0.5));
+  EXPECT_EQ(co_index_->GetLastDecayTime(), 1'700'000'000ULL);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("item1", "item2"), 25.0F);
+}
+
+TEST_F(RequestDispatcherTest, ReplayedEventIsStampedWithTheDecayPositionItFollows) {
+  Command event;
+  event.type = CommandType::kEvent;
+  event.ctx = "u1";
+  event.id = "a";
+  event.score = 10;
+  event.timestamp = 1000;
+
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(event)).has_value());
+  ASSERT_TRUE(dispatcher_->ReplayRecord(MaintenanceWalRecord(0.5, 2000)).has_value());
+  event.id = "b";
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(event)).has_value());
+
+  const auto states = event_store_->GetStates("u1");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_DOUBLE_EQ(states[0].decay_log, 0.0);
+  EXPECT_DOUBLE_EQ(states[1].decay_log, -std::log(0.5));
+  // The pair is weighted by the newer of the two positions, which nothing has decayed yet.
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 100.0F);
 }
 
 TEST_F(RequestDispatcherTest, ReplaySkipsAndCountsALoggedVecsetWithAnInvalidId) {
@@ -1100,15 +1138,26 @@ TEST_F(RequestDispatcherTest, ReplayAppliesEveryLoggedEventWhateverTheDedupCache
     ASSERT_TRUE(ApplyWrite(live_ctx, cmd).has_value());
     logged.push_back(cmd);
   }
-  ASSERT_EQ(live_store.GetEvents("u1").size(), 3U);
+  // ADD accumulates into one state per item: "a" holds 1 + 1.
+  const auto live_states = live_store.GetStates("u1");
+  ASSERT_EQ(live_states.size(), 2U);
+  ASSERT_EQ(live_states[1].item_id, "a");
+  ASSERT_EQ(live_states[1].score, 2);
 
   // Replay into a store whose default dedup cache still holds "a".
   for (const auto& cmd : logged) {
     auto replayed = dispatcher_->ReplayRecord(CommandRecord(cmd));
     ASSERT_TRUE(replayed.has_value()) << replayed.error().message();
   }
-  EXPECT_EQ(event_store_->GetEvents("u1").size(), live_store.GetEvents("u1").size());
-  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), live_index.GetScore("a", "b"));
+  const auto replayed_states = event_store_->GetStates("u1");
+  ASSERT_EQ(replayed_states.size(), 2U);
+  EXPECT_EQ(replayed_states[0].item_id, "b");
+  EXPECT_EQ(replayed_states[0].score, 1);
+  EXPECT_EQ(replayed_states[1].item_id, "a");
+  EXPECT_EQ(replayed_states[1].score, 2);
+  EXPECT_EQ(replayed_states[1].timestamp, 1002U);
+  EXPECT_FLOAT_EQ(live_index.GetScore("a", "b"), 2.0F);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 2.0F);
   EXPECT_EQ(stats_.wal_replay_records_skipped.load(), 0U);
 }
 
@@ -1162,7 +1211,7 @@ TEST_F(RequestDispatcherTest, ItemdelRemovesItemFromEveryStore) {
   EXPECT_TRUE(event_store_->IsItemDeleted("gone"));
   EXPECT_FALSE(nvecd::test::BufferHolds(*event_store_, "u1", "gone"));
   EXPECT_TRUE(nvecd::test::BufferHolds(*event_store_, "u1", "keep"));
-  EXPECT_TRUE(event_store_->GetEvents("u2").empty());
+  EXPECT_TRUE(event_store_->GetStates("u2").empty());
   EXPECT_EQ(event_store_->GetContextCount(), 1U);
   EXPECT_FLOAT_EQ(co_index_->GetScore("gone", "keep"), 0.0F);
   EXPECT_FLOAT_EQ(co_index_->GetScore("keep", "gone"), 0.0F);
@@ -1243,7 +1292,7 @@ TEST_F(RequestDispatcherTest, WritesToADeletedItemAreRefused) {
 
   EXPECT_FALSE(vector_store_->HasVector("item"));
   EXPECT_FALSE(metadata_store_->Get("item").has_value());
-  EXPECT_TRUE(event_store_->GetEvents("c").empty());
+  EXPECT_TRUE(event_store_->GetStates("c").empty());
   const auto after = event_store_->GetStatistics();
   EXPECT_EQ(after.deleted_item_events_dropped, before.deleted_item_events_dropped + 3);
   EXPECT_EQ(after.total_events, before.total_events);
@@ -1283,6 +1332,145 @@ TEST_F(RequestDispatcherTest, LateEventDoesNotLatchDurabilityFailure) {
   EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
   EXPECT_EQ(event_store_->GetStatistics().deleted_item_events_dropped, 2U);
   EXPECT_EQ(Dispatch("VECSET other 1 0\r\n"), "OK VECSET\r\n");
+}
+
+// ============================================================================
+// EVENT as a state transition
+// ============================================================================
+
+TEST_F(RequestDispatcherTest, EventVerbsMoveOneStatePerItem) {
+  ASSERT_EQ(Dispatch("EVENT u ADD other 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u ADD item 30 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u ADD item 40 timestamp=1001\r\n"), "OK EVENT\r\n");
+
+  auto states = event_store_->GetStates("u");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_EQ(states[1].item_id, "item");
+  EXPECT_EQ(states[1].score, 70);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 700.0F);
+  EXPECT_EQ(Dispatch("TOP 1\r\n"), "OK RESULTS 1\r\nitem 70.0000\r\n");
+
+  // ADD saturates at 100.
+  ASSERT_EQ(Dispatch("EVENT u ADD item 90 timestamp=1002\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(event_store_->GetStates("u")[1].score, 100);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 1000.0F);
+
+  // SET overwrites instead of adding.
+  ASSERT_EQ(Dispatch("EVENT u SET item 20 timestamp=1003\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(event_store_->GetStates("u")[1].score, 20);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 200.0F);
+  EXPECT_EQ(Dispatch("TOP 1\r\n"), "OK RESULTS 1\r\nitem 20.0000\r\n");
+
+  // DEL takes the score to 0 and keeps the state.
+  ASSERT_EQ(Dispatch("EVENT u DEL item timestamp=1004\r\n"), "OK EVENT\r\n");
+  states = event_store_->GetStates("u");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_EQ(states[1].item_id, "item");
+  EXPECT_EQ(states[1].score, 0);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 0.0F);
+  EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 1\r\nother 10.0000\r\n");
+}
+
+TEST_F(RequestDispatcherTest, NoOpEventWritesNoWalRecord) {
+  ASSERT_EQ(Dispatch("EVENT u SET item 20 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u DEL gone timestamp=1000\r\n"), "OK EVENT\r\n");
+  const auto before = event_store_->GetStatistics();
+  const auto generation_before = co_index_->GetGeneration();
+
+  // A closed log rejects every append, so an acknowledged event wrote none.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  // Same score, same timestamp.
+  EXPECT_EQ(Dispatch("EVENT u SET item 20 timestamp=1000\r\n"), "OK EVENT\r\n");
+  // Same score and an older timestamp: the stored one is already the maximum.
+  EXPECT_EQ(Dispatch("EVENT u SET item 20 timestamp=900\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT u DEL gone timestamp=1000\r\n"), "OK EVENT\r\n");
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+
+  // An event that does change the state reaches the log.
+  EXPECT_NE(Dispatch("EVENT u SET item 21 timestamp=1000\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_TRUE(ctx_->durability_failed.load(std::memory_order_acquire));
+  ctx_->wal = nullptr;
+
+  const auto states = event_store_->GetStates("u");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_EQ(states[0].item_id, "item");
+  EXPECT_EQ(states[0].score, 20);
+  EXPECT_EQ(states[0].timestamp, 1000U);
+  const auto after = event_store_->GetStatistics();
+  EXPECT_EQ(after.deduped_events, before.deduped_events + 3);
+  EXPECT_EQ(after.total_events, before.total_events);
+  EXPECT_EQ(co_index_->GetGeneration(), generation_before);
+}
+
+// ============================================================================
+// CTXDEL
+// ============================================================================
+
+TEST_F(RequestDispatcherTest, CtxdelRetractsEverythingTheContextContributed) {
+  ASSERT_EQ(Dispatch("EVENT u1 ADD a 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u1 ADD b 20\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u2 ADD a 3\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u2 ADD b 4\r\n"), "OK EVENT\r\n");
+  ASSERT_FLOAT_EQ(co_index_->GetScore("a", "b"), 212.0F);
+  ASSERT_EQ(Dispatch("SIM a 5 using=events\r\n"), "OK RESULTS 1\r\nb 212.0000\r\n");
+
+  EXPECT_EQ(Dispatch("CTXDEL u1\r\n"), "OK CTXDEL\r\n");
+
+  EXPECT_FALSE(event_store_->HasContext("u1"));
+  EXPECT_TRUE(event_store_->HasContext("u2"));
+  EXPECT_EQ(event_store_->GetStates("u2").size(), 2U);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 12.0F);
+  // The cached SIM row for "a" is dropped with the retraction.
+  EXPECT_EQ(Dispatch("SIM a 5 using=events\r\n"), "OK RESULTS 1\r\nb 12.0000\r\n");
+  EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 2\r\nb 4.0000\r\na 3.0000\r\n");
+  EXPECT_EQ(Dispatch("REC u1 5 using=events\r\n"), "OK RESULTS 0\r\n");
+
+  // The id is free again: a later event starts a fresh context.
+  EXPECT_EQ(Dispatch("EVENT u1 ADD a 1\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(event_store_->GetStates("u1").size(), 1U);
+}
+
+TEST_F(RequestDispatcherTest, CtxdelOfUnknownContextWritesNoWalRecord) {
+  ASSERT_EQ(Dispatch("EVENT u1 ADD a 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u1 ADD b 10\r\n"), "OK EVENT\r\n");
+  const auto generation_before = co_index_->GetGeneration();
+
+  // A closed log rejects every append, so an acknowledged removal wrote none.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  EXPECT_EQ(Dispatch("CTXDEL nobody\r\n"), "OK CTXDEL\r\n");
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+
+  // Removing a context that exists does reach the log, and a refused append leaves it in place.
+  EXPECT_NE(Dispatch("CTXDEL u1\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_TRUE(ctx_->durability_failed.load(std::memory_order_acquire));
+  ctx_->wal = nullptr;
+
+  EXPECT_EQ(event_store_->GetStates("u1").size(), 2U);
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 100.0F);
+  EXPECT_EQ(co_index_->GetGeneration(), generation_before);
+}
+
+TEST_F(RequestDispatcherTest, CtxdelRejectsMalformedRequests) {
+  EXPECT_EQ(Dispatch("CTXDEL\r\n"), "ERROR CTXDEL requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXDEL a b\r\n"), "ERROR CTXDEL requires 1 argument: <ctx>\r\n");
+}
+
+TEST_F(RequestDispatcherTest, ReplayedCtxdelRemovesTheContextAndToleratesAMissingOne) {
+  ASSERT_EQ(Dispatch("EVENT u1 ADD a 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u1 ADD b 10\r\n"), "OK EVENT\r\n");
+  Command ctxdel;
+  ctxdel.type = CommandType::kCtxdel;
+  ctxdel.ctx = "u1";
+
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(ctxdel)).has_value());
+  EXPECT_FALSE(event_store_->HasContext("u1"));
+  EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 0.0F);
+  EXPECT_FALSE(nvecd::test::HasItemScore(*co_index_, "a"));
+
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(ctxdel)).has_value());
+  EXPECT_EQ(stats_.wal_replay_records_skipped.load(), 0U);
 }
 
 // ============================================================================

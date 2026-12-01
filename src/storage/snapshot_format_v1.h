@@ -1,6 +1,6 @@
 /**
  * @file snapshot_format_v1.h
- * @brief Snapshot file format serialization/deserialization (versions 1 and 2)
+ * @brief Snapshot file format serialization/deserialization (versions 1 to 3)
  *
  * Reference: ../mygram-db/src/storage/dump_format_v1.h
  * Reusability: 85% (adapted for nvecd stores: EventStore, CoOccurrenceIndex, VectorStore)
@@ -8,14 +8,16 @@
  * This file defines the snapshot format for nvecd. Snapshots are binary files
  * (.dmp) that contain the complete database state including configuration,
  * event store, co-occurrence index, and vector store. Version 2 is the Version 1
- * layout with two more store sections; the writer always produces version 2 and
- * the reader accepts both.
+ * layout with two more store sections. Version 3 keeps the version 2 sections
+ * and order, widens every section length to uint64 and stores item states and
+ * the decay positions instead of events and effective values. The writer always
+ * produces version 3; the reader accepts all three.
  *
  * File Structure:
  * ┌─────────────────────────────────────────────────────────────┐
  * │ Fixed File Header (8 bytes)                                 │
  * │   - Magic: "NVEC" (4 bytes)                                 │
- * │   - Format Version: 1 or 2 (4 bytes)                        │
+ * │   - Format Version: 1, 2 or 3 (4 bytes)                     │
  * ├─────────────────────────────────────────────────────────────┤
  * │ Version 1 Header (variable length)                          │
  * │   - Header Size                                             │
@@ -26,12 +28,12 @@
  * │   - Reserved (for future extensions)                       │
  * ├─────────────────────────────────────────────────────────────┤
  * │ Config Section                                              │
- * │   - Length (4 bytes)                                        │
+ * │   - Length (4 bytes; 8 in version 3)                        │
  * │   - CRC32 (4 bytes)                                         │
  * │   - Serialized Configuration                               │
  * ├─────────────────────────────────────────────────────────────┤
  * │ Statistics Section (optional, if kWithStatistics)          │
- * │   - Length (4 bytes)                                        │
+ * │   - Length (4 bytes; 8 in version 3)                        │
  * │   - CRC32 (4 bytes)                                         │
  * │   - Snapshot Statistics                                     │
  * ├─────────────────────────────────────────────────────────────┤
@@ -39,7 +41,7 @@
  * │   - Store Count (4 bytes)                                   │
  * │     version 1: 3 or 4, in any order (events, co_occurrence, │
  * │       vectors, optional metadata)                           │
- * │     version 2: exactly 6, in this order (events,            │
+ * │     versions 2 and 3: exactly 6, in this order (events,     │
  * │       co_occurrence, vectors, metadata, deleted_items,      │
  * │       item_scores)                                          │
  * │   ┌───────────────────────────────────────────────────────┐│
@@ -52,27 +54,46 @@
  *
  * All multi-byte integers are stored in little-endian format.
  * All strings are UTF-8 encoded with length-prefix (uint32_t).
+ * Record counts are uint32; section lengths are uint32 in versions 1 and 2
+ * and uint64 in version 3. A section is bounded only by the file it lives in.
  * CRC32 checksums use zlib implementation (polynomial: 0xEDB88320).
  *
- * Per-store record layouts (Version 1):
- *   - EventStore: each event is {item_id (string), score (int32), type (uint8),
- *     timestamp (uint64)}. The type and timestamp are persisted so DEL/SET
- *     dedup semantics and temporal-decay weights survive a SAVE/LOAD round
- *     trip exactly.
- *   - CoOccurrenceIndex: every recorded neighbor pair is serialized, including
- *     zero and negative scores (negative-signal baselines), not just the
- *     positive-filtered query view.
- *   - VectorStore: the vector dimension is a fixed-width uint64_t so snapshots
- *     are portable across 32/64-bit builds.
- *   - deleted_items (version 2): uint32 count, then count length-prefixed ids.
- *   - item_scores (version 2): uint32 count, then count {id (string), score
- *     (float64)} records.
+ * Per-store record layouts, versions 1 and 2:
+ *   - events: each event is {item_id (string), score (int32), type (uint8),
+ *     timestamp (uint64)}, oldest first. Loading folds them into item states
+ *     at decay position 0.0.
+ *   - co_occurrence: {item (string), neighbour count, {neighbour (string),
+ *     score (float32)}...} per item, every pair in both directions.
+ *   - item_scores (version 2): uint32 count, then {id (string), score
+ *     (float64)} effective values.
+ *   Loading either version sets the decay state to {decay_log 1.0, floor_log
+ *   0.0, last_decay_time 0, popularity_base_log 1.0}, so carried-over states
+ *   sit at the floor and retract nothing.
  *
- * Version 2 fixes the section order because each section reader clears its
- * store first: deleted ids live in the EventStore and item scores in the
+ * Per-store record layouts, version 3:
+ *   - events: uint32 context count; per context, least recently written first,
+ *     {name (string), state count, {item_id (string), score (int32), timestamp
+ *     (uint64), decay_log (float64)}...} in list order.
+ *   - co_occurrence: {decay_log, floor_log (float64), last_decay_time
+ *     (uint64)}, uint32 row count, then per row {item (string), row decay_log
+ *     (float64), neighbour count, {neighbour (string), stored value
+ *     (float64)}...}. Rows are restored verbatim, one direction each.
+ *   - item_scores: popularity_base_log (float64), uint32 count, then {id
+ *     (string), stored value (float64)} records.
+ *
+ * Every version:
+ *   - vectors: the dimension is a fixed-width uint64_t so snapshots are
+ *     portable across 32/64-bit builds.
+ *   - deleted_items (versions 2 and 3): uint32 count, then count ids.
+ *
+ * Versions 2 and 3 fix the section order because each section reader clears
+ * its store first: deleted ids live in the EventStore and item scores in the
  * CoOccurrenceIndex, so reading them before those sections would lose them. A
- * version 2 file whose deleted ids still appear in another section is
- * rejected; the writer never produces one.
+ * file whose deleted ids still appear in another section is rejected; the
+ * writer never produces one. A file holding a state, row, floor or popularity
+ * base ahead of the index decay position is rejected as corrupt. Loading ends
+ * with CoOccurrenceIndex::Prune(), which removes nothing under the same
+ * retention configuration.
  *
  * @note Snapshots written by a pre-release build of V1 (before event
  *       type/timestamp persistence, full co-occurrence enumeration and the
@@ -176,7 +197,7 @@ Expected<void, Error> SerializeStoreStatistics(std::ostream& output_stream, cons
 Expected<void, Error> DeserializeStoreStatistics(std::istream& input_stream, StoreStatistics& stats);
 
 /**
- * @brief Serialize EventStore to output stream
+ * @brief Serialize EventStore to output stream in the current version's layout
  * @param output_stream Output stream
  * @param event_store EventStore to serialize
  * @return Expected<void, Error> Success or error with details
@@ -185,14 +206,23 @@ Expected<void, Error> SerializeEventStore(std::ostream& output_stream, const eve
 
 /**
  * @brief Deserialize EventStore from input stream
+ *
+ * Version 3 restores the states verbatim; versions 1 and 2 fold the events
+ * into states at decay position 0.0.
+ *
  * @param input_stream Input stream
  * @param event_store EventStore to deserialize into
+ * @param version Format version the section was written in
  * @return Expected<void, Error> Success or error with details
  */
-Expected<void, Error> DeserializeEventStore(std::istream& input_stream, events::EventStore& event_store);
+Expected<void, Error> DeserializeEventStore(std::istream& input_stream, events::EventStore& event_store,
+                                            uint32_t version);
 
 /**
- * @brief Serialize CoOccurrenceIndex to output stream
+ * @brief Serialize CoOccurrenceIndex to output stream in the current version's layout
+ *
+ * Writes the decay scalars and every row's stored values with no factor applied.
+ *
  * @param output_stream Output stream
  * @param co_index CoOccurrenceIndex to serialize
  * @return Expected<void, Error> Success or error with details
@@ -202,11 +232,17 @@ Expected<void, Error> SerializeCoOccurrenceIndex(std::ostream& output_stream,
 
 /**
  * @brief Deserialize CoOccurrenceIndex from input stream
+ *
+ * Version 3 restores the decay scalars and then each row verbatim; versions 1
+ * and 2 set the carried-over decay state and write each edge at its position.
+ *
  * @param input_stream Input stream
  * @param co_index CoOccurrenceIndex to deserialize into
+ * @param version Format version the section was written in
  * @return Expected<void, Error> Success or error with details
  */
-Expected<void, Error> DeserializeCoOccurrenceIndex(std::istream& input_stream, events::CoOccurrenceIndex& co_index);
+Expected<void, Error> DeserializeCoOccurrenceIndex(std::istream& input_stream, events::CoOccurrenceIndex& co_index,
+                                                   uint32_t version);
 
 /**
  * @brief Serialize VectorStore to output stream
@@ -244,8 +280,21 @@ Expected<void, Error> WriteHeaderV1(std::ostream& output_stream, const HeaderV1&
  */
 Expected<void, Error> ReadHeaderV1(std::istream& input_stream, HeaderV1& header);
 
+/// Auxiliary sections stay small: they hold configuration and counters, not corpus data.
+constexpr uint32_t kMaxConfigSize = 16U * 1024U * 1024U;
+constexpr uint32_t kMaxStatsSize = 16U * 1024U * 1024U;
+constexpr uint32_t kMaxStoreStatsSize = 16U * 1024U * 1024U;
+
+/// Per-section write limits for the auxiliary sections. Defaults are the format
+/// limits above; tests lower them to exercise the rejection paths.
+struct SnapshotWriteLimits {
+  uint32_t max_config_size = kMaxConfigSize;
+  uint32_t max_stats_size = kMaxStatsSize;
+  uint32_t max_store_stats_size = kMaxStoreStatsSize;
+};
+
 /**
- * @brief Write complete snapshot to file (version 2 format)
+ * @brief Write complete snapshot to file (current version)
  *
  * Creates a snapshot file containing the complete database state. The write process
  * is atomic - data is first written to a temporary file, then renamed on success.
@@ -291,32 +340,6 @@ Expected<void, Error> ReadHeaderV1(std::istream& input_stream, HeaderV1& header)
  * @note All data is written in little-endian format
  * @note CRC32 uses zlib implementation (polynomial: 0xEDB88320)
  */
-/// Largest snapshot file the format accepts, in bytes.
-constexpr uint64_t kMaxSnapshotFileSize = 3ULL * 1024ULL * 1024ULL * 1024ULL;
-
-/// Largest single store section, in bytes.
-///
-/// A store section is bounded only by the file it lives in. A smaller
-/// per-section constant is not a format property — the on-disk size field is a
-/// uint32 either way — it is just a second limit that a corpus can hit while
-/// the file limit still has room, which is how a documented workload became
-/// unsnapshottable with no configuration able to raise it.
-constexpr uint32_t kMaxStoreDataSize = static_cast<uint32_t>(kMaxSnapshotFileSize);
-
-/// Auxiliary sections stay small: they hold configuration and counters, not corpus data.
-constexpr uint32_t kMaxConfigSize = 16U * 1024U * 1024U;
-constexpr uint32_t kMaxStatsSize = 16U * 1024U * 1024U;
-constexpr uint32_t kMaxStoreStatsSize = 16U * 1024U * 1024U;
-
-/// Per-section write limits. Defaults are the format limits above; tests lower
-/// them to exercise the rejection paths without building a multi-gigabyte store.
-struct SnapshotWriteLimits {
-  uint32_t max_config_size = kMaxConfigSize;
-  uint32_t max_stats_size = kMaxStatsSize;
-  uint32_t max_store_data_size = kMaxStoreDataSize;
-  uint32_t max_store_stats_size = kMaxStoreStatsSize;
-};
-
 Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config::Config& config,
                                       const events::EventStore& event_store, const events::CoOccurrenceIndex& co_index,
                                       const vectors::VectorStore& vector_store,
@@ -326,7 +349,7 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
                                       bool suppress_logging = false, const SnapshotWriteLimits* limits = nullptr);
 
 /**
- * @brief Read complete snapshot from file (version 1 or 2 format)
+ * @brief Read complete snapshot from file (version 1, 2 or 3 format)
  *
  * Loads a snapshot file and restores the complete database state. All data is
  * validated using CRC32 checksums to ensure integrity.
@@ -423,8 +446,8 @@ uint32_t CalculateCRC32(const std::string& str);
  * the actual data.
  */
 struct SnapshotInfo {
-  uint32_t version = 0;         // Format version (1 or 2)
-  uint32_t store_count = 0;     // Number of stores in snapshot (3-4 for version 1, 6 for version 2)
+  uint32_t version = 0;         // Format version (1, 2 or 3)
+  uint32_t store_count = 0;     // Number of stores in snapshot (3-4 for version 1, 6 for versions 2 and 3)
   uint32_t flags = 0;           // Feature flags (see snapshot_format::flags_v1)
   uint64_t file_size = 0;       // Total file size in bytes
   uint64_t timestamp = 0;       // Unix timestamp when snapshot was created
@@ -439,7 +462,7 @@ struct SnapshotInfo {
  *
  * Information extracted:
  * - Format version
- * - Store count (3-4 for version 1, 6 for version 2)
+ * - Store count (3-4 for version 1, 6 for versions 2 and 3)
  * - Feature flags (statistics, CRC, etc.)
  * - File size
  * - Creation timestamp

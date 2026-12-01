@@ -15,16 +15,21 @@
  *   - 4 bytes: Format version (uint32_t, little-endian)
  *
  * The fixed header is followed by version-specific data.
- * See snapshot_format_v1.h for the layout of versions 1 and 2.
+ * See snapshot_format_v1.h for the layout of versions 1 to 3.
  */
 
 #pragma once
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "utils/error.h"
+#include "utils/expected.h"
 
 namespace nvecd::storage {
 
@@ -39,11 +44,11 @@ constexpr std::array<char, 4> kMagicNumber = {'N', 'V', 'E', 'C'};
 
 // Current format version (version we write)
 // Increment when introducing breaking changes to the format
-constexpr uint32_t kCurrentVersion = 2;
+constexpr uint32_t kCurrentVersion = 3;
 
 // Maximum supported version (versions we can read)
 // Must be >= kCurrentVersion, can support newer versions for forward compatibility
-constexpr uint32_t kMaxSupportedVersion = 2;
+constexpr uint32_t kMaxSupportedVersion = 3;
 
 // Minimum supported version (oldest version we can read)
 // Must be <= kCurrentVersion, set to 1 to support all versions since initial release
@@ -52,6 +57,42 @@ constexpr uint32_t kMinSupportedVersion = 1;
 // Fixed file header size (magic + version)
 // This header is present in all snapshot versions
 constexpr size_t kFixedHeaderSize = 8;
+
+/// First version whose section length fields are uint64 (versions 1 and 2 use uint32).
+constexpr uint32_t kFirstWideSectionLengthVersion = 3;
+
+/// Width in bytes of a section length field as the current version writes it.
+constexpr size_t kSectionLengthSize = sizeof(uint64_t);
+
+/**
+ * @brief Append a section length field as the current version writes it
+ * @param length Section length in bytes
+ * @param out Receives kSectionLengthSize bytes, little-endian
+ */
+inline void EncodeSectionLength(uint64_t length, std::vector<uint8_t>& out) {
+  for (size_t byte = 0; byte < kSectionLengthSize; ++byte) {
+    out.push_back(static_cast<uint8_t>(length >> (8U * byte)));
+  }
+}
+
+/**
+ * @brief Check a declared section length against the bytes left in the file
+ *
+ * The file itself is the only bound on a section: a length larger than what
+ * remains is corruption, and is rejected before anything is allocated for it.
+ *
+ * @param declared Length the section header declares
+ * @param remaining_bytes Bytes between the end of the section header and the end of the file
+ * @return Success, or a kStorageDumpReadError naming both values
+ */
+inline utils::Expected<void, utils::Error> ValidateSectionLength(uint64_t declared, uint64_t remaining_bytes) {
+  if (declared > remaining_bytes) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kStorageDumpReadError,
+                                                  "Section length " + std::to_string(declared) + " exceeds the " +
+                                                      std::to_string(remaining_bytes) + " bytes left in the file"));
+  }
+  return {};
+}
 
 // Extensions that mark a file as a published snapshot, and therefore as a
 // candidate for recovery at startup. A snapshot written under any other

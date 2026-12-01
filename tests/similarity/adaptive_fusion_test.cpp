@@ -9,6 +9,7 @@
 #include <cmath>
 #include <memory>
 
+#include "../utils/item_store_probes.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -162,7 +163,7 @@ TEST_F(AdaptiveFusionTest, GenerationCounter) {
   EXPECT_GT(gen1, gen0);
 
   std::vector<events::Event> events = {events::Event("c", 10, 1000), events::Event("d", 10, 1000)};
-  co_index_->UpdateFromEvents("ctx", events);
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
   uint64_t gen2 = co_index_->GetGeneration();
   EXPECT_GT(gen2, gen1);
 

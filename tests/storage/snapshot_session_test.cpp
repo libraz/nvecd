@@ -147,8 +147,8 @@ class SnapshotSessionTest : public ::testing::Test {
   /// Identical starting state for every mode: two vectors, two events.
   void PopulateStores(events::EventStore& event_store, events::CoOccurrenceIndex& co_index,
                       vectors::VectorStore& vector_store) const {
-    event_store.AddEvent("ctx1", "item1", 10);
-    event_store.AddEvent("ctx1", "item2", 20);
+    event_store.ApplyEvent("ctx1", "item1", 10, events::EventType::ADD, 0, co_index.GetDecayLog());
+    event_store.ApplyEvent("ctx1", "item2", 20, events::EventType::ADD, 0, co_index.GetDecayLog());
     vector_store.SetVector("item1", {1.0F, 0.0F, 0.0F});
     vector_store.SetVector("item2", {0.0F, 1.0F, 0.0F});
   }
@@ -508,7 +508,7 @@ TEST_F(SnapshotSessionTest, ForkSnapshotCapturesTheStateAtForkTime) {
 
   // Mutations after the fork must not appear in the child's frozen image.
   vector_store.SetVector("item3", {0.0F, 0.0F, 1.0F});
-  event_store.AddEvent("ctx1", "item3", 30);
+  event_store.ApplyEvent("ctx1", "item3", 30, events::EventType::ADD, 0, co_index.GetDecayLog());
 
   writer.WaitForChild(10000);
   ASSERT_EQ(writer.GetStatus().status, storage::SnapshotStatus::kCompleted) << writer.GetStatus().error_message;
@@ -545,7 +545,7 @@ TEST_F(SnapshotSessionTest, ForkSnapshotsCompleteWhileWritersContendForTheStores
       while (!stop.load(std::memory_order_acquire)) {
         const std::string id = "w" + std::to_string(index) + "_" + std::to_string(counter++);
         vector_store.SetVector(id, {1.0F, 0.0F, 0.0F});
-        event_store.AddEvent("ctx_contended", id, 5);
+        event_store.ApplyEvent("ctx_contended", id, 5, events::EventType::ADD, 0, co_index.GetDecayLog());
         vector_store.DeleteVector(id);
       }
     });

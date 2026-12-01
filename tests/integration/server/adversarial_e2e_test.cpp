@@ -372,11 +372,10 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
     EXPECT_TRUE(ContainsOK(del_resp));
   }
 
-  // Step d: After delete, SIM should not crash and return valid results.
-  // Note: co-occurrence index uses cumulative scoring via UpdateFromEvents,
-  // so scores may not decrease after DEL (they reflect historical accumulation).
+  // Step d: DEL takes item2's score to 0 in every context, which retracts its
+  // pairs. item3 keeps 100 * 80 from each of its two contexts.
   resp = client.SendCommand("SIM item1 10 using=events");
-  ASSERT_TRUE(ContainsOK(resp)) << "SIM should succeed after EVENT DEL";
+  EXPECT_EQ(resp, "OK RESULTS 1\r\nitem3 16000.0000\r\n");
 
   // Step e: Re-add item2 in fewer contexts (weaker co-occurrence)
   for (int i = 0; i < 3; ++i) {
@@ -384,11 +383,10 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
     ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT " + ctx + " ADD item2 50")));
   }
 
-  // Step f: Verify server responds correctly after add-delete-add cycle.
-  // The key invariant is that the server handles the full lifecycle without
-  // crashing and returns valid responses at each step.
+  // Step f: the re-added item2 counts only what was added after the DEL:
+  // 100 * 50 in each of three contexts.
   resp = client.SendCommand("SIM item1 10 using=events");
-  ASSERT_TRUE(ContainsOK(resp)) << "SIM should succeed after re-add cycle";
+  EXPECT_EQ(resp, "OK RESULTS 2\r\nitem3 16000.0000\r\nitem2 15000.0000\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -425,15 +423,9 @@ TEST_F(AdversarialE2ETest, DeleteAllItemsThenSearch) {
     EXPECT_TRUE(ContainsOK(del_resp));
   }
 
-  // DEL records a zero score and never subtracts from co-occurrence, so the
-  // pairs accumulated by the earlier ADDs (score_i * score_j) still rank.
+  // DEL takes every score to 0, which retracts every pair the ADDs contributed.
   auto resp = client.SendCommand("SIM del_item1 10 using=events");
-  EXPECT_EQ(resp,
-            "OK RESULTS 4\r\n"
-            "del_item5 500.0000\r\n"
-            "del_item4 400.0000\r\n"
-            "del_item3 300.0000\r\n"
-            "del_item2 200.0000\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 0\r\n");
 
   // Every vector is zero, so all candidates tie at similarity 0 in id order.
   resp = client.SendCommand("SIM del_item1 10 using=vectors");

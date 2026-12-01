@@ -3,15 +3,23 @@
  * @brief Co-occurrence scoring index for event-based similarity
  *
  * Tracks which items co-occur in event contexts and provides similarity
- * scores based on co-occurrence patterns.
+ * scores based on co-occurrence patterns. Edges and popularity are defined by
+ * the item states of every context and updated by the difference each state
+ * transition makes. Decay is lazy: it advances one position, each row records
+ * the position its stored values are expressed at, and readers apply the
+ * factor between the two.
  */
 
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <string>
@@ -19,7 +27,7 @@
 #include <utility>
 #include <vector>
 
-#include "events/event_store.h"
+#include "events/item_state.h"
 #include "events/seed_weight.h"
 #include "events/validated.h"
 #include "utils/error.h"
@@ -43,6 +51,20 @@ inline bool IsValidDecayAlpha(double alpha) {
 /// top_k plus the most ids one search may exclude.
 inline constexpr size_t kTopItemsCacheCapacity = utils::kMaxTopKSchemaMax + utils::kMaxExcludeIds;
 
+/// Entries the ordered popularity set may fall short of its capacity before a scan refills it,
+/// so a run of demotions costs one scan per this many.
+inline constexpr size_t kTopItemsRebuildSlack = 1000;
+
+/// An edge whose magnitude is below this (or below min_support when that is set) counts as absent.
+inline constexpr double kMinEdgeMagnitude = 1e-6;
+
+/// A popularity score at or below this counts as absent.
+inline constexpr double kMinItemScore = 1e-6;
+
+/// Gap between the decay position and the popularity base position past which stored popularity
+/// values are rescaled; exp() of it stays far inside the double range.
+inline constexpr double kPopularityRebaseLog = 600.0;
+
 class CoOccurrenceEdgeValidator;
 
 /**
@@ -51,7 +73,7 @@ class CoOccurrenceEdgeValidator;
 struct CoOccurrenceEdge {
   std::string item1;  ///< First item ID
   std::string item2;  ///< Second item ID
-  float score;        ///< Score to store in both directions
+  double score;       ///< Score to store in both directions
 };
 
 /// @brief A co-occurrence edge that satisfies every index invariant.
@@ -61,12 +83,11 @@ using ValidatedEdge = Validated<CoOccurrenceEdge, CoOccurrenceEdgeValidator>;
  * @brief Sole producer of ValidatedEdge
  *
  * The ingestion paths cannot produce a self-edge or a non-finite score: they
- * skip self-pairs and multiply two bounded event scores. Direct writers
+ * skip self-pairs and multiply two bounded state scores. Direct writers
  * (snapshot restore) mint here so an untrusted snapshot cannot introduce an
  * edge the live path could never have built -- a self-edge corrupts the map
  * during pruning, a non-finite score breaks the strict weak ordering of every
- * later sort. A score of exactly 0.0F is a value, not a violation: the
- * negative-signal baselines reach it and must survive a round trip.
+ * later sort. A score of exactly 0.0 is a value, not a violation.
  */
 class CoOccurrenceEdgeValidator {
  public:
@@ -79,16 +100,21 @@ class CoOccurrenceEdgeValidator {
    *         was rejected
    */
   static utils::Expected<ValidatedEdge, utils::Error> Validate(const std::string& item1, const std::string& item2,
-                                                               float score);
+                                                               double score);
 };
 
 /**
  * @brief Co-occurrence index statistics
  */
 struct CoOccurrenceIndexStatistics {
-  size_t tracked_ids = 0;   ///< Number of tracked item IDs
-  size_t co_pairs = 0;      ///< Number of co-occurrence pairs
-  size_t memory_bytes = 0;  ///< Estimated memory usage in bytes
+  size_t tracked_ids = 0;               ///< Number of item IDs that have a row
+  size_t co_pairs = 0;                  ///< Number of co-occurrence pairs (undirected)
+  size_t directed_pairs = 0;            ///< Stored directed edges, sub-threshold ones included
+  size_t memory_bytes = 0;              ///< Estimated memory usage in bytes
+  uint64_t decay_runs = 0;              ///< Decays applied with alpha < 1
+  uint64_t last_decay_duration_us = 0;  ///< Time the newest such decay held the exclusive lock
+  uint64_t sweep_passes = 0;            ///< Full passes the sweeper completed
+  uint64_t sweep_removed = 0;           ///< Directed edges the sweeper removed
 };
 
 /**
@@ -111,27 +137,28 @@ struct WeightedNeighborSums {
 /**
  * @brief Co-occurrence index for event-based similarity
  *
- * Maintains a symmetric matrix of co-occurrence scores between items.
- * When events occur in the same context, their co-occurrence scores increase.
+ * Maintains a symmetric matrix of co-occurrence scores between items and a
+ * popularity score per item. For the states a context holds:
+ * - its contribution to edge (i, j) is s_i * s_j * T(|t_i - t_j|) * D(max(L_i, L_j))
+ * - its contribution to the popularity of i is s_i * D(L_i)
  *
- * Algorithm:
- * - For each context, compute pairwise co-occurrence scores
- * - Score = sum(event1.score * event2.score) for all event pairs
- * - Supports periodic decay to favor recent co-occurrences
+ * where s is the score, t the timestamp, L the state's decay position, T the
+ * temporal weight (1 when disabled) and D(P) = exp(-(L_now - P)), or 0 for a
+ * position at or below the floor. A retraction subtracts what is left of a
+ * contribution and stops at zero, so an edge that pruning already removed
+ * never turns negative.
  *
  * Thread-safety:
  * - Multiple concurrent readers (GetSimilar, GetScore)
- * - Exclusive writer (UpdateFromEvents, ApplyDecay)
+ * - Exclusive writer (ApplyTransition, RetractContext, ApplyDecay, SweepSlice)
  *
  * Example:
  * @code
  * CoOccurrenceIndex index;
- * std::vector<Event> events = {
- *   {"item1", 10, timestamp},
- *   {"item2", 20, timestamp},
- *   {"item3", 15, timestamp}
- * };
- * index.UpdateFromEvents("user123", events);
+ * auto result = store.ApplyEvent("user123", "item1", 10, EventType::SET, 0, index.GetDecayLog());
+ * if (result && result->transition) {
+ *   index.ApplyTransition(*result->transition, {});
+ * }
  * auto similar = index.GetSimilar("item1", 10);
  * @endcode
  */
@@ -158,75 +185,7 @@ class CoOccurrenceIndex {
   explicit CoOccurrenceIndex(const Config& config);
 
   /**
-   * @brief Update co-occurrence scores from events
-   *
-   * Computes pairwise co-occurrence scores for all events in the context
-   * and adds them to the existing scores.
-   *
-   * @param ctx Context identifier (used for logging, not stored)
-   * @param events Events from a single context
-   */
-  void UpdateFromEvents(const std::string& ctx, const std::vector<Event>& events);
-
-  /**
-   * @brief Update co-occurrence with temporal decay
-   * @param ctx Context identifier
-   * @param events Events from context
-   * @param temporal_enabled Enable temporal weighting
-   * @param half_life_sec Half-life in seconds for decay
-   */
-  void UpdateFromEvents(const std::string& ctx, const std::vector<Event>& events, bool temporal_enabled,
-                        double half_life_sec);
-
-  /**
-   * @brief Update co-occurrence under existing write lock
-   * @note Caller must hold write lock via AcquireWriteLock()
-   */
-  void UpdateFromEventsLocked(const std::string& ctx, const std::vector<Event>& events, bool temporal_enabled,
-                              double half_life_sec);
-
-  /**
-   * @brief Incrementally add co-occurrence pairs for a single new event
-   *
-   * Adds only the pairs (new_event, p) for each p in @p prior_events, each
-   * counted exactly once (both directions, symmetric). This is the correct
-   * incremental update for streaming ingestion: when a new event arrives in a
-   * context whose buffer already contains @p prior_events, only the new pairs
-   * involving @p new_event need to be scored. It avoids the O(N^2) re-scan
-   * (and resulting over-count) of re-processing the entire buffer per event.
-   *
-   * Self-pairs (same item_id) are skipped. Temporal decay, when enabled, is
-   * computed relative to the newer event in each pair, matching
-   * UpdateFromEvents regardless of arrival order. The pruning hook
-   * (max_neighbors / min_support) is applied to the affected item, matching
-   * UpdateFromEvents.
-   *
-   * @param ctx Context identifier (used for logging, not stored)
-   * @param prior_events Events already present in the context before new_event
-   * @param new_event The newly arrived event
-   * @param temporal_enabled Enable temporal weighting
-   * @param half_life_sec Half-life in seconds for decay
-   */
-  void AddEventIncremental(const std::string& ctx, const std::vector<Event>& prior_events, const Event& new_event,
-                           bool temporal_enabled, double half_life_sec);
-
-  /**
-   * @brief Incrementally add co-occurrence pairs under an existing write lock
-   * @note Caller must hold write lock via AcquireWriteLock()
-   * @see AddEventIncremental
-   */
-  void AddEventIncrementalLocked(const std::string& ctx, const std::vector<Event>& prior_events, const Event& new_event,
-                                 bool temporal_enabled, double half_life_sec);
-
-  /**
-   * @brief Apply negative signal for a removed item under existing write lock
-   * @note Caller must hold write lock via AcquireWriteLock()
-   */
-  void ApplyNegativeSignalLocked(const std::string& removed_id, const std::vector<Event>& context_events,
-                                 double negative_weight);
-
-  /**
-   * @brief Options controlling how an ingested event updates the index
+   * @brief Options controlling how a state transition updates the index
    */
   struct IngestOptions {
     bool temporal_enabled = false;  ///< Enable temporal decay weighting
@@ -236,29 +195,38 @@ class CoOccurrenceIndex {
   };
 
   /**
-   * @brief Apply the incremental co-occurrence update for one ingested event
+   * @brief Apply the difference one state transition makes
    *
-   * Shared ingestion routine used by both the TCP and HTTP EVENT handlers so
-   * the incremental, atomic update logic lives in a single place. Given the
-   * prior buffer state and the newly stored event (as returned by
-   * EventStore::AddEventAndGetPrior), this adds only the new pairs once and,
-   * for DEL events with negative signals enabled, applies the negative signal
-   * against the prior buffer. A stored ADD or SET with a positive score is also
-   * added to the item's popularity score. The whole update runs under a single
-   * write lock.
+   * Under one exclusive lock: subtracts what is left of the replaced state's
+   * contribution to its popularity and to the edge with every other state of
+   * the context, adds the new state's contribution, applies the negative
+   * signal when the transition carries one and the option enables it, drops
+   * touched edges that fell below the threshold and enforces the retention
+   * bounds on the rows it touched.
    *
-   * @param ctx Context identifier (used for logging, not stored)
-   * @param prior_events Buffer contents before the new event was appended
-   * @param new_event The newly stored event
+   * @param transition Transition produced by the event store
    * @param options Temporal / negative-signal options
    */
-  void ApplyIngestedEvent(const std::string& ctx, const std::vector<Event>& prior_events, const Event& new_event,
-                          const IngestOptions& options);
+  void ApplyTransition(const StateTransition& transition, const IngestOptions& options);
+
+  /**
+   * @brief Subtract everything a removed context still contributes
+   *
+   * Retracts the states one at a time against the states after it, so every
+   * pair is subtracted once. The exclusive lock is retaken per state, which
+   * lets readers in between; the retention bounds are enforced once at the
+   * end. Negative signals do not fire. Cost grows with the square of the
+   * number of states.
+   *
+   * @param states States of the removed context, oldest first
+   * @param options Temporal options the contributions were added with
+   */
+  void RetractContext(std::vector<ItemState> states, const IngestOptions& options);
 
   /**
    * @brief Get the number of co-occurring neighbors for an item
    * @param item_id Item ID
-   * @return Number of neighbors (0 if item not found)
+   * @return Number of neighbors at or above the threshold (0 if item not found)
    */
   size_t GetNeighborCount(const std::string& item_id) const;
 
@@ -299,18 +267,38 @@ class CoOccurrenceIndex {
   /**
    * @brief Apply exponential decay to all scores
    *
-   * Multiplies all scores by alpha; 0 clears the index. An alpha outside
-   * IsValidDecayAlpha() is ignored. This favors recent co-occurrences over
-   * old ones. Popularity scores are scaled by the same alpha in the same call
-   * and dropped below 1e-6.
+   * Records @p decay_time_sec as the newest decay time, then advances the
+   * decay position by -ln(alpha) without visiting any entry. Alpha 1 only
+   * records the time; alpha 0 clears the index and raises the floor so states
+   * set before the clear retract nothing. An alpha outside IsValidDecayAlpha()
+   * is ignored.
    *
    * @param alpha Decay factor (typically 0.99)
+   * @param decay_time_sec Unix seconds this decay is scheduled at
    */
-  void ApplyDecay(double alpha);
+  void ApplyDecay(double alpha, uint64_t decay_time_sec);
+
+  /// @brief Decay position: the sum of -ln(alpha) over every decay applied
+  double GetDecayLog() const;
+
+  /// @brief Unix seconds of the newest decay; 0 when none was applied
+  uint64_t GetLastDecayTime() const;
+
+  /**
+   * @brief Reclaim sub-threshold entries for a bounded time
+   *
+   * Continues from a bucket cursor: removes edges whose effective magnitude is
+   * below the threshold (both directions) and popularity entries at or below
+   * theirs. Stored values and row positions are never rewritten, so no read
+   * above the threshold changes. Returns after @p budget or one full pass.
+   *
+   * @param budget Time to spend under the exclusive lock
+   */
+  void SweepSlice(std::chrono::microseconds budget);
 
   /**
    * @brief Get total number of items tracked
-   * @return Number of items with at least one co-occurrence
+   * @return Number of items that have a row
    */
   size_t GetItemCount() const;
 
@@ -340,72 +328,102 @@ class CoOccurrenceIndex {
   /**
    * @brief Highest popularity scores
    * @param max_items Maximum number of items
-   * @return (item_id, score) pairs, score descending, ties by ascending ID
+   * @return (item_id, score) pairs above the threshold, score descending, ties by ascending ID
    */
   std::vector<std::pair<std::string, double>> GetTopItems(size_t max_items) const;
 
-  /// @brief Every popularity score in ascending ID order (snapshot serialization)
+  /// @brief Every popularity score above the threshold, as effective values in ascending ID order
   std::vector<std::pair<std::string, double>> GetAllItemScores() const;
 
-  /// @brief Set a popularity score read from a snapshot (the reader validates it)
+  /// @brief Set a popularity score given as an effective value (the caller validates it)
   void RestoreItemScore(const std::string& item_id, double score);
 
-  /// @brief Number of items with a popularity score
+  /// @brief Number of stored popularity entries, sub-threshold ones included
   size_t GetItemScoreCount() const;
 
   /**
-   * @brief Get all item IDs
-   * @return Vector of all item IDs
-   */
-  std::vector<std::string> GetAllItems() const;
-
-  /**
-   * @brief Get all stored neighbors for an item, unfiltered
+   * @brief Get all neighbors of an item at or above the threshold, unfiltered by sign
    *
-   * Unlike GetSimilar(), this returns every neighbor recorded in the matrix
-   * including zero and negative scores, and applies no top-k limit or sorting.
-   * It exists for faithful serialization: negative-signal baselines (scores
-   * <= 0) must survive a SAVE/LOAD round trip, whereas GetSimilar() filters
-   * them out for query results. Do not use this for query paths.
+   * Unlike GetSimilar(), this includes negative scores and applies no top-k
+   * limit or sorting.
    *
    * @param item_id Item ID whose neighbors to enumerate
-   * @return Vector of (neighbor_id, score) pairs in unspecified order (empty if
-   *         the item has no recorded neighbors)
+   * @return Vector of (neighbor_id, effective score) pairs in unspecified order
    */
   std::vector<std::pair<std::string, float>> GetAllNeighbors(const std::string& item_id) const;
 
   /**
    * @brief Directly set co-occurrence score between two items
    *
-   * Sets the score in both directions (symmetric). This bypasses
-   * UpdateFromEvents() and writes directly to the internal matrix, which is how
-   * snapshot deserialization preserves exact scores. What it does not bypass is
-   * CoOccurrenceEdgeValidator: an edge whose endpoints are equal or whose score
-   * is not finite is rejected instead of published, so a corrupt or tampered
-   * snapshot cannot plant state that the ingestion paths could never build.
+   * Sets the score in both directions (symmetric), as an effective value at
+   * the current decay position. An edge whose endpoints are equal or whose
+   * score is not finite is rejected instead of published, so a corrupt or
+   * tampered snapshot cannot plant state that the ingestion paths could never
+   * build.
    *
    * @param item1 First item ID
    * @param item2 Second item ID
    * @param score Co-occurrence score to set
    * @return Expected<void, Error> Success or the reason the edge was rejected
    */
-  utils::Expected<void, utils::Error> SetScore(const std::string& item1, const std::string& item2, float score);
+  utils::Expected<void, utils::Error> SetScore(const std::string& item1, const std::string& item2, double score);
 
   /**
-   * @brief Prune the entire index based on config settings
+   * @brief Enforce the retention bounds on every row without rewriting values
    *
-   * Removes entries below min_support and trims neighbors exceeding
-   * max_neighbors_per_item. Acquires write lock internally.
+   * Removes edges whose effective magnitude is below the threshold and trims
+   * rows exceeding max_neighbors_per_item by stored magnitude. Acquires write
+   * lock internally.
    */
   void Prune();
 
   /**
-   * @brief Clear all co-occurrence data and popularity scores
+   * @brief Clear all co-occurrence data and popularity scores and reset the decay state
    */
   void Clear();
 
   /** Exchange snapshot-managed state with a staged index. */
   void SwapState(CoOccurrenceIndex& other);
+
+  /**
+   * @brief Scalars that place stored values in time
+   */
+  struct DecayState {
+    double decay_log{0.0};                                    ///< Current decay position
+    double floor_log{std::numeric_limits<double>::lowest()};  ///< Positions at or below this are untracked
+    uint64_t last_decay_time{0};                              ///< Unix seconds of the newest decay; 0 = never
+    double popularity_base_log{0.0};                          ///< Position stored popularity values are scaled to
+  };
+
+  /// @brief The decay scalars (snapshot serialization)
+  DecayState GetDecayState() const;
+
+  /// @brief Restores the scalars; rejects non-finite values and a floor_log or popularity_base_log above decay_log.
+  utils::Expected<void, utils::Error> RestoreDecayState(const DecayState& state);
+
+  /**
+   * @brief One row exactly as stored
+   */
+  struct RawRow {
+    double decay_log{0.0};                                  ///< Position the values are expressed at
+    std::vector<std::pair<std::string, double>> neighbors;  ///< Stored values, no factor applied
+  };
+
+  /// @brief Every item that has a row
+  std::vector<std::string> GetRowItems() const;
+
+  /// @brief The stored row of @p item with neighbours in ascending ID order; nullopt when it has none
+  std::optional<RawRow> GetRawRow(const std::string& item) const;
+
+  /// @brief Installs one row verbatim (one direction, no rescale); rejects non-finite values and a
+  /// decay_log above the index's.
+  utils::Expected<void, utils::Error> RestoreRawRow(const std::string& item, const RawRow& row);
+
+  /// @brief Stored popularity values in ascending ID order, sub-threshold ones included
+  std::vector<std::pair<std::string, double>> GetStoredItemScores() const;
+
+  /// @brief Installs one stored popularity value verbatim; rejects an invalid id and a non-finite or negative value
+  utils::Expected<void, utils::Error> RestoreStoredItemScore(const std::string& id, double stored);
 
   /**
    * @brief Get co-occurrence index statistics
@@ -432,7 +450,13 @@ class CoOccurrenceIndex {
   std::unique_lock<std::shared_mutex> AcquireWriteLock();
 
  private:
-  /// (popularity score, item ID) as GetTopItems ranks them
+  /// One item's neighbours and the decay position their stored values are expressed at
+  struct Row {
+    double decay_log{0.0};                              ///< Position the stored values are expressed at
+    std::unordered_map<std::string, double> neighbors;  ///< Neighbour ID -> stored value
+  };
+
+  /// (stored popularity value, item ID) as GetTopItems ranks them
   using TopItemEntry = std::pair<double, const std::string*>;
 
   /// Higher score first, then ascending item ID
@@ -445,54 +469,141 @@ class CoOccurrenceIndex {
     }
   };
 
-  // Co-occurrence matrix: id1 -> (id2 -> score)
+  // Co-occurrence matrix: id1 -> row of (id2 -> stored value)
   // Stored as symmetric matrix (both id1->id2 and id2->id1)
   mutable std::shared_mutex mutex_;
-  std::unordered_map<std::string, std::unordered_map<std::string, float>> co_scores_;
-  std::unordered_map<std::string, double> item_scores_;  ///< Item ID -> decayed popularity score
-  /// Exactly the best min(kTopItemsCacheCapacity, item_scores_.size()) popularity entries; the ids
-  /// point at item_scores_ keys. Updated only under the exclusive lock.
+  std::unordered_map<std::string, Row> co_scores_;
+  /// Item ID -> stored popularity value: the effective value times exp(decay_log_ - popularity_base_log_)
+  /// as of the write. Every entry shares the base, so decay never reorders them.
+  std::unordered_map<std::string, double> item_scores_;
+  /// Ordered popularity entries; every entry outside the set ranks below its worst. At most
+  /// kTopItemsCacheCapacity. The ids point at item_scores_ keys. Updated only under the exclusive lock.
   std::set<TopItemEntry, Better> top_items_;
   std::atomic<uint64_t> generation_{0};  ///< Generation counter for cache invalidation (edges only)
   Config config_;                        ///< Pruning configuration
 
-  /// @brief Internal implementation of UpdateFromEvents (no locking)
-  void UpdateFromEventsInternal(const std::string& ctx, const std::vector<Event>& events, bool temporal_enabled,
-                                double half_life_sec);
+  double decay_log_{0.0};                                    ///< Sum of -ln(alpha) over every decay applied
+  double floor_log_{std::numeric_limits<double>::lowest()};  ///< Contributions stamped at or below this are untracked
+  double popularity_base_log_{0.0};                          ///< Position the stored popularity values are scaled to
+  uint64_t last_decay_time_{0};                              ///< Unix seconds of the newest decay; 0 = never
 
-  /// @brief Internal implementation of AddEventIncremental (caller holds write lock)
-  void AddEventIncrementalInternal(const std::vector<Event>& prior_events, const Event& new_event,
-                                   bool temporal_enabled, double half_life_sec);
+  size_t sweep_row_cursor_{0};    ///< Next co_scores_ bucket the sweeper visits
+  size_t sweep_row_buckets_{0};   ///< co_scores_ bucket count the cursor is valid for
+  size_t sweep_item_cursor_{0};   ///< Next item_scores_ bucket the sweeper visits
+  size_t sweep_item_buckets_{0};  ///< item_scores_ bucket count the cursor is valid for
+  bool sweep_in_items_{false};    ///< The current pass finished the rows and is on popularity
+
+  uint64_t decay_runs_{0};              ///< Decays applied with alpha < 1
+  uint64_t last_decay_duration_us_{0};  ///< Exclusive-lock time of the newest such decay
+  uint64_t sweep_passes_{0};            ///< Full sweeper passes
+  uint64_t sweep_removed_{0};           ///< Directed edges the sweeper removed
+
+  /// @brief Magnitude below which an edge counts as absent
+  double EdgeThreshold() const;
+
+  /// @brief Factor that turns @p row's stored values into effective ones
+  double RowFactorLocked(const Row& row) const;
+
+  /**
+   * @brief Effective value of a stored edge
+   *
+   * The one scale-and-compare used by reads, writes and the sweeper, so all
+   * three agree on which edges exist.
+   *
+   * @return false when the edge is below the threshold and counts as absent
+   */
+  bool EffectiveEdge(double stored, double factor, double* effective) const;
+
+  /// @brief Factor that turns stored popularity values into effective ones
+  double ItemScoreFactorLocked() const;
+
+  /// @brief Effective value of a stored popularity entry; false when it counts as absent
+  static bool EffectiveItemScore(double stored, double factor, double* effective);
+
+  /// @brief Decay factor D(P) for a contribution stamped at @p position; 0 at or below the floor
+  double DecayFactorSinceLocked(double position) const;
+
+  /// @brief What a pair of states of one context contributes to their edge right now
+  double PairContributionLocked(const ItemState& first, const ItemState& second, bool temporal_enabled,
+                                double inv_half_life) const;
+
+  /**
+   * @brief Bring @p item_id's row to the current position
+   *
+   * Rewrites the stored values, drops the edges that fall below the threshold
+   * in both directions and the row itself when it empties.
+   */
+  void RescaleRowLocked(const std::string& item_id);
+
+  /// @brief Erase @p from -> @p to, dropping the row if it empties
+  /// @return true if the edge existed
+  bool EraseDirectedLocked(const std::string& from, const std::string& to);
+
+  /**
+   * @brief Subtract @p sub from @p from -> @p to, stopping at zero, then add @p add
+   *
+   * A missing edge is left missing by the subtraction and created only by a
+   * non-zero @p add. An existing row must be at the current position.
+   *
+   * @return true if the stored value changed
+   */
+  bool AdjustDirectedLocked(const std::string& from, const std::string& to, double sub, double add);
+
+  /// @brief Add @p delta to @p from -> @p to, creating the edge; an existing row must be at the current position
+  /// @return true if the stored value changed
+  bool OffsetDirectedLocked(const std::string& from, const std::string& to, double delta);
+
+  /**
+   * @brief Apply one state change against the other states of its context
+   *
+   * @param before State replaced, or null
+   * @param after State now stored
+   * @param others The context's other states
+   * @param other_count Number of entries in @p others
+   * @param options Temporal / negative-signal options
+   * @param negative_signal Whether the change carries a negative signal
+   * @param prune_rows Enforce the retention bounds on the touched rows
+   * @pre mutex_ is held exclusively
+   */
+  void ApplyStateChangeLocked(const ItemState* before, const ItemState& after, const ItemState* others,
+                              size_t other_count, const IngestOptions& options, bool negative_signal, bool prune_rows);
+
+  /// @brief Subtract @p sub (stopping at zero) from an item's popularity and add @p add, as effective values
+  void AdjustItemScoreLocked(const std::string& item_id, double sub, double add);
+
+  /// @brief Insert or overwrite a stored popularity value and keep top_items_ consistent
+  void StoreItemScoreLocked(const std::string& item_id, double stored);
+
+  /// @brief Erase a popularity entry and its top_items_ entry
+  void EraseItemScoreLocked(std::unordered_map<std::string, double>::iterator score_it);
 
   /// @brief Write a validated edge in both directions (acquires write lock)
   void SetValidatedScore(const ValidatedEdge& edge);
 
   /// @brief Prune every listed item's neighbor list when a retention bound is configured
   /// (caller must hold write lock; duplicates in the list are ignored)
-  /// @return true if the index changed
+  /// @return true if an edge at or above the threshold was removed
   bool PruneAffectedLocked(std::vector<std::string> affected_ids);
 
-  /// @brief Prune a single item's neighbor list (caller must hold write lock)
-  /// @return true if the index changed
+  /// @brief Prune a single item's neighbor list without rewriting values (caller must hold write lock)
+  /// @return true if an edge at or above the threshold was removed
   bool PruneItemLocked(const std::string& item_id);
 
-  /**
-   * @brief Erase @p item_id from @p neighbor_id's row, dropping the row if it empties
-   *
-   * Skipped when the neighbour's row is @p row itself (a self-edge), so the caller's
-   * iterator into that row stays valid. Caller holds the write lock.
-   */
-  void EraseReverseEdgeLocked(std::unordered_map<std::string, std::unordered_map<std::string, float>>::iterator row,
-                              const std::string& neighbor_id, const std::string& item_id);
+  /// @brief Remove the sub-threshold edges of one row in both directions
+  /// @return Directed edges removed
+  size_t SweepRowLocked(const std::string& item_id);
 
   /// @brief Estimate memory usage assuming the caller already holds the lock
   size_t MemoryUsageLocked() const;
 
-  /// @brief Whether @p entry (an existing item at its current score) is in top_items_
+  /// @brief Whether @p entry (an existing item at its current stored value) is in top_items_
   bool InTopItemsLocked(const TopItemEntry& entry) const;
 
-  /// @brief Admit an entry not in top_items_: fill free capacity, else evict the worst it beats
+  /// @brief Admit an entry not in top_items_ when the set holds every other item or the entry beats its worst
   void InsertTopItemLocked(const TopItemEntry& entry);
+
+  /// @brief Refill top_items_ by a scan once it is short by more than the slack while items sit outside it
+  void MaybeRebuildTopItemsLocked();
 
   /// @brief Refill top_items_ from item_scores_ (caller holds write lock)
   void RebuildTopItemsLocked();

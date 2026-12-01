@@ -1,378 +1,348 @@
 /**
  * @file co_occurrence_pruning_test.cpp
- * @brief Tests for CoOccurrenceIndex pruning and negative signal control
+ * @brief Tests for the CoOccurrenceIndex retention bounds
  */
 
 #include <gtest/gtest.h>
 
-#include <cmath>
+#include <cstdint>
 #include <string>
 #include <vector>
 
+#include "../utils/item_store_probes.h"
 #include "events/co_occurrence_index.h"
 
 namespace nvecd::events {
 namespace {
 
-std::vector<Event> MakeEvents(const std::vector<std::tuple<std::string, int, uint64_t>>& data) {
-  std::vector<Event> events;
-  for (const auto& [id, score, timestamp] : data) {
-    events.emplace_back(id, score, timestamp);
-  }
-  return events;
+using test::EventFeed;
+
+CoOccurrenceIndex::Config Bounds(uint32_t max_neighbors, float min_support = 0.0F) {
+  CoOccurrenceIndex::Config config;
+  config.max_neighbors_per_item = max_neighbors;
+  config.min_support = min_support;
+  return config;
 }
 
 // ============================================================================
-// max_neighbors_per_item pruning
+// max_neighbors_per_item
 // ============================================================================
 
-TEST(CoOccurrencePruningTest, MaxNeighborsLimitsOnUpdate) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 2;
-  CoOccurrenceIndex index(cfg);
+TEST(CoOccurrencePruningTest, MaxNeighborsLimitsEveryRowOnWrite) {
+  EventFeed feed(Bounds(2));
+  const std::vector<std::string> items = {"item0", "item1", "item2", "item3", "item4"};
+  feed.Apply("ctx", "item0", 10);
+  feed.Apply("ctx", "item1", 10);
+  feed.Apply("ctx", "item2", 20);
+  feed.Apply("ctx", "item3", 30);
+  feed.Apply("ctx", "item4", 40);
 
-  // item0 co-occurs with item1 (score 100), item2 (200), item3 (300), item4 (400)
-  auto events = MakeEvents({
-      {"item0", 10, 1000},
-      {"item1", 10, 1001},
-      {"item2", 20, 1002},
-      {"item3", 30, 1003},
-      {"item4", 40, 1004},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  // Each item should have at most 2 neighbors after inline pruning
-  EXPECT_LE(index.GetNeighborCount("item0"), 2U);
-
-  // The lowest-score neighbors for item0 (item1=100, item2=200) should be pruned
-  // Note: cross-pruning by other items may also remove entries symmetrically
-  EXPECT_FLOAT_EQ(index.GetScore("item0", "item1"), 0.0F);
+  for (const auto& item : items) {
+    EXPECT_LE(feed.index.GetNeighborCount(item), 2U) << item;
+  }
+  // The weakest edge of the context is the first one a full row gives up.
+  EXPECT_EQ(feed.index.GetScore("item0", "item1"), 0.0F);
+  // The strongest one fits in both of its rows.
+  EXPECT_FLOAT_EQ(feed.index.GetScore("item3", "item4"), 1200.0F);
 }
 
 TEST(CoOccurrencePruningTest, MaxNeighborsPreservesSymmetry) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 2;
-  CoOccurrenceIndex index(cfg);
+  EventFeed feed(Bounds(2));
+  const std::vector<std::string> items = {"item0", "item1", "item2", "item3", "item4"};
+  int score = 10;
+  for (const auto& item : items) {
+    feed.Apply("ctx", item, score);
+    score += 10;
+  }
 
-  auto events = MakeEvents({
-      {"item0", 10, 1000},
-      {"item1", 10, 1001},
-      {"item2", 20, 1002},
-      {"item3", 30, 1003},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  // If item0->item1 was pruned, item1->item0 should also be pruned
-  EXPECT_FLOAT_EQ(index.GetScore("item0", "item1"), index.GetScore("item1", "item0"));
+  // An edge trimmed from one row is gone from the other as well.
+  for (const auto& first : items) {
+    for (const auto& second : items) {
+      EXPECT_EQ(feed.index.GetScore(first, second), feed.index.GetScore(second, first)) << first << " " << second;
+    }
+  }
+  const auto stats = feed.index.GetStatistics();
+  EXPECT_EQ(stats.directed_pairs, stats.co_pairs * 2);
 }
 
 TEST(CoOccurrencePruningTest, MaxNeighborsZeroMeansUnlimited) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 0;
-  CoOccurrenceIndex index(cfg);
+  EventFeed feed(Bounds(0));
+  feed.Apply("ctx", "item0", 10);
+  feed.Apply("ctx", "item1", 10);
+  feed.Apply("ctx", "item2", 20);
+  feed.Apply("ctx", "item3", 30);
+  feed.Apply("ctx", "item4", 40);
 
-  auto events = MakeEvents({
-      {"item0", 10, 1000},
-      {"item1", 10, 1001},
-      {"item2", 20, 1002},
-      {"item3", 30, 1003},
-      {"item4", 40, 1004},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  // All neighbors preserved
-  EXPECT_EQ(index.GetNeighborCount("item0"), 4U);
-}
-
-// min_support is part of every write, so a bulk update under a roomy neighbour
-// cap still removes the weak edges it just created.
-TEST(CoOccurrencePruningTest, BulkUpdateAppliesMinSupportBelowNeighborCap) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 100;
-  cfg.min_support = 50.0F;
-  CoOccurrenceIndex index(cfg);
-
-  auto events = MakeEvents({
-      {"weak1", 1, 1000},
-      {"weak2", 1, 1001},
-      {"strong1", 10, 1002},
-      {"strong2", 10, 1003},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  EXPECT_EQ(index.GetNeighborCount("weak1"), 0U);
-  EXPECT_EQ(index.GetNeighborCount("strong1"), 1U);
-  EXPECT_GT(index.GetScore("strong1", "strong2"), 0.0F);
+  EXPECT_EQ(feed.index.GetNeighborCount("item0"), 4U);
 }
 
 // Edges tied at the cap boundary are kept by ascending id, whatever order the
 // hash map held them in.
 TEST(CoOccurrencePruningTest, TiedEdgesAtNeighborCapKeepLowestIds) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 2;
-  CoOccurrenceIndex index(cfg);
+  EventFeed feed(Bounds(2));
+  for (const char* item : {"hub", "x4", "x2", "x3", "x1"}) {
+    feed.Apply("ctx", item, 10);
+  }
 
-  auto events = MakeEvents({{"hub", 10, 1000}, {"x4", 10, 1001}, {"x2", 10, 1002}, {"x3", 10, 1003}, {"x1", 10, 1004}});
-  index.UpdateFromEvents("ctx1", events);
-
-  EXPECT_EQ(index.GetNeighborCount("hub"), 2U);
-  EXPECT_GT(index.GetScore("hub", "x1"), 0.0F);
-  EXPECT_GT(index.GetScore("hub", "x2"), 0.0F);
-  EXPECT_FLOAT_EQ(index.GetScore("hub", "x3"), 0.0F);
-  EXPECT_FLOAT_EQ(index.GetScore("hub", "x4"), 0.0F);
+  EXPECT_EQ(feed.index.GetNeighborCount("hub"), 2U);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("hub", "x1"), 100.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("hub", "x2"), 100.0F);
+  EXPECT_EQ(feed.index.GetScore("hub", "x3"), 0.0F);
+  EXPECT_EQ(feed.index.GetScore("hub", "x4"), 0.0F);
 }
 
 TEST(CoOccurrencePruningTest, MaxNeighborsExactLimit) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 3;
-  CoOccurrenceIndex index(cfg);
+  EventFeed feed(Bounds(3));
+  feed.Apply("ctx", "item0", 10);
+  feed.Apply("ctx", "item1", 10);
+  feed.Apply("ctx", "item2", 20);
+  feed.Apply("ctx", "item3", 30);
 
-  // Exactly 3 neighbors — no pruning needed
-  auto events = MakeEvents({
-      {"item0", 10, 1000},
-      {"item1", 10, 1001},
-      {"item2", 20, 1002},
-      {"item3", 30, 1003},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  EXPECT_EQ(index.GetNeighborCount("item0"), 3U);
-}
-
-TEST(CoOccurrencePruningTest, IncrementalUpdatesAlsoBoundExistingHub) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 2;
-  CoOccurrenceIndex index(cfg);
-
-  const Event hub("hub", 10, 1000);
-  for (int i = 0; i < 20; ++i) {
-    const Event leaf("leaf" + std::to_string(i), i + 1, 1001 + static_cast<uint64_t>(i));
-    index.AddEventIncremental("ctx", {hub}, leaf, false, 0.0);
-    EXPECT_LE(index.GetNeighborCount("hub"), 2U);
-    EXPECT_LE(index.GetNeighborCount(leaf.item_id), 2U);
+  // Exactly three neighbours each: nothing is trimmed.
+  for (const char* item : {"item0", "item1", "item2", "item3"}) {
+    EXPECT_EQ(feed.index.GetNeighborCount(item), 3U) << item;
   }
 }
 
-// ============================================================================
-// min_support pruning
-// ============================================================================
+TEST(CoOccurrencePruningTest, HubSharedByManyContextsStaysBounded) {
+  EventFeed feed(Bounds(2));
+  for (int i = 0; i < 20; ++i) {
+    const std::string ctx = "ctx" + std::to_string(i);
+    const std::string leaf = "leaf" + std::to_string(i);
+    feed.Apply(ctx, "hub", 10);
+    feed.Apply(ctx, leaf, i + 1);
+    EXPECT_LE(feed.index.GetNeighborCount("hub"), 2U);
+    EXPECT_LE(feed.index.GetNeighborCount(leaf), 2U);
+  }
 
-TEST(CoOccurrencePruningTest, MinSupportRemovesLowScores) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.min_support = 50.0F;
-  CoOccurrenceIndex index(cfg);
-
-  // Scores: item0-item1=10 (pruned), item0-item2=100 (kept)
-  auto events = MakeEvents({
-      {"item0", 10, 1000},
-      {"item1", 1, 1001},   // 10*1 = 10 < 50
-      {"item2", 10, 1002},  // 10*10 = 100 >= 50
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  // Manually prune (UpdateFromEvents only prunes max_neighbors, not min_support inline)
-  index.Prune();
-
-  EXPECT_FLOAT_EQ(index.GetScore("item0", "item1"), 0.0F);
-  EXPECT_GT(index.GetScore("item0", "item2"), 0.0F);
+  // The hub keeps its two strongest leaves.
+  EXPECT_FLOAT_EQ(feed.index.GetScore("hub", "leaf19"), 200.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("hub", "leaf18"), 190.0F);
+  EXPECT_EQ(feed.index.GetScore("hub", "leaf17"), 0.0F);
 }
 
-TEST(CoOccurrencePruningTest, MinSupportSymmetricRemoval) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.min_support = 200.0F;
-  CoOccurrenceIndex index(cfg);
+// ============================================================================
+// min_support
+// ============================================================================
 
-  index.SetScore("item1", "item2", 100.0F);  // Below min_support
-  index.SetScore("item1", "item3", 300.0F);  // Above min_support
+TEST(CoOccurrencePruningTest, MinSupportDropsWeakEdgesOnWrite) {
+  EventFeed feed(Bounds(0, 50.0F));
+  feed.Apply("ctx", "item0", 10);
+  feed.Apply("ctx", "item1", 1);   // 10 with item0 and item2
+  feed.Apply("ctx", "item2", 10);  // 100 with item0
+
+  EXPECT_EQ(feed.index.GetScore("item0", "item1"), 0.0F);
+  EXPECT_EQ(feed.index.GetScore("item1", "item2"), 0.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("item0", "item2"), 100.0F);
+  // The weak edges are not stored at all.
+  EXPECT_EQ(feed.index.GetStatistics().directed_pairs, 2U);
+}
+
+// min_support is part of every write, so a roomy neighbour cap does not keep
+// the weak edges a write just created.
+TEST(CoOccurrencePruningTest, MinSupportAppliesBelowTheNeighborCap) {
+  EventFeed feed(Bounds(100, 50.0F));
+  feed.Apply("ctx", "weak1", 1);
+  feed.Apply("ctx", "weak2", 1);
+  feed.Apply("ctx", "strong1", 10);
+  feed.Apply("ctx", "strong2", 10);
+
+  EXPECT_EQ(feed.index.GetNeighborCount("weak1"), 0U);
+  EXPECT_EQ(feed.index.GetNeighborCount("strong1"), 1U);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("strong1", "strong2"), 100.0F);
+}
+
+TEST(CoOccurrencePruningTest, MinSupportHidesAndPruneRemovesBothDirections) {
+  CoOccurrenceIndex index(Bounds(0, 200.0F));
+  ASSERT_TRUE(index.SetScore("item1", "item2", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("item1", "item3", 300.0).has_value());
+
+  // A direct write stores the edge; reads already treat it as absent.
+  EXPECT_EQ(index.GetStatistics().directed_pairs, 4U);
+  EXPECT_EQ(index.GetScore("item1", "item2"), 0.0F);
+  EXPECT_EQ(index.GetScore("item2", "item1"), 0.0F);
 
   index.Prune();
 
-  EXPECT_FLOAT_EQ(index.GetScore("item1", "item2"), 0.0F);
-  EXPECT_FLOAT_EQ(index.GetScore("item2", "item1"), 0.0F);
+  EXPECT_EQ(index.GetStatistics().directed_pairs, 2U);
+  EXPECT_EQ(index.GetScore("item1", "item2"), 0.0F);
+  EXPECT_EQ(index.GetScore("item2", "item1"), 0.0F);
   EXPECT_FLOAT_EQ(index.GetScore("item1", "item3"), 300.0F);
 }
 
 TEST(CoOccurrencePruningTest, MinSupportZeroMeansNoPruning) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.min_support = 0.0F;
-  CoOccurrenceIndex index(cfg);
-
-  index.SetScore("item1", "item2", 0.001F);
+  CoOccurrenceIndex index(Bounds(0, 0.0F));
+  ASSERT_TRUE(index.SetScore("item1", "item2", 0.001).has_value());
   index.Prune();
 
-  EXPECT_GT(index.GetScore("item1", "item2"), 0.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item1", "item2"), 0.001F);
 }
 
 // ============================================================================
-// Decay + min_support integration
+// Decay and the threshold
 // ============================================================================
 
-TEST(CoOccurrencePruningTest, DecayUsesMinSupportAsThreshold) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.min_support = 10.0F;
-  CoOccurrenceIndex index(cfg);
+TEST(CoOccurrencePruningTest, DecayedEdgeBelowMinSupportReadsAsAbsent) {
+  CoOccurrenceIndex index(Bounds(0, 10.0F));
+  ASSERT_TRUE(index.SetScore("item1", "item2", 20.0).has_value());
+  ASSERT_TRUE(index.SetScore("item1", "item3", 100.0).has_value());
 
-  index.SetScore("item1", "item2", 20.0F);
-  index.SetScore("item1", "item3", 100.0F);
+  // 20 * 0.4 = 8 is below the threshold, 100 * 0.4 = 40 is not.
+  index.ApplyDecay(0.4, 1);
 
-  // After decay by 0.4: item1-item2 = 8.0 (< 10, pruned), item1-item3 = 40.0 (kept)
-  index.ApplyDecay(0.4);
-
-  EXPECT_FLOAT_EQ(index.GetScore("item1", "item2"), 0.0F);
-  EXPECT_NEAR(index.GetScore("item1", "item3"), 40.0F, 0.1F);
+  EXPECT_EQ(index.GetScore("item1", "item2"), 0.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item1", "item3"), 40.0F);
+  EXPECT_EQ(index.GetNeighborCount("item1"), 1U);
 }
 
-TEST(CoOccurrencePruningTest, DecayWithoutMinSupportUsesDefault) {
-  CoOccurrenceIndex index;  // Default config, min_support = 0
+TEST(CoOccurrencePruningTest, DecayWithoutMinSupportUsesDefaultThreshold) {
+  CoOccurrenceIndex index;
+  ASSERT_TRUE(index.SetScore("item1", "item2", 1.0).has_value());
+  ASSERT_TRUE(index.SetScore("item1", "item3", 1e-6).has_value());
 
-  index.SetScore("item1", "item2", 1.0F);
+  index.ApplyDecay(0.5, 1);
 
-  // Default threshold is 1e-6F, so after moderate decay the entry survives
-  index.ApplyDecay(0.5);
-
-  EXPECT_GT(index.GetScore("item1", "item2"), 0.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item1", "item2"), 0.5F);
+  EXPECT_EQ(index.GetScore("item1", "item3"), 0.0F);
 }
 
 // ============================================================================
-// Combined pruning (max_neighbors + min_support)
+// Explicit Prune()
 // ============================================================================
 
 TEST(CoOccurrencePruningTest, CombinedPruning) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 2;
-  cfg.min_support = 50.0F;
-  CoOccurrenceIndex index(cfg);
-
-  // item0 neighbors: item1(10), item2(100), item3(200), item4(30)
-  index.SetScore("item0", "item1", 10.0F);
-  index.SetScore("item0", "item2", 100.0F);
-  index.SetScore("item0", "item3", 200.0F);
-  index.SetScore("item0", "item4", 30.0F);
+  CoOccurrenceIndex index(Bounds(2, 50.0F));
+  ASSERT_TRUE(index.SetScore("item0", "item1", 10.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item2", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item3", 200.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item4", 30.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item5", 60.0).has_value());
 
   index.Prune();
 
-  // min_support removes item1(10) and item4(30)
-  // max_neighbors(2) keeps top-2: item3(200), item2(100)
-  EXPECT_FLOAT_EQ(index.GetScore("item0", "item1"), 0.0F);
-  EXPECT_FLOAT_EQ(index.GetScore("item0", "item4"), 0.0F);
-  EXPECT_GT(index.GetScore("item0", "item3"), 0.0F);
-  EXPECT_GT(index.GetScore("item0", "item2"), 0.0F);
-  EXPECT_LE(index.GetNeighborCount("item0"), 2U);
+  // min_support removes item1 and item4; the cap then keeps the two strongest of the rest.
+  EXPECT_EQ(index.GetScore("item0", "item1"), 0.0F);
+  EXPECT_EQ(index.GetScore("item0", "item4"), 0.0F);
+  EXPECT_EQ(index.GetScore("item0", "item5"), 0.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item0", "item3"), 200.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item0", "item2"), 100.0F);
+  EXPECT_EQ(index.GetStatistics().directed_pairs, 4U);
 }
 
-// ============================================================================
-// Explicit Prune() call
-// ============================================================================
-
 TEST(CoOccurrencePruningTest, PruneOnExistingData) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 1;
-  CoOccurrenceIndex index(cfg);
+  CoOccurrenceIndex index(Bounds(1));
+  ASSERT_TRUE(index.SetScore("item0", "item1", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item2", 200.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item3", 300.0).has_value());
 
-  // SetScore bypasses the inline pruning in UpdateFromEvents
-  index.SetScore("item0", "item1", 100.0F);
-  index.SetScore("item0", "item2", 200.0F);
-  index.SetScore("item0", "item3", 300.0F);
-
+  // A direct write does not enforce the cap.
   EXPECT_EQ(index.GetNeighborCount("item0"), 3U);
 
   index.Prune();
 
-  // Only top-1 kept: item3(300)
   EXPECT_EQ(index.GetNeighborCount("item0"), 1U);
-  EXPECT_GT(index.GetScore("item0", "item3"), 0.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item0", "item3"), 300.0F);
 }
 
-TEST(CoOccurrencePruningTest, PruneEmptyIndex) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 5;
-  cfg.min_support = 10.0F;
-  CoOccurrenceIndex index(cfg);
-
-  index.Prune();  // Should not crash
-  EXPECT_EQ(index.GetItemCount(), 0U);
-}
-
-TEST(CoOccurrencePruningTest, PruneIncrementsGeneration) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.max_neighbors_per_item = 1;
-  CoOccurrenceIndex index(cfg);
-
-  index.SetScore("item0", "item1", 100.0F);
-  index.SetScore("item0", "item2", 50.0F);
-  uint64_t gen_before = index.GetGeneration();
+TEST(CoOccurrencePruningTest, PruneRanksNegativeEdgesByMagnitude) {
+  CoOccurrenceIndex index(Bounds(1));
+  ASSERT_TRUE(index.SetScore("item0", "item1", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item2", -300.0).has_value());
 
   index.Prune();
 
-  EXPECT_GT(index.GetGeneration(), gen_before);
-  EXPECT_FLOAT_EQ(index.GetScore("item0", "item2"), 0.0F);
+  EXPECT_EQ(index.GetScore("item0", "item1"), 0.0F);
+  EXPECT_FLOAT_EQ(index.GetScore("item0", "item2"), -300.0F);
+}
+
+TEST(CoOccurrencePruningTest, PruneEmptyIndex) {
+  CoOccurrenceIndex index(Bounds(5, 10.0F));
+  index.Prune();
+  EXPECT_EQ(index.GetItemCount(), 0U);
+  EXPECT_EQ(index.GetGeneration(), 0U);
+}
+
+TEST(CoOccurrencePruningTest, PruneThatTrimsALiveEdgeAdvancesGeneration) {
+  CoOccurrenceIndex index(Bounds(1));
+  ASSERT_TRUE(index.SetScore("item0", "item1", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("item0", "item2", 50.0).has_value());
+  const uint64_t generation = index.GetGeneration();
+
+  index.Prune();
+
+  EXPECT_GT(index.GetGeneration(), generation);
+  EXPECT_EQ(index.GetScore("item0", "item2"), 0.0F);
+}
+
+// Readers already treat a sub-threshold edge as absent, so removing it changes no result.
+TEST(CoOccurrencePruningTest, PruneThatOnlyDropsSubThresholdEdgesKeepsGeneration) {
+  CoOccurrenceIndex index(Bounds(0, 200.0F));
+  ASSERT_TRUE(index.SetScore("item1", "item2", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("item1", "item3", 300.0).has_value());
+  const uint64_t generation = index.GetGeneration();
+
+  index.Prune();
+
+  EXPECT_EQ(index.GetStatistics().directed_pairs, 2U);
+  EXPECT_EQ(index.GetGeneration(), generation);
+}
+
+TEST(CoOccurrencePruningTest, PruneNeverRewritesStoredValues) {
+  CoOccurrenceIndex index(Bounds(1));
+  ASSERT_TRUE(index.SetScore("a", "b", 100.0).has_value());
+  ASSERT_TRUE(index.SetScore("a", "c", 40.0).has_value());
+  index.ApplyDecay(0.5, 1);
+  ASSERT_GT(index.GetDecayLog(), 0.0);
+
+  index.Prune();
+
+  // The row keeps the position and the value it was written with; the factor stays with the reader.
+  const auto row = index.GetRawRow("a");
+  ASSERT_TRUE(row.has_value());
+  EXPECT_EQ(row->decay_log, 0.0);
+  ASSERT_EQ(row->neighbors.size(), 1U);
+  EXPECT_EQ(row->neighbors[0].first, "b");
+  EXPECT_EQ(row->neighbors[0].second, 100.0);
+  EXPECT_FLOAT_EQ(index.GetScore("a", "b"), 50.0F);
+  EXPECT_FALSE(index.GetRawRow("c").has_value());
+}
+
+// Removing a context enforces the bounds once, after every state is retracted.
+TEST(CoOccurrencePruningTest, ContextRemovalLeavesEveryRowWithinTheCap) {
+  EventFeed feed(Bounds(2));
+  const std::vector<std::string> items = {"a", "b", "c", "d", "e"};
+  int score = 10;
+  for (const auto& item : items) {
+    feed.Apply("one", item, score);
+    feed.Apply("two", item, score);
+    score += 10;
+  }
+
+  ASSERT_TRUE(feed.RemoveContext("one"));
+
+  for (const auto& item : items) {
+    EXPECT_LE(feed.index.GetNeighborCount(item), 2U) << item;
+  }
+  for (const auto& first : items) {
+    for (const auto& second : items) {
+      EXPECT_GE(feed.index.GetScore(first, second), 0.0F) << first << " " << second;
+    }
+  }
 }
 
 // ============================================================================
-// Negative signal propagation control
-// ============================================================================
-
-TEST(CoOccurrencePruningTest, NegativePropagationDefault) {
-  // Default propagation = 1 (direct neighbors affected)
-  CoOccurrenceIndex index;
-
-  auto events = MakeEvents({
-      {"item1", 10, 1000},
-      {"item2", 20, 1001},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  float before = index.GetScore("item1", "item2");
-  EXPECT_GT(before, 0.0F);
-
-  auto lock = index.AcquireWriteLock();
-  index.ApplyNegativeSignalLocked("item1", events, 0.5);
-  lock.unlock();
-
-  float after = index.GetScore("item1", "item2");
-  EXPECT_LT(after, before);
-}
-
-TEST(CoOccurrencePruningTest, NegativePropagationDisabled) {
-  CoOccurrenceIndex::Config cfg;
-  cfg.negative_max_propagation = 0;
-  CoOccurrenceIndex index(cfg);
-
-  auto events = MakeEvents({
-      {"item1", 10, 1000},
-      {"item2", 20, 1001},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  float before = index.GetScore("item1", "item2");
-
-  auto lock = index.AcquireWriteLock();
-  index.ApplyNegativeSignalLocked("item1", events, 0.5);
-  lock.unlock();
-
-  // Score should be unchanged (propagation disabled)
-  EXPECT_FLOAT_EQ(index.GetScore("item1", "item2"), before);
-}
-
-// ============================================================================
-// Default config backward compatibility
+// Default config
 // ============================================================================
 
 TEST(CoOccurrencePruningTest, DefaultConfigNoPruning) {
-  CoOccurrenceIndex index;  // Default: max=0, min_support=0, propagation=1
+  EventFeed feed;
+  feed.Apply("ctx", "item0", 10);
+  for (int i = 1; i <= 5; ++i) {
+    feed.Apply("ctx", "item" + std::to_string(i), i);
+  }
 
-  auto events = MakeEvents({
-      {"item0", 10, 1000},
-      {"item1", 1, 1001},
-      {"item2", 2, 1002},
-      {"item3", 3, 1003},
-      {"item4", 4, 1004},
-      {"item5", 5, 1005},
-  });
-  index.UpdateFromEvents("ctx1", events);
-
-  // All neighbors preserved (no pruning)
-  EXPECT_EQ(index.GetNeighborCount("item0"), 5U);
+  EXPECT_EQ(feed.index.GetNeighborCount("item0"), 5U);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("item1", "item2"), 2.0F);
 }
 
 }  // namespace

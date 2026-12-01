@@ -562,10 +562,10 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     snapshot_scheduler_->Start();
   }
 
-  // Create and start DecayScheduler (if co-occurrence decay is enabled)
+  // Create and start DecayScheduler. The sweep runs even when decay is disabled.
   decay_scheduler_ = std::make_unique<DecayScheduler>(
       co_index_.get(), static_cast<int>(config_.events.decay_interval_sec), config_.events.decay_alpha,
-      [this](double alpha, bool prune) -> utils::Expected<void, utils::Error> {
+      [this](double alpha, uint64_t decay_time_sec) -> utils::Expected<void, utils::Error> {
         {
           auto snapshot_access = handler_ctx_.snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
           std::lock_guard write_guard(write_serialization_gate_);
@@ -576,7 +576,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
           }
 
           if (handler_ctx_.wal != nullptr) {
-            const auto payload = EncodeMaintenance(alpha, prune);
+            const auto payload = EncodeMaintenance(alpha, decay_time_sec);
             auto appended =
                 handler_ctx_.wal->Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size());
             if (!appended) {
@@ -585,26 +585,27 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
             }
           }
 
-          co_index_->ApplyDecay(alpha);
-          if (prune) {
-            co_index_->Prune();
-          }
+          co_index_->ApplyDecay(alpha, decay_time_sec);
         }
 
-        // Without a WAL, persist the post-maintenance state through a fork
-        // snapshot taken outside the write gates, so restart does not bring
-        // decayed or pruned pairs back. A pass that changed nothing is skipped.
-        if (handler_ctx_.wal != nullptr || (alpha >= 1.0 && !prune)) {
+        // Without a WAL, persist a decay through a fork snapshot taken outside
+        // the write gates. A time stamp alone (alpha 1) takes none.
+        if (handler_ctx_.wal != nullptr || alpha >= 1.0) {
           return {};
         }
         const auto maintenance_path =
             (std::filesystem::path(config_.snapshot.dir) / kMaintenanceSnapshotFilename).string();
         auto started = handlers::StartForkSnapshot(handler_ctx_, maintenance_path);
         if (!started) {
-          // Scores are already decayed in memory; the next pass persists them.
+          // Scores are already decayed in memory; the next decay persists them.
           spdlog::warn("Maintenance snapshot not started: {}", started.error().message());
         }
         return {};
+      },
+      /*now_sec=*/std::function<uint64_t()>{},
+      [this]() {
+        return fork_writer_->IsChildRunning() || read_only_.load(std::memory_order_acquire) ||
+               handler_ctx_.durability_failed.load(std::memory_order_acquire);
       });
   decay_scheduler_->Start();
 

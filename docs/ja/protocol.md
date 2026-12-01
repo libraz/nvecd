@@ -816,6 +816,7 @@ cache.ttl_seconds=600 (mutable)
 | `VECDEL requires 1 argument: <id>` | `VECDEL` の引数個数 |
 | `Vector not found: <id>` | 未知の ID への `VECDEL` |
 | `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` の引数個数 |
+| `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` の引数個数 |
 | `Item is deleted: <id>` | `ITEMDEL` で削除した ID への `VECSET` または `METASET` |
 | `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` の引数個数 |
 | `METASET requires at least one key:value pair` | 組の並びが空の `METASET` |
@@ -863,6 +864,7 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid filepath: <reason>` | ファイルシステムが解決できないスナップショットパス |
 | `Invalid dump directory: <reason>` | `snapshot.dir` を解決できない |
 | `Failed to load snapshot from <path>: <reason>` | `DUMP LOAD` のすべての失敗。整合性の詳細がある場合は括弧で追記される |
+| `Context already holds a state for item: <id>` | `DUMP LOAD` の失敗の理由。スナップショットが 1 つの context に同じ item を 2 回持っている |
 | `Snapshot verification failed for <path>: <reason>` | `DUMP VERIFY` のすべての失敗。同じ詳細が付くことがある |
 | `Failed to read snapshot info from <path>: <reason>` | `DUMP INFO` がヘッダを読めなかった |
 | `Another snapshot load is already in progress` | 2 つ目の `DUMP LOAD` が同時に来た |

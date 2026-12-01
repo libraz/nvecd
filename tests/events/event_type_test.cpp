@@ -1,11 +1,14 @@
 /**
  * @file event_type_test.cpp
- * @brief Unit tests for ADD/SET/DEL event types
+ * @brief Unit tests for the ADD/SET/DEL verbs as seen through a context's states
  */
 
 #include <gtest/gtest.h>
 
-#include <thread>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "events/event_store.h"
 
@@ -19,264 +22,231 @@ class EventTypeTest : public ::testing::Test {
     config_.dedup_cache_size = 1000;
   }
 
+  /// Apply a live event at a fixed timestamp; a rejected event fails the test.
+  static EventStore::IngestResult Apply(EventStore& store, const std::string& item_id, int score, EventType type) {
+    auto result = store.ApplyEvent("user1", item_id, score, type, kTimestamp, 0.0);
+    if (!result) {
+      ADD_FAILURE() << "event rejected: " << result.error().message();
+      return {};
+    }
+    return *result;
+  }
+
+  /// (item, score) of every state of the context, oldest change first.
+  static std::vector<std::pair<std::string, int>> Scores(const EventStore& store) {
+    std::vector<std::pair<std::string, int>> scores;
+    for (const auto& state : store.GetStates("user1")) {
+      scores.emplace_back(state.item_id, state.score);
+    }
+    return scores;
+  }
+
+  using ScoreList = std::vector<std::pair<std::string, int>>;
+
+  static constexpr uint64_t kTimestamp = 1000;
   config::EventsConfig config_;
 };
 
 // ============================================================================
-// ADD Type Tests
+// ADD
 // ============================================================================
 
-TEST_F(EventTypeTest, AddTypeBasic) {
+TEST_F(EventTypeTest, AddCreatesAState) {
   EventStore store(config_);
 
-  auto result = store.AddEvent("user1", "item1", 100, EventType::ADD);
-  ASSERT_TRUE(result);
+  const auto added = Apply(store, "item1", 100, EventType::ADD);
+  ASSERT_TRUE(added.transition.has_value());
+  EXPECT_FALSE(added.transition->before.has_value());
+  EXPECT_FALSE(added.transition->negative_signal);
 
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, "item1");
-  EXPECT_EQ(events[0].score, 100);
-  EXPECT_EQ(events[0].type, EventType::ADD);
+  const auto states = store.GetStates("user1");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].item_id, "item1");
+  EXPECT_EQ(states[0].score, 100);
+  EXPECT_EQ(states[0].timestamp, kTimestamp);
 }
 
-TEST_F(EventTypeTest, AddTypeDuplicateWithinWindow) {
+TEST_F(EventTypeTest, AddAccumulatesIntoOneState) {
   EventStore store(config_);
 
-  // First ADD
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 100, EventType::ADD));
+  Apply(store, "item1", 60, EventType::ADD);
+  Apply(store, "item1", 30, EventType::ADD);
+  EXPECT_EQ(Scores(store), (ScoreList{{"item1", 90}}));
 
-  // Immediate duplicate (within 60 sec window)
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 100, EventType::ADD));
+  // The same ADD again inside the window is a repeat.
+  EXPECT_TRUE(Apply(store, "item1", 30, EventType::ADD).deduped);
+  EXPECT_EQ(Scores(store), (ScoreList{{"item1", 90}}));
 
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 2);
-  EXPECT_EQ(stats.deduped_events, 1);
-  EXPECT_EQ(stats.stored_events, 1);
-}
+  // 90 + 20 saturates at the maximum.
+  Apply(store, "item1", 20, EventType::ADD);
+  EXPECT_EQ(Scores(store), (ScoreList{{"item1", kMaxStateScore}}));
 
-TEST_F(EventTypeTest, AddTypeDifferentScoreNotDuplicate) {
-  EventStore store(config_);
-
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 100, EventType::ADD));
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 90, EventType::ADD));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 2);
-  EXPECT_EQ(stats.deduped_events, 0);
-  EXPECT_EQ(stats.stored_events, 2);
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 3U);
+  EXPECT_EQ(stats.deduped_events, 1U);
+  EXPECT_EQ(stats.stored_states, 1U);
 }
 
 // ============================================================================
-// SET Type Tests
+// SET
 // ============================================================================
 
-TEST_F(EventTypeTest, SetTypeBasic) {
+TEST_F(EventTypeTest, SetCreatesAState) {
   EventStore store(config_);
 
-  auto result = store.AddEvent("user1", "like:item1", 100, EventType::SET);
-  ASSERT_TRUE(result);
+  Apply(store, "like:item1", 100, EventType::SET);
 
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, "like:item1");
-  EXPECT_EQ(events[0].score, 100);
-  EXPECT_EQ(events[0].type, EventType::SET);
+  EXPECT_EQ(Scores(store), (ScoreList{{"like:item1", 100}}));
 }
 
-TEST_F(EventTypeTest, SetTypeIdempotent) {
+TEST_F(EventTypeTest, SetIsIdempotent) {
   EventStore store(config_);
 
-  // SET to 100
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
+  EXPECT_FALSE(Apply(store, "like:item1", 100, EventType::SET).deduped);
+  EXPECT_TRUE(Apply(store, "like:item1", 100, EventType::SET).deduped);
 
-  // SET to 100 again (idempotent)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 2);
-  EXPECT_EQ(stats.deduped_events, 1);  // Second is duplicate
-  EXPECT_EQ(stats.stored_events, 1);
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 1U);
+  EXPECT_EQ(stats.deduped_events, 1U);
+  EXPECT_EQ(stats.stored_states, 1U);
 }
 
-TEST_F(EventTypeTest, SetTypeStateTransition) {
+TEST_F(EventTypeTest, SetOverwritesTheState) {
   EventStore store(config_);
 
-  // SET to 100 (like ON)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
+  Apply(store, "like:item1", 100, EventType::SET);
+  const auto off = Apply(store, "like:item1", 0, EventType::SET);
+  ASSERT_TRUE(off.transition.has_value());
+  ASSERT_TRUE(off.transition->before.has_value());
+  EXPECT_EQ(off.transition->before->score, 100);
+  // SET 0 clears the signal without sending a negative one.
+  EXPECT_FALSE(off.transition->negative_signal);
 
-  // SET to 0 (like OFF)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 0, EventType::SET));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 2);
-  EXPECT_EQ(stats.deduped_events, 0);  // State changed, not duplicate
-  EXPECT_EQ(stats.stored_events, 2);
-
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 2);
-  EXPECT_EQ(events[0].score, 100);  // First: ON
-  EXPECT_EQ(events[1].score, 0);    // Second: OFF
+  // The state stays, scored zero.
+  EXPECT_EQ(Scores(store), (ScoreList{{"like:item1", 0}}));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 2U);
+  EXPECT_EQ(stats.deduped_events, 0U);
+  EXPECT_EQ(stats.stored_states, 1U);
 }
 
-TEST_F(EventTypeTest, SetTypeWeightedBookmark) {
+TEST_F(EventTypeTest, SetFollowsEveryChangeOfAWeight) {
   EventStore store(config_);
 
-  // Bookmark with high priority
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 100, EventType::SET));
+  Apply(store, "bookmark:item1", 100, EventType::SET);
+  Apply(store, "bookmark:item1", 50, EventType::SET);
+  EXPECT_TRUE(Apply(store, "bookmark:item1", 50, EventType::SET).deduped);
+  Apply(store, "bookmark:item1", 20, EventType::SET);
 
-  // Change to medium priority
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 50, EventType::SET));
-
-  // Try to set medium again (duplicate)
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 50, EventType::SET));
-
-  // Change to low priority
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 20, EventType::SET));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 4);
-  EXPECT_EQ(stats.deduped_events, 1);  // Third event is duplicate
-  EXPECT_EQ(stats.stored_events, 3);   // 100 -> 50 -> 20
-
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 3);
-  EXPECT_EQ(events[0].score, 100);
-  EXPECT_EQ(events[1].score, 50);
-  EXPECT_EQ(events[2].score, 20);
+  EXPECT_EQ(Scores(store), (ScoreList{{"bookmark:item1", 20}}));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 3U);
+  EXPECT_EQ(stats.deduped_events, 1U);
 }
 
-TEST_F(EventTypeTest, SetTypeMultiLevelRating) {
+TEST_F(EventTypeTest, SetAfterAddReplacesTheAccumulatedScore) {
   EventStore store(config_);
 
-  // ★3 (60 points)
-  ASSERT_TRUE(store.AddEvent("user1", "rating:item1", 60, EventType::SET));
+  Apply(store, "item1", 60, EventType::ADD);
+  Apply(store, "item1", 30, EventType::ADD);
+  Apply(store, "item1", 10, EventType::SET);
 
-  // ★4 (80 points)
-  ASSERT_TRUE(store.AddEvent("user1", "rating:item1", 80, EventType::SET));
-
-  // ★5 (100 points)
-  ASSERT_TRUE(store.AddEvent("user1", "rating:item1", 100, EventType::SET));
-
-  // Try ★5 again (duplicate)
-  ASSERT_TRUE(store.AddEvent("user1", "rating:item1", 100, EventType::SET));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 4);
-  EXPECT_EQ(stats.deduped_events, 1);
-  EXPECT_EQ(stats.stored_events, 3);
+  EXPECT_EQ(Scores(store), (ScoreList{{"item1", 10}}));
 }
 
 // ============================================================================
-// DEL Type Tests
+// DEL
 // ============================================================================
 
-TEST_F(EventTypeTest, DelTypeBasic) {
+TEST_F(EventTypeTest, DelOfAnItemTheContextNeverHeldCreatesAZeroState) {
   EventStore store(config_);
 
-  auto result = store.AddEvent("user1", "like:item1", 0, EventType::DEL);
-  ASSERT_TRUE(result);
+  const auto deleted = Apply(store, "like:item1", 0, EventType::DEL);
+  ASSERT_TRUE(deleted.transition.has_value());
+  EXPECT_FALSE(deleted.transition->before.has_value());
+  EXPECT_TRUE(deleted.transition->negative_signal);
 
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, "like:item1");
-  EXPECT_EQ(events[0].score, 0);  // DEL always stores score=0
-  EXPECT_EQ(events[0].type, EventType::DEL);
+  EXPECT_EQ(Scores(store), (ScoreList{{"like:item1", 0}}));
 }
 
-TEST_F(EventTypeTest, DelTypeIdempotent) {
+TEST_F(EventTypeTest, DelIgnoresTheRequestScore) {
+  EventStore store(config_);
+  Apply(store, "like:item1", 80, EventType::SET);
+
+  // Even a score outside the valid range: DEL carries no weight.
+  Apply(store, "like:item1", 777, EventType::DEL);
+
+  EXPECT_EQ(Scores(store), (ScoreList{{"like:item1", 0}}));
+}
+
+TEST_F(EventTypeTest, DelIsIdempotent) {
   EventStore store(config_);
 
-  // First DEL
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 0, EventType::DEL));
+  EXPECT_FALSE(Apply(store, "like:item1", 0, EventType::DEL).deduped);
+  EXPECT_TRUE(Apply(store, "like:item1", 0, EventType::DEL).deduped);
 
-  // Second DEL (idempotent, already deleted)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 0, EventType::DEL));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 1U);
+  EXPECT_EQ(stats.deduped_events, 1U);
+  EXPECT_EQ(stats.stored_states, 1U);
+}
 
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 2);
-  EXPECT_EQ(stats.deduped_events, 1);  // Second is duplicate
-  EXPECT_EQ(stats.stored_events, 1);
+TEST_F(EventTypeTest, DelAfterSetZeroChangesNothing) {
+  EventStore store(config_);
+
+  Apply(store, "like:item1", 100, EventType::SET);
+  Apply(store, "like:item1", 0, EventType::SET);
+
+  // The state is already zero at this timestamp, whichever verb put it there.
+  const auto deleted = Apply(store, "like:item1", 0, EventType::DEL);
+  EXPECT_TRUE(deleted.deduped);
+  EXPECT_FALSE(deleted.transition.has_value());
 }
 
 // ============================================================================
-// Mixed Type Tests
+// Mixed verbs
 // ============================================================================
 
-TEST_F(EventTypeTest, MixedTypesInSameContext) {
+TEST_F(EventTypeTest, MixedVerbsOnDistinctItemsKeepOneStateEach) {
   EventStore store(config_);
 
-  // ADD type (stream events)
-  ASSERT_TRUE(store.AddEvent("user1", "view:item1", 100, EventType::ADD));
-  ASSERT_TRUE(store.AddEvent("user1", "click:item2", 95, EventType::ADD));
+  Apply(store, "view:item1", 100, EventType::ADD);
+  Apply(store, "click:item2", 95, EventType::ADD);
+  Apply(store, "like:item1", 100, EventType::SET);
+  Apply(store, "bookmark:item2", 80, EventType::SET);
+  Apply(store, "like:item3", 0, EventType::DEL);
 
-  // SET type (state events)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item2", 80, EventType::SET));
-
-  // DEL type
-  ASSERT_TRUE(store.AddEvent("user1", "like:item3", 0, EventType::DEL));
-
-  auto events = store.GetEvents("user1");
-  EXPECT_EQ(events.size(), 5);
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 5);
-  EXPECT_EQ(stats.deduped_events, 0);
-  EXPECT_EQ(stats.stored_events, 5);
+  EXPECT_EQ(
+      Scores(store),
+      (ScoreList{
+          {"view:item1", 100}, {"click:item2", 95}, {"like:item1", 100}, {"bookmark:item2", 80}, {"like:item3", 0}}));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 5U);
+  EXPECT_EQ(stats.deduped_events, 0U);
+  EXPECT_EQ(stats.stored_states, 5U);
 }
 
 TEST_F(EventTypeTest, RealWorldScenario) {
   EventStore store(config_);
 
-  // User views item1 (stream event)
-  ASSERT_TRUE(store.AddEvent("user1", "view:item1", 100, EventType::ADD));
+  Apply(store, "view:item1", 100, EventType::ADD);
+  Apply(store, "like:item1", 100, EventType::SET);
+  // A network retry of the like.
+  EXPECT_TRUE(Apply(store, "like:item1", 100, EventType::SET).deduped);
+  // A bookmark whose priority is lowered afterwards.
+  Apply(store, "bookmark:item1", 100, EventType::SET);
+  Apply(store, "bookmark:item1", 50, EventType::SET);
+  // Unlike, then remove the bookmark and retry the removal.
+  Apply(store, "like:item1", 0, EventType::SET);
+  Apply(store, "bookmark:item1", 0, EventType::DEL);
+  EXPECT_TRUE(Apply(store, "bookmark:item1", 0, EventType::DEL).deduped);
 
-  // User likes item1 (state event)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
-
-  // Network retry - likes item1 again (idempotent)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
-
-  // User bookmarks item1 with high priority
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 100, EventType::SET));
-
-  // User changes bookmark priority to medium
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 50, EventType::SET));
-
-  // User unlikes item1
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 0, EventType::SET));
-
-  // User removes bookmark
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 0, EventType::DEL));
-
-  // Retry bookmark removal (idempotent)
-  ASSERT_TRUE(store.AddEvent("user1", "bookmark:item1", 0, EventType::DEL));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 8);
-  EXPECT_EQ(stats.deduped_events, 2);  // 1 like retry + 1 del retry
-  EXPECT_EQ(stats.stored_events, 6);   // view, like, bookmark(100), bookmark(50), like(0), del
-
-  auto events = store.GetEvents("user1");
-  EXPECT_EQ(events.size(), 6);
-}
-
-TEST_F(EventTypeTest, SetAndDelSameId) {
-  EventStore store(config_);
-
-  // SET like to ON
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 100, EventType::SET));
-
-  // SET like to OFF
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 0, EventType::SET));
-
-  // DEL like (different from SET 0)
-  ASSERT_TRUE(store.AddEvent("user1", "like:item1", 0, EventType::DEL));
-
-  auto stats = store.GetStatistics();
-  EXPECT_EQ(stats.total_events, 3);
-  // Note: SET to 0, then DEL with 0 might be considered duplicate
-  // This depends on state_cache implementation
+  // One state per item, ordered by its last change.
+  EXPECT_EQ(Scores(store), (ScoreList{{"view:item1", 100}, {"like:item1", 0}, {"bookmark:item1", 0}}));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.total_events, 6U);
+  EXPECT_EQ(stats.deduped_events, 2U);
+  EXPECT_EQ(stats.stored_states, 3U);
 }
 
 }  // namespace nvecd::events

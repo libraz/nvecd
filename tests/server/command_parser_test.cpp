@@ -143,6 +143,35 @@ TEST(CommandParserTest, ParseItemdelRejectsWrongArity) {
   }
 }
 
+TEST(CommandParserTest, ParseCtxdel) {
+  auto result = ParseCommand("CTXDEL user123");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kCtxdel);
+  EXPECT_EQ(result->ctx, "user123");
+  EXPECT_TRUE(result->id.empty());
+
+  result = ParseCommand("ctxdel user123\r\n");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kCtxdel);
+  EXPECT_EQ(ClassifyRequest("CTXDEL"), CommandType::kCtxdel);
+}
+
+TEST(CommandParserTest, ParseCtxdelRejectsWrongArity) {
+  for (const char* request : {"CTXDEL", "CTXDEL a b"}) {
+    auto result = ParseCommand(request);
+    ASSERT_FALSE(result.has_value()) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError) << request;
+    EXPECT_EQ(result.error().message(), "CTXDEL requires 1 argument: <ctx>") << request;
+  }
+}
+
+TEST(CommandParserTest, ParseCtxdelAppliesTheContextIdRule) {
+  auto result = ParseCommand("CTXDEL a\x01");
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(result.error().message(), ValidateContextId("a\x01").error().message());
+}
+
 // METASET command tests
 TEST(CommandParserTest, ParseMetaset_Valid) {
   auto result = ParseCommand("METASET item123 category:electronics,active:true");

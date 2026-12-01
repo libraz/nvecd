@@ -53,14 +53,12 @@ utils::Expected<SnapshotBinding, utils::Error> ReadSnapshotBinding(const std::st
                          "Failed to open checkpoint snapshot: " + std::string(std::strerror(errno)), snapshot_path));
   }
   struct stat info {};
-  if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
-      static_cast<uint64_t>(info.st_size) > snapshot_v1::kMaxSnapshotFileSize) {
+  if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0) {
     const int saved_errno = errno;
     ::close(fd);
     return utils::MakeUnexpected(utils::MakeError(
         utils::ErrorCode::kStorageCorrupted,
-        "Checkpoint snapshot is not a bounded regular file: " + std::string(std::strerror(saved_errno)),
-        snapshot_path));
+        "Checkpoint snapshot is not a regular file: " + std::string(std::strerror(saved_errno)), snapshot_path));
   }
 
   std::array<uint8_t, 64 * 1024> buffer{};

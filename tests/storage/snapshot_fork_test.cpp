@@ -34,8 +34,8 @@ class SnapshotForkTest : public ::testing::Test {
     vector_store_ = std::make_unique<vectors::VectorStore>(config_.vectors);
 
     // Add some test data
-    event_store_->AddEvent("ctx1", "item1", 10);
-    event_store_->AddEvent("ctx1", "item2", 20);
+    event_store_->ApplyEvent("ctx1", "item1", 10, events::EventType::ADD, 0, co_index_->GetDecayLog());
+    event_store_->ApplyEvent("ctx1", "item2", 20, events::EventType::ADD, 0, co_index_->GetDecayLog());
     vector_store_->SetVector("item1", {1.0f, 0.0f, 0.0f});
     vector_store_->SetVector("item2", {0.0f, 1.0f, 0.0f});
 
@@ -75,6 +75,7 @@ TEST_F(SnapshotForkTest, BackgroundSaveCompletes) {
   auto status = writer.GetStatus();
   EXPECT_EQ(status.status, storage::SnapshotStatus::kCompleted) << "Error: " << status.error_message;
   EXPECT_TRUE(std::filesystem::exists(snapshot_path_));
+  EXPECT_EQ(status.file_size, std::filesystem::file_size(snapshot_path_));
 }
 
 TEST_F(SnapshotForkTest, SnapshotCanBeReadBack) {
@@ -162,6 +163,28 @@ TEST_F(SnapshotForkTest, CheckChildUpdatesStatus) {
   EXPECT_FALSE(writer.IsInProgress());
   auto status = writer.GetStatus();
   EXPECT_NE(status.status, storage::SnapshotStatus::kInProgress);
+}
+
+TEST_F(SnapshotForkTest, IsChildRunningDoesNotPublishTheOutcome) {
+  storage::ForkSnapshotWriter writer;
+  EXPECT_FALSE(writer.IsChildRunning());
+
+  auto result = writer.StartBackgroundSave(snapshot_path_, config_, *event_store_, *co_index_, *vector_store_);
+  ASSERT_TRUE(result) << result.error().message();
+
+  // The session finishes the handshake on its own; polling liveness must not publish it.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (writer.IsChildRunning() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_FALSE(writer.IsChildRunning()) << "the snapshot child never finished";
+  EXPECT_TRUE(writer.IsInProgress());
+  EXPECT_EQ(writer.GetStatus().status, storage::SnapshotStatus::kInProgress);
+
+  writer.CheckChild();
+  EXPECT_FALSE(writer.IsChildRunning());
+  EXPECT_FALSE(writer.IsInProgress());
+  EXPECT_EQ(writer.GetStatus().status, storage::SnapshotStatus::kCompleted) << writer.GetStatus().error_message;
 }
 
 TEST_F(SnapshotForkTest, EmptyStoresWork) {

@@ -1,180 +1,219 @@
 /**
  * @file co_occurrence_negative_test.cpp
- * @brief Unit tests for negative signals feature
+ * @brief Tests for negative signal handling on DEL events
  */
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "../utils/item_store_probes.h"
 #include "events/co_occurrence_index.h"
 
 namespace nvecd::events {
+namespace {
 
-TEST(CoOccurrenceNegativeTest, NegativeDisabledByDefault) {
-  CoOccurrenceIndex index;
+using test::EventFeed;
 
-  // Add events to build co-occurrence
-  std::vector<Event> events = {Event("a", 10, 1000), Event("b", 10, 1000), Event("c", 10, 1000)};
-  index.UpdateFromEvents("ctx", events);
-
-  float score_before = index.GetScore("a", "b");
-  EXPECT_GT(score_before, 0.0F);
-
-  // Without calling ApplyNegativeSignalLocked, DEL events don't affect scores
-  // (this is the responsibility of the dispatcher, not the index itself)
+CoOccurrenceIndex::IngestOptions Negative(double weight) {
+  CoOccurrenceIndex::IngestOptions options;
+  options.negative_signals = true;
+  options.negative_weight = weight;
+  return options;
 }
 
-TEST(CoOccurrenceNegativeTest, ReducesCooccurrence) {
-  CoOccurrenceIndex index;
+TEST(CoOccurrenceNegativeTest, NegativeDisabledByDefault) {
+  EventFeed feed;
+  feed.Apply("ctx", "a", 10);
+  feed.Apply("ctx", "b", 10);
+  feed.Apply("ctx", "c", 10);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F);
 
-  std::vector<Event> events = {Event("a", 10, 1000), Event("b", 10, 1000), Event("c", 10, 1000)};
-  index.UpdateFromEvents("ctx", events);
+  const auto deleted = feed.Apply("ctx", "a", 0, EventType::DEL);
+  ASSERT_TRUE(deleted.transition.has_value());
+  ASSERT_TRUE(deleted.transition->negative_signal);
 
-  float score_ab_before = index.GetScore("a", "b");
-  float score_ac_before = index.GetScore("a", "c");
+  // The DEL takes back what the state contributed and nothing more.
+  EXPECT_EQ(feed.index.GetScore("a", "b"), 0.0F);
+  EXPECT_EQ(feed.index.GetScore("a", "c"), 0.0F);
+  EXPECT_TRUE(feed.index.GetAllNeighbors("a").empty());
+  EXPECT_FLOAT_EQ(feed.index.GetScore("b", "c"), 100.0F);
+}
 
-  // Apply negative signal for item "a"
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", events, 0.5);
+TEST(CoOccurrenceNegativeTest, DelRetractsThenReducesByOtherScoreTimesWeight) {
+  EventFeed feed({}, Negative(0.5));
+  feed.Apply("ctx", "a", 10);
+  feed.Apply("ctx", "b", 10);
+  feed.Apply("ctx", "c", 20);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "c"), 200.0F);
+
+  feed.Apply("ctx", "a", 0, EventType::DEL);
+
+  // The contribution is gone, then each positive neighbour takes score * weight off.
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), -5.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "c"), -10.0F);
+  // Both directions are reduced equally.
+  EXPECT_EQ(feed.index.GetScore("b", "a"), feed.index.GetScore("a", "b"));
+  EXPECT_EQ(feed.index.GetScore("c", "a"), feed.index.GetScore("a", "c"));
+  // Edges that do not involve the deleted item are untouched.
+  EXPECT_FLOAT_EQ(feed.index.GetScore("b", "c"), 200.0F);
+}
+
+TEST(CoOccurrenceNegativeTest, ReductionSurvivesWhileOtherContextsStillContribute) {
+  EventFeed feed({}, Negative(0.5));
+  for (const char* ctx : {"u", "v"}) {
+    feed.Apply(ctx, "a", 10);
+    feed.Apply(ctx, "b", 10);
   }
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 200.0F);
 
-  float score_ab_after = index.GetScore("a", "b");
-  float score_ac_after = index.GetScore("a", "c");
-
-  EXPECT_LT(score_ab_after, score_ab_before);
-  EXPECT_LT(score_ac_after, score_ac_before);
+  feed.Apply("u", "a", 0, EventType::DEL);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 95.0F);
 }
 
 TEST(CoOccurrenceNegativeTest, SuppressedItemsNotReturned) {
-  CoOccurrenceIndex index;
+  EventFeed feed({}, Negative(10.0));
+  feed.Apply("ctx", "a", 5);
+  feed.Apply("ctx", "b", 5);
+  feed.Apply("ctx", "c", 5);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 25.0F);
 
-  std::vector<Event> events = {Event("a", 5, 1000), Event("b", 5, 1000)};
-  index.UpdateFromEvents("ctx", events);
+  feed.Apply("ctx", "a", 0, EventType::DEL);
 
-  // Score should be 5*5 = 25
-  EXPECT_GT(index.GetScore("a", "b"), 0.0F);
-
-  // Apply strong negative signal (weight > score product ratio)
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", events,
-                                    10.0);  // Large weight to force negative
-  }
-
-  // Score should now be negative, which GetSimilar filters out
-  auto similar = index.GetSimilar("a", 10);
-
-  // b should not appear in results (score <= 0)
-  for (const auto& [id, score] : similar) {
-    EXPECT_NE(id, "b");
-  }
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), -50.0F);
+  EXPECT_TRUE(feed.index.GetSimilar("a", 10).empty());
+  const auto similar_to_b = feed.index.GetSimilar("b", 10);
+  ASSERT_EQ(similar_to_b.size(), 1U);
+  EXPECT_EQ(similar_to_b[0].first, "c");
 }
 
-TEST(CoOccurrenceNegativeTest, SymmetricReduction) {
-  CoOccurrenceIndex index;
-
-  std::vector<Event> events = {Event("a", 10, 1000), Event("b", 10, 1000)};
-  index.UpdateFromEvents("ctx", events);
-
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", events, 0.5);
+TEST(CoOccurrenceNegativeTest, RetractionFromANonPositiveEdgeKeepsSubtracting) {
+  EventFeed feed({}, Negative(20.0));
+  for (const char* ctx : {"u", "v"}) {
+    feed.Apply(ctx, "a", 10);
+    feed.Apply(ctx, "b", 10);
   }
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 200.0F);
 
-  // Both directions should be equally reduced
-  EXPECT_FLOAT_EQ(index.GetScore("a", "b"), index.GetScore("b", "a"));
+  // 200 - 100 retracted, then 10 * 20 off: the reduction outweighs what is left.
+  feed.Apply("u", "a", 0, EventType::DEL);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), -100.0F);
+
+  // The edge is no longer positive, so the retraction does not stop at zero.
+  feed.Apply("v", "a", 0, EventType::DEL);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), -400.0F);
 }
 
-TEST(CoOccurrenceNegativeTest, OnlyAffectsDeletedItem) {
-  CoOccurrenceIndex index;
+TEST(CoOccurrenceNegativeTest, DelOfAnItemTheContextNeverHeldStillSignals) {
+  EventFeed feed({}, Negative(0.5));
+  feed.Apply("ctx", "b", 0);
+  feed.Apply("ctx", "c", 10);
 
-  std::vector<Event> events = {Event("a", 10, 1000), Event("b", 10, 1000), Event("c", 10, 1000)};
-  index.UpdateFromEvents("ctx", events);
+  const auto deleted = feed.Apply("ctx", "a", 0, EventType::DEL);
+  ASSERT_TRUE(deleted.transition.has_value());
+  ASSERT_TRUE(deleted.transition->negative_signal);
 
-  float score_bc_before = index.GetScore("b", "c");
-
-  // Apply negative signal for item "a" only
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", events, 0.5);
-  }
-
-  float score_bc_after = index.GetScore("b", "c");
-
-  // b-c score should be unchanged
-  EXPECT_FLOAT_EQ(score_bc_before, score_bc_after);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "c"), -5.0F);
+  // A state scored zero reduces nothing, so it leaves no stored zero-score edge behind.
+  EXPECT_EQ(feed.index.GetNeighborCount("b"), 0U);
+  EXPECT_EQ(feed.index.GetNeighborCount("a"), 1U);
+  EXPECT_EQ(feed.index.GetStatistics().directed_pairs, 2U);
 }
 
-// A prior event scored zero (a DEL, or an ADD of 0) reduces nothing, so it must
-// not leave a stored zero-score edge behind.
-TEST(CoOccurrenceNegativeTest, ZeroScoredPriorEventCreatesNoEdge) {
-  CoOccurrenceIndex index;
-  std::vector<Event> context = {Event("b", 0, 1000), Event("c", 10, 1000)};
+TEST(CoOccurrenceNegativeTest, DelOfAScoreZeroStateSendsNoSignal) {
+  EventFeed feed({}, Negative(0.5));
+  feed.Apply("ctx", "a", 0, EventType::SET, 1000);
+  feed.Apply("ctx", "c", 10, EventType::SET, 1000);
+  const uint64_t generation = feed.index.GetGeneration();
 
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", context, 0.5);
-  }
+  // The newer timestamp makes the DEL a change, but there was no signal to take back.
+  const auto deleted = feed.Apply("ctx", "a", 0, EventType::DEL, 2000);
+  ASSERT_TRUE(deleted.transition.has_value());
+  EXPECT_FALSE(deleted.transition->negative_signal);
 
-  EXPECT_EQ(index.GetNeighborCount("b"), 0U);
-  EXPECT_EQ(index.GetNeighborCount("a"), 1U);
+  EXPECT_EQ(feed.index.GetItemCount(), 0U);
+  EXPECT_EQ(feed.index.GetGeneration(), generation);
 }
 
-TEST(CoOccurrenceNegativeTest, NoOpNegativeSignalDoesNotAdvanceGeneration) {
-  CoOccurrenceIndex index;
-  const uint64_t initial_generation = index.GetGeneration();
+TEST(CoOccurrenceNegativeTest, ZeroWeightReducesNothing) {
+  EventFeed feed({}, Negative(0.0));
+  feed.Apply("ctx", "b", 10);
+  const uint64_t generation = feed.index.GetGeneration();
 
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", {Event("a", 10, 1), Event("b", 0, 2)}, 0.5);
-  }
-  EXPECT_EQ(index.GetGeneration(), initial_generation);
-  EXPECT_EQ(index.GetItemCount(), 0U);
+  feed.Apply("ctx", "a", 0, EventType::DEL);
 
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", {Event("b", 10, 1)}, 0.0);
-  }
-  EXPECT_EQ(index.GetGeneration(), initial_generation);
-  EXPECT_EQ(index.GetItemCount(), 0U);
+  EXPECT_EQ(feed.index.GetGeneration(), generation);
+  EXPECT_EQ(feed.index.GetItemCount(), 0U);
 }
 
-// Edges a negative pass creates are subject to the retention bounds of the
+TEST(CoOccurrenceNegativeTest, ZeroPropagationDisablesTheReduction) {
+  CoOccurrenceIndex::Config config;
+  config.negative_max_propagation = 0;
+  EventFeed feed(config, Negative(0.5));
+  feed.Apply("ctx", "a", 10);
+  feed.Apply("ctx", "b", 20);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 200.0F);
+
+  feed.Apply("ctx", "a", 0, EventType::DEL);
+
+  // Only the retraction happened.
+  EXPECT_EQ(feed.index.GetScore("a", "b"), 0.0F);
+  EXPECT_TRUE(feed.index.GetAllNeighbors("a").empty());
+}
+
+TEST(CoOccurrenceNegativeTest, ContextRemovalSendsNoSignal) {
+  EventFeed feed({}, Negative(0.5));
+  feed.Apply("ctx", "a", 10);
+  feed.Apply("ctx", "b", 10);
+
+  ASSERT_TRUE(feed.RemoveContext("ctx"));
+
+  EXPECT_EQ(feed.index.GetItemCount(), 0U);
+  EXPECT_TRUE(feed.index.GetAllNeighbors("a").empty());
+}
+
+// Edges a negative signal creates are subject to the retention bounds of the
 // write that created them.
 TEST(CoOccurrenceNegativeTest, NegativeEdgesRespectNeighborCap) {
   CoOccurrenceIndex::Config config;
   config.max_neighbors_per_item = 2;
-  CoOccurrenceIndex index(config);
-  std::vector<Event> context = {Event("b", 10, 1000), Event("c", 20, 1000), Event("d", 30, 1000), Event("e", 40, 1000)};
+  EventFeed feed(config, Negative(0.5));
+  feed.Apply("ctx", "b", 10);
+  feed.Apply("ctx", "c", 20);
+  feed.Apply("ctx", "d", 30);
+  feed.Apply("ctx", "e", 40);
 
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", context, 0.5);
+  feed.Apply("ctx", "a", 0, EventType::DEL);
+
+  for (const char* item : {"a", "b", "c", "d", "e"}) {
+    EXPECT_LE(feed.index.GetNeighborCount(item), 2U) << item;
   }
-
-  EXPECT_LE(index.GetNeighborCount("a"), 2U);
+  // The weakest reduction never fits under the cap.
+  EXPECT_EQ(feed.index.GetScore("a", "b"), 0.0F);
 }
 
 // GetSimilar returns only positive edges, so the neighbor count that sizes it
 // (and fusion maturity) must not count negative ones.
 TEST(CoOccurrenceNegativeTest, PositiveNeighborCountIgnoresNegativeEdges) {
-  CoOccurrenceIndex index;
-  std::vector<Event> context = {Event("b", 10, 1000), Event("c", 10, 1000)};
+  EventFeed feed({}, Negative(0.5));
+  feed.Apply("ctx", "b", 10);
+  feed.Apply("other", "c", 10);
+  feed.Apply("ctx", "a", 0, EventType::DEL);
+  feed.Apply("other", "a", 0, EventType::DEL);
 
-  {
-    auto lock = index.AcquireWriteLock();
-    index.ApplyNegativeSignalLocked("a", context, 0.5);
-  }
-
-  EXPECT_EQ(index.GetNeighborCount("a"), 2U);
-  EXPECT_EQ(index.GetPositiveNeighborCount("a"), 0U);
-  EXPECT_TRUE(index.GetSimilar("a", 10).empty());
-  EXPECT_EQ(index.GetPositiveNeighborCount("missing"), 0U);
+  EXPECT_EQ(feed.index.GetNeighborCount("a"), 2U);
+  EXPECT_EQ(feed.index.GetPositiveNeighborCount("a"), 0U);
+  EXPECT_TRUE(feed.index.GetSimilar("a", 10).empty());
+  EXPECT_EQ(feed.index.GetPositiveNeighborCount("missing"), 0U);
 
   // A positive edge on top of the negative ones is the only one counted.
-  ASSERT_TRUE(index.SetScore("a", "d", 2.0F).has_value());
-  EXPECT_EQ(index.GetNeighborCount("a"), 3U);
-  EXPECT_EQ(index.GetPositiveNeighborCount("a"), 1U);
+  ASSERT_TRUE(feed.index.SetScore("a", "d", 2.0).has_value());
+  EXPECT_EQ(feed.index.GetNeighborCount("a"), 3U);
+  EXPECT_EQ(feed.index.GetPositiveNeighborCount("a"), 1U);
 }
 
+}  // namespace
 }  // namespace nvecd::events

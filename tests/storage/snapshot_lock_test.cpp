@@ -30,8 +30,8 @@ class SnapshotLockTest : public ::testing::Test {
     vector_store_ = std::make_unique<vectors::VectorStore>(config_.vectors);
 
     // Add some test data
-    event_store_->AddEvent("ctx1", "item1", 10);
-    event_store_->AddEvent("ctx1", "item2", 20);
+    event_store_->ApplyEvent("ctx1", "item1", 10, events::EventType::ADD, 0, co_index_->GetDecayLog());
+    event_store_->ApplyEvent("ctx1", "item2", 20, events::EventType::ADD, 0, co_index_->GetDecayLog());
     vector_store_->SetVector("item1", {1.0f, 0.0f, 0.0f});
     vector_store_->SetVector("item2", {0.0f, 1.0f, 0.0f});
 
@@ -53,10 +53,15 @@ class SnapshotLockTest : public ::testing::Test {
 };
 
 TEST_F(SnapshotLockTest, WritesValidSnapshot) {
-  auto result = storage::WriteSnapshotWithLock(snapshot_path_, config_, *event_store_, *co_index_, *vector_store_);
+  storage::SnapshotResult outcome;
+  auto result = storage::WriteSnapshotWithLock(snapshot_path_, config_, *event_store_, *co_index_, *vector_store_,
+                                               nullptr, nullptr, nullptr, nullptr, nullptr, &outcome);
 
   ASSERT_TRUE(result) << result.error().message();
   EXPECT_TRUE(std::filesystem::exists(snapshot_path_));
+  EXPECT_EQ(outcome.status, storage::SnapshotStatus::kCompleted);
+  EXPECT_EQ(outcome.filepath, snapshot_path_);
+  EXPECT_EQ(outcome.file_size, std::filesystem::file_size(snapshot_path_));
 }
 
 TEST_F(SnapshotLockTest, SnapshotCanBeReadBack) {

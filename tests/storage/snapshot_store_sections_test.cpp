@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -39,13 +41,13 @@ using nvecd::test::LoadedStores;
 using nvecd::test::SnapshotFormatV1Test;
 
 // ---------------------------------------------------------------------------
-// Version 2: deleted item ids and item popularity scores.
+// Deleted item ids and item popularity scores, and the version 1 and 2 layouts.
 //
 // Malformed files are assembled byte by byte with valid section and file
 // CRC32s, so each rejection below comes from the reader's semantic checks and
-// not from integrity verification. The store payloads reuse the public section
-// serializers; the two version 2 sections are encoded by hand so the tests pin
-// their layout independently of the writer.
+// not from integrity verification. The vectors and metadata payloads reuse the
+// public section serializers; every section whose layout differs between
+// versions is encoded by hand so the tests pin it independently of the writer.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -60,9 +62,70 @@ void AppendU32(std::string& out, uint32_t value) {
   out.append(reinterpret_cast<const char*>(&value), sizeof(value));  // NOLINT
 }
 
+template <typename T>
+void AppendRaw(std::string& out, T value) {
+  out.append(reinterpret_cast<const char*>(&value), sizeof(value));  // NOLINT
+}
+
 void AppendString(std::string& out, const std::string& text) {
   AppendU32(out, static_cast<uint32_t>(text.size()));
   out += text;
+}
+
+/// Version 1 and 2 events section: ADD events of score 1, timestamps rising in list order.
+std::string EncodeLegacyEvents(const std::vector<std::pair<std::string, std::string>>& events) {
+  std::vector<std::pair<std::string, std::vector<std::string>>> contexts;
+  for (const auto& [ctx, item] : events) {
+    auto found = std::find_if(contexts.begin(), contexts.end(),
+                              [&name = ctx](const auto& entry) { return entry.first == name; });
+    if (found == contexts.end()) {
+      contexts.push_back({ctx, {}});
+      found = std::prev(contexts.end());
+    }
+    found->second.push_back(item);
+  }
+  std::string out;
+  uint64_t timestamp = 1'700'000'000;
+  AppendU32(out, static_cast<uint32_t>(contexts.size()));
+  for (const auto& [ctx, items] : contexts) {
+    AppendString(out, ctx);
+    AppendU32(out, static_cast<uint32_t>(items.size()));
+    for (const auto& item : items) {
+      AppendString(out, item);
+      AppendRaw<int32_t>(out, 1);
+      AppendRaw<uint8_t>(out, static_cast<uint8_t>(events::EventType::ADD));
+      AppendRaw<uint64_t>(out, timestamp++);
+    }
+  }
+  return out;
+}
+
+/// Version 1 and 2 co-occurrence section: every edge of score 1, written from both ends.
+std::string EncodeLegacyEdges(const std::vector<std::pair<std::string, std::string>>& edges) {
+  std::vector<std::pair<std::string, std::vector<std::string>>> rows;
+  const auto add = [&rows](const std::string& from, const std::string& to) {
+    auto found = std::find_if(rows.begin(), rows.end(), [&](const auto& entry) { return entry.first == from; });
+    if (found == rows.end()) {
+      rows.push_back({from, {}});
+      found = std::prev(rows.end());
+    }
+    found->second.push_back(to);
+  };
+  for (const auto& [item1, item2] : edges) {
+    add(item1, item2);
+    add(item2, item1);
+  }
+  std::string out;
+  AppendU32(out, static_cast<uint32_t>(rows.size()));
+  for (const auto& [item, neighbors] : rows) {
+    AppendString(out, item);
+    AppendU32(out, static_cast<uint32_t>(neighbors.size()));
+    for (const auto& neighbor : neighbors) {
+      AppendString(out, neighbor);
+      AppendRaw<float>(out, 1.0F);
+    }
+  }
+  return out;
 }
 
 std::string EncodeDeletedItems(const std::vector<std::string>& ids) {
@@ -74,6 +137,7 @@ std::string EncodeDeletedItems(const std::vector<std::string>& ids) {
   return out;
 }
 
+/// Version 2 item_scores section: effective values.
 std::string EncodeItemScores(const std::vector<std::pair<std::string, double>>& scores) {
   std::string out;
   AppendU32(out, static_cast<uint32_t>(scores.size()));
@@ -81,6 +145,14 @@ std::string EncodeItemScores(const std::vector<std::pair<std::string, double>>& 
     AppendString(out, id);
     out.append(reinterpret_cast<const char*>(&score), sizeof(score));  // NOLINT
   }
+  return out;
+}
+
+/// Version 3 item_scores section: the popularity base, then stored values.
+std::string EncodeStoredItemScores(double base_log, const std::vector<std::pair<std::string, double>>& scores) {
+  std::string out;
+  AppendRaw<double>(out, base_log);
+  out += EncodeItemScores(scores);
   return out;
 }
 
@@ -96,19 +168,9 @@ struct CraftedContents {
 
 /// The six version 2 sections, in writer order, holding @p contents.
 std::vector<CraftedStore> Version2Stores(const CraftedContents& contents) {
-  config::EventsConfig events_cfg;
   config::VectorsConfig vectors_cfg;
-  events::EventStore event_store(events_cfg);
-  events::CoOccurrenceIndex co_index;
   vectors::VectorStore vector_store(vectors_cfg);
   vectors::MetadataStore metadata_store;
-  uint64_t timestamp = 1'700'000'000;
-  for (const auto& [ctx, item] : contents.events) {
-    EXPECT_TRUE(event_store.RestoreEvent(ctx, events::Event(item, 1, timestamp++, events::EventType::ADD)).has_value());
-  }
-  for (const auto& [item1, item2] : contents.edges) {
-    EXPECT_TRUE(co_index.SetScore(item1, item2, 1.0F).has_value());
-  }
   for (const auto& id : contents.vectors) {
     EXPECT_TRUE(vector_store.SetVector(id, {1.0F, 0.0F}, false).has_value());
   }
@@ -116,17 +178,13 @@ std::vector<CraftedStore> Version2Stores(const CraftedContents& contents) {
     metadata_store.Set(id, {{"genre", std::string("jazz")}});
   }
 
-  std::ostringstream events_out(std::ios::binary);
-  std::ostringstream co_out(std::ios::binary);
   std::ostringstream vectors_out(std::ios::binary);
   std::ostringstream metadata_out(std::ios::binary);
-  EXPECT_TRUE(SerializeEventStore(events_out, event_store).has_value());
-  EXPECT_TRUE(SerializeCoOccurrenceIndex(co_out, co_index).has_value());
   EXPECT_TRUE(SerializeVectorStore(vectors_out, vector_store).has_value());
   EXPECT_TRUE(SerializeMetadataStore(metadata_out, metadata_store).has_value());
   return {
-      {"events", events_out.str()},
-      {"co_occurrence", co_out.str()},
+      {"events", EncodeLegacyEvents(contents.events)},
+      {"co_occurrence", EncodeLegacyEdges(contents.edges)},
       {"vectors", vectors_out.str()},
       {"metadata", metadata_out.str()},
       {"deleted_items", EncodeDeletedItems(contents.deleted)},
@@ -134,7 +192,7 @@ std::vector<CraftedStore> Version2Stores(const CraftedContents& contents) {
   };
 }
 
-/// Write a snapshot with the given version and sections, with correct CRC32s throughout.
+/// Write a version 1 or 2 snapshot with the given sections, with correct CRC32s throughout.
 void WriteCraftedSnapshot(const std::string& path, uint32_t version, const std::vector<CraftedStore>& stores,
                           uint32_t store_count) {
   std::string bytes(snapshot_format::kMagicNumber.data(), snapshot_format::kMagicNumber.size());
@@ -200,7 +258,7 @@ std::string LoadError(const std::string& path) {
   return result.error().message();
 }
 
-/// Store section names and payloads of a snapshot written without statistics, in file order.
+/// Store section names and payloads of a current-version snapshot written without statistics, in file order.
 std::vector<CraftedStore> ReadStoreSections(const std::string& path) {
   std::ifstream input(path, std::ios::binary);
   const std::string bytes((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -213,14 +271,22 @@ std::vector<CraftedStore> ReadStoreSections(const std::string& path) {
     offset += sizeof(value);
     return value;
   };
-  const auto read_bytes = [&](uint32_t length) {
+  const auto read_u64 = [&]() {
+    uint64_t value = 0;
+    if (offset + sizeof(value) <= bytes.size()) {
+      std::memcpy(&value, bytes.data() + offset, sizeof(value));
+    }
+    offset += sizeof(value);
+    return value;
+  };
+  const auto read_bytes = [&](uint64_t length) {
     std::string text = offset + length <= bytes.size() ? bytes.substr(offset, length) : std::string();
     offset += length;
     return text;
   };
   offset = snapshot_format::kFixedHeaderSize + kReservedStringOffset;  // header fields before the reserved string
   read_bytes(read_u32());                                              // reserved
-  const uint32_t config_size = read_u32();
+  const uint64_t config_size = read_u64();
   read_u32();  // config CRC32
   read_bytes(config_size);
 
@@ -229,8 +295,8 @@ std::vector<CraftedStore> ReadStoreSections(const std::string& path) {
   for (uint32_t index = 0; index < store_count && offset < bytes.size(); ++index) {
     CraftedStore store;
     store.name = read_bytes(read_u32());
-    EXPECT_EQ(read_u32(), 0U) << "unexpected store statistics for " << store.name;
-    const uint32_t data_size = read_u32();
+    EXPECT_EQ(read_u64(), 0U) << "unexpected store statistics for " << store.name;
+    const uint64_t data_size = read_u64();
     read_u32();  // data CRC32
     store.payload = read_bytes(data_size);
     stores.push_back(store);
@@ -240,19 +306,19 @@ std::vector<CraftedStore> ReadStoreSections(const std::string& path) {
 
 }  // namespace
 
-TEST_F(SnapshotFormatV1Test, WritesVersion2WithSixStores) {
-  PopulateStores();
+TEST_F(SnapshotFormatV1Test, WritesSixStoresInOrder) {
+  ASSERT_TRUE(vector_store_->SetVector("item1", {0.1F, 0.2F, 0.3F}).has_value());
   ASSERT_TRUE(event_store_->RestoreDeletedItem("gone").has_value());
   co_index_->RestoreItemScore("item1", 2.5);
 
   // No metadata store is passed: the metadata section is still written, empty.
-  const std::string path = TestFilePath("version2_layout.dmp");
+  const std::string path = TestFilePath("six_store_layout.dmp");
   auto write_result = WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_);
   ASSERT_TRUE(write_result.has_value()) << write_result.error().message();
 
   SnapshotInfo info;
   ASSERT_TRUE(GetSnapshotInfo(path, info).has_value());
-  EXPECT_EQ(info.version, 2U);
+  EXPECT_EQ(info.version, snapshot_format::kCurrentVersion);
   EXPECT_EQ(info.store_count, 6U);
 
   const auto stores = ReadStoreSections(path);
@@ -265,22 +331,23 @@ TEST_F(SnapshotFormatV1Test, WritesVersion2WithSixStores) {
   ASSERT_EQ(stores.size(), 6U);
   EXPECT_EQ(stores[3].payload, std::string(4, '\0')) << "empty metadata section is a zero count";
   EXPECT_EQ(stores[4].payload, EncodeDeletedItems({"gone"}));
-  EXPECT_EQ(stores[5].payload, EncodeItemScores({{"item1", 2.5}}));
+  // A fresh index sits at position 0, so the stored value is the effective one.
+  EXPECT_EQ(stores[5].payload, EncodeStoredItemScores(0.0, {{"item1", 2.5}}));
 
-  // The two new sections are present even when they have nothing to hold.
+  // The deleted items and item scores sections are present even when they have nothing to hold.
   config::EventsConfig events_cfg;
   config::VectorsConfig vectors_cfg;
   events::EventStore empty_events(events_cfg);
   events::CoOccurrenceIndex empty_co;
   vectors::VectorStore empty_vectors(vectors_cfg);
-  const std::string empty_path = TestFilePath("version2_empty.dmp");
+  const std::string empty_path = TestFilePath("six_store_empty.dmp");
   ASSERT_TRUE(WriteSnapshotV1(empty_path, config_, empty_events, empty_co, empty_vectors).has_value());
   const auto empty_stores = ReadStoreSections(empty_path);
   ASSERT_EQ(empty_stores.size(), 6U);
   EXPECT_EQ(empty_stores[4].name, "deleted_items");
   EXPECT_EQ(empty_stores[4].payload, EncodeDeletedItems({}));
   EXPECT_EQ(empty_stores[5].name, "item_scores");
-  EXPECT_EQ(empty_stores[5].payload, EncodeItemScores({}));
+  EXPECT_EQ(empty_stores[5].payload, EncodeStoredItemScores(0.0, {}));
 }
 
 TEST_F(SnapshotFormatV1Test, RoundTripsDeletedItemsAndItemScores) {
@@ -289,7 +356,8 @@ TEST_F(SnapshotFormatV1Test, RoundTripsDeletedItemsAndItemScores) {
   event_store_->DeleteItem("banned");
   // Values whose bits a lossy encoding would change.
   const double third = 1.0 / 3.0;
-  const double tiny = std::numeric_limits<double>::denorm_min();
+  // Small but above the popularity floor, with a mantissa no decimal text reproduces.
+  const double tiny = std::nextafter(1e-5, 1.0);
   co_index_->RestoreItemScore("item1", third);
   co_index_->RestoreItemScore("item2", 1e300);
   co_index_->RestoreItemScore("item3", tiny);
@@ -421,7 +489,7 @@ TEST_F(SnapshotFormatV1Test, Version2RejectsDuplicateOrLiveDeletedItems) {
   in_events.events = {{"ctx", "gone"}};
   in_events.deleted = {"gone"};
   WriteCraftedSnapshot(path, 2, Version2Stores(in_events));
-  EXPECT_EQ(LoadError(path), "Deleted item 'gone' has live state") << "event buffer";
+  EXPECT_EQ(LoadError(path), "Deleted item 'gone' has live state") << "context states";
 
   CraftedContents in_edges;
   in_edges.edges = {{"other", "gone"}};

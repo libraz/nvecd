@@ -8,6 +8,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <thread>
@@ -25,6 +30,38 @@ config::EventsConfig MakeConfig(uint32_t buffer_size = 50) {
   return config;
 }
 
+// Config without the ADD dedup window, so only the state decides what an event does.
+config::EventsConfig MakeStateConfig(uint32_t buffer_size = 50) {
+  auto config = MakeConfig(buffer_size);
+  config.dedup_cache_size = 0;
+  return config;
+}
+
+utils::Expected<EventStore::IngestResult, utils::Error> Apply(EventStore& store, const std::string& ctx,
+                                                              const std::string& item_id, int score,
+                                                              EventType type = EventType::ADD, uint64_t timestamp = 0,
+                                                              double decay_log = 0.0) {
+  return store.ApplyEvent(ctx, item_id, score, type, timestamp, decay_log);
+}
+
+std::vector<std::string> ItemIds(const std::vector<ItemState>& states) {
+  std::vector<std::string> ids;
+  ids.reserve(states.size());
+  for (const auto& state : states) {
+    ids.push_back(state.item_id);
+  }
+  return ids;
+}
+
+ItemState MakeState(const std::string& item_id, int score, uint64_t timestamp, double decay_log = 0.0) {
+  ItemState state;
+  state.item_id = item_id;
+  state.score = score;
+  state.timestamp = timestamp;
+  state.decay_log = decay_log;
+  return state;
+}
+
 // ============================================================================
 // Basic Operations
 // ============================================================================
@@ -35,121 +72,57 @@ TEST(EventStoreTest, ConstructEmpty) {
 
   EXPECT_EQ(store.GetContextCount(), 0);
   EXPECT_EQ(store.GetTotalEventCount(), 0);
-  EXPECT_TRUE(store.GetAllContexts().empty());
+  EXPECT_TRUE(store.GetContextsByWriteRecency().empty());
 }
 
-TEST(EventStoreTest, AddSingleEvent) {
+TEST(EventStoreTest, ApplySingleEvent) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  auto result = store.AddEvent("user1", "item1", 10);
+  auto result = Apply(store, "user1", "item1", 10);
   ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_FALSE(result->deduped);
+  EXPECT_FALSE(result->deleted_item);
+  ASSERT_TRUE(result->transition.has_value());
 
   EXPECT_EQ(store.GetContextCount(), 1);
   EXPECT_EQ(store.GetTotalEventCount(), 1);
+  EXPECT_TRUE(store.HasContext("user1"));
 
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, "item1");
-  EXPECT_EQ(events[0].score, 10);
-  EXPECT_GT(events[0].timestamp, 0);
+  auto states = store.GetStates("user1");
+  ASSERT_EQ(states.size(), 1);
+  EXPECT_EQ(states[0].item_id, "item1");
+  EXPECT_EQ(states[0].score, 10);
+  // Timestamp 0 resolves to the current time.
+  EXPECT_GT(states[0].timestamp, 0);
 }
 
-TEST(EventStoreTest, AddMultipleEventsToSameContext) {
+TEST(EventStoreTest, ApplyMultipleEventsToSameContext) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("user1", "item2", 20).has_value());
-  ASSERT_TRUE(store.AddEvent("user1", "item3", 30).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item2", 20).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item3", 30).has_value());
 
   EXPECT_EQ(store.GetContextCount(), 1);
   EXPECT_EQ(store.GetTotalEventCount(), 3);
-
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 3);
-  EXPECT_EQ(events[0].item_id, "item1");
-  EXPECT_EQ(events[1].item_id, "item2");
-  EXPECT_EQ(events[2].item_id, "item3");
+  EXPECT_EQ(ItemIds(store.GetStates("user1")), (std::vector<std::string>{"item1", "item2", "item3"}));
 }
 
-TEST(EventStoreTest, AddEventsToMultipleContexts) {
+TEST(EventStoreTest, ApplyEventsToMultipleContexts) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("user2", "item2", 20).has_value());
-  ASSERT_TRUE(store.AddEvent("user3", "item3", 30).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(store, "user2", "item2", 20).has_value());
+  ASSERT_TRUE(Apply(store, "user3", "item3", 30).has_value());
 
   EXPECT_EQ(store.GetContextCount(), 3);
   EXPECT_EQ(store.GetTotalEventCount(), 3);
-
-  auto contexts = store.GetAllContexts();
-  EXPECT_EQ(contexts.size(), 3);
-
-  auto events1 = store.GetEvents("user1");
-  ASSERT_EQ(events1.size(), 1);
-  EXPECT_EQ(events1[0].item_id, "item1");
-
-  auto events2 = store.GetEvents("user2");
-  ASSERT_EQ(events2.size(), 1);
-  EXPECT_EQ(events2[0].item_id, "item2");
-}
-
-TEST(EventStoreTest, MaxContextsEvictsLeastRecentlyWrittenContext) {
-  auto config = MakeConfig();
-  config.max_contexts = 2;
-  EventStore store(config);
-
-  ASSERT_TRUE(store.AddEvent("oldest", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("recent", "item2", 20).has_value());
-  // Touch oldest so recent becomes the LRU entry.
-  ASSERT_TRUE(store.AddEvent("oldest", "item3", 30).has_value());
-  ASSERT_TRUE(store.AddEvent("new", "item4", 40).has_value());
-
-  EXPECT_EQ(store.GetContextCount(), 2U);
-  EXPECT_FALSE(store.GetEvents("oldest").empty());
-  EXPECT_TRUE(store.GetEvents("recent").empty());
-  EXPECT_FALSE(store.GetEvents("new").empty());
-}
-
-// ============================================================================
-// Ring Buffer Behavior
-// ============================================================================
-
-TEST(EventStoreTest, RingBufferOverwrite) {
-  auto config = MakeConfig(3);  // Small buffer
-  EventStore store(config);
-
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("user1", "item2", 20).has_value());
-  ASSERT_TRUE(store.AddEvent("user1", "item3", 30).has_value());
-  ASSERT_TRUE(store.AddEvent("user1", "item4", 40).has_value());  // Overwrite item1
-
-  EXPECT_EQ(store.GetContextCount(), 1);
-  EXPECT_EQ(store.GetTotalEventCount(), 4);  // Total includes overwritten
-
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 3);
-  EXPECT_EQ(events[0].item_id, "item2");
-  EXPECT_EQ(events[1].item_id, "item3");
-  EXPECT_EQ(events[2].item_id, "item4");
-}
-
-TEST(EventStoreTest, MultipleOverwrites) {
-  auto config = MakeConfig(2);  // Very small buffer
-  EventStore store(config);
-
-  for (int i = 1; i <= 10; ++i) {
-    ASSERT_TRUE(store.AddEvent("user1", "item" + std::to_string(i), i * 10).has_value());
-  }
-
-  EXPECT_EQ(store.GetTotalEventCount(), 10);
-
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 2);
-  EXPECT_EQ(events[0].item_id, "item9");
-  EXPECT_EQ(events[1].item_id, "item10");
+  EXPECT_EQ(store.GetContextsByWriteRecency().size(), 3);
+  EXPECT_EQ(ItemIds(store.GetStates("user1")), (std::vector<std::string>{"item1"}));
+  EXPECT_EQ(ItemIds(store.GetStates("user2")), (std::vector<std::string>{"item2"}));
 }
 
 // ============================================================================
@@ -160,7 +133,7 @@ TEST(EventStoreTest, EmptyContext) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  auto result = store.AddEvent("", "item1", 10);
+  auto result = Apply(store, "", "item1", 10);
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventStoreError);
   EXPECT_NE(result.error().message().find("Context"), std::string::npos);
@@ -173,7 +146,7 @@ TEST(EventStoreTest, EmptyId) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  auto result = store.AddEvent("user1", "", 10);
+  auto result = Apply(store, "user1", "", 10);
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventStoreError);
   EXPECT_NE(result.error().message().find("ID"), std::string::npos);
@@ -182,121 +155,91 @@ TEST(EventStoreTest, EmptyId) {
   EXPECT_EQ(store.GetTotalEventCount(), 0);
 }
 
-TEST(EventStoreTest, NegativeScore) {
+TEST(EventStoreTest, ScoreOutsideRangeRejected) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  // Negative scores are out of the documented [0, 100] range and rejected.
-  auto result = store.AddEvent("user1", "item1", -5);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventInvalidScore);
-
+  for (const int score : {-5, -1, 101, 1000000}) {
+    for (const auto type : {EventType::ADD, EventType::SET}) {
+      auto result = Apply(store, "user1", "item1", score, type);
+      ASSERT_FALSE(result.has_value()) << score;
+      EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventInvalidScore) << score;
+    }
+  }
   EXPECT_EQ(store.GetContextCount(), 0);
 }
 
-TEST(EventStoreTest, ScoreAboveMaxRejected) {
+TEST(EventStoreTest, RangeBoundsAccepted) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  // Scores above the documented maximum of 100 are rejected.
-  auto result = store.AddEvent("user1", "item1", 101);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventInvalidScore);
+  ASSERT_TRUE(Apply(store, "user1", "low", 0, EventType::SET).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "high", 100, EventType::SET).has_value());
 
-  EXPECT_EQ(store.GetContextCount(), 0);
+  auto states = store.GetStates("user1");
+  ASSERT_EQ(states.size(), 2);
+  EXPECT_EQ(states[0].score, 0);
+  EXPECT_EQ(states[1].score, 100);
 }
 
-TEST(EventStoreTest, ZeroScore) {
-  auto config = MakeConfig();
-  EventStore store(config);
+TEST(EventStoreTest, DelIgnoresItsScoreArgument) {
+  EventStore store(MakeStateConfig());
 
-  // Zero scores are at the lower bound of the valid range and accepted.
-  auto result = store.AddEvent("user1", "item1", 0);
-  ASSERT_TRUE(result.has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item1", 40, EventType::SET, 1000).has_value());
+  auto result = Apply(store, "user1", "item1", 77, EventType::DEL, 1000);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
 
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].score, 0);
-}
-
-TEST(EventStoreTest, MaxScoreAccepted) {
-  auto config = MakeConfig();
-  EventStore store(config);
-
-  // The documented maximum of 100 is accepted.
-  auto result = store.AddEvent("user1", "item1", 100);
-  ASSERT_TRUE(result.has_value());
-
-  auto events = store.GetEvents("user1");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].score, 100);
+  auto states = store.GetStates("user1");
+  ASSERT_EQ(states.size(), 1);
+  EXPECT_EQ(states[0].score, 0);
 }
 
 // ============================================================================
 // Query Operations
 // ============================================================================
 
-TEST(EventStoreTest, GetEventsNonexistentContext) {
+TEST(EventStoreTest, GetStatesNonexistentContext) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  auto events = store.GetEvents("nonexistent");
-  EXPECT_TRUE(events.empty());
+  EXPECT_TRUE(store.GetStates("nonexistent").empty());
+  EXPECT_FALSE(store.HasContext("nonexistent"));
 }
 
-TEST(EventStoreTest, GetAllContextsIsOrderedLeastRecentlyWrittenFirst) {
+TEST(EventStoreTest, ContextsAreOrderedLeastRecentlyWrittenFirst) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("user2", "item2", 20).has_value());
-  ASSERT_TRUE(store.AddEvent("user3", "item3", 30).has_value());
-  ASSERT_TRUE(store.AddEvent("user1", "item4", 40).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(store, "user2", "item2", 20).has_value());
+  ASSERT_TRUE(Apply(store, "user3", "item3", 30).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item4", 40).has_value());
 
-  EXPECT_EQ(store.GetAllContexts(), (std::vector<std::string>{"user2", "user3", "user1"}));
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"user2", "user3", "user1"}));
 }
 
-// A snapshot writes contexts in GetAllContexts() order, so restoring them in
-// that order has to keep the same context next in line for eviction.
+// A snapshot writes contexts in GetContextsByWriteRecency() order, so restoring
+// them in that order has to keep the same context next in line for eviction.
 TEST(EventStoreTest, RestoringContextsInSerializedOrderKeepsEvictionOrder) {
   auto config = MakeConfig();
   config.max_contexts = 3;
   EventStore original(config);
-  ASSERT_TRUE(original.AddEvent("a", "item1", 10).has_value());
-  ASSERT_TRUE(original.AddEvent("b", "item2", 20).has_value());
-  ASSERT_TRUE(original.AddEvent("c", "item3", 30).has_value());
-  ASSERT_TRUE(original.AddEvent("a", "item4", 40).has_value());  // "b" is now the oldest
+  ASSERT_TRUE(Apply(original, "a", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(original, "b", "item2", 20).has_value());
+  ASSERT_TRUE(Apply(original, "c", "item3", 30).has_value());
+  ASSERT_TRUE(Apply(original, "a", "item4", 40).has_value());  // "b" is now the oldest
 
   EventStore restored(config);
-  for (const auto& ctx : original.GetAllContexts()) {
-    for (const auto& event : original.GetEvents(ctx)) {
-      ASSERT_TRUE(restored.RestoreEvent(ctx, event).has_value());
+  for (const auto& ctx : original.GetContextsByWriteRecency()) {
+    for (const auto& state : original.GetStates(ctx)) {
+      ASSERT_TRUE(restored.RestoreState(ctx, state).has_value());
     }
   }
-  ASSERT_TRUE(restored.AddEvent("d", "item5", 50).has_value());
+  ASSERT_TRUE(Apply(restored, "d", "item5", 50).has_value());
 
-  EXPECT_TRUE(restored.GetEvents("b").empty());
-  EXPECT_FALSE(restored.GetEvents("a").empty());
-  EXPECT_FALSE(restored.GetEvents("c").empty());
-}
-
-TEST(EventStoreTest, GetAllContexts) {
-  auto config = MakeConfig();
-  EventStore store(config);
-
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("user2", "item2", 20).has_value());
-  ASSERT_TRUE(store.AddEvent("user3", "item3", 30).has_value());
-
-  auto contexts = store.GetAllContexts();
-  ASSERT_EQ(contexts.size(), 3);
-
-  // Check that all contexts are present (order not guaranteed)
-  std::vector<std::string> sorted_contexts = contexts;
-  std::sort(sorted_contexts.begin(), sorted_contexts.end());
-  EXPECT_EQ(sorted_contexts[0], "user1");
-  EXPECT_EQ(sorted_contexts[1], "user2");
-  EXPECT_EQ(sorted_contexts[2], "user3");
+  EXPECT_FALSE(restored.HasContext("b"));
+  EXPECT_TRUE(restored.HasContext("a"));
+  EXPECT_TRUE(restored.HasContext("c"));
 }
 
 // ============================================================================
@@ -317,8 +260,8 @@ TEST(EventStoreTest, ClearWithData) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
-  ASSERT_TRUE(store.AddEvent("user2", "item2", 20).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(store, "user2", "item2", 20).has_value());
 
   EXPECT_EQ(store.GetContextCount(), 2);
   EXPECT_EQ(store.GetTotalEventCount(), 2);
@@ -327,25 +270,22 @@ TEST(EventStoreTest, ClearWithData) {
 
   EXPECT_EQ(store.GetContextCount(), 0);
   EXPECT_EQ(store.GetTotalEventCount(), 0);
-  EXPECT_TRUE(store.GetAllContexts().empty());
-  EXPECT_TRUE(store.GetEvents("user1").empty());
+  EXPECT_TRUE(store.GetContextsByWriteRecency().empty());
+  EXPECT_TRUE(store.GetStates("user1").empty());
 }
 
 TEST(EventStoreTest, ReuseAfterClear) {
   auto config = MakeConfig();
   EventStore store(config);
 
-  ASSERT_TRUE(store.AddEvent("user1", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(store, "user1", "item1", 10).has_value());
   store.Clear();
 
-  ASSERT_TRUE(store.AddEvent("user2", "item2", 20).has_value());
+  ASSERT_TRUE(Apply(store, "user2", "item2", 20).has_value());
 
   EXPECT_EQ(store.GetContextCount(), 1);
   EXPECT_EQ(store.GetTotalEventCount(), 1);
-
-  auto events = store.GetEvents("user2");
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, "item2");
+  EXPECT_EQ(ItemIds(store.GetStates("user2")), (std::vector<std::string>{"item2"}));
 }
 
 // ============================================================================
@@ -364,7 +304,7 @@ TEST(EventStoreTest, ConcurrentWrites) {
     threads.emplace_back([&store, t]() {
       std::string ctx = "user" + std::to_string(t);
       for (int i = 0; i < events_per_thread; ++i) {
-        auto result = store.AddEvent(ctx, "item" + std::to_string(i), i);
+        auto result = Apply(store, ctx, "item" + std::to_string(i), i);
         EXPECT_TRUE(result.has_value());
       }
     });
@@ -374,8 +314,10 @@ TEST(EventStoreTest, ConcurrentWrites) {
     thread.join();
   }
 
+  // Every event creates a state for a new item, so every one counts.
   EXPECT_EQ(store.GetContextCount(), num_threads);
   EXPECT_EQ(store.GetTotalEventCount(), num_threads * events_per_thread);
+  EXPECT_EQ(store.GetStatistics().stored_states, static_cast<size_t>(num_threads) * config.ctx_buffer_size);
 }
 
 TEST(EventStoreTest, ConcurrentReadsAndWrites) {
@@ -384,7 +326,7 @@ TEST(EventStoreTest, ConcurrentReadsAndWrites) {
 
   // Add initial data
   for (int i = 0; i < 100; ++i) {
-    ASSERT_TRUE(store.AddEvent("user1", "item" + std::to_string(i), i).has_value());
+    ASSERT_TRUE(Apply(store, "user1", "item" + std::to_string(i), i).has_value());
   }
 
   std::atomic<bool> stop{false};
@@ -395,7 +337,7 @@ TEST(EventStoreTest, ConcurrentReadsAndWrites) {
     int counter = 100;
     while (!stop.load()) {
       // Keep the score within the valid [0, 100] range while item IDs stay unique.
-      store.AddEvent("user1", "item" + std::to_string(counter), counter % 101);
+      Apply(store, "user1", "item" + std::to_string(counter), counter % 101);
       ++counter;
       std::this_thread::sleep_for(std::chrono::microseconds(10));
     }
@@ -406,8 +348,8 @@ TEST(EventStoreTest, ConcurrentReadsAndWrites) {
   for (int i = 0; i < 5; ++i) {
     readers.emplace_back([&store, &stop, &read_count]() {
       while (!stop.load()) {
-        auto events = store.GetEvents("user1");
-        EXPECT_GT(events.size(), 0);
+        auto states = store.GetStates("user1");
+        EXPECT_GT(states.size(), 0);
         read_count.fetch_add(1);
       }
     });
@@ -436,12 +378,12 @@ TEST(EventStoreTest, VeryLongStrings) {
   std::string long_ctx(10000, 'a');
   std::string long_id(10000, 'b');
 
-  auto result = store.AddEvent(long_ctx, long_id, 10);
+  auto result = Apply(store, long_ctx, long_id, 10);
   ASSERT_TRUE(result.has_value());
 
-  auto events = store.GetEvents(long_ctx);
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, long_id);
+  auto states = store.GetStates(long_ctx);
+  ASSERT_EQ(states.size(), 1);
+  EXPECT_EQ(states[0].item_id, long_id);
 }
 
 TEST(EventStoreTest, SpecialCharacters) {
@@ -451,12 +393,12 @@ TEST(EventStoreTest, SpecialCharacters) {
   std::string special_ctx = "user@#$%^&*()";
   std::string special_id = "item:42/\xE3\x81\x82";
 
-  auto result = store.AddEvent(special_ctx, special_id, 10);
+  auto result = Apply(store, special_ctx, special_id, 10);
   ASSERT_TRUE(result.has_value()) << result.error().message();
 
-  auto events = store.GetEvents(special_ctx);
-  ASSERT_EQ(events.size(), 1);
-  EXPECT_EQ(events[0].item_id, special_id);
+  auto states = store.GetStates(special_ctx);
+  ASSERT_EQ(states.size(), 1);
+  EXPECT_EQ(states[0].item_id, special_id);
 }
 
 TEST(EventStoreTest, FramingBreakingIdentifiersRejected) {
@@ -468,12 +410,14 @@ TEST(EventStoreTest, FramingBreakingIdentifiersRejected) {
   const std::vector<std::string> framing_breaking_ids = {"item\n", "item\r\nOK", "item id", "item\t2",
                                                          std::string("item\0x", 6)};
   for (const std::string& id : framing_breaking_ids) {
-    auto result = store.AddEvent("user1", id, 10);
+    auto result = Apply(store, "user1", id, 10);
     EXPECT_FALSE(result.has_value()) << "accepted id: " << id;
+    EXPECT_FALSE(store.RestoreState("user1", MakeState(id, 10, 1000)).has_value()) << "restored id: " << id;
   }
   for (const std::string& ctx : {"user\n1", "user 1"}) {
-    auto result = store.AddEvent(ctx, "item1", 10);
+    auto result = Apply(store, ctx, "item1", 10);
     EXPECT_FALSE(result.has_value()) << "accepted ctx: " << ctx;
+    EXPECT_FALSE(store.RestoreState(ctx, MakeState("item1", 10, 1000)).has_value()) << "restored ctx: " << ctx;
   }
 
   EXPECT_EQ(store.GetContextCount(), 0);
@@ -484,10 +428,8 @@ TEST(EventStoreTest, FramingBreakingIdentifiersRejected) {
 // Live / Restore Validation Symmetry
 // ============================================================================
 
-namespace {
-
-// One candidate event in the exact form it would be stored. A row is either
-// storable by both paths or rejected by both: the restore path may keep score
+// One candidate event in the exact form it would be logged. A row is either
+// accepted by both paths or rejected by both: the restore path may keep score
 // values, types and timestamps verbatim, but it is not exempt from the
 // invariants those values have to satisfy.
 struct StoredFormCase {
@@ -516,25 +458,27 @@ std::vector<StoredFormCase> StoredFormCases() {
   };
 }
 
-}  // namespace
-
-TEST(EventStoreTest, RestorePathRejectsEverythingTheLivePathRejects) {
+TEST(EventStoreTest, RestoreAndReplayRejectEverythingTheLivePathRejects) {
   for (const auto& test_case : StoredFormCases()) {
     auto config = MakeConfig();
-    EventStore store(config);
+    EventStore restored_store(config);
+    EventStore replayed_store(config);
 
-    auto restored = store.RestoreEvent(test_case.ctx, test_case.event);
+    auto restored = restored_store.RestoreLegacyEvent(test_case.ctx, test_case.event);
+    auto replayed = replayed_store.ReplayEvent(test_case.ctx, test_case.event, 0.0);
     EXPECT_EQ(restored.has_value(), test_case.storable) << test_case.name;
-    if (!restored) {
-      EXPECT_EQ(store.GetContextCount(), 0U) << test_case.name;
-    } else {
-      auto events = store.GetEvents(test_case.ctx);
-      ASSERT_EQ(events.size(), 1U) << test_case.name;
-      // Accepted rows come back byte-for-byte, timestamp included.
-      EXPECT_EQ(events[0].item_id, test_case.event.item_id) << test_case.name;
-      EXPECT_EQ(events[0].score, test_case.event.score) << test_case.name;
-      EXPECT_EQ(events[0].timestamp, test_case.event.timestamp) << test_case.name;
-      EXPECT_EQ(events[0].type, test_case.event.type) << test_case.name;
+    EXPECT_EQ(replayed.has_value(), test_case.storable) << test_case.name;
+    for (const EventStore* store : {&restored_store, &replayed_store}) {
+      if (!test_case.storable) {
+        EXPECT_EQ(store->GetContextCount(), 0U) << test_case.name;
+        continue;
+      }
+      // The item is new to the context, so every verb leaves the event's score and timestamp.
+      auto states = store->GetStates(test_case.ctx);
+      ASSERT_EQ(states.size(), 1U) << test_case.name;
+      EXPECT_EQ(states[0].item_id, test_case.event.item_id) << test_case.name;
+      EXPECT_EQ(states[0].score, test_case.event.score) << test_case.name;
+      EXPECT_EQ(states[0].timestamp, test_case.event.timestamp) << test_case.name;
     }
   }
 }
@@ -544,25 +488,25 @@ TEST(EventStoreTest, LivePathStoresExactlyTheFormsTheRestorePathAccepts) {
     auto config = MakeConfig();
     EventStore store(config);
 
-    auto live = store.AddEvent(test_case.ctx, test_case.event.item_id, test_case.event.score, test_case.event.type,
-                               test_case.event.timestamp);
+    auto live = Apply(store, test_case.ctx, test_case.event.item_id, test_case.event.score, test_case.event.type,
+                      test_case.event.timestamp);
     if (test_case.storable) {
       ASSERT_TRUE(live.has_value()) << test_case.name << ": " << live.error().message();
-      auto events = store.GetEvents(test_case.ctx);
-      ASSERT_EQ(events.size(), 1U) << test_case.name;
-      EXPECT_EQ(events[0].score, test_case.event.score) << test_case.name;
-      EXPECT_EQ(events[0].timestamp, test_case.event.timestamp) << test_case.name;
+      auto states = store.GetStates(test_case.ctx);
+      ASSERT_EQ(states.size(), 1U) << test_case.name;
+      EXPECT_EQ(states[0].score, test_case.event.score) << test_case.name;
+      EXPECT_EQ(states[0].timestamp, test_case.event.timestamp) << test_case.name;
       continue;
     }
 
     // A non-storable row is either refused outright or normalized into a
     // different, storable form (a DEL always stores score 0). What must never
-    // happen is the row reaching a buffer in the form the restore path refuses.
+    // happen is the row reaching a context in the form the restore path refuses.
     if (live.has_value()) {
       EXPECT_EQ(test_case.event.type, EventType::DEL) << test_case.name;
-      auto events = store.GetEvents(test_case.ctx);
-      ASSERT_EQ(events.size(), 1U) << test_case.name;
-      EXPECT_EQ(events[0].score, 0) << test_case.name;
+      auto states = store.GetStates(test_case.ctx);
+      ASSERT_EQ(states.size(), 1U) << test_case.name;
+      EXPECT_EQ(states[0].score, 0) << test_case.name;
     } else {
       EXPECT_EQ(store.GetContextCount(), 0U) << test_case.name;
     }
@@ -576,12 +520,12 @@ TEST(EventStoreTest, PrepareEventAgreesWithTheStoredForm) {
 
     auto prepared = store.PrepareEvent(test_case.ctx, test_case.event.item_id, test_case.event.score,
                                        test_case.event.type, test_case.event.timestamp);
-    auto live = store.AddEvent(test_case.ctx, test_case.event.item_id, test_case.event.score, test_case.event.type,
-                               test_case.event.timestamp);
+    auto live = Apply(store, test_case.ctx, test_case.event.item_id, test_case.event.score, test_case.event.type,
+                      test_case.event.timestamp);
     ASSERT_EQ(prepared.has_value(), live.has_value()) << test_case.name;
     if (prepared) {
-      auto restore_check = store.RestoreEvent("preview", prepared->event);
-      EXPECT_TRUE(restore_check.has_value()) << test_case.name << ": " << restore_check.error().message();
+      auto replay_check = store.ReplayEvent("preview", prepared->event, 0.0);
+      EXPECT_TRUE(replay_check.has_value()) << test_case.name << ": " << replay_check.error().message();
     }
   }
 }
@@ -597,31 +541,456 @@ TEST(EventStoreTest, InvalidEventTypesAreRejectedByEveryIngestionPath) {
 
     EXPECT_FALSE(EventValidator::Validate("ctx", invalid_event)) << raw_type;
     EXPECT_FALSE(store.PrepareEvent("ctx", "item", 42, invalid_type, 1000)) << raw_type;
-    EXPECT_FALSE(store.AddEvent("ctx", "item", 42, invalid_type, 1000)) << raw_type;
-    EXPECT_FALSE(store.AddEventAndGetPrior("ctx", "item", 42, invalid_type, 1000)) << raw_type;
-    EXPECT_FALSE(store.RestoreEvent("ctx", invalid_event)) << raw_type;
+    EXPECT_FALSE(Apply(store, "ctx", "item", 42, invalid_type, 1000)) << raw_type;
+    EXPECT_FALSE(store.ReplayEvent("ctx", invalid_event, 0.0)) << raw_type;
+    EXPECT_FALSE(store.RestoreLegacyEvent("ctx", invalid_event)) << raw_type;
   }
 
-  EXPECT_TRUE(store.GetEvents("ctx").empty());
+  EXPECT_TRUE(store.GetStates("ctx").empty());
   EXPECT_EQ(store.GetStatistics().total_events, 0U);
   EXPECT_EQ(store.GetStatistics().deduped_events, 0U);
 
   // A rejected enum must not seed any state that changes a later valid write.
-  auto valid = store.AddEventAndGetPrior("ctx", "item", 42, EventType::SET, 1001);
+  auto valid = Apply(store, "ctx", "item", 42, EventType::ADD, 1001);
   ASSERT_TRUE(valid);
   EXPECT_FALSE(valid->deduped);
+}
+
+// ============================================================================
+// State Transitions
+// ============================================================================
+
+TEST(ContextStateTest, AddAccumulatesAndSaturatesAtTheMaximum) {
+  EventStore store(MakeStateConfig());
+
+  auto first = Apply(store, "ctx", "item", 60, EventType::ADD, 1000);
+  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(first->transition.has_value());
+  EXPECT_FALSE(first->transition->before.has_value());
+  EXPECT_EQ(first->transition->after.score, 60);
+
+  auto second = Apply(store, "ctx", "item", 30, EventType::ADD, 1001);
+  ASSERT_TRUE(second.has_value());
+  ASSERT_TRUE(second->transition.has_value());
+  ASSERT_TRUE(second->transition->before.has_value());
+  EXPECT_EQ(second->transition->before->score, 60);
+  EXPECT_EQ(second->transition->after.score, 90);
+
+  auto third = Apply(store, "ctx", "item", 30, EventType::ADD, 1002);
+  ASSERT_TRUE(third.has_value());
+  ASSERT_TRUE(third->transition.has_value());
+  EXPECT_EQ(third->transition->after.score, kMaxStateScore);
+
+  auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].score, 100);
+  EXPECT_EQ(states[0].timestamp, 1002U);
+  EXPECT_EQ(store.GetTotalEventCount(), 3U);
+}
+
+TEST(ContextStateTest, SetOverwritesAndDelZeroesWhileTheStateStays) {
+  EventStore store(MakeStateConfig());
+
+  ASSERT_TRUE(Apply(store, "ctx", "item", 80, EventType::SET, 1000).has_value());
+  auto lowered = Apply(store, "ctx", "item", 25, EventType::SET, 1000);
+  ASSERT_TRUE(lowered.has_value());
+  ASSERT_TRUE(lowered->transition.has_value());
+  EXPECT_EQ(lowered->transition->before->score, 80);
+  EXPECT_EQ(lowered->transition->after.score, 25);
+
+  auto deleted = Apply(store, "ctx", "item", 0, EventType::DEL, 1000);
+  ASSERT_TRUE(deleted.has_value());
+  ASSERT_TRUE(deleted->transition.has_value());
+  EXPECT_EQ(deleted->transition->after.score, 0);
+
+  // The state survives with score 0, so the item still counts as seen.
+  auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].item_id, "item");
+  EXPECT_EQ(states[0].score, 0);
+  EXPECT_TRUE(store.HasContext("ctx"));
+}
+
+TEST(ContextStateTest, TimestampIsTheMaxOfTheStateAndTheEvent) {
+  EventStore store(MakeStateConfig());
+
+  ASSERT_TRUE(Apply(store, "ctx", "item", 10, EventType::SET, 1000).has_value());
+
+  auto late = Apply(store, "ctx", "item", 20, EventType::SET, 500);
+  ASSERT_TRUE(late.has_value());
+  ASSERT_TRUE(late->transition.has_value());
+  EXPECT_EQ(late->transition->after.score, 20);
+  EXPECT_EQ(late->transition->after.timestamp, 1000U);
+
+  auto newer = Apply(store, "ctx", "item", 30, EventType::SET, 2000);
+  ASSERT_TRUE(newer.has_value());
+  ASSERT_TRUE(newer->transition.has_value());
+  EXPECT_EQ(newer->transition->after.timestamp, 2000U);
+
+  auto late_add = Apply(store, "ctx", "item", 5, EventType::ADD, 1);
+  ASSERT_TRUE(late_add.has_value());
+  ASSERT_TRUE(late_add->transition.has_value());
+  EXPECT_EQ(late_add->transition->after.score, 35);
+  EXPECT_EQ(late_add->transition->after.timestamp, 2000U);
+}
+
+TEST(ContextStateTest, EventThatChangesNothingIsDedupedAndNotStored) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "full", 100, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "zero", 0, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "mid", 40, EventType::SET, 1000).has_value());
+  const auto before = store.GetStates("ctx");
+  const uint64_t total_before = store.GetTotalEventCount();
+
+  struct NoOp {
+    const char* name;
+    const char* item;
+    int score;
+    EventType type;
+    uint64_t timestamp;
+  };
+  const std::vector<NoOp> no_ops = {
+      {"same SET, same timestamp", "mid", 40, EventType::SET, 1000},
+      {"same SET, older timestamp", "mid", 40, EventType::SET, 900},
+      {"ADD 0, same timestamp", "mid", 0, EventType::ADD, 1000},
+      {"ADD onto a saturated state", "full", 5, EventType::ADD, 1000},
+      {"DEL of a score-0 state", "zero", 0, EventType::DEL, 1000},
+      {"SET 0 of a score-0 state, older timestamp", "zero", 0, EventType::SET, 1},
+  };
+  for (const auto& no_op : no_ops) {
+    const auto prepared = store.PrepareEvent("ctx", no_op.item, no_op.score, no_op.type, no_op.timestamp);
+    ASSERT_TRUE(prepared.has_value()) << no_op.name;
+    EXPECT_TRUE(prepared->deduped) << no_op.name;
+
+    const auto result = Apply(store, "ctx", no_op.item, no_op.score, no_op.type, no_op.timestamp);
+    ASSERT_TRUE(result.has_value()) << no_op.name;
+    EXPECT_TRUE(result->deduped) << no_op.name;
+    EXPECT_FALSE(result->transition.has_value()) << no_op.name;
+  }
+
+  const auto after = store.GetStates("ctx");
+  ASSERT_EQ(after.size(), before.size());
+  for (size_t i = 0; i < after.size(); ++i) {
+    EXPECT_EQ(after[i].item_id, before[i].item_id);
+    EXPECT_EQ(after[i].score, before[i].score);
+    EXPECT_EQ(after[i].timestamp, before[i].timestamp);
+  }
+  EXPECT_EQ(store.GetTotalEventCount(), total_before);
+  EXPECT_EQ(store.GetStatistics().deduped_events, no_ops.size());
+}
+
+TEST(ContextStateTest, EventThatChangesNothingDoesNotTouchContextRecency) {
+  auto config = MakeStateConfig();
+  config.max_contexts = 2;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "first", "item", 10, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "second", "item", 10, EventType::SET, 1000).has_value());
+
+  auto repeat = Apply(store, "first", "item", 10, EventType::SET, 1000);
+  ASSERT_TRUE(repeat.has_value());
+  ASSERT_TRUE(repeat->deduped);
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"first", "second"}));
+
+  // "first" is still the least recently written, so it is the one evicted.
+  ASSERT_TRUE(Apply(store, "third", "item", 10, EventType::SET, 1000).has_value());
+  EXPECT_FALSE(store.HasContext("first"));
+  EXPECT_TRUE(store.HasContext("second"));
+}
+
+TEST(ContextStateTest, FirstEventForAnItemAlwaysCreatesAState) {
+  EventStore store(MakeStateConfig());
+
+  auto del = Apply(store, "ctx", "never_seen", 0, EventType::DEL, 1000);
+  ASSERT_TRUE(del.has_value());
+  EXPECT_FALSE(del->deduped);
+  ASSERT_TRUE(del->transition.has_value());
+  EXPECT_FALSE(del->transition->before.has_value());
+  EXPECT_EQ(del->transition->after.score, 0);
+
+  auto add_zero = Apply(store, "ctx", "viewed", 0, EventType::ADD, 1000);
+  ASSERT_TRUE(add_zero.has_value());
+  EXPECT_FALSE(add_zero->deduped);
+  ASSERT_TRUE(add_zero->transition.has_value());
+
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"never_seen", "viewed"}));
+  EXPECT_EQ(store.GetTotalEventCount(), 2U);
+}
+
+TEST(ContextStateTest, ChangedStateMovesToTheEndOfTheList) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "a", 10, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "b", 10, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "c", 10, EventType::SET, 1000).has_value());
+
+  auto result = Apply(store, "ctx", "a", 20, EventType::SET, 1000);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_TRUE(result->transition.has_value());
+  EXPECT_EQ(ItemIds(result->transition->others), (std::vector<std::string>{"b", "c"}));
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"b", "c", "a"}));
+  EXPECT_EQ(store.GetStatistics().stored_states, 3U);
+}
+
+TEST(ContextStateTest, TimestampOnlyChangeKeepsTheDecayPosition) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 10, EventType::SET, 1000, 0.5).has_value());
+
+  auto moved = Apply(store, "ctx", "item", 10, EventType::SET, 2000, 1.5);
+  ASSERT_TRUE(moved.has_value());
+  EXPECT_FALSE(moved->deduped);
+  ASSERT_TRUE(moved->transition.has_value());
+  EXPECT_EQ(moved->transition->after.score, 10);
+  EXPECT_EQ(moved->transition->after.timestamp, 2000U);
+  EXPECT_EQ(moved->transition->after.decay_log, 0.5);
+
+  auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].timestamp, 2000U);
+  EXPECT_EQ(states[0].decay_log, 0.5);
+
+  // An ADD 0 with a newer timestamp is a timestamp-only change as well.
+  auto touched = Apply(store, "ctx", "item", 0, EventType::ADD, 3000, 2.5);
+  ASSERT_TRUE(touched.has_value());
+  ASSERT_TRUE(touched->transition.has_value());
+  EXPECT_EQ(touched->transition->after.timestamp, 3000U);
+  EXPECT_EQ(touched->transition->after.decay_log, 0.5);
+}
+
+TEST(ContextStateTest, ScoreChangeTakesTheCurrentDecayPosition) {
+  EventStore store(MakeStateConfig());
+
+  auto created = Apply(store, "ctx", "item", 10, EventType::SET, 1000, 0.5);
+  ASSERT_TRUE(created.has_value());
+  ASSERT_TRUE(created->transition.has_value());
+  EXPECT_EQ(created->transition->after.decay_log, 0.5);
+
+  // The timestamp stays where it was, yet the score moved, so the position does too.
+  auto changed = Apply(store, "ctx", "item", 20, EventType::SET, 900, 3.25);
+  ASSERT_TRUE(changed.has_value());
+  ASSERT_TRUE(changed->transition.has_value());
+  EXPECT_EQ(changed->transition->before->decay_log, 0.5);
+  EXPECT_EQ(changed->transition->after.decay_log, 3.25);
+  EXPECT_EQ(store.GetStates("ctx")[0].decay_log, 3.25);
+}
+
+TEST(ContextStateTest, NegativeSignalAccompaniesADelOfAPositiveOrAbsentState) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "liked", 30, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "seen", 0, EventType::SET, 1000).has_value());
+
+  auto del_positive = Apply(store, "ctx", "liked", 0, EventType::DEL, 1000);
+  ASSERT_TRUE(del_positive.has_value());
+  ASSERT_TRUE(del_positive->transition.has_value());
+  EXPECT_TRUE(del_positive->transition->negative_signal);
+
+  auto del_absent = Apply(store, "ctx", "unknown", 0, EventType::DEL, 1000);
+  ASSERT_TRUE(del_absent.has_value());
+  ASSERT_TRUE(del_absent->transition.has_value());
+  EXPECT_TRUE(del_absent->transition->negative_signal);
+
+  // A newer timestamp makes this DEL a change, but the state already had no signal.
+  auto del_zero = Apply(store, "ctx", "seen", 0, EventType::DEL, 2000);
+  ASSERT_TRUE(del_zero.has_value());
+  ASSERT_TRUE(del_zero->transition.has_value());
+  EXPECT_FALSE(del_zero->transition->negative_signal);
+
+  ASSERT_TRUE(Apply(store, "ctx", "rated", 30, EventType::SET, 1000).has_value());
+  auto set_zero = Apply(store, "ctx", "rated", 0, EventType::SET, 1000);
+  ASSERT_TRUE(set_zero.has_value());
+  ASSERT_TRUE(set_zero->transition.has_value());
+  EXPECT_FALSE(set_zero->transition->negative_signal);
+}
+
+TEST(ContextStateTest, FullContextDropsItsOldestStateForANewItem) {
+  EventStore store(MakeStateConfig(3));
+  ASSERT_TRUE(Apply(store, "ctx", "item1", 10, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "item2", 20, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "item3", 30, EventType::SET, 1000).has_value());
+
+  // Changing an item the context already holds needs no room.
+  ASSERT_TRUE(Apply(store, "ctx", "item1", 15, EventType::SET, 1000).has_value());
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"item2", "item3", "item1"}));
+  EXPECT_EQ(store.GetStatistics().states_evicted, 0U);
+
+  auto result = Apply(store, "ctx", "item4", 40, EventType::SET, 1000);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_TRUE(result->transition.has_value());
+  EXPECT_FALSE(result->transition->before.has_value());
+  EXPECT_EQ(ItemIds(result->transition->others), (std::vector<std::string>{"item3", "item1"}));
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"item3", "item1", "item4"}));
+
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.states_evicted, 1U);
+  EXPECT_EQ(stats.stored_states, 3U);
+  EXPECT_EQ(stats.total_events, 5U);
+}
+
+TEST(ContextStateTest, RepeatedOverflowKeepsTheNewestStates) {
+  EventStore store(MakeStateConfig(2));
+  for (int i = 1; i <= 10; ++i) {
+    ASSERT_TRUE(Apply(store, "ctx", "item" + std::to_string(i), i * 10, EventType::SET, 1000).has_value());
+  }
+
+  EXPECT_EQ(store.GetTotalEventCount(), 10U);
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"item9", "item10"}));
+  EXPECT_EQ(store.GetStatistics().states_evicted, 8U);
+}
+
+TEST(ContextStateTest, ContextListIsAllocatedLazily) {
+  constexpr uint32_t kBufferSize = 100000;
+  EventStore store(MakeStateConfig(kBufferSize));
+  const size_t empty = store.MemoryUsage();
+
+  ASSERT_TRUE(Apply(store, "ctx", "item", 7, EventType::SET, 1000).has_value());
+
+  // One state costs far less than a list reserved for the whole cap would.
+  EXPECT_LT(store.MemoryUsage() - empty, static_cast<size_t>(kBufferSize) * sizeof(ItemState) / 100);
+}
+
+TEST(ContextStateTest, MaxContextsEvictsTheLeastRecentlyWrittenAndCountsIt) {
+  auto config = MakeStateConfig();
+  config.max_contexts = 2;
+  EventStore store(config);
+
+  ASSERT_TRUE(Apply(store, "oldest", "item1", 10).has_value());
+  ASSERT_TRUE(Apply(store, "recent", "item2", 20).has_value());
+  // Touch oldest so recent becomes the LRU entry.
+  ASSERT_TRUE(Apply(store, "oldest", "item3", 30).has_value());
+  EXPECT_EQ(store.GetStatistics().contexts_evicted, 0U);
+  ASSERT_TRUE(Apply(store, "new", "item4", 40).has_value());
+
+  EXPECT_EQ(store.GetContextCount(), 2U);
+  EXPECT_TRUE(store.HasContext("oldest"));
+  EXPECT_FALSE(store.HasContext("recent"));
+  EXPECT_TRUE(store.GetStates("recent").empty());
+  EXPECT_TRUE(store.HasContext("new"));
+
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.contexts_evicted, 1U);
+  EXPECT_EQ(stats.active_contexts, 2U);
+  EXPECT_EQ(stats.stored_states, 3U);
+}
+
+TEST(ContextStateTest, RemoveContextReturnsItsStatesAndForgetsIt) {
+  auto config = MakeStateConfig();
+  config.max_contexts = 2;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "gone", "a", 10, EventType::SET, 1000, 0.25).has_value());
+  ASSERT_TRUE(Apply(store, "gone", "b", 0, EventType::SET, 1001, 0.25).has_value());
+  ASSERT_TRUE(Apply(store, "kept", "a", 30, EventType::SET, 1002).has_value());
+
+  auto removed = store.RemoveContext("gone");
+  ASSERT_TRUE(removed.has_value());
+  ASSERT_EQ(removed->size(), 2U);
+  EXPECT_EQ((*removed)[0].item_id, "a");
+  EXPECT_EQ((*removed)[0].score, 10);
+  EXPECT_EQ((*removed)[0].timestamp, 1000U);
+  EXPECT_EQ((*removed)[0].decay_log, 0.25);
+  EXPECT_EQ((*removed)[1].item_id, "b");
+  EXPECT_EQ((*removed)[1].score, 0);
+
+  EXPECT_FALSE(store.HasContext("gone"));
+  EXPECT_TRUE(store.GetStates("gone").empty());
+  EXPECT_EQ(store.GetContextCount(), 1U);
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"kept"}));
+  EXPECT_EQ(store.GetStatistics().stored_states, 1U);
+
+  // Idempotent: an unknown context has nothing to return.
+  EXPECT_FALSE(store.RemoveContext("gone").has_value());
+  EXPECT_FALSE(store.RemoveContext("never_existed").has_value());
+
+  // The removed context freed its slot, so a new one evicts nothing.
+  ASSERT_TRUE(Apply(store, "next", "a", 10, EventType::SET, 1003).has_value());
+  EXPECT_TRUE(store.HasContext("kept"));
+  EXPECT_EQ(store.GetStatistics().contexts_evicted, 0U);
+}
+
+TEST(ContextStateTest, RemovedContextStartsOverOnItsNextEvent) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 60, EventType::ADD, 1000).has_value());
+  ASSERT_TRUE(store.RemoveContext("ctx").has_value());
+
+  auto result = Apply(store, "ctx", "item", 60, EventType::ADD, 1000);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_TRUE(result->transition.has_value());
+  EXPECT_FALSE(result->transition->before.has_value());
+  EXPECT_EQ(result->transition->after.score, 60);
+}
+
+// ============================================================================
+// Restore Paths
+// ============================================================================
+
+TEST(ContextStateTest, RestoreStateAppendsTheStateVerbatim) {
+  EventStore store(MakeStateConfig());
+
+  ASSERT_TRUE(store.RestoreState("ctx", MakeState("a", 40, 1000, 1.75)).has_value());
+  ASSERT_TRUE(store.RestoreState("ctx", MakeState("b", 0, 500, 0.0)).has_value());
+
+  auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_EQ(states[0].item_id, "a");
+  EXPECT_EQ(states[0].score, 40);
+  EXPECT_EQ(states[0].timestamp, 1000U);
+  EXPECT_EQ(states[0].decay_log, 1.75);
+  EXPECT_EQ(states[1].item_id, "b");
+  EXPECT_EQ(states[1].score, 0);
+  EXPECT_EQ(store.GetTotalEventCount(), 2U);
+}
+
+TEST(ContextStateTest, RestoreStateRejectsWhatNoTransitionCouldProduce) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(store.RestoreState("ctx", MakeState("a", 40, 1000)).has_value());
+
+  auto duplicate = store.RestoreState("ctx", MakeState("a", 50, 1001));
+  ASSERT_FALSE(duplicate.has_value());
+  EXPECT_EQ(duplicate.error().code(), utils::ErrorCode::kEventStoreError);
+
+  for (const int score : {-1, 101}) {
+    auto out_of_range = store.RestoreState("ctx", MakeState("b", score, 1000));
+    ASSERT_FALSE(out_of_range.has_value()) << score;
+    EXPECT_EQ(out_of_range.error().code(), utils::ErrorCode::kEventInvalidScore) << score;
+  }
+  for (const double position : {std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
+                                std::numeric_limits<double>::quiet_NaN()}) {
+    EXPECT_FALSE(store.RestoreState("ctx", MakeState("c", 10, 1000, position)).has_value());
+  }
+  EXPECT_FALSE(store.RestoreState("", MakeState("d", 10, 1000)).has_value());
+  EXPECT_FALSE(store.RestoreState("ctx", MakeState("", 10, 1000)).has_value());
+
+  auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].score, 40);
+}
+
+TEST(ContextStateTest, RestoreLegacyEventFoldsEventsIntoStates) {
+  EventStore store(MakeConfig());
+
+  ASSERT_TRUE(store.RestoreLegacyEvent("ctx", Event("a", 60, 1000, EventType::ADD)).has_value());
+  ASSERT_TRUE(store.RestoreLegacyEvent("ctx", Event("b", 10, 1001, EventType::SET)).has_value());
+  // A repeat inside the dedup window still folds: the list is not judged again.
+  ASSERT_TRUE(store.RestoreLegacyEvent("ctx", Event("a", 60, 1001, EventType::ADD)).has_value());
+  ASSERT_TRUE(store.RestoreLegacyEvent("ctx", Event("b", 0, 1002, EventType::DEL)).has_value());
+
+  auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_EQ(states[0].item_id, "a");
+  EXPECT_EQ(states[0].score, 100);
+  EXPECT_EQ(states[0].timestamp, 1001U);
+  EXPECT_EQ(states[0].decay_log, 0.0);
+  EXPECT_EQ(states[1].item_id, "b");
+  EXPECT_EQ(states[1].score, 0);
+  EXPECT_EQ(states[1].timestamp, 1002U);
+  EXPECT_EQ(states[1].decay_log, 0.0);
 }
 
 // ============================================================================
 // LRU Bookkeeping (incremental vs full-scan reference)
 // ============================================================================
 
-namespace {
-
 // Full-scan reference model of the context LRU: it recomputes the victim by
-// scanning every tracked context, which is what the store used to do inline.
-// It lives here so production code cannot reach it, and so a future edit that
-// forgets to maintain the incremental structure fails mechanically.
+// scanning every tracked context. It lives here so production code cannot
+// reach it, and so an edit that forgets to maintain the incremental structure
+// fails mechanically.
 class LruReference {
  public:
   void Write(const std::string& ctx, uint32_t max_contexts) {
@@ -632,6 +1001,8 @@ class LruReference {
     }
     recency_[ctx] = ++sequence_;
   }
+
+  void Remove(const std::string& ctx) { recency_.erase(ctx); }
 
   void Clear() { recency_.clear(); }
 
@@ -656,12 +1027,10 @@ class LruReference {
 };
 
 std::vector<std::string> SortedContexts(const EventStore& store) {
-  auto contexts = store.GetAllContexts();
+  auto contexts = store.GetContextsByWriteRecency();
   std::sort(contexts.begin(), contexts.end());
   return contexts;
 }
-
-}  // namespace
 
 TEST(EventStoreTest, IncrementalLruMatchesFullScanReference) {
   auto config = MakeConfig(4);
@@ -670,7 +1039,7 @@ TEST(EventStoreTest, IncrementalLruMatchesFullScanReference) {
   LruReference reference;
 
   // Deterministic mixed workload: new contexts, repeat writes to existing ones,
-  // and restores, so every mutation kind that touches recency is exercised.
+  // restores and removals, so every mutation kind that touches recency is exercised.
   uint32_t state = 12345;
   const auto next = [&state]() {
     state = (state * 1664525U) + 1013904223U;
@@ -680,12 +1049,16 @@ TEST(EventStoreTest, IncrementalLruMatchesFullScanReference) {
   for (int i = 0; i < 400; ++i) {
     const std::string ctx = "ctx" + std::to_string(next() % 20);
     const std::string item = "item" + std::to_string(i);
-    if (i % 5 == 0) {
-      ASSERT_TRUE(store.RestoreEvent(ctx, Event(item, 7, 2000 + static_cast<uint64_t>(i), EventType::SET)).has_value());
+    if (i % 7 == 3) {
+      store.RemoveContext(ctx);
+      reference.Remove(ctx);
+    } else if (i % 5 == 0) {
+      ASSERT_TRUE(store.RestoreState(ctx, MakeState(item, 7, 2000 + static_cast<uint64_t>(i))).has_value());
+      reference.Write(ctx, config.max_contexts);
     } else {
-      ASSERT_TRUE(store.AddEvent(ctx, item, 7).has_value());
+      ASSERT_TRUE(Apply(store, ctx, item, 7).has_value());
+      reference.Write(ctx, config.max_contexts);
     }
-    reference.Write(ctx, config.max_contexts);
 
     ASSERT_EQ(SortedContexts(store), reference.Contexts()) << "diverged at write " << i;
     ASSERT_LE(store.GetContextCount(), config.max_contexts) << "diverged at write " << i;
@@ -700,7 +1073,7 @@ TEST(EventStoreTest, ClearResetsLruBookkeeping) {
 
   for (int i = 0; i < 6; ++i) {
     const std::string ctx = "ctx" + std::to_string(i);
-    ASSERT_TRUE(store.AddEvent(ctx, "item" + std::to_string(i), 7).has_value());
+    ASSERT_TRUE(Apply(store, ctx, "item" + std::to_string(i), 7).has_value());
     reference.Write(ctx, config.max_contexts);
   }
   ASSERT_EQ(SortedContexts(store), reference.Contexts());
@@ -712,7 +1085,7 @@ TEST(EventStoreTest, ClearResetsLruBookkeeping) {
   // A stale entry left behind by Clear() would evict the wrong context here.
   for (int i = 0; i < 5; ++i) {
     const std::string ctx = "fresh" + std::to_string(i);
-    ASSERT_TRUE(store.AddEvent(ctx, "item" + std::to_string(i), 7).has_value());
+    ASSERT_TRUE(Apply(store, ctx, "item" + std::to_string(i), 7).has_value());
     reference.Write(ctx, config.max_contexts);
     ASSERT_EQ(SortedContexts(store), reference.Contexts()) << "diverged at write " << i;
   }
@@ -728,12 +1101,12 @@ TEST(EventStoreTest, SwapStateMovesLruBookkeepingWithTheContexts) {
 
   for (int i = 0; i < 3; ++i) {
     const std::string ctx = "live" + std::to_string(i);
-    ASSERT_TRUE(store.AddEvent(ctx, "item" + std::to_string(i), 7).has_value());
+    ASSERT_TRUE(Apply(store, ctx, "item" + std::to_string(i), 7).has_value());
     store_reference.Write(ctx, config.max_contexts);
   }
   for (int i = 0; i < 3; ++i) {
     const std::string ctx = "staged" + std::to_string(i);
-    ASSERT_TRUE(staged.RestoreEvent(ctx, Event("item" + std::to_string(i), 7, 3000, EventType::ADD)).has_value());
+    ASSERT_TRUE(staged.RestoreState(ctx, MakeState("item" + std::to_string(i), 7, 3000)).has_value());
     staged_reference.Write(ctx, config.max_contexts);
   }
 
@@ -745,35 +1118,53 @@ TEST(EventStoreTest, SwapStateMovesLruBookkeepingWithTheContexts) {
   // Eviction after the swap must follow the recency that came with the state.
   for (int i = 0; i < 4; ++i) {
     const std::string ctx = "after" + std::to_string(i);
-    ASSERT_TRUE(store.AddEvent(ctx, "item" + std::to_string(i), 7).has_value());
+    ASSERT_TRUE(Apply(store, ctx, "item" + std::to_string(i), 7).has_value());
     store_reference.Write(ctx, config.max_contexts);
     ASSERT_EQ(SortedContexts(store), store_reference.Contexts()) << "diverged at write " << i;
   }
+}
+
+TEST(EventStoreTest, SwapStateKeepsEvictionCountersCumulative) {
+  auto config = MakeStateConfig(1);
+  config.max_contexts = 1;
+  EventStore store(config);
+  EventStore staged(config);
+
+  ASSERT_TRUE(Apply(store, "live1", "a", 7).has_value());
+  ASSERT_TRUE(Apply(store, "live1", "b", 7).has_value());  // one state evicted
+  ASSERT_TRUE(Apply(store, "live2", "a", 7).has_value());  // one context evicted
+  ASSERT_TRUE(staged.RestoreState("staged1", MakeState("a", 7, 1000)).has_value());
+  ASSERT_TRUE(staged.RestoreState("staged1", MakeState("b", 7, 1000)).has_value());
+  ASSERT_TRUE(staged.RestoreState("staged2", MakeState("a", 7, 1000)).has_value());
+
+  store.SwapState(staged);
+
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.states_evicted, 2U);
+  EXPECT_EQ(stats.contexts_evicted, 2U);
+  EXPECT_TRUE(store.HasContext("staged2"));
 }
 
 // ============================================================================
 // Memory Accounting (in-place scan vs full-copy reference)
 // ============================================================================
 
-namespace {
-
-// Full-copy reference estimate of the event payload: it materializes every
-// stored event the way the accessor used to. The store's figure also carries
-// container and cache bookkeeping, so it must be at least this large.
-size_t ReferenceMemoryUsage(const EventStore& store, uint32_t ctx_buffer_size) {
+// Full-copy reference estimate of the state payload: it materializes every
+// stored state. The store's figure also carries container and cache
+// bookkeeping, so it must be at least this large.
+size_t ReferenceMemoryUsage(const EventStore& store) {
   size_t total = sizeof(EventStore);
-  for (const auto& ctx : store.GetAllContexts()) {
+  for (const auto& ctx : store.GetContextsByWriteRecency()) {
     total += sizeof(std::string) + ctx.capacity();
-    for (const auto& event : store.GetEvents(ctx)) {
-      total += event.item_id.capacity();
+    const auto states = store.GetStates(ctx);
+    for (const auto& state : states) {
+      total += state.item_id.capacity();
     }
-    total += sizeof(RingBuffer<Event>);
-    total += ctx_buffer_size * sizeof(Event);
+    total += sizeof(std::vector<ItemState>);
+    total += states.size() * sizeof(ItemState);
   }
   return total;
 }
-
-}  // namespace
 
 TEST(EventStoreTest, MemoryUsageMatchesFullCopyReference) {
   constexpr uint32_t kBufferSize = 3;
@@ -781,58 +1172,54 @@ TEST(EventStoreTest, MemoryUsageMatchesFullCopyReference) {
   config.max_contexts = 4;
   EventStore store(config);
 
-  EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store, kBufferSize)) << "empty store";
+  EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store)) << "empty store";
 
-  // Append, ring-buffer overwrite, restore, context eviction and clear: every
+  // Append, overflow, restore, context eviction, removal and clear: every
   // mutation kind that can change the accounted set.
   for (int i = 0; i < 12; ++i) {
-    ASSERT_TRUE(store.AddEvent("ctx" + std::to_string(i % 6), "item" + std::to_string(i), 7).has_value());
-    EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store, kBufferSize)) << "after add " << i;
-    EXPECT_EQ(store.GetStatistics().memory_bytes, store.MemoryUsage()) << "after add " << i;
+    ASSERT_TRUE(Apply(store, "ctx" + std::to_string(i % 6), "item" + std::to_string(i), 7).has_value());
+    EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store)) << "after event " << i;
+    EXPECT_EQ(store.GetStatistics().memory_bytes, store.MemoryUsage()) << "after event " << i;
   }
 
   for (int i = 0; i < 4; ++i) {
-    ASSERT_TRUE(store.RestoreEvent("ctx" + std::to_string(i), Event("re" + std::to_string(i), 7, 4000, EventType::SET))
-                    .has_value());
-    EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store, kBufferSize)) << "after restore " << i;
+    const auto restored = store.RestoreState("ctx" + std::to_string(i), MakeState("re" + std::to_string(i), 7, 4000));
+    ASSERT_TRUE(restored.has_value());
+    EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store)) << "after restore " << i;
   }
 
+  store.RemoveContext("ctx0");
+  EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store)) << "after removal";
+
   store.Clear();
-  EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store, kBufferSize)) << "after clear";
+  EXPECT_GE(store.MemoryUsage(), ReferenceMemoryUsage(store)) << "after clear";
 }
 
-// Per-context recency tracking and the dedup/state caches are part of the figure.
+// Per-context recency tracking and the dedup cache are part of the figure.
 TEST(EventStoreTest, MemoryUsageGrowsByContextAndCacheBookkeeping) {
   EventStore store(MakeConfig(4));
   const size_t empty = store.MemoryUsage();
 
-  ASSERT_TRUE(store.AddEvent("ctx", "item", 7).has_value());
-  ASSERT_TRUE(store.AddEvent("ctx", "item", 9, EventType::SET).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 7).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 9, EventType::SET).has_value());
 
-  const size_t payload = sizeof(std::string) + sizeof(RingBuffer<Event>) + 4 * sizeof(Event);
+  const size_t payload = sizeof(std::string) + sizeof(std::vector<ItemState>) + sizeof(ItemState);
   EXPECT_GE(store.MemoryUsage() - empty, payload + 2 * sizeof(std::string) + 2 * sizeof(void*));
 }
 
-// The ring buffer's slots are accounted once through its capacity, so storing
-// an event adds only the heap behind its item_id.
-TEST(EventStoreTest, MemoryUsageCountsEventSlotsOnce) {
-  constexpr uint32_t kBufferSize = 4;
-  auto config = MakeConfig(kBufferSize);
-  config.dedup_window_sec = 0;  // keep the dedup cache out of the delta
+TEST(EventStoreTest, RemovingAContextGivesItsMemoryBack) {
+  auto config = MakeStateConfig(8);
   EventStore store(config);
+  const size_t empty = store.MemoryUsage();
 
-  ASSERT_TRUE(store.AddEvent("ctx", "first", 7).has_value());
-  const size_t one_event = store.MemoryUsage();
+  for (int i = 0; i < 8; ++i) {
+    ASSERT_TRUE(Apply(store, "ctx", "item-with-a-heap-allocated-identifier-" + std::to_string(i), 7).has_value());
+  }
+  EXPECT_GT(store.MemoryUsage(), empty + 8 * sizeof(ItemState));
 
-  const std::string second_id = "second-item-with-a-heap-allocated-identifier";
-  ASSERT_TRUE(store.AddEvent("ctx", second_id, 7).has_value());
-  const auto events = store.GetEvents("ctx");
-  ASSERT_EQ(events.size(), 2U);
-
-  const auto second =
-      std::find_if(events.begin(), events.end(), [&](const Event& e) { return e.item_id == second_id; });
-  ASSERT_NE(second, events.end());
-  EXPECT_EQ(store.MemoryUsage() - one_event, second->item_id.capacity());
+  ASSERT_TRUE(store.RemoveContext("ctx").has_value());
+  // Bucket arrays stay reserved, so the figure returns to within their size of the empty store.
+  EXPECT_LT(store.MemoryUsage(), empty + 8 * sizeof(ItemState));
 }
 
 }  // namespace

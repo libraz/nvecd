@@ -250,6 +250,17 @@ double Cosine(const Vec3& left, const Vec3& right) {
   return (left[0] * right[0] + left[1] * right[1] + left[2] * right[2]) / (left_norm * right_norm);
 }
 
+/// The seed's current score in the feed context: what its events left, 0 once a DEL was the last of them.
+int FeedContextScore(size_t seed_index, const MatrixCorpus& corpus) {
+  int score = 0;
+  for (const auto& event : corpus.context_events) {
+    if (event.seed_index == seed_index) {
+      score = event.is_delete ? 0 : std::min(100, score + event.score);
+    }
+  }
+  return score;
+}
+
 size_t PositiveNeighborCount(size_t seed_index, const MatrixCorpus& corpus) {
   size_t count = 0;
   for (const auto& candidate : corpus.candidates) {
@@ -257,9 +268,12 @@ size_t PositiveNeighborCount(size_t seed_index, const MatrixCorpus& corpus) {
       ++count;
     }
   }
-  for (size_t other_seed = 0; other_seed < kSeedCount; ++other_seed) {
-    if (other_seed != seed_index && corpus.seeds[other_seed].score > 0) {
-      ++count;
+  // Seeds pair with each other only in the feed context, at their current scores there.
+  if (FeedContextScore(seed_index, corpus) > 0) {
+    for (size_t other_seed = 0; other_seed < kSeedCount; ++other_seed) {
+      if (other_seed != seed_index && FeedContextScore(other_seed, corpus) > 0) {
+        ++count;
+      }
     }
   }
   return count;
@@ -295,6 +309,7 @@ struct WeightedSeed {
 
 struct SeedState {
   double weight = 0.0;
+  uint64_t timestamp = 0;
   size_t last_position = 0;
   bool last_is_delete = false;
 };
@@ -316,6 +331,7 @@ std::vector<WeightedSeed> SelectedSeeds(const MatrixRow& row, const MatrixCorpus
   for (size_t position = 0; position < corpus.context_events.size(); ++position) {
     const ContextEventSpec& event = corpus.context_events[position];
     SeedState& state = states[event.seed_index];
+    state.timestamp = std::max(state.timestamp, event.timestamp);
     state.last_position = position;
     state.last_is_delete = event.is_delete;
     if (event.is_delete) {
@@ -337,8 +353,13 @@ std::vector<WeightedSeed> SelectedSeeds(const MatrixRow& row, const MatrixCorpus
       ordered_indexes.push_back(index);
     }
   }
-  std::sort(ordered_indexes.begin(), ordered_indexes.end(),
-            [&states](size_t left, size_t right) { return states[left].last_position > states[right].last_position; });
+  // A seed cap keeps the newest timestamps; equal timestamps go to the more recently changed state.
+  std::sort(ordered_indexes.begin(), ordered_indexes.end(), [&states](size_t left, size_t right) {
+    if (states[left].timestamp != states[right].timestamp) {
+      return states[left].timestamp > states[right].timestamp;
+    }
+    return states[left].last_position > states[right].last_position;
+  });
 
   const size_t requested_count = std::string_view(row.seeds) == "1" ? 1 : ordered_indexes.size();
   if (ordered_indexes.size() > requested_count) {
@@ -432,7 +453,7 @@ std::vector<ScoredCandidate> EventSource(const MatrixRow& row, const MatrixCorpu
       if (seed.index == candidate_seed) {
         continue;
       }
-      const int pair_score = corpus.seeds[seed.index].score * corpus.seeds[candidate_seed].score;
+      const int pair_score = FeedContextScore(seed.index, corpus) * FeedContextScore(candidate_seed, corpus);
       raw_score += seed.weight * pair_score;
     }
     if (raw_score > 0.0) {

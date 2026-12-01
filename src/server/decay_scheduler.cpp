@@ -6,6 +6,7 @@
 #include "server/decay_scheduler.h"
 
 #include <chrono>
+#include <cmath>
 #include <utility>
 
 #include "utils/structured_log.h"
@@ -13,15 +14,20 @@
 namespace nvecd::server {
 
 namespace {
-constexpr int kPruneEveryNCycles = 10;  // Prune once per this many decay cycles
+/// Sweep slices run 2 ms out of every 200 ms (1% duty).
+constexpr std::chrono::milliseconds kSweepPeriod{200};
+constexpr std::chrono::microseconds kSweepBudget{2000};
 }  // namespace
 
 DecayScheduler::DecayScheduler(events::CoOccurrenceIndex* co_index, int interval_sec, double alpha,
-                               MaintenanceCallback maintenance_callback)
+                               MaintenanceCallback callback, std::function<uint64_t()> now_sec,
+                               std::function<bool()> sweep_paused)
     : co_index_(co_index),
       interval_sec_(interval_sec),
       alpha_(alpha),
-      maintenance_callback_(std::move(maintenance_callback)) {}
+      callback_(std::move(callback)),
+      now_sec_(std::move(now_sec)),
+      sweep_paused_(std::move(sweep_paused)) {}
 
 DecayScheduler::~DecayScheduler() {
   Stop();
@@ -37,24 +43,29 @@ void DecayScheduler::Start() {
     return;
   }
 
-  if (interval_sec_ <= 0) {
-    utils::StructuredLog().Event("decay_scheduler_disabled").Field("reason", "interval_sec <= 0").Info();
-    return;
-  }
-
   if (co_index_ == nullptr) {
     utils::StructuredLog().Event("decay_scheduler_disabled").Field("reason", "co_index is null").Info();
     return;
   }
 
+  running_ = true;
+  sweep_worker_.Start(kSweepPeriod, [this]() { RunSweepTick(); });
+
+  if (interval_sec_ <= 0) {
+    utils::StructuredLog().Event("decay_scheduler_disabled").Field("reason", "interval_sec <= 0").Info();
+    return;
+  }
+
+  RunDecayTick();
+  first_delay_sec_ = NextDelaySec();
   utils::StructuredLog()
       .Event("decay_scheduler_starting")
       .Field("interval_sec", static_cast<uint64_t>(interval_sec_))
       .Field("alpha", alpha_)
+      .Field("first_delay_sec", first_delay_sec_)
       .Info();
-
-  running_ = true;
-  worker_.Start(std::chrono::seconds(interval_sec_), [this]() { RunCycle(); });
+  decay_worker_.Start(
+      std::chrono::seconds(interval_sec_), [this]() { RunDecayTick(); }, std::chrono::seconds(first_delay_sec_));
 }
 
 void DecayScheduler::Stop() {
@@ -65,28 +76,67 @@ void DecayScheduler::Stop() {
   utils::StructuredLog().Event("decay_scheduler_stopping").Info();
   running_ = false;
 
-  worker_.Stop();
+  decay_worker_.Stop();
+  sweep_worker_.Stop();
 
   utils::StructuredLog().Event("decay_scheduler_stopped").Info();
 }
 
-void DecayScheduler::RunCycle() {
-  const bool prune = ++cycles_since_prune_ >= kPruneEveryNCycles;
-  utils::Expected<void, utils::Error> maintained;
-  if (maintenance_callback_) {
-    maintained = maintenance_callback_(alpha_, prune);
-  } else {
-    co_index_->ApplyDecay(alpha_);
-    if (prune) {
-      co_index_->Prune();
-    }
+uint64_t DecayScheduler::FirstDelaySecForTest() const {
+  return first_delay_sec_;
+}
+
+uint64_t DecayScheduler::NowSec() const {
+  if (now_sec_) {
+    return now_sec_();
   }
+  const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(since_epoch).count());
+}
+
+void DecayScheduler::RunDecayTick() {
+  const uint64_t now = NowSec();
+  const uint64_t last = co_index_->GetLastDecayTime();
+  double alpha = 1.0;
+  uint64_t decay_time = now;
+
+  if (last != 0) {
+    if (now < last || now - last > kMaxDecayCatchUpSec) {
+      // Retried on the next tick; last_decay_time is left as it is.
+      utils::StructuredLog().Event("decay_clock_untrusted").Field("now", now).Field("last", last).Error();
+      return;
+    }
+    const auto interval = static_cast<uint64_t>(interval_sec_);
+    const uint64_t missed = (now - last) / interval;
+    if (missed == 0) {
+      return;
+    }
+    alpha = std::pow(alpha_, static_cast<double>(missed));
+    decay_time = last + missed * interval;
+  }
+
+  auto maintained = callback_(alpha, decay_time);
   if (!maintained) {
     utils::StructuredLog().Event("decay_maintenance_failed").Field("error", maintained.error().message()).Error();
-  } else if (prune) {
-    // A refused pass leaves the counter high so the next cycle retries the prune.
-    cycles_since_prune_ = 0;
   }
+}
+
+uint64_t DecayScheduler::NextDelaySec() const {
+  const auto interval = static_cast<uint64_t>(interval_sec_);
+  const uint64_t now = NowSec();
+  const uint64_t last = co_index_->GetLastDecayTime();
+  if (last == 0 || now < last || now - last > kMaxDecayCatchUpSec) {
+    return interval;
+  }
+  const uint64_t elapsed = now - last;
+  return elapsed >= interval ? 1 : interval - elapsed;
+}
+
+void DecayScheduler::RunSweepTick() {
+  if (sweep_paused_ && sweep_paused_()) {
+    return;
+  }
+  co_index_->SweepSlice(kSweepBudget);
 }
 
 }  // namespace nvecd::server

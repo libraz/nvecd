@@ -6,6 +6,7 @@
 #include "events/co_occurrence_index.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iterator>
 #include <mutex>
@@ -17,60 +18,23 @@ namespace nvecd::events {
 
 namespace {
 
-using CoScoreMap = std::unordered_map<std::string, std::unordered_map<std::string, float>>;
+/// Smallest temporal weight a pair keeps however far apart its timestamps are.
+constexpr double kMinTemporalWeight = 1e-6;
 
-// Decay is pair-local, so a streaming update stays bit-for-bit equal to a batch rebuild in any arrival order.
-float PairContribution(const Event& first, const Event& second, bool temporal_enabled, double inv_half_life) {
-  // Widen first: snapshot restore can supply scores outside [0,100], and int*int could overflow.
-  float score = static_cast<float>(static_cast<int64_t>(first.score) * second.score);
-  if (!temporal_enabled) {
-    return score;
-  }
-
-  // Skip the newer endpoint (decay one): exp2(-0 * inf) is NaN for a subnormal half-life.
-  const uint64_t newer_timestamp = std::max(first.timestamp, second.timestamp);
-  const uint64_t older_timestamp = std::min(first.timestamp, second.timestamp);
-  if (newer_timestamp != older_timestamp) {
-    constexpr float kMinDecay = 1e-6F;
-    const double age = static_cast<double>(newer_timestamp - older_timestamp);
-    const float decay = std::max(static_cast<float>(std::exp2(-age * inv_half_life)), kMinDecay);
-    score *= decay;
-  }
-  return score;
+/// Subtract @p amount from @p value: a positive value stops at zero, a non-positive one keeps falling.
+double SaturatingSubtract(double value, double amount) {
+  return value > 0.0 ? std::max(0.0, value - amount) : value - amount;
 }
 
-bool AddDirectedScore(CoScoreMap& scores, const std::string& item_id, const std::string& neighbor_id, float delta) {
-  if (delta == 0.0F) {
-    return false;
-  }
-
-  auto [item_it, item_inserted] = scores.try_emplace(item_id);
-  auto [neighbor_it, neighbor_inserted] = item_it->second.try_emplace(neighbor_id, 0.0F);
-  const float updated = neighbor_it->second + delta;
-  if (updated == neighbor_it->second) {
-    if (neighbor_inserted) {
-      item_it->second.erase(neighbor_it);
-      if (item_inserted) {
-        scores.erase(item_it);
-      }
-    }
-    return false;
-  }
-  neighbor_it->second = updated;
-  return true;
-}
-
-bool AddSymmetricScore(CoScoreMap& scores, const std::string& item1, const std::string& item2, float delta) {
-  const bool forward_changed = AddDirectedScore(scores, item1, item2, delta);
-  const bool reverse_changed = AddDirectedScore(scores, item2, item1, delta);
-  return forward_changed || reverse_changed;
+utils::Unexpected<utils::Error> IndexError(const std::string& message) {
+  return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventCoOccurrenceError, message));
 }
 
 }  // namespace
 
 utils::Expected<ValidatedEdge, utils::Error> CoOccurrenceEdgeValidator::Validate(const std::string& item1,
                                                                                  const std::string& item2,
-                                                                                 float score) {
+                                                                                 double score) {
   auto item1_valid = ValidateIdentifier("ID", item1);
   if (!item1_valid) {
     return utils::MakeUnexpected(item1_valid.error());
@@ -80,12 +44,10 @@ utils::Expected<ValidatedEdge, utils::Error> CoOccurrenceEdgeValidator::Validate
     return utils::MakeUnexpected(item2_valid.error());
   }
   if (item1 == item2) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventCoOccurrenceError,
-                                                  "Co-occurrence edge cannot join an item to itself: " + item1));
+    return IndexError("Co-occurrence edge cannot join an item to itself: " + item1);
   }
   if (!std::isfinite(score)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kEventCoOccurrenceError, "Co-occurrence score must be finite"));
+    return IndexError("Co-occurrence score must be finite");
   }
 
   return ValidatedEdge(CoOccurrenceEdge{item1, item2, score});
@@ -93,229 +55,314 @@ utils::Expected<ValidatedEdge, utils::Error> CoOccurrenceEdgeValidator::Validate
 
 CoOccurrenceIndex::CoOccurrenceIndex(const Config& config) : config_(config) {}
 
-void CoOccurrenceIndex::UpdateFromEvents(const std::string& ctx, const std::vector<Event>& events) {
-  if (events.empty()) {
-    return;
-  }
-  std::unique_lock lock(mutex_);
-  UpdateFromEventsInternal(ctx, events, false, 0.0);
+double CoOccurrenceIndex::EdgeThreshold() const {
+  return config_.min_support > 0.0F ? static_cast<double>(config_.min_support) : kMinEdgeMagnitude;
 }
 
-void CoOccurrenceIndex::UpdateFromEvents(const std::string& ctx, const std::vector<Event>& events,
-                                         bool temporal_enabled, double half_life_sec) {
-  if (events.empty()) {
-    return;
-  }
-  std::unique_lock lock(mutex_);
-  UpdateFromEventsInternal(ctx, events, temporal_enabled, half_life_sec);
+double CoOccurrenceIndex::RowFactorLocked(const Row& row) const {
+  return row.decay_log == decay_log_ ? 1.0 : std::exp(row.decay_log - decay_log_);
 }
 
-void CoOccurrenceIndex::UpdateFromEventsLocked(const std::string& ctx, const std::vector<Event>& events,
-                                               bool temporal_enabled, double half_life_sec) {
-  if (events.empty()) {
-    return;
-  }
-  // Caller holds the lock
-  UpdateFromEventsInternal(ctx, events, temporal_enabled, half_life_sec);
+bool CoOccurrenceIndex::EffectiveEdge(double stored, double factor, double* effective) const {
+  *effective = stored * factor;
+  return !(std::abs(*effective) < EdgeThreshold());
 }
 
-void CoOccurrenceIndex::ApplyIngestedEvent(const std::string& ctx [[maybe_unused]],
-                                           const std::vector<Event>& prior_events, const Event& new_event,
-                                           const IngestOptions& options) {
-  std::unique_lock lock(mutex_);
+double CoOccurrenceIndex::ItemScoreFactorLocked() const {
+  return std::exp(popularity_base_log_ - decay_log_);
+}
 
-  // Popularity counts every stored reaction; DEL does not subtract from it.
-  if ((new_event.type == EventType::ADD || new_event.type == EventType::SET) && new_event.score > 0 &&
-      ValidateIdentifier("ID", new_event.item_id)) {
-    auto [score_it, inserted] = item_scores_.try_emplace(new_event.item_id, 0.0);
-    const TopItemEntry previous{score_it->second, &score_it->first};
-    const bool cached = !inserted && InTopItemsLocked(previous);
-    score_it->second += static_cast<double>(new_event.score);
-    if (cached) {
-      // Reposition without reallocating the node.
-      auto node = top_items_.extract(previous);
-      node.value().first = score_it->second;
-      top_items_.insert(std::move(node));
+bool CoOccurrenceIndex::EffectiveItemScore(double stored, double factor, double* effective) {
+  *effective = stored * factor;
+  return *effective > kMinItemScore;
+}
+
+double CoOccurrenceIndex::DecayFactorSinceLocked(double position) const {
+  if (position <= floor_log_) {
+    return 0.0;
+  }
+  return std::exp(position - decay_log_);
+}
+
+double CoOccurrenceIndex::PairContributionLocked(const ItemState& first, const ItemState& second, bool temporal_enabled,
+                                                 double inv_half_life) const {
+  const auto product = static_cast<double>(static_cast<int64_t>(first.score) * second.score);
+  if (product == 0.0) {
+    return 0.0;
+  }
+  // The pair exists since the newer of its two states, so that position sets how much is left.
+  double value = product * DecayFactorSinceLocked(std::max(first.decay_log, second.decay_log));
+  // Equal timestamps weigh exactly one: exp2(-0 * inf) is NaN for a subnormal half-life.
+  if (temporal_enabled && first.timestamp != second.timestamp) {
+    const uint64_t newer = std::max(first.timestamp, second.timestamp);
+    const uint64_t older = std::min(first.timestamp, second.timestamp);
+    const auto age = static_cast<double>(newer - older);
+    value *= std::max(std::exp2(-age * inv_half_life), kMinTemporalWeight);
+  }
+  return value;
+}
+
+void CoOccurrenceIndex::RescaleRowLocked(const std::string& item_id) {
+  auto row_it = co_scores_.find(item_id);
+  if (row_it == co_scores_.end() || row_it->second.decay_log == decay_log_) {
+    return;
+  }
+
+  Row& row = row_it->second;
+  const double factor = RowFactorLocked(row);
+  for (auto it = row.neighbors.begin(); it != row.neighbors.end();) {
+    double effective = 0.0;
+    if (EffectiveEdge(it->second, factor, &effective)) {
+      it->second = effective;
+      ++it;
+      continue;
+    }
+    // The reverse copy lives in another row; erasing it never invalidates this one.
+    EraseDirectedLocked(it->first, item_id);
+    it = row.neighbors.erase(it);
+  }
+  row.decay_log = decay_log_;
+  if (row.neighbors.empty()) {
+    co_scores_.erase(row_it);
+  }
+}
+
+bool CoOccurrenceIndex::EraseDirectedLocked(const std::string& from, const std::string& to) {
+  auto row = co_scores_.find(from);
+  if (row == co_scores_.end()) {
+    return false;
+  }
+  const bool erased = row->second.neighbors.erase(to) != 0;
+  if (row->second.neighbors.empty()) {
+    co_scores_.erase(row);
+  }
+  return erased;
+}
+
+bool CoOccurrenceIndex::AdjustDirectedLocked(const std::string& from, const std::string& to, double sub, double add) {
+  auto row = co_scores_.find(from);
+  if (row == co_scores_.end()) {
+    if (add == 0.0) {
+      return false;
+    }
+    row = co_scores_.try_emplace(from).first;
+    row->second.decay_log = decay_log_;
+    row->second.neighbors.emplace(to, add);
+    return true;
+  }
+
+  auto edge = row->second.neighbors.find(to);
+  if (edge == row->second.neighbors.end()) {
+    if (add == 0.0) {
+      return false;
+    }
+    row->second.neighbors.emplace(to, add);
+    return true;
+  }
+
+  const double updated = SaturatingSubtract(edge->second, sub) + add;
+  if (updated == edge->second) {
+    return false;
+  }
+  edge->second = updated;
+  return true;
+}
+
+bool CoOccurrenceIndex::OffsetDirectedLocked(const std::string& from, const std::string& to, double delta) {
+  auto [row, row_inserted] = co_scores_.try_emplace(from);
+  if (row_inserted) {
+    row->second.decay_log = decay_log_;
+  }
+  auto [edge, edge_inserted] = row->second.neighbors.try_emplace(to, 0.0);
+  const double updated = edge->second + delta;
+  if (updated == edge->second && !edge_inserted) {
+    return false;
+  }
+  edge->second = updated;
+  return true;
+}
+
+void CoOccurrenceIndex::ApplyTransition(const StateTransition& transition, const IngestOptions& options) {
+  std::unique_lock lock(mutex_);
+  ApplyStateChangeLocked(transition.before.has_value() ? &*transition.before : nullptr, transition.after,
+                         transition.others.data(), transition.others.size(), options, transition.negative_signal, true);
+}
+
+void CoOccurrenceIndex::RetractContext(std::vector<ItemState> states, const IngestOptions& options) {
+  for (size_t i = 0; i < states.size(); ++i) {
+    ItemState cleared = states[i];
+    cleared.score = 0;
+    // One lock per state: readers get in between, and each pair is subtracted by its earlier state.
+    std::unique_lock lock(mutex_);
+    ApplyStateChangeLocked(&states[i], cleared, states.data() + i + 1, states.size() - i - 1, options, false, false);
+  }
+
+  std::vector<std::string> affected_ids;
+  affected_ids.reserve(states.size());
+  for (auto& state : states) {
+    affected_ids.push_back(std::move(state.item_id));
+  }
+  std::unique_lock lock(mutex_);
+  if (PruneAffectedLocked(std::move(affected_ids))) {
+    generation_.fetch_add(1, std::memory_order_release);
+  }
+}
+
+void CoOccurrenceIndex::ApplyStateChangeLocked(const ItemState* before, const ItemState& after, const ItemState* others,
+                                               size_t other_count, const IngestOptions& options, bool negative_signal,
+                                               bool prune_rows) {
+  const std::string& item_id = after.item_id;
+  // Same identifier rules as the direct writers, so a caller assembling a transition itself cannot
+  // introduce a pair the restore path would reject.
+  if (!ValidateIdentifier("ID", item_id)) {
+    return;
+  }
+
+  const double popularity_sub =
+      before != nullptr ? static_cast<double>(before->score) * DecayFactorSinceLocked(before->decay_log) : 0.0;
+  const double popularity_add = static_cast<double>(after.score) * DecayFactorSinceLocked(after.decay_log);
+  AdjustItemScoreLocked(item_id, popularity_sub, popularity_add);
+
+  const bool temporal_enabled = options.temporal_enabled && options.half_life_sec > 0.0;
+  const double inv_half_life = temporal_enabled ? 1.0 / options.half_life_sec : 0.0;
+  bool state_changed = false;
+  std::vector<const std::string*> touched;
+
+  RescaleRowLocked(item_id);
+  for (size_t i = 0; i < other_count; ++i) {
+    const ItemState& other = others[i];
+    if (other.item_id == item_id || !ValidateIdentifier("ID", other.item_id)) {
+      continue;
+    }
+    RescaleRowLocked(other.item_id);
+
+    const double sub =
+        before != nullptr ? PairContributionLocked(*before, other, temporal_enabled, inv_half_life) : 0.0;
+    const double add = PairContributionLocked(after, other, temporal_enabled, inv_half_life);
+    // Covers a pair of zero scores and a timestamp-only change without temporal weighting.
+    if (sub == add) {
+      continue;
+    }
+    state_changed = AdjustDirectedLocked(item_id, other.item_id, sub, add) || state_changed;
+    state_changed = AdjustDirectedLocked(other.item_id, item_id, sub, add) || state_changed;
+    touched.push_back(&other.item_id);
+  }
+
+  if (negative_signal && options.negative_signals && config_.negative_max_propagation != 0) {
+    for (size_t i = 0; i < other_count; ++i) {
+      const ItemState& other = others[i];
+      if (other.score <= 0 || other.item_id == item_id || !ValidateIdentifier("ID", other.item_id)) {
+        continue;
+      }
+      // Untracked: no later transition takes this reduction back, and it may push the edge below zero.
+      const double reduction = static_cast<double>(other.score) * options.negative_weight;
+      if (reduction == 0.0) {
+        continue;
+      }
+      state_changed = OffsetDirectedLocked(item_id, other.item_id, -reduction) || state_changed;
+      state_changed = OffsetDirectedLocked(other.item_id, item_id, -reduction) || state_changed;
+      touched.push_back(&other.item_id);
+    }
+  }
+
+  // The changed item's row decides which touched edges are gone, for both directions.
+  for (const std::string* other_id : touched) {
+    double value = 0.0;
+    if (const auto row = co_scores_.find(item_id); row != co_scores_.end()) {
+      if (const auto edge = row->second.neighbors.find(*other_id); edge != row->second.neighbors.end()) {
+        value = edge->second;
+      }
+    }
+    double effective = 0.0;
+    if (!EffectiveEdge(value, 1.0, &effective)) {
+      EraseDirectedLocked(item_id, *other_id);
+      EraseDirectedLocked(*other_id, item_id);
+    }
+  }
+
+  if (prune_rows) {
+    std::vector<std::string> affected_ids;
+    affected_ids.reserve(touched.size() + 1);
+    affected_ids.push_back(item_id);
+    for (const std::string* other_id : touched) {
+      affected_ids.push_back(*other_id);
+    }
+    state_changed = PruneAffectedLocked(std::move(affected_ids)) || state_changed;
+  }
+  if (state_changed) {
+    generation_.fetch_add(1, std::memory_order_release);
+  }
+}
+
+void CoOccurrenceIndex::AdjustItemScoreLocked(const std::string& item_id, double sub, double add) {
+  if (sub == add) {
+    return;
+  }
+
+  const double to_effective = ItemScoreFactorLocked();
+  const double to_stored = std::exp(decay_log_ - popularity_base_log_);
+  auto score_it = item_scores_.find(item_id);
+  // An entry at or below the threshold is one the sweeper may already have removed, so it counts as absent.
+  double effective = 0.0;
+  const bool present = score_it != item_scores_.end() && EffectiveItemScore(score_it->second, to_effective, &effective);
+  const double updated = (present ? std::max(0.0, score_it->second - sub * to_stored) : 0.0) + add * to_stored;
+
+  if (EffectiveItemScore(updated, to_effective, &effective)) {
+    StoreItemScoreLocked(item_id, updated);
+  } else if (score_it != item_scores_.end()) {
+    EraseItemScoreLocked(score_it);
+  }
+  MaybeRebuildTopItemsLocked();
+}
+
+void CoOccurrenceIndex::StoreItemScoreLocked(const std::string& item_id, double stored) {
+  auto [score_it, inserted] = item_scores_.try_emplace(item_id, stored);
+  if (inserted) {
+    InsertTopItemLocked({stored, &score_it->first});
+    return;
+  }
+
+  const double previous_value = score_it->second;
+  if (previous_value == stored) {
+    return;
+  }
+  const TopItemEntry previous{previous_value, &score_it->first};
+  const TopItemEntry updated{stored, &score_it->first};
+  if (!InTopItemsLocked(previous)) {
+    score_it->second = stored;
+    if (stored > previous_value) {
+      InsertTopItemLocked(updated);
+    }
+    return;
+  }
+
+  // A raised entry stays; a lowered one stays only while it still ranks no worse than the worst other
+  // entry, because how it compares with the items outside the set is unknown.
+  bool keep = stored > previous_value || top_items_.size() == item_scores_.size();
+  if (!keep) {
+    auto worst_other = std::prev(top_items_.end());
+    if (worst_other->second == previous.second) {
+      keep = false;
     } else {
-      InsertTopItemLocked({score_it->second, &score_it->first});
+      keep = !Better{}(*worst_other, updated);
     }
   }
 
-  // Incrementally score the new event against the prior buffer (once each).
-  AddEventIncrementalInternal(prior_events, new_event, options.temporal_enabled, options.half_life_sec);
-
-  // For deletions with negative signals enabled, dampen the removed item's
-  // associations with the items it previously co-occurred with.
-  if (options.negative_signals && new_event.type == EventType::DEL) {
-    ApplyNegativeSignalLocked(new_event.item_id, prior_events, options.negative_weight);
+  auto node = top_items_.extract(previous);
+  score_it->second = stored;
+  if (keep) {
+    // Reposition without reallocating the node.
+    node.value() = updated;
+    top_items_.insert(std::move(node));
   }
 }
 
-void CoOccurrenceIndex::AddEventIncremental(const std::string& ctx [[maybe_unused]],
-                                            const std::vector<Event>& prior_events, const Event& new_event,
-                                            bool temporal_enabled, double half_life_sec) {
-  std::unique_lock lock(mutex_);
-  AddEventIncrementalInternal(prior_events, new_event, temporal_enabled, half_life_sec);
-}
-
-void CoOccurrenceIndex::AddEventIncrementalLocked(const std::string& ctx [[maybe_unused]],
-                                                  const std::vector<Event>& prior_events, const Event& new_event,
-                                                  bool temporal_enabled, double half_life_sec) {
-  // Caller holds the lock
-  AddEventIncrementalInternal(prior_events, new_event, temporal_enabled, half_life_sec);
-}
-
-void CoOccurrenceIndex::AddEventIncrementalInternal(const std::vector<Event>& prior_events, const Event& new_event,
-                                                    bool temporal_enabled, double half_life_sec) {
-  if (prior_events.empty()) {
-    return;
+void CoOccurrenceIndex::EraseItemScoreLocked(std::unordered_map<std::string, double>::iterator score_it) {
+  const TopItemEntry entry{score_it->second, &score_it->first};
+  if (InTopItemsLocked(entry)) {
+    top_items_.erase(entry);
   }
-  // Ingestion holds to the same identifier rules as the direct writers, so a
-  // caller assembling events itself cannot introduce a pair the restore path
-  // would reject.
-  if (!ValidateIdentifier("ID", new_event.item_id)) {
-    return;
-  }
-
-  const bool apply_temporal_decay = temporal_enabled && half_life_sec > 0.0;
-  const double inv_half_life = apply_temporal_decay ? 1.0 / half_life_sec : 0.0;
-  bool state_changed = false;
-
-  // Add only the pairs (new_event, prior_events[i]) once each (symmetric).
-  for (size_t i = 0; i < prior_events.size(); ++i) {
-    const auto& prior = prior_events[i];
-    if (prior.item_id == new_event.item_id) {
-      continue;  // Skip self-pairs
-    }
-    if (!ValidateIdentifier("ID", prior.item_id)) {
-      continue;
-    }
-
-    // Pair-local scoring keeps incremental updates equivalent to the batch
-    // rebuild regardless of event arrival order.
-    const float score = PairContribution(new_event, prior, apply_temporal_decay, inv_half_life);
-
-    // A zero contribution must not materialize a pair.  Besides wasting
-    // memory, such entries inflate neighbor/item statistics even though they
-    // can never appear in a similarity result.
-    if (score == 0.0F) {
-      continue;
-    }
-
-    state_changed = AddSymmetricScore(co_scores_, new_event.item_id, prior.item_id, score) || state_changed;
-  }
-
-  // Both endpoints of every new edge grow. In particular, a frequently seen
-  // hub can exceed its cap while each newly ingested leaf remains small.
-  // Prune every affected ID under the same lock so the symmetric matrix never
-  // exposes an over-limit existing endpoint after this update returns.
-  std::vector<std::string> affected_ids;
-  affected_ids.reserve(prior_events.size() + 1);
-  affected_ids.push_back(new_event.item_id);
-  for (const auto& prior : prior_events) {
-    affected_ids.push_back(prior.item_id);
-  }
-  state_changed = PruneAffectedLocked(std::move(affected_ids)) || state_changed;
-  if (state_changed) {
-    generation_.fetch_add(1, std::memory_order_release);
-  }
-}
-
-void CoOccurrenceIndex::UpdateFromEventsInternal(const std::string& ctx [[maybe_unused]],
-                                                 const std::vector<Event>& events, bool temporal_enabled,
-                                                 double half_life_sec) {
-  // Identifiers are checked once per event rather than once per pair: the rules
-  // are the ones the direct writers enforce, so a caller assembling events
-  // itself cannot introduce a pair the restore path would reject.
-  std::vector<char> usable(events.size(), 0);
-  for (size_t i = 0; i < events.size(); ++i) {
-    usable[i] = static_cast<char>(ValidateIdentifier("ID", events[i].item_id).has_value());
-  }
-
-  const bool apply_temporal_decay = temporal_enabled && half_life_sec > 0.0;
-  const double inv_half_life = apply_temporal_decay ? 1.0 / half_life_sec : 0.0;
-  bool state_changed = false;
-
-  // Compute pairwise co-occurrence scores
-  for (size_t i = 0; i < events.size(); ++i) {
-    if (usable[i] == 0) {
-      continue;
-    }
-    for (size_t j = i + 1; j < events.size(); ++j) {
-      if (usable[j] == 0) {
-        continue;
-      }
-      const auto& event1 = events[i];
-      const auto& event2 = events[j];
-
-      if (event1.item_id == event2.item_id) {
-        continue;
-      }
-
-      const float score = PairContribution(event1, event2, apply_temporal_decay, inv_half_life);
-
-      // Do not create map entries for a non-contribution (for example an
-      // event with score zero).
-      if (score == 0.0F) {
-        continue;
-      }
-
-      state_changed = AddSymmetricScore(co_scores_, event1.item_id, event2.item_id, score) || state_changed;
-    }
-  }
-
-  // Prune affected items after a bulk update. Apply min_support immediately
-  // as well, otherwise a deployment with decay disabled never enforces it.
-  std::vector<std::string> affected_ids;
-  affected_ids.reserve(events.size());
-  for (const auto& event : events) {
-    affected_ids.push_back(event.item_id);
-  }
-  state_changed = PruneAffectedLocked(std::move(affected_ids)) || state_changed;
-  if (state_changed) {
-    generation_.fetch_add(1, std::memory_order_release);
-  }
-}
-
-void CoOccurrenceIndex::ApplyNegativeSignalLocked(const std::string& removed_id,
-                                                  const std::vector<Event>& context_events, double negative_weight) {
-  // Skip if negative signal propagation is disabled
-  if (config_.negative_max_propagation == 0) {
-    return;
-  }
-
-  if (!ValidateIdentifier("ID", removed_id)) {
-    return;
-  }
-
-  bool state_changed = false;
-  std::vector<std::string> affected_ids{removed_id};
-  for (const auto& event : context_events) {
-    if (event.item_id == removed_id) {
-      continue;
-    }
-    if (!ValidateIdentifier("ID", event.item_id)) {
-      continue;
-    }
-
-    auto reduction = static_cast<float>(event.score * negative_weight);
-
-    // A zero reduction must not materialize an edge, as in the positive path.
-    if (reduction == 0.0F) {
-      continue;
-    }
-
-    // Symmetric reduction (both directions)
-    state_changed = AddSymmetricScore(co_scores_, removed_id, event.item_id, -reduction) || state_changed;
-    affected_ids.push_back(event.item_id);
-  }
-
-  // A reduction can create an edge that did not exist, so the retention bounds
-  // apply to every ID it touched, in the same write.
-  state_changed = PruneAffectedLocked(std::move(affected_ids)) || state_changed;
-  if (state_changed) {
-    generation_.fetch_add(1, std::memory_order_release);
-  }
+  item_scores_.erase(score_it);
 }
 
 bool CoOccurrenceIndex::PruneAffectedLocked(std::vector<std::string> affected_ids) {
@@ -337,7 +384,12 @@ size_t CoOccurrenceIndex::GetNeighborCount(const std::string& item_id) const {
   if (it == co_scores_.end()) {
     return 0;
   }
-  return it->second.size();
+  const double factor = RowFactorLocked(it->second);
+  return static_cast<size_t>(
+      std::count_if(it->second.neighbors.begin(), it->second.neighbors.end(), [&](const auto& entry) {
+        double effective = 0.0;
+        return EffectiveEdge(entry.second, factor, &effective);
+      }));
 }
 
 size_t CoOccurrenceIndex::GetPositiveNeighborCount(const std::string& item_id) const {
@@ -346,8 +398,12 @@ size_t CoOccurrenceIndex::GetPositiveNeighborCount(const std::string& item_id) c
   if (it == co_scores_.end()) {
     return 0;
   }
+  const double factor = RowFactorLocked(it->second);
   return static_cast<size_t>(
-      std::count_if(it->second.begin(), it->second.end(), [](const auto& entry) { return entry.second > 0.0F; }));
+      std::count_if(it->second.neighbors.begin(), it->second.neighbors.end(), [&](const auto& entry) {
+        double effective = 0.0;
+        return EffectiveEdge(entry.second, factor, &effective) && effective > 0.0;
+      }));
 }
 
 std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const std::string& item_id, int top_k) const {
@@ -362,13 +418,16 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const s
     return {};
   }
 
-  // Rank by pointer so only the kept neighbours are copied.
-  std::vector<std::pair<float, const std::string*>> ranked;
-  ranked.reserve(iter->second.size());
+  // Rank by pointer so only the kept neighbours are copied. One factor covers the row, so the
+  // effective values order exactly as the stored ones do.
+  const double factor = RowFactorLocked(iter->second);
+  std::vector<std::pair<double, const std::string*>> ranked;
+  ranked.reserve(iter->second.neighbors.size());
 
-  for (const auto& [other_id, score] : iter->second) {
-    if (score > 0.0F) {  // Only include positive scores
-      ranked.emplace_back(score, &other_id);
+  for (const auto& [other_id, stored] : iter->second.neighbors) {
+    double effective = 0.0;
+    if (EffectiveEdge(stored, factor, &effective) && effective > 0.0) {  // Only include positive scores
+      ranked.emplace_back(effective, &other_id);
     }
   }
 
@@ -386,7 +445,7 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const s
   std::vector<std::pair<std::string, float>> results;
   results.reserve(keep);
   for (size_t i = 0; i < keep; ++i) {
-    results.emplace_back(*ranked[i].second, ranked[i].first);
+    results.emplace_back(*ranked[i].second, static_cast<float>(ranked[i].first));
   }
   return results;
 }
@@ -399,71 +458,158 @@ float CoOccurrenceIndex::GetScore(const std::string& item_id_1, const std::strin
     return 0.0F;
   }
 
-  auto iter2 = iter1->second.find(item_id_2);
-  if (iter2 == iter1->second.end()) {
+  auto iter2 = iter1->second.neighbors.find(item_id_2);
+  if (iter2 == iter1->second.neighbors.end()) {
     return 0.0F;
   }
 
-  return iter2->second;
+  double effective = 0.0;
+  if (!EffectiveEdge(iter2->second, RowFactorLocked(iter1->second), &effective)) {
+    return 0.0F;
+  }
+  return static_cast<float>(effective);
 }
 
-void CoOccurrenceIndex::ApplyDecay(double alpha) {
+void CoOccurrenceIndex::ApplyDecay(double alpha, uint64_t decay_time_sec) {
   if (!IsValidDecayAlpha(alpha)) {
     return;  // Invalid alpha, skip decay
   }
 
   std::unique_lock lock(mutex_);
-  if (alpha == 0.0) {
-    top_items_.clear();
-    item_scores_.clear();
-    if (!co_scores_.empty()) {
-      co_scores_.clear();
-      generation_.fetch_add(1, std::memory_order_acq_rel);
-    }
+  const auto started = std::chrono::steady_clock::now();
+  last_decay_time_ = std::max(last_decay_time_, decay_time_sec);
+  if (alpha == 1.0) {
     return;
   }
 
-  constexpr float kDecayThreshold = 1e-6F;
-  float threshold = (config_.min_support > 0.0F) ? config_.min_support : kDecayThreshold;
-  bool state_changed = false;
+  if (alpha == 0.0) {
+    const bool had_edges = !co_scores_.empty();
+    top_items_.clear();
+    item_scores_.clear();
+    co_scores_.clear();
+    // Every state stamped so far now sits at or below the floor and retracts nothing.
+    floor_log_ = decay_log_;
+    decay_log_ += 1.0;
+    popularity_base_log_ = decay_log_;
+    if (had_edges) {
+      generation_.fetch_add(1, std::memory_order_release);
+    }
+  } else {
+    decay_log_ -= std::log(alpha);
+    if (!co_scores_.empty()) {
+      generation_.fetch_add(1, std::memory_order_release);
+    }
+    // Stored popularity grows with the gap; move the base before exp() of the gap can overflow.
+    if (decay_log_ - popularity_base_log_ > kPopularityRebaseLog) {
+      const double factor = ItemScoreFactorLocked();
+      for (auto& [item_id, stored] : item_scores_) {
+        stored *= factor;
+      }
+      popularity_base_log_ = decay_log_;
+      // Rounding can tie scores that differed, so the order is rebuilt rather than rescaled.
+      RebuildTopItemsLocked();
+    }
+  }
 
-  for (auto outer_it = co_scores_.begin(); outer_it != co_scores_.end();) {
-    auto& scores_map = outer_it->second;
-    for (auto inner_it = scores_map.begin(); inner_it != scores_map.end();) {
-      const float previous = inner_it->second;
-      inner_it->second *= static_cast<float>(alpha);
-      if (std::abs(inner_it->second) < threshold) {
-        inner_it = scores_map.erase(inner_it);
-        state_changed = true;
-      } else {
-        state_changed = (inner_it->second != previous) || state_changed;
-        ++inner_it;
+  ++decay_runs_;
+  last_decay_duration_us_ = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count());
+}
+
+double CoOccurrenceIndex::GetDecayLog() const {
+  std::shared_lock lock(mutex_);
+  return decay_log_;
+}
+
+uint64_t CoOccurrenceIndex::GetLastDecayTime() const {
+  std::shared_lock lock(mutex_);
+  return last_decay_time_;
+}
+
+void CoOccurrenceIndex::SweepSlice(std::chrono::microseconds budget) {
+  std::unique_lock lock(mutex_);
+  const auto deadline = std::chrono::steady_clock::now() + budget;
+  std::vector<std::string> keys;
+  bool items_removed = false;
+
+  // At least one bucket per call, so a pass always makes progress.
+  do {
+    keys.clear();
+    if (!sweep_in_items_) {
+      // A rehash moved the rows, so positions already visited mean nothing.
+      if (co_scores_.bucket_count() != sweep_row_buckets_) {
+        sweep_row_buckets_ = co_scores_.bucket_count();
+        sweep_row_cursor_ = 0;
+      }
+      if (sweep_row_cursor_ >= sweep_row_buckets_) {
+        sweep_in_items_ = true;
+        sweep_item_buckets_ = item_scores_.bucket_count();
+        sweep_item_cursor_ = 0;
+        continue;
+      }
+      // Keys are copied: removing a reverse edge can erase another row of this bucket.
+      for (auto it = co_scores_.begin(sweep_row_cursor_); it != co_scores_.end(sweep_row_cursor_); ++it) {
+        keys.push_back(it->first);
+      }
+      for (const auto& item_id : keys) {
+        sweep_removed_ += SweepRowLocked(item_id);
+      }
+      ++sweep_row_cursor_;
+      continue;
+    }
+
+    if (item_scores_.bucket_count() != sweep_item_buckets_) {
+      sweep_item_buckets_ = item_scores_.bucket_count();
+      sweep_item_cursor_ = 0;
+    }
+    if (sweep_item_cursor_ >= sweep_item_buckets_) {
+      sweep_in_items_ = false;
+      sweep_row_cursor_ = 0;
+      ++sweep_passes_;
+      break;
+    }
+    for (auto it = item_scores_.begin(sweep_item_cursor_); it != item_scores_.end(sweep_item_cursor_); ++it) {
+      keys.push_back(it->first);
+    }
+    const double factor = ItemScoreFactorLocked();
+    for (const auto& item_id : keys) {
+      const auto score_it = item_scores_.find(item_id);
+      double effective = 0.0;
+      if (!EffectiveItemScore(score_it->second, factor, &effective)) {
+        EraseItemScoreLocked(score_it);
+        items_removed = true;
       }
     }
+    ++sweep_item_cursor_;
+  } while (std::chrono::steady_clock::now() < deadline);
 
-    // Remove outer entry if no neighbors remain
-    if (scores_map.empty()) {
-      outer_it = co_scores_.erase(outer_it);
-    } else {
-      ++outer_it;
+  if (items_removed) {
+    MaybeRebuildTopItemsLocked();
+  }
+}
+
+size_t CoOccurrenceIndex::SweepRowLocked(const std::string& item_id) {
+  auto row = co_scores_.find(item_id);
+  if (row == co_scores_.end()) {
+    return 0;
+  }
+
+  size_t removed = 0;
+  auto& neighbors = row->second.neighbors;
+  const double factor = RowFactorLocked(row->second);
+  for (auto it = neighbors.begin(); it != neighbors.end();) {
+    double effective = 0.0;
+    if (EffectiveEdge(it->second, factor, &effective)) {
+      ++it;
+      continue;
     }
+    removed += EraseDirectedLocked(it->first, item_id) ? 2 : 1;
+    it = neighbors.erase(it);
   }
-
-  constexpr double kItemScoreThreshold = 1e-6;
-  for (auto score_it = item_scores_.begin(); score_it != item_scores_.end();) {
-    score_it->second *= alpha;
-    if (score_it->second < kItemScoreThreshold) {
-      score_it = item_scores_.erase(score_it);
-    } else {
-      ++score_it;
-    }
+  if (neighbors.empty()) {
+    co_scores_.erase(row);
   }
-  // Rounding can tie scores that differed, so the order is rebuilt rather than rescaled.
-  RebuildTopItemsLocked();
-
-  if (state_changed) {
-    generation_.fetch_add(1, std::memory_order_release);
-  }
+  return removed;
 }
 
 size_t CoOccurrenceIndex::GetItemCount() const {
@@ -476,8 +622,8 @@ bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
   bool edges_changed = false;
   auto row = co_scores_.find(item_id);
   if (row != co_scores_.end()) {
-    for (const auto& [neighbor_id, score] : row->second) {
-      EraseReverseEdgeLocked(row, neighbor_id, item_id);
+    for (const auto& [neighbor_id, stored] : row->second.neighbors) {
+      EraseDirectedLocked(neighbor_id, item_id);
     }
     // Erasing other rows never invalidates this iterator.
     co_scores_.erase(row);
@@ -485,15 +631,9 @@ bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
   }
   bool score_removed = false;
   if (auto score_it = item_scores_.find(item_id); score_it != item_scores_.end()) {
-    const TopItemEntry entry{score_it->second, &score_it->first};
-    if (InTopItemsLocked(entry)) {
-      top_items_.erase(entry);
-    }
-    item_scores_.erase(score_it);
+    EraseItemScoreLocked(score_it);
     score_removed = true;
-    if (top_items_.size() < std::min(kTopItemsCacheCapacity, item_scores_.size())) {
-      RebuildTopItemsLocked();
-    }
+    MaybeRebuildTopItemsLocked();
   }
   if (edges_changed) {
     generation_.fetch_add(1, std::memory_order_release);
@@ -510,11 +650,14 @@ WeightedNeighborSums CoOccurrenceIndex::GetWeightedNeighborSums(const std::vecto
     if (row == co_scores_.end()) {
       continue;
     }
-    for (const auto& [neighbor_id, score] : row->second) {
-      if (!(score > 0.0F)) {
+    // Rows sit at different positions, so each seed's row brings its own factor.
+    const double factor = RowFactorLocked(row->second);
+    for (const auto& [neighbor_id, stored] : row->second.neighbors) {
+      double effective = 0.0;
+      if (!EffectiveEdge(stored, factor, &effective) || !(effective > 0.0)) {
         continue;
       }
-      const double value = seed.weight * static_cast<double>(score);
+      const double value = seed.weight * effective;
       result.sums[neighbor_id] += value;
       if (with_contributions) {
         result.contributions[neighbor_id].push_back(SeedContribution{seed.item_id, value});
@@ -530,20 +673,30 @@ std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetTopItems(size_
   }
 
   std::shared_lock lock(mutex_);
+  const double factor = ItemScoreFactorLocked();
   std::vector<std::pair<std::string, double>> results;
+  // Entries are ordered, so the first one at or below the threshold ends the list.
   if (max_items <= top_items_.size() || top_items_.size() == item_scores_.size()) {
     const size_t count = std::min(max_items, top_items_.size());
     results.reserve(count);
     for (auto entry = top_items_.begin(); results.size() < count; ++entry) {
-      results.emplace_back(*entry->second, entry->first);
+      double effective = 0.0;
+      if (!EffectiveItemScore(entry->first, factor, &effective)) {
+        break;
+      }
+      results.emplace_back(*entry->second, effective);
     }
     return results;
   }
 
   const auto best = SelectTopItemsLocked(max_items);
   results.reserve(best.size());
-  for (const auto& [score, item_id] : best) {
-    results.emplace_back(*item_id, score);
+  for (const auto& [stored, item_id] : best) {
+    double effective = 0.0;
+    if (!EffectiveItemScore(stored, factor, &effective)) {
+      break;
+    }
+    results.emplace_back(*item_id, effective);
   }
   return results;
 }
@@ -569,20 +722,28 @@ std::vector<CoOccurrenceIndex::TopItemEntry> CoOccurrenceIndex::SelectTopItemsLo
 }
 
 bool CoOccurrenceIndex::InTopItemsLocked(const TopItemEntry& entry) const {
-  // The order is total, so the exact top set holds every entry not worse than its worst.
+  if (top_items_.empty()) {
+    return false;
+  }
+  // The order is total and every outside entry ranks below the worst, so anything not worse than it is inside.
   return top_items_.size() == item_scores_.size() || !Better{}(*top_items_.rbegin(), entry);
 }
 
 void CoOccurrenceIndex::InsertTopItemLocked(const TopItemEntry& entry) {
-  if (top_items_.size() < kTopItemsCacheCapacity) {
-    top_items_.insert(entry);
+  // The entry is already in item_scores_, so a set one short of it holds every other item.
+  const bool holds_every_other = top_items_.size() + 1 == item_scores_.size();
+  if (!holds_every_other && (top_items_.empty() || !Better{}(entry, *top_items_.rbegin()))) {
     return;
   }
-  const auto worst = std::prev(top_items_.end());
-  if (Better{}(entry, *worst)) {
-    auto node = top_items_.extract(worst);
-    node.value() = entry;
-    top_items_.insert(std::move(node));
+  top_items_.insert(entry);
+  if (top_items_.size() > kTopItemsCacheCapacity) {
+    top_items_.erase(std::prev(top_items_.end()));
+  }
+}
+
+void CoOccurrenceIndex::MaybeRebuildTopItemsLocked() {
+  if (top_items_.size() < item_scores_.size() && top_items_.size() + kTopItemsRebuildSlack < kTopItemsCacheCapacity) {
+    RebuildTopItemsLocked();
   }
 }
 
@@ -594,45 +755,28 @@ void CoOccurrenceIndex::RebuildTopItemsLocked() {
 
 std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetAllItemScores() const {
   std::shared_lock lock(mutex_);
-  std::vector<std::pair<std::string, double>> scores(item_scores_.begin(), item_scores_.end());
+  const double factor = ItemScoreFactorLocked();
+  std::vector<std::pair<std::string, double>> scores;
+  scores.reserve(item_scores_.size());
+  for (const auto& [item_id, stored] : item_scores_) {
+    double effective = 0.0;
+    if (EffectiveItemScore(stored, factor, &effective)) {
+      scores.emplace_back(item_id, effective);
+    }
+  }
   std::sort(scores.begin(), scores.end(), [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
   return scores;
 }
 
 void CoOccurrenceIndex::RestoreItemScore(const std::string& item_id, double score) {
   std::unique_lock lock(mutex_);
-  auto [score_it, inserted] = item_scores_.try_emplace(item_id, score);
-  const TopItemEntry previous{score_it->second, &score_it->first};
-  if (!inserted && InTopItemsLocked(previous)) {
-    top_items_.erase(previous);
-    score_it->second = score;
-    // With items outside the cache, an untracked outsider may now outrank the re-scored entry.
-    if (item_scores_.size() > kTopItemsCacheCapacity) {
-      RebuildTopItemsLocked();
-      return;
-    }
-  } else {
-    score_it->second = score;
-  }
-  InsertTopItemLocked({score, &score_it->first});
+  StoreItemScoreLocked(item_id, score * std::exp(decay_log_ - popularity_base_log_));
+  MaybeRebuildTopItemsLocked();
 }
 
 size_t CoOccurrenceIndex::GetItemScoreCount() const {
   std::shared_lock lock(mutex_);
   return item_scores_.size();
-}
-
-std::vector<std::string> CoOccurrenceIndex::GetAllItems() const {
-  std::shared_lock lock(mutex_);
-
-  std::vector<std::string> items;
-  items.reserve(co_scores_.size());
-
-  for (const auto& [item_id, _] : co_scores_) {
-    items.push_back(item_id);
-  }
-
-  return items;
 }
 
 std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetAllNeighbors(const std::string& item_id) const {
@@ -643,18 +787,20 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetAllNeighbors(co
     return {};
   }
 
-  // Return every recorded neighbor unfiltered (including zero/negative scores)
-  // so serialization preserves negative-signal baselines exactly.
+  const double factor = RowFactorLocked(iter->second);
   std::vector<std::pair<std::string, float>> results;
-  results.reserve(iter->second.size());
-  for (const auto& [other_id, score] : iter->second) {
-    results.emplace_back(other_id, score);
+  results.reserve(iter->second.neighbors.size());
+  for (const auto& [other_id, stored] : iter->second.neighbors) {
+    double effective = 0.0;
+    if (EffectiveEdge(stored, factor, &effective)) {
+      results.emplace_back(other_id, static_cast<float>(effective));
+    }
   }
   return results;
 }
 
 utils::Expected<void, utils::Error> CoOccurrenceIndex::SetScore(const std::string& item1, const std::string& item2,
-                                                                float score) {
+                                                                double score) {
   auto validated = CoOccurrenceEdgeValidator::Validate(item1, item2, score);
   if (!validated) {
     return utils::MakeUnexpected(validated.error());
@@ -665,19 +811,30 @@ utils::Expected<void, utils::Error> CoOccurrenceIndex::SetScore(const std::strin
 
 void CoOccurrenceIndex::SetValidatedScore(const ValidatedEdge& edge) {
   std::unique_lock lock(mutex_);
-  const auto existing1 = co_scores_.find(edge->item1);
-  if (existing1 != co_scores_.end()) {
-    const auto score12 = existing1->second.find(edge->item2);
-    const auto existing2 = co_scores_.find(edge->item2);
-    if (score12 != existing1->second.end() && existing2 != co_scores_.end()) {
-      const auto score21 = existing2->second.find(edge->item1);
-      if (score21 != existing2->second.end() && score12->second == edge->score && score21->second == edge->score) {
-        return;
-      }
+  RescaleRowLocked(edge->item1);
+  RescaleRowLocked(edge->item2);
+
+  const auto stored_equals = [this, &edge](const std::string& from, const std::string& to) {
+    const auto row = co_scores_.find(from);
+    if (row == co_scores_.end()) {
+      return false;
     }
+    const auto found = row->second.neighbors.find(to);
+    return found != row->second.neighbors.end() && found->second == edge->score;
+  };
+  if (stored_equals(edge->item1, edge->item2) && stored_equals(edge->item2, edge->item1)) {
+    return;
   }
-  co_scores_[edge->item1][edge->item2] = edge->score;
-  co_scores_[edge->item2][edge->item1] = edge->score;
+
+  const auto store = [this, &edge](const std::string& from, const std::string& to) {
+    auto [row, inserted] = co_scores_.try_emplace(from);
+    if (inserted) {
+      row->second.decay_log = decay_log_;
+    }
+    row->second.neighbors[to] = edge->score;
+  };
+  store(edge->item1, edge->item2);
+  store(edge->item2, edge->item1);
   generation_.fetch_add(1, std::memory_order_release);
 }
 
@@ -701,49 +858,35 @@ void CoOccurrenceIndex::Prune() {
   }
 }
 
-void CoOccurrenceIndex::EraseReverseEdgeLocked(
-    std::unordered_map<std::string, std::unordered_map<std::string, float>>::iterator row,
-    const std::string& neighbor_id, const std::string& item_id) {
-  auto reverse = co_scores_.find(neighbor_id);
-  if (reverse == co_scores_.end() || reverse == row) {
-    return;
-  }
-  reverse->second.erase(item_id);
-  if (reverse->second.empty()) {
-    co_scores_.erase(reverse);
-  }
-}
-
 bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
   auto it = co_scores_.find(item_id);
   if (it == co_scores_.end()) {
     return false;
   }
 
-  auto& neighbors = it->second;
-  bool state_changed = false;
+  auto& neighbors = it->second.neighbors;
+  const double factor = RowFactorLocked(it->second);
 
-  // Remove entries below min_support
-  if (config_.min_support > 0.0F) {
-    for (auto nit = neighbors.begin(); nit != neighbors.end();) {
-      if (std::abs(nit->second) < config_.min_support) {
-        // A self-edge's reverse entry is this very node; the erase at the end of this function covers it.
-        EraseReverseEdgeLocked(it, nit->first, item_id);
-        nit = neighbors.erase(nit);
-        state_changed = true;
-      } else {
-        ++nit;
-      }
+  // Readers already treat these as absent, so dropping them is not a visible change.
+  for (auto nit = neighbors.begin(); nit != neighbors.end();) {
+    double effective = 0.0;
+    if (EffectiveEdge(nit->second, factor, &effective)) {
+      ++nit;
+      continue;
     }
+    EraseDirectedLocked(nit->first, item_id);
+    nit = neighbors.erase(nit);
   }
 
   // Trim to max_neighbors if needed
+  bool state_changed = false;
   if (config_.max_neighbors_per_item > 0 && neighbors.size() > config_.max_neighbors_per_item) {
     // Deterministic top-K by |score| descending, ties by ascending ID; the tail stays unordered.
-    std::vector<std::pair<std::string, float>> sorted_neighbors(neighbors.begin(), neighbors.end());
+    // One factor covers the row, so stored magnitudes order as effective ones do.
+    std::vector<std::pair<std::string, double>> sorted_neighbors(neighbors.begin(), neighbors.end());
     const auto ranks_before = [](const auto& a, const auto& b) {
-      const float score_a = std::abs(a.second);
-      const float score_b = std::abs(b.second);
+      const double score_a = std::abs(a.second);
+      const double score_b = std::abs(b.second);
       if (score_a != score_b) {
         return score_a > score_b;
       }
@@ -756,15 +899,13 @@ bool CoOccurrenceIndex::PruneItemLocked(const std::string& item_id) {
     for (size_t i = config_.max_neighbors_per_item; i < sorted_neighbors.size(); ++i) {
       const auto& removed_id = sorted_neighbors[i].first;
       neighbors.erase(removed_id);
+      EraseDirectedLocked(removed_id, item_id);
       state_changed = true;
-      // A self-edge's reverse entry is this node; the trailing erase below covers it.
-      EraseReverseEdgeLocked(it, removed_id, item_id);
     }
   }
 
   if (neighbors.empty()) {
     co_scores_.erase(it);
-    state_changed = true;
   }
   return state_changed;
 }
@@ -773,6 +914,15 @@ void CoOccurrenceIndex::Clear() {
   std::unique_lock lock(mutex_);
   top_items_.clear();
   item_scores_.clear();
+  decay_log_ = 0.0;
+  floor_log_ = std::numeric_limits<double>::lowest();
+  popularity_base_log_ = 0.0;
+  last_decay_time_ = 0;
+  sweep_row_cursor_ = 0;
+  sweep_row_buckets_ = 0;
+  sweep_item_cursor_ = 0;
+  sweep_item_buckets_ = 0;
+  sweep_in_items_ = false;
   if (co_scores_.empty()) {
     return;
   }
@@ -789,9 +939,145 @@ void CoOccurrenceIndex::SwapState(CoOccurrenceIndex& other) {
   item_scores_.swap(other.item_scores_);
   // Map swaps move no nodes, so the cached ids stay valid.
   top_items_.swap(other.top_items_);
+  std::swap(decay_log_, other.decay_log_);
+  std::swap(floor_log_, other.floor_log_);
+  std::swap(popularity_base_log_, other.popularity_base_log_);
+  std::swap(last_decay_time_, other.last_decay_time_);
+  for (CoOccurrenceIndex* index : {this, &other}) {
+    index->sweep_row_cursor_ = 0;
+    index->sweep_row_buckets_ = 0;
+    index->sweep_item_cursor_ = 0;
+    index->sweep_item_buckets_ = 0;
+    index->sweep_in_items_ = false;
+  }
   const uint64_t this_generation = generation_.load(std::memory_order_relaxed);
   generation_.store(other.generation_.load(std::memory_order_relaxed), std::memory_order_release);
   other.generation_.store(this_generation, std::memory_order_release);
+}
+
+CoOccurrenceIndex::DecayState CoOccurrenceIndex::GetDecayState() const {
+  std::shared_lock lock(mutex_);
+  DecayState state;
+  state.decay_log = decay_log_;
+  state.floor_log = floor_log_;
+  state.last_decay_time = last_decay_time_;
+  state.popularity_base_log = popularity_base_log_;
+  return state;
+}
+
+utils::Expected<void, utils::Error> CoOccurrenceIndex::RestoreDecayState(const DecayState& state) {
+  if (!std::isfinite(state.decay_log) || !std::isfinite(state.floor_log) || !std::isfinite(state.popularity_base_log)) {
+    return IndexError("Decay state must be finite");
+  }
+  if (state.floor_log > state.decay_log) {
+    return IndexError("Decay floor is ahead of the decay position");
+  }
+  if (state.popularity_base_log > state.decay_log) {
+    return IndexError("Popularity base is ahead of the decay position");
+  }
+
+  std::unique_lock lock(mutex_);
+  decay_log_ = state.decay_log;
+  floor_log_ = state.floor_log;
+  last_decay_time_ = state.last_decay_time;
+  popularity_base_log_ = state.popularity_base_log;
+  return {};
+}
+
+std::vector<std::string> CoOccurrenceIndex::GetRowItems() const {
+  std::shared_lock lock(mutex_);
+
+  std::vector<std::string> items;
+  items.reserve(co_scores_.size());
+
+  for (const auto& [item_id, _] : co_scores_) {
+    items.push_back(item_id);
+  }
+
+  return items;
+}
+
+std::optional<CoOccurrenceIndex::RawRow> CoOccurrenceIndex::GetRawRow(const std::string& item) const {
+  std::shared_lock lock(mutex_);
+
+  auto iter = co_scores_.find(item);
+  if (iter == co_scores_.end()) {
+    return std::nullopt;
+  }
+
+  RawRow row;
+  row.decay_log = iter->second.decay_log;
+  row.neighbors.assign(iter->second.neighbors.begin(), iter->second.neighbors.end());
+  std::sort(row.neighbors.begin(), row.neighbors.end(),
+            [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+  return row;
+}
+
+utils::Expected<void, utils::Error> CoOccurrenceIndex::RestoreRawRow(const std::string& item, const RawRow& row) {
+  auto item_valid = ValidateIdentifier("ID", item);
+  if (!item_valid) {
+    return utils::MakeUnexpected(item_valid.error());
+  }
+  if (!std::isfinite(row.decay_log)) {
+    return IndexError("Row decay position must be finite");
+  }
+
+  std::unordered_map<std::string, double> neighbors;
+  neighbors.reserve(row.neighbors.size());
+  for (const auto& [neighbor_id, stored] : row.neighbors) {
+    auto neighbor_valid = ValidateIdentifier("ID", neighbor_id);
+    if (!neighbor_valid) {
+      return utils::MakeUnexpected(neighbor_valid.error());
+    }
+    if (neighbor_id == item) {
+      return IndexError("Co-occurrence edge cannot join an item to itself: " + item);
+    }
+    if (!std::isfinite(stored)) {
+      return IndexError("Co-occurrence score must be finite");
+    }
+    if (!neighbors.emplace(neighbor_id, stored).second) {
+      return IndexError("Row lists a neighbour twice: " + neighbor_id);
+    }
+  }
+
+  std::unique_lock lock(mutex_);
+  // A row ahead of the index would make its decay factor exceed one.
+  if (row.decay_log > decay_log_) {
+    return IndexError("Row decay position is ahead of the decay position");
+  }
+  if (neighbors.empty()) {
+    if (co_scores_.erase(item) != 0) {
+      generation_.fetch_add(1, std::memory_order_release);
+    }
+    return {};
+  }
+  Row& target = co_scores_[item];
+  target.decay_log = row.decay_log;
+  target.neighbors = std::move(neighbors);
+  generation_.fetch_add(1, std::memory_order_release);
+  return {};
+}
+
+std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetStoredItemScores() const {
+  std::shared_lock lock(mutex_);
+  std::vector<std::pair<std::string, double>> scores(item_scores_.begin(), item_scores_.end());
+  std::sort(scores.begin(), scores.end(), [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+  return scores;
+}
+
+utils::Expected<void, utils::Error> CoOccurrenceIndex::RestoreStoredItemScore(const std::string& id, double stored) {
+  auto id_valid = ValidateIdentifier("ID", id);
+  if (!id_valid) {
+    return utils::MakeUnexpected(id_valid.error());
+  }
+  if (!std::isfinite(stored) || stored < 0.0) {
+    return IndexError("Popularity score must be finite and non-negative");
+  }
+
+  std::unique_lock lock(mutex_);
+  StoreItemScoreLocked(id, stored);
+  MaybeRebuildTopItemsLocked();
+  return {};
 }
 
 CoOccurrenceIndexStatistics CoOccurrenceIndex::GetStatistics() const {
@@ -800,12 +1086,17 @@ CoOccurrenceIndexStatistics CoOccurrenceIndex::GetStatistics() const {
   CoOccurrenceIndexStatistics stats;
   stats.tracked_ids = co_scores_.size();
 
-  // Count co-occurrence pairs
+  // Count stored edges
   size_t pairs = 0;
-  for (const auto& [item_id_1, neighbors] : co_scores_) {
-    pairs += neighbors.size();
+  for (const auto& [item_id_1, row] : co_scores_) {
+    pairs += row.neighbors.size();
   }
+  stats.directed_pairs = pairs;
   stats.co_pairs = pairs / 2;  // Symmetric matrix, so divide by 2
+  stats.decay_runs = decay_runs_;
+  stats.last_decay_duration_us = last_decay_duration_us_;
+  stats.sweep_passes = sweep_passes_;
+  stats.sweep_removed = sweep_removed_;
 
   // Reuse the lock we already hold; MemoryUsage() would re-lock the
   // non-recursive shared_mutex (undefined behavior / potential deadlock).
@@ -827,15 +1118,15 @@ size_t CoOccurrenceIndex::MemoryUsageLocked() const {
 
   // Co-occurrence matrix
   total += utils::UnorderedBookkeeping(co_scores_);
-  for (const auto& [item_id_1, neighbors] : co_scores_) {
+  for (const auto& [item_id_1, row] : co_scores_) {
     // Outer map key (item_id_1)
     total += sizeof(std::string) + item_id_1.capacity();
 
-    // Inner map
-    total += sizeof(std::unordered_map<std::string, float>) + utils::UnorderedBookkeeping(neighbors);
-    for (const auto& [item_id_2, score] : neighbors) {
+    // Row: its decay position and the inner map
+    total += sizeof(Row) + utils::UnorderedBookkeeping(row.neighbors);
+    for (const auto& [item_id_2, stored] : row.neighbors) {
       total += sizeof(std::string) + item_id_2.capacity();
-      total += sizeof(float);
+      total += sizeof(double);
     }
   }
 

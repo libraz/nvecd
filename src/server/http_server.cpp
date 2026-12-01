@@ -491,6 +491,7 @@ void HttpServer::SetupRoutes() {
   RegisterRoute(RouteMethod::kDelete, "/vecset", CommandType::kVecdel, &HttpServer::HandleVecdel);
   RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset);
   RegisterRoute(RouteMethod::kDelete, "/item", CommandType::kItemdel, &HttpServer::HandleItemdel);
+  RegisterRoute(RouteMethod::kDelete, "/context", CommandType::kCtxdel, &HttpServer::HandleCtxdel);
   RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim);
   RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv);
   RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec);
@@ -1235,6 +1236,7 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
 }
 
 void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
+                                   const char* field, IdentifierCheck validate, std::string Command::*target,
                                    const char* handler_name) {
   std::string refusal;
   if (WriteRefused(handler_context_, type, &refusal)) {
@@ -1249,24 +1251,24 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
       SendError(res, kHttpBadRequest, body.error().message());
       return;
     }
-    if (auto fields = CheckFields(*body, {"id"}); !fields) {
+    if (auto fields = CheckFields(*body, {field}); !fields) {
       SendError(res, kHttpBadRequest, fields.error().message());
       return;
     }
-    auto id = RequiredString(*body, "id");
-    if (!id) {
-      SendError(res, kHttpBadRequest, id.error().message());
+    auto identifier = RequiredString(*body, field);
+    if (!identifier) {
+      SendError(res, kHttpBadRequest, identifier.error().message());
       return;
     }
 
-    if (auto id_check = ValidateItemId(*id); !id_check) {
-      SendError(res, kHttpBadRequest, id_check.error().message());
+    if (auto identifier_check = validate(*identifier); !identifier_check) {
+      SendError(res, kHttpBadRequest, identifier_check.error().message());
       return;
     }
 
     Command command;
     command.type = type;
-    command.id = std::move(*id);
+    command.*target = std::move(*identifier);
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
@@ -1291,11 +1293,15 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
 }
 
 void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& res) {
-  HandleIdOnlyWrite(req, res, CommandType::kVecdel, "HandleVecdel");
+  HandleIdOnlyWrite(req, res, CommandType::kVecdel, "id", &ValidateItemId, &Command::id, "HandleVecdel");
 }
 
 void HttpServer::HandleItemdel(const httplib::Request& req, httplib::Response& res) {
-  HandleIdOnlyWrite(req, res, CommandType::kItemdel, "HandleItemdel");
+  HandleIdOnlyWrite(req, res, CommandType::kItemdel, "id", &ValidateItemId, &Command::id, "HandleItemdel");
+}
+
+void HttpServer::HandleCtxdel(const httplib::Request& req, httplib::Response& res) {
+  HandleIdOnlyWrite(req, res, CommandType::kCtxdel, "ctx", &ValidateContextId, &Command::ctx, "HandleCtxdel");
 }
 
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {

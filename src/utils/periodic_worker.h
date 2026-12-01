@@ -17,9 +17,10 @@ namespace nvecd::utils {
 /**
  * @brief Runs a tick callback every period on its own thread.
  *
- * The first tick fires one period after Start(). Stop() wakes the thread
- * through a condition variable, so it returns as soon as a running tick
- * finishes rather than after the remaining period.
+ * The first tick fires first_delay after Start() (one period by default),
+ * later ticks one period apart. Stop() wakes the thread through a condition
+ * variable, so it returns as soon as a running tick finishes rather than after
+ * the remaining period.
  *
  * Start/Stop are not thread-safe against each other, and Stop() must not be
  * called from inside the tick.
@@ -36,13 +37,16 @@ class PeriodicWorker {
   PeriodicWorker(PeriodicWorker&&) = delete;
   PeriodicWorker& operator=(PeriodicWorker&&) = delete;
 
-  /// Start the thread; a no-op while already started.
-  void Start(std::chrono::milliseconds period, Tick tick) {
+  /// Start the thread with the first tick one period away; a no-op while already started.
+  void Start(std::chrono::milliseconds period, Tick tick) { Start(period, std::move(tick), period); }
+
+  /// Start the thread with the first tick @p first_delay away; a no-op while already started.
+  void Start(std::chrono::milliseconds period, Tick tick, std::chrono::milliseconds first_delay) {
     if (thread_.joinable()) {
       return;
     }
     stop_requested_ = false;
-    thread_ = std::thread([this, period, tick = std::move(tick)]() { Run(period, tick); });
+    thread_ = std::thread([this, period, first_delay, tick = std::move(tick)]() { Run(period, first_delay, tick); });
   }
 
   /// Wake the thread and join it; a no-op when not started.
@@ -58,12 +62,14 @@ class PeriodicWorker {
   }
 
  private:
-  void Run(std::chrono::milliseconds period, const Tick& tick) {
+  void Run(std::chrono::milliseconds period, std::chrono::milliseconds first_delay, const Tick& tick) {
     std::unique_lock lock(mutex_);
-    while (!cv_.wait_for(lock, period, [this]() { return stop_requested_; })) {
+    auto delay = first_delay;
+    while (!cv_.wait_for(lock, delay, [this]() { return stop_requested_; })) {
       lock.unlock();
       tick();
       lock.lock();
+      delay = period;
     }
   }
 

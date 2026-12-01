@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -26,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+#include "../utils/item_store_probes.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -55,12 +57,8 @@ using nvecd::test::SnapshotFormatV1Test;
 // so any change to the layout shows up here as a failure to open stored data
 // rather than as a silent incompatibility discovered by an operator.
 //
-// The version 1 fixture cannot be regenerated: the writer only produces
-// version 2. Regenerate the version 2 fixture deliberately, never as a way to
-// make a test pass:
-//   ./bin/snapshot_format_v1_test \
-//       --gtest_also_run_disabled_tests \
-//       --gtest_filter='*RegenerateVersion2Fixture'
+// Neither fixture can be regenerated: the writer only produces the current
+// version, and a fixture is only worth something while its bytes stay fixed.
 // ---------------------------------------------------------------------------
 
 TEST_F(SnapshotFormatV1Test, LoadsASnapshotWrittenByAnEarlierBuild) {
@@ -77,13 +75,13 @@ TEST_F(SnapshotFormatV1Test, LoadsASnapshotWrittenByAnEarlierBuild) {
   ASSERT_TRUE(read_result.has_value()) << "stored snapshot no longer opens: " << read_result.error().message();
 
   // Contents, not just "it parsed". A layout change that shifted a field could
-  // still parse and yield different data.
-  auto events = loaded_events.GetEvents("ctx_a");
-  ASSERT_EQ(events.size(), 2U);
-  EXPECT_EQ(events[0].item_id, "alpha");
-  EXPECT_EQ(events[0].score, 100);
-  EXPECT_EQ(events[1].item_id, "beta");
-  EXPECT_EQ(events[1].score, 50);
+  // still parse and yield different data. The stored events fold into states.
+  auto states = loaded_events.GetStates("ctx_a");
+  ASSERT_EQ(states.size(), 2U);
+  EXPECT_EQ(states[0].item_id, "alpha");
+  EXPECT_EQ(states[0].score, 100);
+  EXPECT_EQ(states[1].item_id, "beta");
+  EXPECT_EQ(states[1].score, 50);
 
   EXPECT_GT(loaded_co.GetScore("alpha", "beta"), 0.0F);
 
@@ -104,23 +102,7 @@ TEST_F(SnapshotFormatV1Test, LoadsASnapshotWrittenByAnEarlierBuild) {
 }
 
 // ---------------------------------------------------------------------------
-// 0b. A store section is bounded by the file, not by a second smaller limit.
-//
-// The defect was a per-section constant that a documented corpus could reach
-// while the file limit still had room, with no configuration able to raise it.
-// Asserting the relationship rather than a magic number keeps this meaningful
-// if either limit is ever retuned.
-// ---------------------------------------------------------------------------
-TEST_F(SnapshotFormatV1Test, NoStoreSectionLimitBelowTheFileLimit) {
-  EXPECT_EQ(kMaxStoreDataSize, static_cast<uint32_t>(kMaxSnapshotFileSize));
-
-  // The write-side defaults must not reintroduce the smaller bound either.
-  const SnapshotWriteLimits defaults;
-  EXPECT_EQ(defaults.max_store_data_size, kMaxStoreDataSize);
-}
-
-// ---------------------------------------------------------------------------
-// 0c. Acceptance run for the section cap, kept out of the default suite.
+// 0b. Acceptance run for the section cap, kept out of the default suite.
 //
 // Builds a vectors section larger than the old 512MB per-section cap, which
 // takes tens of seconds and about a gigabyte of memory — too heavy for every
@@ -217,16 +199,16 @@ TEST_F(SnapshotFormatV1Test, WriteAndRead_RoundTrip) {
   // Verify event store round-trip
   EXPECT_EQ(loaded_events.GetContextCount(), event_store_->GetContextCount());
 
-  auto orig_ctx1 = event_store_->GetEvents("ctx1");
-  auto loaded_ctx1 = loaded_events.GetEvents("ctx1");
+  auto orig_ctx1 = event_store_->GetStates("ctx1");
+  auto loaded_ctx1 = loaded_events.GetStates("ctx1");
   ASSERT_EQ(loaded_ctx1.size(), orig_ctx1.size());
   for (size_t i = 0; i < orig_ctx1.size(); ++i) {
     EXPECT_EQ(loaded_ctx1[i].item_id, orig_ctx1[i].item_id);
     EXPECT_EQ(loaded_ctx1[i].score, orig_ctx1[i].score);
   }
 
-  auto orig_ctx2 = event_store_->GetEvents("ctx2");
-  auto loaded_ctx2 = loaded_events.GetEvents("ctx2");
+  auto orig_ctx2 = event_store_->GetStates("ctx2");
+  auto loaded_ctx2 = loaded_events.GetStates("ctx2");
   ASSERT_EQ(loaded_ctx2.size(), orig_ctx2.size());
 
   // Verify co-occurrence round-trip
@@ -333,7 +315,7 @@ TEST_F(SnapshotFormatV1Test, WriterRejectsSectionAboveConfiguredTestLimitBeforeP
   PopulateStores();
   const std::string path = TestFilePath("bounded_write.dmp");
   SnapshotWriteLimits limits;
-  limits.max_store_data_size = 1;
+  limits.max_config_size = 1;
 
   auto result = WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_, nullptr, nullptr, nullptr,
                                 false, &limits);
@@ -435,59 +417,41 @@ TEST_F(SnapshotFormatV1Test, ReadConsumesOptionalSectionsWhenOutputsAreOmitted) 
 }
 
 // ---------------------------------------------------------------------------
-// 1c. EventTypeAndTimestamp_RoundTrip (H-7)
+// 1c. StateTimestamp_RoundTrip
 //
-// Events must reload with their ORIGINAL timestamps and types. The old
-// deserializer dropped both (collapsing temporal-decay weights and forcing
-// every event to ADD), which silently changed rankings and lost DEL/SET
-// semantics.
+// States must reload with their own timestamps and decay positions, in the
+// order the context holds them; temporal weighting depends on both.
 // ---------------------------------------------------------------------------
-TEST_F(SnapshotFormatV1Test, EventTypeAndTimestamp_RoundTrip) {
-  // Use explicit, distinct timestamps and a mix of event types. RestoreEvent
-  // (used on load) bypasses dedup, so even a DEL after a SET on the same item
-  // is preserved verbatim in insertion order.
+TEST_F(SnapshotFormatV1Test, StateTimestamp_RoundTrip) {
   constexpr uint64_t kTs1 = 1'000'000'000;
   constexpr uint64_t kTs2 = 1'000'000'100;
   constexpr uint64_t kTs3 = 1'000'000'200;
 
-  ASSERT_TRUE(event_store_->AddEvent("ctxA", "item1", 50, events::EventType::ADD, kTs1).has_value());
-  ASSERT_TRUE(event_store_->AddEvent("ctxA", "item2", 60, events::EventType::SET, kTs2).has_value());
-  ASSERT_TRUE(event_store_->AddEvent("ctxA", "item2", 0, events::EventType::DEL, kTs3).has_value());
+  ApplyEvent("ctxA", "item1", 50, events::EventType::ADD, kTs1);
+  ApplyEvent("ctxA", "item2", 60, events::EventType::SET, kTs2);
+  ApplyEvent("ctxA", "item3", 70, events::EventType::SET, kTs3);
+  ApplyEvent("ctxA", "item2", 0, events::EventType::DEL, kTs3);
 
-  const std::string path = TestFilePath("event_type_ts_round_trip.dmp");
+  const std::string path = TestFilePath("state_ts_round_trip.dmp");
   auto write_result = WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_);
   ASSERT_TRUE(write_result.has_value()) << "WriteSnapshotV1 failed: " << write_result.error().message();
 
-  config::EventsConfig events_cfg;
-  config::VectorsConfig vectors_cfg;
-  events::EventStore loaded_events(events_cfg);
-  events::CoOccurrenceIndex loaded_co;
-  vectors::VectorStore loaded_vectors(vectors_cfg);
-  config::Config loaded_config;
-
-  auto read_result = ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors);
+  LoadedStores loaded;
+  auto read_result = loaded.Load(path);
   ASSERT_TRUE(read_result.has_value()) << "ReadSnapshotV1 failed: " << read_result.error().message();
 
-  auto orig = event_store_->GetEvents("ctxA");
-  auto loaded = loaded_events.GetEvents("ctxA");
-  ASSERT_EQ(loaded.size(), orig.size());
-  ASSERT_EQ(loaded.size(), 3u);
-
-  // Order, item_id, score, type, and timestamp must all match exactly.
+  const auto orig = event_store_->GetStates("ctxA");
+  const auto states = loaded.loaded_events.GetStates("ctxA");
+  ASSERT_FALSE(orig.empty());
+  ASSERT_EQ(states.size(), orig.size());
   for (size_t i = 0; i < orig.size(); ++i) {
-    EXPECT_EQ(loaded[i].item_id, orig[i].item_id) << "at index " << i;
-    EXPECT_EQ(loaded[i].score, orig[i].score) << "at index " << i;
-    EXPECT_EQ(loaded[i].type, orig[i].type) << "at index " << i;
-    EXPECT_EQ(loaded[i].timestamp, orig[i].timestamp) << "at index " << i;
+    EXPECT_EQ(states[i].item_id, orig[i].item_id) << "at index " << i;
+    EXPECT_EQ(states[i].score, orig[i].score) << "at index " << i;
+    EXPECT_EQ(states[i].timestamp, orig[i].timestamp) << "at index " << i;
+    EXPECT_EQ(states[i].decay_log, orig[i].decay_log) << "at index " << i;
   }
-
-  // Explicitly assert the types/timestamps survived (not defaulted to ADD/now).
-  EXPECT_EQ(loaded[0].type, events::EventType::ADD);
-  EXPECT_EQ(loaded[1].type, events::EventType::SET);
-  EXPECT_EQ(loaded[2].type, events::EventType::DEL);
-  EXPECT_EQ(loaded[0].timestamp, kTs1);
-  EXPECT_EQ(loaded[1].timestamp, kTs2);
-  EXPECT_EQ(loaded[2].timestamp, kTs3);
+  EXPECT_EQ(states[0].item_id, "item1");
+  EXPECT_EQ(states[0].timestamp, kTs1);
 }
 
 // ---------------------------------------------------------------------------
@@ -995,7 +959,7 @@ TEST_F(SnapshotFormatV1Test, SnapshotWhoseWholeFileCrcIsZeroLoads) {
   EXPECT_EQ(loaded_vectors.GetVectorCount(), vector_store_->GetVectorCount());
 }
 
-TEST_F(SnapshotFormatV1Test, DeclaredFileAboveTotalCapIsRejected) {
+TEST_F(SnapshotFormatV1Test, DeclaredFileSizeAboveTheActualSizeIsRejected) {
   PopulateStores();
   const std::string path = TestFilePath("oversized_declared_file.dmp");
   ASSERT_TRUE(WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_).has_value());
@@ -1039,7 +1003,7 @@ TEST_F(SnapshotFormatV1Test, HugeVectorDimensionIsRejectedBeforeAllocation) {
 //
 // The section bytes are built by hand because no writer can produce this state
 // any more: every ingestion path validates, so a self-edge can only arrive from
-// an untrusted file.
+// an untrusted file. The layout is the version 2 one, whose edges are floats.
 // ---------------------------------------------------------------------------
 TEST_F(SnapshotFormatV1Test, RestoreRejectsASnapshotCarryingASelfEdge) {
   const auto encode_section = [](const std::string& item1, const std::string& item2, float score) {
@@ -1064,7 +1028,7 @@ TEST_F(SnapshotFormatV1Test, RestoreRejectsASnapshotCarryingASelfEdge) {
   {
     std::istringstream input(encode_section("aaa", "bbb", 1.5F), std::ios::binary);
     events::CoOccurrenceIndex co_index;
-    auto result = DeserializeCoOccurrenceIndex(input, co_index);
+    auto result = DeserializeCoOccurrenceIndex(input, co_index, 2);
     ASSERT_TRUE(result.has_value()) << result.error().message();
     EXPECT_FLOAT_EQ(co_index.GetScore("aaa", "bbb"), 1.5F);
   }
@@ -1072,7 +1036,7 @@ TEST_F(SnapshotFormatV1Test, RestoreRejectsASnapshotCarryingASelfEdge) {
   {
     std::istringstream input(encode_section("aaa", "aaa", 1.5F), std::ios::binary);
     events::CoOccurrenceIndex co_index;
-    auto result = DeserializeCoOccurrenceIndex(input, co_index);
+    auto result = DeserializeCoOccurrenceIndex(input, co_index, 2);
     EXPECT_FALSE(result.has_value()) << "a self-edge must not load";
     EXPECT_EQ(co_index.GetScore("aaa", "aaa"), 0.0F);
   }
@@ -1080,8 +1044,33 @@ TEST_F(SnapshotFormatV1Test, RestoreRejectsASnapshotCarryingASelfEdge) {
   {
     std::istringstream input(encode_section("aaa", "bbb", std::numeric_limits<float>::quiet_NaN()), std::ios::binary);
     events::CoOccurrenceIndex co_index;
-    auto result = DeserializeCoOccurrenceIndex(input, co_index);
+    auto result = DeserializeCoOccurrenceIndex(input, co_index, 2);
     EXPECT_FALSE(result.has_value()) << "a non-finite score must not load";
+  }
+
+  // The current layout carries rows verbatim and goes through the same validation.
+  {
+    std::ostringstream encoded(std::ios::binary);
+    const auto write_raw = [&encoded](const auto& value) {
+      encoded.write(reinterpret_cast<const char*>(&value), sizeof(value));  // NOLINT
+    };
+    const auto write_string = [&](const std::string& text) {
+      write_raw(static_cast<uint32_t>(text.size()));
+      encoded.write(text.data(), static_cast<std::streamsize>(text.size()));
+    };
+    write_raw(0.0);          // decay_log
+    write_raw(-1.0);         // floor_log
+    write_raw(uint64_t{0});  // last_decay_time
+    write_raw(uint32_t{1});  // one row
+    write_string("aaa");
+    write_raw(0.0);          // row decay_log
+    write_raw(uint32_t{1});  // one neighbour
+    write_string("aaa");
+    write_raw(1.5);
+    std::istringstream input(encoded.str(), std::ios::binary);
+    events::CoOccurrenceIndex co_index;
+    auto result = DeserializeCoOccurrenceIndex(input, co_index, snapshot_format::kCurrentVersion);
+    EXPECT_FALSE(result.has_value()) << "a self-edge row must not load";
   }
 }
 
@@ -1089,58 +1078,32 @@ TEST_F(SnapshotFormatV1Test, ImpossibleRecordCountsAreRejectedBeforeIteration) {
   const uint32_t impossible_count = std::numeric_limits<uint32_t>::max();
 
   std::string count_only(reinterpret_cast<const char*>(&impossible_count), sizeof(impossible_count));
-  std::istringstream event_input(count_only, std::ios::binary);
-  config::EventsConfig events_config;
-  events::EventStore events(events_config);
-  EXPECT_FALSE(DeserializeEventStore(event_input, events).has_value());
+  for (const uint32_t version : {2U, snapshot_format::kCurrentVersion}) {
+    std::istringstream event_input(count_only, std::ios::binary);
+    config::EventsConfig events_config;
+    events::EventStore events(events_config);
+    EXPECT_FALSE(DeserializeEventStore(event_input, events, version).has_value()) << "version " << version;
+  }
 
   std::istringstream co_input(count_only, std::ios::binary);
   events::CoOccurrenceIndex co_index;
-  EXPECT_FALSE(DeserializeCoOccurrenceIndex(co_input, co_index).has_value());
+  EXPECT_FALSE(DeserializeCoOccurrenceIndex(co_input, co_index, 2).has_value());
+
+  // The current co-occurrence layout puts the decay state ahead of the count.
+  std::string decay_then_count;
+  for (const double value : {0.0, -1.0}) {
+    decay_then_count.append(reinterpret_cast<const char*>(&value), sizeof(value));  // NOLINT
+  }
+  const uint64_t last_decay_time = 0;
+  decay_then_count.append(reinterpret_cast<const char*>(&last_decay_time), sizeof(last_decay_time));  // NOLINT
+  decay_then_count += count_only;
+  std::istringstream rows_input(decay_then_count, std::ios::binary);
+  events::CoOccurrenceIndex rows_index;
+  EXPECT_FALSE(DeserializeCoOccurrenceIndex(rows_input, rows_index, snapshot_format::kCurrentVersion).has_value());
 
   std::istringstream metadata_input(count_only, std::ios::binary);
   vectors::MetadataStore metadata;
   EXPECT_FALSE(DeserializeMetadataStore(metadata_input, metadata).has_value());
-}
-
-namespace {
-
-/// Deterministic contents captured by the version 2 compatibility fixture.
-void PopulateVersion2FixtureStores(events::EventStore& event_store, events::CoOccurrenceIndex& co_index,
-                                   vectors::VectorStore& vector_store, vectors::MetadataStore& metadata_store) {
-  ASSERT_TRUE(event_store.AddEvent("ctx_a", "alpha", 100, events::EventType::ADD, 1'700'000'000).has_value());
-  ASSERT_TRUE(event_store.AddEvent("ctx_a", "beta", 50, events::EventType::ADD, 1'700'000'060).has_value());
-  ASSERT_TRUE(event_store.AddEvent("ctx_b", "beta", 30, events::EventType::SET, 1'700'000'120).has_value());
-  ASSERT_TRUE(co_index.SetScore("alpha", "beta", 1.5F).has_value());
-  ASSERT_TRUE(vector_store.SetVector("alpha", {0.25F, 0.5F, 0.75F}, false).has_value());
-  ASSERT_TRUE(vector_store.SetVector("beta", {1.0F, 0.0F, 0.0F}, false).has_value());
-  metadata_store.Set("alpha", {{"genre", std::string("jazz")}, {"year", int64_t{1999}}});
-  event_store.DeleteItem("gamma");
-  event_store.DeleteItem("delta");
-  co_index.RestoreItemScore("alpha", 150.0);
-  co_index.RestoreItemScore("beta", 80.5);
-}
-
-}  // namespace
-
-TEST_F(SnapshotFormatV1Test, DISABLED_RegenerateVersion2Fixture) {
-  config::EventsConfig events_cfg;
-  config::VectorsConfig vectors_cfg;
-  events::EventStore event_store(events_cfg);
-  events::CoOccurrenceIndex co_index;
-  vectors::VectorStore vector_store(vectors_cfg);
-  vectors::MetadataStore metadata_store;
-  PopulateVersion2FixtureStores(event_store, co_index, vector_store, metadata_store);
-
-  const std::string staged = TestFilePath("regenerated_v2_fixture.dmp");
-  config::Config fixture_config;
-  auto written =
-      WriteSnapshotV1(staged, fixture_config, event_store, co_index, vector_store, nullptr, nullptr, &metadata_store);
-  ASSERT_TRUE(written.has_value()) << written.error().message();
-
-  std::error_code copy_error;
-  fs::copy_file(staged, NVECD_SNAPSHOT_V2_FIXTURE, fs::copy_options::overwrite_existing, copy_error);
-  ASSERT_FALSE(copy_error) << copy_error.message();
 }
 
 TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
@@ -1150,20 +1113,18 @@ TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
   auto read_result = loaded.LoadWithMetadata(NVECD_SNAPSHOT_V2_FIXTURE);
   ASSERT_TRUE(read_result.has_value()) << "stored snapshot no longer opens: " << read_result.error().message();
 
-  const auto ctx_a = loaded.loaded_events.GetEvents("ctx_a");
+  const auto ctx_a = loaded.loaded_events.GetStates("ctx_a");
   ASSERT_EQ(ctx_a.size(), 2U);
   EXPECT_EQ(ctx_a[0].item_id, "alpha");
   EXPECT_EQ(ctx_a[0].score, 100);
-  EXPECT_EQ(ctx_a[0].type, events::EventType::ADD);
   EXPECT_EQ(ctx_a[0].timestamp, 1'700'000'000U);
   EXPECT_EQ(ctx_a[1].item_id, "beta");
   EXPECT_EQ(ctx_a[1].score, 50);
   EXPECT_EQ(ctx_a[1].timestamp, 1'700'000'060U);
-  const auto ctx_b = loaded.loaded_events.GetEvents("ctx_b");
+  const auto ctx_b = loaded.loaded_events.GetStates("ctx_b");
   ASSERT_EQ(ctx_b.size(), 1U);
   EXPECT_EQ(ctx_b[0].item_id, "beta");
   EXPECT_EQ(ctx_b[0].score, 30);
-  EXPECT_EQ(ctx_b[0].type, events::EventType::SET);
   EXPECT_EQ(ctx_b[0].timestamp, 1'700'000'120U);
 
   EXPECT_EQ(loaded.loaded_co.GetScore("alpha", "beta"), 1.5F);
@@ -1196,4 +1157,227 @@ TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
   snapshot_format::IntegrityError integrity_error;
   auto verified = VerifySnapshotIntegrity(NVECD_SNAPSHOT_V2_FIXTURE, integrity_error);
   EXPECT_TRUE(verified.has_value()) << integrity_error.message;
+}
+
+// ---------------------------------------------------------------------------
+// Current format: wide section lengths, states, raw rows and decay positions.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+class SnapshotFormatV3Test : public SnapshotFormatV1Test {};
+
+/// Every state of every context, in recency order and in context order, matches.
+void ExpectSameStates(const events::EventStore& expected, const events::EventStore& actual) {
+  const auto contexts = expected.GetContextsByWriteRecency();
+  ASSERT_EQ(actual.GetContextsByWriteRecency(), contexts);
+  for (const auto& ctx : contexts) {
+    const auto want = expected.GetStates(ctx);
+    const auto got = actual.GetStates(ctx);
+    ASSERT_EQ(got.size(), want.size()) << ctx;
+    for (size_t i = 0; i < want.size(); ++i) {
+      EXPECT_EQ(got[i].item_id, want[i].item_id) << ctx << " #" << i;
+      EXPECT_EQ(got[i].score, want[i].score) << ctx << " #" << i;
+      EXPECT_EQ(got[i].timestamp, want[i].timestamp) << ctx << " #" << i;
+      EXPECT_EQ(got[i].decay_log, want[i].decay_log) << ctx << " #" << i;
+    }
+  }
+}
+
+/// Decay scalars, every raw row with its position, and every stored popularity value match exactly.
+void ExpectSameIndex(const events::CoOccurrenceIndex& expected, const events::CoOccurrenceIndex& actual) {
+  const auto want_decay = expected.GetDecayState();
+  const auto got_decay = actual.GetDecayState();
+  EXPECT_EQ(got_decay.decay_log, want_decay.decay_log);
+  EXPECT_EQ(got_decay.floor_log, want_decay.floor_log);
+  EXPECT_EQ(got_decay.last_decay_time, want_decay.last_decay_time);
+  EXPECT_EQ(got_decay.popularity_base_log, want_decay.popularity_base_log);
+
+  auto rows = expected.GetRowItems();
+  auto loaded_rows = actual.GetRowItems();
+  std::sort(rows.begin(), rows.end());
+  std::sort(loaded_rows.begin(), loaded_rows.end());
+  ASSERT_EQ(loaded_rows, rows);
+  for (const auto& item : rows) {
+    const auto want = expected.GetRawRow(item);
+    const auto got = actual.GetRawRow(item);
+    ASSERT_TRUE(want.has_value()) << item;
+    ASSERT_TRUE(got.has_value()) << item;
+    EXPECT_EQ(got->decay_log, want->decay_log) << item;
+    EXPECT_EQ(got->neighbors, want->neighbors) << item;
+  }
+  EXPECT_EQ(actual.GetStoredItemScores(), expected.GetStoredItemScores());
+}
+
+/// Run the sweeper until it completes one full pass.
+void SweepOnePass(events::CoOccurrenceIndex& index) {
+  const uint64_t passes = index.GetStatistics().sweep_passes;
+  for (int slice = 0; slice < 10000 && index.GetStatistics().sweep_passes == passes; ++slice) {
+    index.SweepSlice(std::chrono::milliseconds(10));
+  }
+  ASSERT_GT(index.GetStatistics().sweep_passes, passes) << "the sweeper never finished a pass";
+}
+
+}  // namespace
+
+TEST_F(SnapshotFormatV3Test, SectionLengthBeyondFourGibRoundTrips) {
+  const uint64_t five_gib = 5ULL * 1024ULL * 1024ULL * 1024ULL;
+  std::vector<uint8_t> encoded;
+  snapshot_format::EncodeSectionLength(five_gib, encoded);
+  ASSERT_EQ(encoded.size(), snapshot_format::kSectionLengthSize);
+  uint64_t decoded = 0;
+  for (size_t byte = 0; byte < encoded.size(); ++byte) {
+    decoded |= static_cast<uint64_t>(encoded[byte]) << (8U * byte);
+  }
+  EXPECT_EQ(decoded, five_gib);
+
+  EXPECT_TRUE(snapshot_format::ValidateSectionLength(five_gib, five_gib).has_value());
+  EXPECT_TRUE(snapshot_format::ValidateSectionLength(five_gib, five_gib + 1).has_value());
+  const auto beyond = snapshot_format::ValidateSectionLength(five_gib + 1, five_gib);
+  ASSERT_FALSE(beyond.has_value());
+  EXPECT_EQ(beyond.error().code(), utils::ErrorCode::kStorageDumpReadError);
+  EXPECT_FALSE(snapshot_format::ValidateSectionLength(std::numeric_limits<uint64_t>::max(), five_gib).has_value());
+}
+
+TEST_F(SnapshotFormatV3Test, LoadsVersionTwoAndFoldsEventsIntoStates) {
+  LoadedStores loaded;
+  auto read_result = loaded.LoadWithMetadata(NVECD_SNAPSHOT_V2_FIXTURE);
+  ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
+
+  // Carried-over edges and popularity sit at position 1; carried-over states at the floor 0.
+  const auto decay = loaded.loaded_co.GetDecayState();
+  EXPECT_EQ(decay.decay_log, 1.0);
+  EXPECT_EQ(decay.floor_log, 0.0);
+  EXPECT_EQ(decay.last_decay_time, 0U);
+  EXPECT_EQ(decay.popularity_base_log, 1.0);
+
+  const auto ctx_a = loaded.loaded_events.GetStates("ctx_a");
+  ASSERT_EQ(ctx_a.size(), 2U);
+  EXPECT_EQ(ctx_a[0].item_id, "alpha");
+  EXPECT_EQ(ctx_a[0].score, 100);
+  EXPECT_EQ(ctx_a[0].timestamp, 1'700'000'000U);
+  EXPECT_EQ(ctx_a[0].decay_log, 0.0);
+  EXPECT_EQ(ctx_a[1].item_id, "beta");
+  EXPECT_EQ(ctx_a[1].score, 50);
+  EXPECT_EQ(ctx_a[1].timestamp, 1'700'000'060U);
+  EXPECT_EQ(ctx_a[1].decay_log, 0.0);
+  const auto ctx_b = loaded.loaded_events.GetStates("ctx_b");
+  ASSERT_EQ(ctx_b.size(), 1U);
+  EXPECT_EQ(ctx_b[0].item_id, "beta");
+  EXPECT_EQ(ctx_b[0].score, 30);
+  EXPECT_EQ(ctx_b[0].timestamp, 1'700'000'120U);
+  EXPECT_EQ(ctx_b[0].decay_log, 0.0);
+
+  EXPECT_EQ(loaded.loaded_co.GetScore("alpha", "beta"), 1.5F);
+  EXPECT_EQ(loaded.loaded_co.GetAllItemScores(),
+            (std::vector<std::pair<std::string, double>>{{"alpha", 150.0}, {"beta", 80.5}}));
+
+  // Saving again writes the current version, which reloads to the same stores.
+  const std::string path = TestFilePath("upgraded_from_v2.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, loaded.loaded_config, loaded.loaded_events, loaded.loaded_co, loaded.loaded_vectors,
+                              nullptr, nullptr, &loaded.loaded_metadata)
+                  .has_value());
+  SnapshotInfo info;
+  ASSERT_TRUE(GetSnapshotInfo(path, info).has_value());
+  EXPECT_EQ(info.version, snapshot_format::kCurrentVersion);
+
+  LoadedStores reloaded;
+  auto reread = reloaded.LoadWithMetadata(path);
+  ASSERT_TRUE(reread.has_value()) << reread.error().message();
+  ExpectSameStates(loaded.loaded_events, reloaded.loaded_events);
+  ExpectSameIndex(loaded.loaded_co, reloaded.loaded_co);
+  EXPECT_EQ(reloaded.loaded_events.GetDeletedItems(), (std::vector<std::string>{"delta", "gamma"}));
+}
+
+TEST_F(SnapshotFormatV3Test, LegacyStatesRetractNothing) {
+  LoadedStores loaded;
+  auto read_result = loaded.Load(NVECD_SNAPSHOT_V2_FIXTURE);
+  ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
+  auto& store = loaded.loaded_events;
+  auto& index = loaded.loaded_co;
+
+  // Replacing a carried-over state subtracts nothing it never contributed.
+  auto deleted = store.ApplyEvent("ctx_a", "beta", 0, events::EventType::DEL, 1'700'000'200, index.GetDecayLog());
+  ASSERT_TRUE(deleted.has_value()) << deleted.error().message();
+  if (deleted->transition.has_value()) {
+    index.ApplyTransition(*deleted->transition, {});
+  }
+  EXPECT_EQ(index.GetScore("alpha", "beta"), 1.5F);
+
+  // Neither does removing a context made of carried-over states.
+  auto removed = store.RemoveContext("ctx_a");
+  ASSERT_TRUE(removed.has_value());
+  index.RetractContext(std::move(*removed), {});
+  EXPECT_EQ(index.GetScore("alpha", "beta"), 1.5F);
+  EXPECT_EQ(index.GetScore("beta", "alpha"), 1.5F);
+  EXPECT_EQ(index.GetAllItemScores(), (std::vector<std::pair<std::string, double>>{{"alpha", 150.0}, {"beta", 80.5}}));
+}
+
+TEST_F(SnapshotFormatV3Test, RoundTripPreservesRowsStatesAndDecayState) {
+  events::CoOccurrenceIndex::Config index_config;
+  index_config.min_support = 5.0F;
+  test::EventFeed feed(index_config);
+
+  feed.Apply("u1", "a", 100, events::EventType::SET, 1000);
+  feed.Apply("u1", "b", 100, events::EventType::SET, 1000);
+  feed.Apply("u2", "c", 3, events::EventType::SET, 1100);
+  feed.Apply("u2", "d", 3, events::EventType::SET, 1100);
+  // c-d falls to 4.5, below min_support, and is left for the sweeper.
+  feed.index.ApplyDecay(0.5, 2000);
+  feed.Apply("u3", "a", 10, events::EventType::SET, 2100);
+  feed.Apply("u3", "e", 20, events::EventType::SET, 2100);
+  feed.index.ApplyDecay(0.9, 3000);
+  feed.Apply("u1", "b", 50, events::EventType::SET, 3100);
+
+  SweepOnePass(feed.index);
+  EXPECT_GT(feed.index.GetStatistics().sweep_removed, 0U);
+  EXPECT_EQ(feed.index.GetScore("c", "d"), 0.0F);
+
+  const std::string path = TestFilePath("states_rows_decay.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, feed.store, feed.index, *vector_store_).has_value());
+
+  config::Config loaded_config;
+  events::EventStore loaded_store(test::FeedEventsConfig());
+  events::CoOccurrenceIndex loaded_index(index_config);
+  config::VectorsConfig vectors_cfg;
+  vectors::VectorStore loaded_vectors(vectors_cfg);
+  auto read_result = ReadSnapshotV1(path, loaded_config, loaded_store, loaded_index, loaded_vectors);
+  ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
+
+  // u1 was written last, so it is the most recently written context.
+  EXPECT_EQ(loaded_store.GetContextsByWriteRecency(), (std::vector<std::string>{"u2", "u3", "u1"}));
+  ExpectSameStates(feed.store, loaded_store);
+  ExpectSameIndex(feed.index, loaded_index);
+  EXPECT_EQ(loaded_index.GetDecayLog(), feed.index.GetDecayLog());
+  EXPECT_EQ(loaded_index.GetLastDecayTime(), 3000U);
+  EXPECT_EQ(loaded_index.GetScore("a", "b"), feed.index.GetScore("a", "b"));
+  EXPECT_EQ(loaded_index.GetScore("a", "e"), feed.index.GetScore("a", "e"));
+}
+
+TEST_F(SnapshotFormatV3Test, RejectsStatePositionAboveTheIndex) {
+  events::ItemState state;
+  state.item_id = "x";
+  state.score = 10;
+  state.timestamp = 1000;
+
+  // Control: a state at the index's own position loads.
+  state.decay_log = co_index_->GetDecayLog();
+  ASSERT_TRUE(event_store_->RestoreState("ctx", state).has_value());
+  const std::string path = TestFilePath("state_position.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_).has_value());
+  {
+    LoadedStores loaded;
+    auto read_result = loaded.Load(path);
+    EXPECT_TRUE(read_result.has_value()) << read_result.error().message();
+  }
+
+  // A state stamped past the index claims a decay the index never applied.
+  state.item_id = "y";
+  state.decay_log = co_index_->GetDecayLog() + 1.0;
+  ASSERT_TRUE(event_store_->RestoreState("ctx", state).has_value());
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_).has_value());
+  LoadedStores loaded;
+  auto read_result = loaded.Load(path);
+  ASSERT_FALSE(read_result.has_value());
+  EXPECT_EQ(read_result.error().code(), utils::ErrorCode::kStorageDumpReadError);
 }

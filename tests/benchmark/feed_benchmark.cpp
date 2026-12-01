@@ -64,7 +64,7 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
     expected_removed += static_cast<size_t>(contains_target);
     for (size_t j = 0; j < items.size(); ++j) {
       const std::string& item = contains_target && j == 0 ? target : items[j];
-      const auto added = store.AddEvent(ctx, item, 1, events::EventType::ADD, kTimestamp);
+      const auto added = store.ApplyEvent(ctx, item, 1, events::EventType::ADD, kTimestamp, 0.0);
       if (!added) {
         FAIL() << added.error().message();
       }
@@ -72,7 +72,7 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
   }
   ASSERT_EQ(store.GetContextCount(), kMillion);
   ASSERT_EQ(store.GetTotalEventCount(), kMillion * kEventsPerContext);
-  ASSERT_EQ(store.GetEvents("ctx_0").size(), kEventsPerContext);
+  ASSERT_EQ(store.GetStates("ctx_0").size(), kEventsPerContext);
   ASSERT_GT(expected_removed, 0U);
 
   const auto start = Clock::now();
@@ -80,10 +80,10 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
   const auto end = Clock::now();
 
   ASSERT_TRUE(deletion.newly_deleted);
-  ASSERT_EQ(deletion.events_removed, expected_removed);
+  ASSERT_EQ(deletion.states_removed, expected_removed);
   ASSERT_EQ(deletion.contexts_removed, 0U);
   std::cout << "DISABLED_ItemdelScanAtOneMillionContexts: " << std::fixed << std::setprecision(3)
-            << Milliseconds(end - start).count() << " ms events_removed=" << deletion.events_removed
+            << Milliseconds(end - start).count() << " ms states_removed=" << deletion.states_removed
             << " contexts_removed=" << deletion.contexts_removed << '\n';
 }
 

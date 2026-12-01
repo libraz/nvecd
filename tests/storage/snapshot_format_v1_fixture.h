@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -75,23 +76,22 @@ class SnapshotFormatV1Test : public ::testing::Test {
 
   std::string TestFilePath(const std::string& name) { return (test_dir_ / name).string(); }
 
+  /// @brief Apply one event to the event store and its transition to the index, as the server does
+  void ApplyEvent(const std::string& ctx, const std::string& item_id, int score,
+                  events::EventType type = events::EventType::ADD, uint64_t timestamp = 0) {
+    auto result = event_store_->ApplyEvent(ctx, item_id, score, type, timestamp, co_index_->GetDecayLog());
+    ASSERT_TRUE(result.has_value()) << "ApplyEvent " << ctx << "/" << item_id << " failed";
+    if (result->transition.has_value()) {
+      co_index_->ApplyTransition(*result->transition, {});
+    }
+  }
+
   /// @brief Populate stores with test data for round-trip verification
   void PopulateStores() {
-    // Add events to two contexts
-    auto r1 = event_store_->AddEvent("ctx1", "item1", 100, events::EventType::ADD);
-    ASSERT_TRUE(r1.has_value()) << "AddEvent ctx1/item1 failed";
-    auto r2 = event_store_->AddEvent("ctx1", "item2", 80, events::EventType::ADD);
-    ASSERT_TRUE(r2.has_value()) << "AddEvent ctx1/item2 failed";
-    auto r3 = event_store_->AddEvent("ctx2", "item2", 90, events::EventType::ADD);
-    ASSERT_TRUE(r3.has_value()) << "AddEvent ctx2/item2 failed";
-    auto r4 = event_store_->AddEvent("ctx2", "item3", 70, events::EventType::ADD);
-    ASSERT_TRUE(r4.has_value()) << "AddEvent ctx2/item3 failed";
-
-    // Build co-occurrence from events
-    auto events_ctx1 = event_store_->GetEvents("ctx1");
-    co_index_->UpdateFromEvents("ctx1", events_ctx1);
-    auto events_ctx2 = event_store_->GetEvents("ctx2");
-    co_index_->UpdateFromEvents("ctx2", events_ctx2);
+    ApplyEvent("ctx1", "item1", 100);
+    ApplyEvent("ctx1", "item2", 80);
+    ApplyEvent("ctx2", "item2", 90);
+    ApplyEvent("ctx2", "item3", 70);
 
     // Add vectors (3-dimensional for simplicity)
     auto v1 = vector_store_->SetVector("item1", {0.1f, 0.2f, 0.3f});

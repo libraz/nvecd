@@ -62,6 +62,7 @@ enum class WalOpType : uint8_t {
   kMetaDel = 6,                  ///< Metadata deletion
   kCoOccurrenceMaintenance = 7,  ///< Durable decay/prune epoch
   kItemDel = 8,                  ///< Permanent item deletion
+  kCtxDel = 9,                   ///< Context removal
 };
 
 /**

@@ -499,35 +499,104 @@ TEST(WalCodecTest, ItemdelIsNeverAnIntendedReplayGap) {
   }
 }
 
-TEST(WalCodecTest, MaintenanceRecordRoundTripsAndIsLittleEndian) {
-  const auto payload = EncodeMaintenance(0.5, true);
+TEST(WalCodecTest, CtxdelRoundTrips) {
+  Command cmd;
+  cmd.type = CommandType::kCtxdel;
+  cmd.ctx = "user-42";
+
+  EXPECT_EQ(WalOpForCommand(cmd), WalOpType::kCtxDel);
+  EXPECT_EQ(static_cast<uint8_t>(WalOpType::kCtxDel), 9);
+
+  // str ctx: u32 length, then the bytes.
+  const std::vector<uint8_t> expected = {0x07, 0x00, 0x00, 0x00, 'u', 's', 'e', 'r', '-', '4', '2'};
+  EXPECT_EQ(EncodeCommand(cmd), expected);
+
+  auto decoded = DecodeWalRecord(MakeRecord(cmd));
+  ASSERT_TRUE(decoded.has_value()) << decoded.error().to_string();
+  EXPECT_EQ(decoded->type, CommandType::kCtxdel);
+  EXPECT_EQ(decoded->ctx, "user-42");
+  EXPECT_TRUE(decoded->id.empty());
+}
+
+TEST(WalCodecTest, CtxdelRejectsTruncationAndTrailingBytes) {
+  Command cmd;
+  cmd.type = CommandType::kCtxdel;
+  cmd.ctx = "user-42";
+  ExpectTrailingByteRejected(cmd, "CTXDEL");
+
+  auto record = MakeRecord(cmd);
+  record.payload.pop_back();
+  auto truncated = DecodeWalRecord(record);
+  ASSERT_FALSE(truncated.has_value());
+  EXPECT_EQ(truncated.error().code(), utils::ErrorCode::kStorageCorrupted);
+}
+
+TEST(WalCodecTest, CtxdelIsNeverAnIntendedReplayGap) {
+  for (const auto code :
+       {utils::ErrorCode::kVectorNotFound, utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument,
+        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandParseError,
+        utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError, utils::ErrorCode::kStorageCorrupted,
+        utils::ErrorCode::kInternalError}) {
+    EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kCtxDel, code)) << static_cast<int>(code);
+  }
+}
+
+TEST(WalCodecTest, MaintenanceRecordIsLittleEndianAndNeverAsksForAPrune) {
+  const auto payload = EncodeMaintenance(0.5, 0x0102030405060708ULL);
+  ASSERT_EQ(kMaintenancePayloadSize, 17U);
   ASSERT_EQ(payload.size(), kMaintenancePayloadSize);
   // 0.5 is 0x3FE0000000000000: the high bytes sit at the end of the f64.
   EXPECT_EQ(payload[6], 0xE0);
   EXPECT_EQ(payload[7], 0x3F);
-  EXPECT_EQ(payload[8], 1);
+  EXPECT_EQ(payload[8], 0);
+  const std::vector<uint8_t> time_bytes(payload.begin() + 9, payload.end());
+  EXPECT_EQ(time_bytes, (std::vector<uint8_t>{0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01}));
+}
 
-  auto decoded = DecodeMaintenance(payload);
-  ASSERT_TRUE(decoded.has_value());
-  EXPECT_DOUBLE_EQ(decoded->alpha, 0.5);
-  EXPECT_TRUE(decoded->prune);
+TEST(WalCodecTest, MaintenanceDecodesBothPayloadSizes) {
+  // The frame timestamp is a different second from the payload's, so the test shows which one is read.
+  constexpr uint64_t kFrameTimestampUs = 1'700'000'123'999'999ULL;
 
-  auto no_prune = DecodeMaintenance(EncodeMaintenance(0.9, false));
-  ASSERT_TRUE(no_prune.has_value());
-  EXPECT_FALSE(no_prune->prune);
+  auto current = DecodeMaintenance(EncodeMaintenance(0.25, 1'800'000'000ULL), kFrameTimestampUs);
+  ASSERT_TRUE(current.has_value()) << current.error().to_string();
+  EXPECT_EQ(current->alpha, 0.25);
+  EXPECT_FALSE(current->prune);
+  EXPECT_EQ(current->decay_time_sec, 1'800'000'000ULL);
+
+  // f64 alpha, u8 prune: the decay time comes from the record frame, in whole seconds.
+  ASSERT_EQ(kLegacyMaintenancePayloadSize, 9U);
+  auto legacy_payload = EncodeMaintenance(0.25, 0);
+  legacy_payload.resize(kLegacyMaintenancePayloadSize);
+  legacy_payload[8] = 1;
+  auto legacy = DecodeMaintenance(legacy_payload, kFrameTimestampUs);
+  ASSERT_TRUE(legacy.has_value()) << legacy.error().to_string();
+  EXPECT_EQ(legacy->alpha, 0.25);
+  EXPECT_TRUE(legacy->prune);
+  EXPECT_EQ(legacy->decay_time_sec, 1'700'000'123ULL);
+
+  // A current payload may still carry the prune flag an older writer set.
+  auto pruning_payload = EncodeMaintenance(0.25, 1'800'000'000ULL);
+  pruning_payload[8] = 1;
+  auto pruning = DecodeMaintenance(pruning_payload, kFrameTimestampUs);
+  ASSERT_TRUE(pruning.has_value());
+  EXPECT_TRUE(pruning->prune);
+  EXPECT_EQ(pruning->decay_time_sec, 1'800'000'000ULL);
 }
 
 TEST(WalCodecTest, MaintenanceRecordRejectsMalformedPayloads) {
-  auto payload = EncodeMaintenance(0.5, false);
+  const auto payload = EncodeMaintenance(0.5, 1'800'000'000ULL);
   auto bad_flag = payload;
-  bad_flag.back() = 2;
-  EXPECT_EQ(DecodeMaintenance(bad_flag).error().code(), utils::ErrorCode::kWalCorrupted);
+  bad_flag[8] = 2;
+  EXPECT_EQ(DecodeMaintenance(bad_flag, 0).error().code(), utils::ErrorCode::kWalCorrupted);
 
-  auto truncated = payload;
-  truncated.pop_back();
-  EXPECT_EQ(DecodeMaintenance(truncated).error().code(), utils::ErrorCode::kWalCorrupted);
+  // Every size other than the two layouts, including one byte either side of each.
+  for (const size_t size : {size_t{0}, size_t{8}, size_t{10}, size_t{16}, size_t{18}}) {
+    auto resized = payload;
+    resized.resize(size);
+    EXPECT_EQ(DecodeMaintenance(resized, 0).error().code(), utils::ErrorCode::kWalCorrupted) << size;
+  }
 
-  EXPECT_EQ(DecodeMaintenance(EncodeMaintenance(2.0, false)).error().code(), utils::ErrorCode::kWalCorrupted);
+  EXPECT_EQ(DecodeMaintenance(EncodeMaintenance(2.0, 1), 0).error().code(), utils::ErrorCode::kWalCorrupted);
 }
 
 }  // namespace

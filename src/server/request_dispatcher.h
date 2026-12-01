@@ -60,7 +60,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
  * @brief Whether the read-only state refuses a command, on either surface
  *
  * The one admission decision for both TCP and HTTP. Only store-mutating
- * commands (EVENT, VECSET, VECDEL, METASET, ITEMDEL) are refused; reads and admin
+ * commands (EVENT, VECSET, VECDEL, METASET, ITEMDEL, CTXDEL) are refused; reads and admin
  * commands reach their handlers, which report their own concurrency errors.
  * The refusal names the actual cause: a lock-mode snapshot holding the write
  * barrier, or the durability fail-stop latch.
@@ -166,8 +166,9 @@ class RequestDispatcher {
    * in-memory state is reconstructed by the same code path live traffic uses.
    * This must never re-append to the WAL: callers perform replay while
    * HandlerContext::wal is still null, so the append inside ApplyWrite is
-   * skipped. An EVENT record is appended through EventStore::ReplayEvent
-   * instead, because the live run already made its dedup decision.
+   * skipped. An EVENT record is applied through EventStore::ReplayEvent
+   * instead, because the live run already made its dedup decision. A
+   * co-occurrence maintenance record is applied to the index directly.
    *
    * Recovery is fail-closed. A decode failure, a CRC mismatch, a torn record
    * or any apply error other than the cases below is corruption: it is

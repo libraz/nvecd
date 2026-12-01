@@ -24,6 +24,8 @@ constexpr uint32_t kTypedMetadataMagic = 0x314D564EU;  // Bytes: "NVM1"
 
 enum class MetadataValueTag : uint8_t { kString, kInt64, kDouble, kBool };
 
+constexpr uint64_t kMicrosPerSecond = 1'000'000;
+
 /// Append a little-endian integer of type T to the buffer.
 template <typename T>
 void AppendLE(std::vector<uint8_t>& buf, T value) {
@@ -224,6 +226,8 @@ storage::WalOpType WalOpForCommand(const Command& cmd) {
       return WalOpType::kMetaSet;
     case CommandType::kItemdel:
       return WalOpType::kItemDel;
+    case CommandType::kCtxdel:
+      return WalOpType::kCtxDel;
     default:
       // Unsupported command types should never reach the WAL.
       return WalOpType::kVecSet;
@@ -259,6 +263,11 @@ std::vector<uint8_t> EncodeCommand(const Command& cmd) {
     case CommandType::kItemdel: {
       // VECDEL and ITEMDEL: str id
       AppendString(buf, cmd.id);
+      break;
+    }
+    case CommandType::kCtxdel: {
+      // CTXDEL: str ctx
+      AppendString(buf, cmd.ctx);
       break;
     }
     case CommandType::kMetaset: {
@@ -304,6 +313,8 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
     case WalOpType::kCoOccurrenceMaintenance:
     // ITEMDEL succeeds for an id no store holds, so it has no absence to tolerate.
     case WalOpType::kItemDel:
+    // CTXDEL succeeds for a context the store does not hold.
+    case WalOpType::kCtxDel:
       // Nothing the vector configuration can omit is involved in these.
       return false;
   }
@@ -403,6 +414,16 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
       }
       break;
     }
+    case WalOpType::kCtxDel: {
+      cmd.type = CommandType::kCtxdel;
+      if (!reader.ReadString(cmd.ctx)) {
+        return utils::MakeUnexpected(TruncatedError("CTXDEL ctx"));
+      }
+      if (reader.remaining() > 0) {
+        return utils::MakeUnexpected(TrailingBytesError("CTXDEL"));
+      }
+      break;
+    }
     case WalOpType::kMetaSet: {
       cmd.type = CommandType::kMetaset;
       if (!reader.ReadString(cmd.id)) {
@@ -436,16 +457,18 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
   return cmd;
 }
 
-std::vector<uint8_t> EncodeMaintenance(double alpha, bool prune) {
+std::vector<uint8_t> EncodeMaintenance(double alpha, uint64_t decay_time_sec) {
   std::vector<uint8_t> buf;
   buf.reserve(kMaintenancePayloadSize);
   AppendDouble(buf, alpha);
-  AppendLE<uint8_t>(buf, static_cast<uint8_t>(prune ? 1 : 0));
+  AppendLE<uint8_t>(buf, 0);
+  AppendLE<uint64_t>(buf, decay_time_sec);
   return buf;
 }
 
-utils::Expected<MaintenanceRecord, utils::Error> DecodeMaintenance(const std::vector<uint8_t>& payload) {
-  if (payload.size() != kMaintenancePayloadSize) {
+utils::Expected<MaintenanceRecord, utils::Error> DecodeMaintenance(const std::vector<uint8_t>& payload,
+                                                                   uint64_t record_timestamp_us) {
+  if (payload.size() != kMaintenancePayloadSize && payload.size() != kLegacyMaintenancePayloadSize) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid co-occurrence maintenance WAL payload size"));
   }
@@ -457,7 +480,12 @@ utils::Expected<MaintenanceRecord, utils::Error> DecodeMaintenance(const std::ve
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid co-occurrence maintenance WAL payload"));
   }
-  return MaintenanceRecord{alpha, prune != 0};
+  uint64_t decay_time_sec = record_timestamp_us / kMicrosPerSecond;
+  if (reader.remaining() > 0 && !reader.ReadLE(decay_time_sec, sizeof(uint64_t))) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid co-occurrence maintenance WAL payload"));
+  }
+  return MaintenanceRecord{alpha, prune != 0, decay_time_sec};
 }
 
 }  // namespace nvecd::server

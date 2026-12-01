@@ -396,14 +396,6 @@ target_link_libraries(wal_codec_test
 gtest_discover_tests(wal_codec_test)
 
 # Events tests
-add_executable(ring_buffer_test
-  events/ring_buffer_test.cpp
-)
-target_link_libraries(ring_buffer_test
-  gtest_main
-)
-gtest_discover_tests(ring_buffer_test)
-
 add_executable(event_store_test
   events/event_store_test.cpp
 )
@@ -464,15 +456,6 @@ target_link_libraries(co_occurrence_index_test
 )
 gtest_discover_tests(co_occurrence_index_test)
 
-add_executable(state_cache_test
-  events/state_cache_test.cpp
-)
-target_link_libraries(state_cache_test
-  nvecd_events
-  gtest_main
-)
-gtest_discover_tests(state_cache_test)
-
 add_executable(co_occurrence_temporal_test
   events/co_occurrence_temporal_test.cpp
 )
@@ -500,14 +483,15 @@ target_link_libraries(co_occurrence_pruning_test
 )
 gtest_discover_tests(co_occurrence_pruning_test)
 
-add_executable(co_occurrence_incremental_test
-  events/co_occurrence_incremental_test.cpp
+add_executable(state_transition_test
+  events/state_transition_test.cpp
 )
-target_link_libraries(co_occurrence_incremental_test
+target_link_libraries(state_transition_test
   nvecd_events
+  nvecd_similarity
   gtest_main
 )
-gtest_discover_tests(co_occurrence_incremental_test)
+gtest_discover_tests(state_transition_test)
 
 # Vectors tests
 add_executable(vector_store_test

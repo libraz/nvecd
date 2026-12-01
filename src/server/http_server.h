@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "config/config.h"
+#include "server/command_parser.h"
 #include "server/command_types.h"
 #include "server/rate_limiter.h"
 #include "server/server_types.h"
@@ -263,9 +264,24 @@ class HttpServer {
    */
   void HandleItemdel(const httplib::Request& req, httplib::Response& res);
 
-  /** @brief Shared body of the id-only DELETE routes; @p handler_name labels the exception log. */
-  void HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
-                         const char* handler_name);
+  /**
+   * @brief Handle DELETE /context
+   */
+  void HandleCtxdel(const httplib::Request& req, httplib::Response& res);
+
+  /// Identifier rule applied to the one field an id-only DELETE route takes.
+  using IdentifierCheck = utils::Expected<void, utils::Error> (*)(const std::string&);
+
+  /**
+   * @brief Shared body of the DELETE routes whose body is one identifier
+   *
+   * @param field JSON field holding the identifier
+   * @param validate Rule the identifier must pass
+   * @param target Command member the identifier is stored in
+   * @param handler_name Label for the exception log
+   */
+  void HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type, const char* field,
+                         IdentifierCheck validate, std::string Command::*target, const char* handler_name);
 
   /**
    * @brief Handle POST /metaset

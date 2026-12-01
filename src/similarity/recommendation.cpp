@@ -108,16 +108,17 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     return utils::MakeUnexpected(validated_top_k.error());
   }
 
-  const auto context_events = event_store_->GetEvents(ctx);
-  const auto seeds = SelectSeeds(context_events, query.half_life_sec, query.max_seeds);
+  const auto context_states = event_store_->GetStates(ctx);
+  const auto seeds = SelectSeeds(context_states, query.half_life_sec, query.max_seeds);
   if (seeds.empty()) {
     return SearchResults{};
   }
 
+  // Seen covers every state, score 0 included.
   SearchOptions rec_options = options;
   if (query.exclude_seen) {
-    for (const auto& event : context_events) {
-      rec_options.excluded_ids.insert(event.item_id);
+    for (const auto& state : context_states) {
+      rec_options.excluded_ids.insert(state.item_id);
     }
   }
 

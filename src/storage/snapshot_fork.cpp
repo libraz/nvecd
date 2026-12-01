@@ -10,12 +10,15 @@
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <shared_mutex>
+#include <system_error>
 #include <utility>
 
 #include "storage/snapshot_format_v1.h"
@@ -134,6 +137,9 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
     current_result_.start_time = static_cast<uint64_t>(std::time(nullptr));
     current_result_.end_time = 0;
     current_result_.wal_sequence = 0;
+    current_result_.file_size = 0;
+    current_result_.duration_ms = 0;
+    started_at_ = std::chrono::steady_clock::now();
   }
 
   if (wal_ != nullptr) {
@@ -326,6 +332,12 @@ void ForkSnapshotWriter::PublishOutcome(const std::shared_ptr<SnapshotSession>& 
     if (outcome) {
       current_result_.status = SnapshotStatus::kCompleted;
       current_result_.error_message.clear();
+      std::error_code size_error;
+      const auto size = std::filesystem::file_size(session->filepath(), size_error);
+      current_result_.file_size = size_error ? 0 : static_cast<uint64_t>(size);
+      current_result_.duration_ms = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started_at_)
+              .count());
     } else {
       current_result_.status = SnapshotStatus::kFailed;
       current_result_.error_message = outcome.error().message();
@@ -347,6 +359,11 @@ SnapshotResult ForkSnapshotWriter::GetStatus() const {
 bool ForkSnapshotWriter::IsInProgress() const {
   std::lock_guard lock(status_mutex_);
   return current_result_.status == SnapshotStatus::kInProgress;
+}
+
+bool ForkSnapshotWriter::IsChildRunning() const {
+  std::lock_guard lock(status_mutex_);
+  return session_ != nullptr && !session_->IsFinished();
 }
 
 void ForkSnapshotWriter::WaitForChild(uint32_t timeout_ms) {

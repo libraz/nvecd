@@ -4,7 +4,9 @@
  *
  * With the WAL, a decay pass is a log record replayed at restart. Without it,
  * the pass is persisted by a fork snapshot taken outside the write gates, and a
- * failed snapshot leaves the server writable.
+ * failed snapshot leaves the server writable. The decay schedule is anchored
+ * to the persisted last decay time, so a restart catches up instead of
+ * starting the interval over.
  */
 
 #include <gtest/gtest.h>
@@ -12,12 +14,16 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <thread>
 
 #include "config/config.h"
 #include "server/nvecd_server.h"
+#include "server/wal_codec.h"
+#include "storage/wal.h"
 #include "test_tcp_client.h"
 
 namespace {
@@ -95,8 +101,8 @@ void Ingest(TcpClient& client) {
   ASSERT_EQ(client.SendCommand("EVENT ctx1 ADD item_b 100").rfind("OK", 0), 0U);
 }
 
-double RecoveredScore(nvecd::config::Config config) {
-  config.events.decay_interval_sec = 0;
+/// Score of the ingested pair right after a server with @p config starts, or a negative sentinel.
+double ScoreAfterStart(const nvecd::config::Config& config) {
   nvecd::server::NvecdServer server(config);
   if (!server.Start()) {
     return -2.0;
@@ -108,6 +114,11 @@ double RecoveredScore(nvecd::config::Config config) {
   }
   server.Stop();
   return score;
+}
+
+double RecoveredScore(nvecd::config::Config config) {
+  config.events.decay_interval_sec = 0;
+  return ScoreAfterStart(config);
 }
 
 }  // namespace
@@ -212,5 +223,49 @@ TEST(DecayMaintenanceRecovery, WalOnZeroAlphaClearIsReplayedAndLaterWritesSurviv
     EXPECT_EQ(reply.rfind("OK", 0), 0U) << reply;
   }
   restarted.Stop();
+  fs::remove_all(root);
+}
+
+TEST(DecayMaintenanceRecovery, RestartDoesNotResetTheDecaySchedule) {
+  constexpr int kLongIntervalSec = 3600;
+  const auto root = MakeRoot("nvecd_decay_schedule");
+  auto config = MakeConfig(root, /*wal_enabled=*/true);
+
+  double initial = -1.0;
+  {
+    config.events.decay_interval_sec = 0;
+    nvecd::server::NvecdServer server(config);
+    ASSERT_TRUE(server.Start());
+    TcpClient client("127.0.0.1", server.GetPort());
+    Ingest(client);
+    initial = EventScore(client, "item_a", "item_b");
+    ASSERT_GT(initial, 0.0);
+    client.Close();
+    server.Stop();
+  }
+
+  // The last decay was stamped three and a half intervals ago, as if the
+  // server had been down since.
+  {
+    const auto now = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+    nvecd::storage::WriteAheadLog wal;
+    nvecd::storage::WriteAheadLog::Config wal_config;
+    wal_config.directory = config.wal.dir;
+    wal_config.sync_on_write = true;
+    ASSERT_TRUE(wal.Open(wal_config));
+    const auto payload = nvecd::server::EncodeMaintenance(1.0, now - 3 * kLongIntervalSec - kLongIntervalSec / 2);
+    ASSERT_TRUE(wal.Append(nvecd::storage::WalOpType::kCoOccurrenceMaintenance, payload.data(),
+                           static_cast<uint32_t>(payload.size())));
+    wal.Close();
+  }
+
+  // Start-up applies the three missed intervals at once.
+  config.events.decay_interval_sec = kLongIntervalSec;
+  const double caught_up = ScoreAfterStart(config);
+  EXPECT_NEAR(caught_up, initial * std::pow(kDecayAlpha, 3), initial * 1e-4);
+
+  // The catch-up moved the schedule; a second restart inside the interval decays nothing.
+  EXPECT_DOUBLE_EQ(ScoreAfterStart(config), caught_up);
   fs::remove_all(root);
 }

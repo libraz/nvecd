@@ -40,8 +40,10 @@ class SnapshotFileChecksumTest : public ::testing::Test {
     vector_store_ = std::make_unique<vectors::VectorStore>(config::VectorsConfig{});
     metadata_store_ = std::make_unique<vectors::MetadataStore>();
 
-    ASSERT_TRUE(event_store_->AddEvent("ctx", "item1", 10, events::EventType::ADD).has_value());
-    ASSERT_TRUE(event_store_->AddEvent("ctx", "item2", 20, events::EventType::ADD).has_value());
+    ASSERT_TRUE(
+        event_store_->ApplyEvent("ctx", "item1", 10, events::EventType::ADD, 0, co_index_->GetDecayLog()).has_value());
+    ASSERT_TRUE(
+        event_store_->ApplyEvent("ctx", "item2", 20, events::EventType::ADD, 0, co_index_->GetDecayLog()).has_value());
     ASSERT_TRUE(vector_store_->SetVector("item1", {0.1F, 0.2F, 0.3F}).has_value());
     ASSERT_TRUE(vector_store_->SetVector("item2", {0.4F, 0.5F, 0.6F}).has_value());
     metadata_store_->Set("item1", {{"kind", std::string("a")}});

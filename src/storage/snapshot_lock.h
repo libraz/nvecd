@@ -15,6 +15,7 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "storage/snapshot_fork.h"
 #include "storage/snapshot_format.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -51,6 +52,8 @@ class WriteAheadLog;
  * @param captured_sequence Optional out-param receiving the captured WAL
  *   sequence (set to 0 when @p wal is null). The caller writes the checkpoint
  *   sidecar and truncates the WAL only after this function succeeds.
+ * @param result Optional out-param receiving the terminal status; on success it
+ *   carries the published file's size and the elapsed time once writing finishes.
  * @return Expected<void, Error> Success or error
  */
 utils::Expected<void, utils::Error> WriteSnapshotWithLock(
@@ -58,6 +61,6 @@ utils::Expected<void, utils::Error> WriteSnapshotWithLock(
     events::CoOccurrenceIndex& co_index, vectors::VectorStore& vector_store, const SnapshotStatistics* stats = nullptr,
     const std::unordered_map<std::string, StoreStatistics>* store_stats = nullptr,
     vectors::MetadataStore* metadata_store = nullptr, WriteAheadLog* wal = nullptr,
-    uint64_t* captured_sequence = nullptr);
+    uint64_t* captured_sequence = nullptr, SnapshotResult* result = nullptr);
 
 }  // namespace nvecd::storage

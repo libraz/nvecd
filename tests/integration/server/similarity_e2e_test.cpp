@@ -305,9 +305,9 @@ TEST_F(SimilarityE2ETest, EventSetViaTCP) {
   auto resp = client.SendCommand("EVENT ctx1 SET item2 100");
   EXPECT_TRUE(ContainsOK(resp)) << "EVENT SET should return OK";
 
-  // Verify search still works after SET
+  // SET replaces item2's score, so the pair is 100 * 100 and nothing of the 50 remains.
   resp = client.SendCommand("SIM item1 10 using=events");
-  EXPECT_TRUE(ContainsOK(resp)) << "SIM should succeed after EVENT SET";
+  EXPECT_EQ(resp, "OK RESULTS 1\r\nitem2 10000.0000\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +322,9 @@ TEST_F(SimilarityE2ETest, EventDelViaTCP) {
 
   auto resp = client.SendCommand("EVENT ctx1 DEL item2");
   EXPECT_TRUE(ContainsOK(resp)) << "EVENT DEL should return OK";
+
+  // DEL takes item2's score to 0, which retracts the pair.
+  EXPECT_EQ(client.SendCommand("SIM item1 10 using=events"), "OK RESULTS 0\r\n");
 }
 
 // ---------------------------------------------------------------------------

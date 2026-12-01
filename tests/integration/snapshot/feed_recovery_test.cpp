@@ -1,13 +1,19 @@
 /**
  * @file feed_recovery_test.cpp
- * @brief Recovery tests for item deletion and popularity scores across snapshots and WAL replay
+ * @brief Recovery tests for item and context deletion, decay and popularity across snapshots and WAL replay
  */
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../utils/item_store_probes.h"
@@ -43,6 +49,17 @@ struct FeedRecoveryInstance : nvecd::test::RecoveryInstance {
     ASSERT_TRUE(loaded.has_value()) << loaded.error().message();
   }
 
+  /// Log a decay the way the maintenance scheduler does, then apply it.
+  void LogAndApplyDecay(double alpha, uint64_t decay_time_sec) {
+    const auto payload = EncodeMaintenance(alpha, decay_time_sec);
+    auto appended = wal.Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size());
+    ASSERT_TRUE(appended.has_value()) << appended.error().message();
+    co_index->ApplyDecay(alpha, decay_time_sec);
+  }
+
+  /// One full pass of the background reclaim.
+  void Sweep() { co_index->SweepSlice(std::chrono::seconds(1)); }
+
   bool BufferHolds(const std::string& ctx_id, const std::string& id) const {
     return nvecd::test::BufferHolds(*event_store, ctx_id, id);
   }
@@ -74,6 +91,121 @@ void SeedTwoItems(FeedRecoveryInstance& instance) {
   ASSERT_EQ(instance.Dispatch("VECSET keep 0 1"), "OK VECSET\r\n");
   ASSERT_EQ(instance.Dispatch("METASET gone state:active"), "OK METASET\r\n");
   ASSERT_GT(instance.co_index->GetScore("gone", "keep"), 0.0F);
+}
+
+uint64_t Bits(double value) {
+  uint64_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+/// The stored value of @p neighbor in @p row; nullopt when the row has no such entry.
+std::optional<double> StoredEdge(const std::optional<events::CoOccurrenceIndex::RawRow>& row,
+                                 const std::string& neighbor) {
+  if (!row.has_value()) {
+    return std::nullopt;
+  }
+  for (const auto& [id, stored] : row->neighbors) {
+    if (id == neighbor) {
+      return stored;
+    }
+  }
+  return std::nullopt;
+}
+
+/**
+ * @brief Expect @p recovered to hold what @p live holds
+ *
+ * State tables and decay scalars match exactly. An edge or a popularity score
+ * whose effective value is at least twice its threshold on either side has the
+ * same stored bits on both, and such an edge sits in rows at the same decay
+ * position. Entries below that are not compared: the reclaim may or may not
+ * have removed them.
+ *
+ * @return (edges compared, popularity scores compared)
+ */
+std::pair<size_t, size_t> ExpectRecoveredEqualsLive(const FeedRecoveryInstance& live,
+                                                    const FeedRecoveryInstance& recovered) {
+  const auto contexts = live.event_store->GetContextsByWriteRecency();
+  EXPECT_EQ(recovered.event_store->GetContextsByWriteRecency(), contexts);
+  for (const auto& ctx_id : contexts) {
+    const auto live_states = live.event_store->GetStates(ctx_id);
+    const auto recovered_states = recovered.event_store->GetStates(ctx_id);
+    EXPECT_EQ(recovered_states.size(), live_states.size()) << ctx_id;
+    for (size_t i = 0; i < std::min(live_states.size(), recovered_states.size()); ++i) {
+      EXPECT_EQ(recovered_states[i].item_id, live_states[i].item_id) << ctx_id << "[" << i << "]";
+      EXPECT_EQ(recovered_states[i].score, live_states[i].score) << ctx_id << "[" << i << "]";
+      EXPECT_EQ(recovered_states[i].timestamp, live_states[i].timestamp) << ctx_id << "[" << i << "]";
+      EXPECT_EQ(Bits(recovered_states[i].decay_log), Bits(live_states[i].decay_log)) << ctx_id << "[" << i << "]";
+    }
+  }
+
+  const auto decay = live.co_index->GetDecayState();
+  const auto recovered_decay = recovered.co_index->GetDecayState();
+  EXPECT_EQ(Bits(recovered_decay.decay_log), Bits(decay.decay_log));
+  EXPECT_EQ(Bits(recovered_decay.floor_log), Bits(decay.floor_log));
+  EXPECT_EQ(recovered_decay.last_decay_time, decay.last_decay_time);
+  EXPECT_EQ(Bits(recovered_decay.popularity_base_log), Bits(decay.popularity_base_log));
+
+  auto items = live.co_index->GetRowItems();
+  const auto recovered_items = recovered.co_index->GetRowItems();
+  items.insert(items.end(), recovered_items.begin(), recovered_items.end());
+  std::sort(items.begin(), items.end());
+  items.erase(std::unique(items.begin(), items.end()), items.end());
+
+  size_t edges_compared = 0;
+  for (const auto& item : items) {
+    const auto live_row = live.co_index->GetRawRow(item);
+    const auto recovered_row = recovered.co_index->GetRawRow(item);
+    std::vector<std::string> neighbors;
+    for (const auto* row : {&live_row, &recovered_row}) {
+      if (!row->has_value()) {
+        continue;
+      }
+      const double factor = std::exp(-(decay.decay_log - (*row)->decay_log));
+      for (const auto& [neighbor, stored] : (*row)->neighbors) {
+        if (std::abs(stored * factor) >= 2.0 * events::kMinEdgeMagnitude) {
+          neighbors.push_back(neighbor);
+        }
+      }
+    }
+    std::sort(neighbors.begin(), neighbors.end());
+    neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
+    if (neighbors.empty()) {
+      continue;
+    }
+    EXPECT_TRUE(live_row.has_value()) << item;
+    EXPECT_TRUE(recovered_row.has_value()) << item;
+    if (!live_row.has_value() || !recovered_row.has_value()) {
+      continue;
+    }
+    EXPECT_EQ(Bits(recovered_row->decay_log), Bits(live_row->decay_log)) << item;
+    for (const auto& neighbor : neighbors) {
+      const auto live_edge = StoredEdge(live_row, neighbor);
+      const auto recovered_edge = StoredEdge(recovered_row, neighbor);
+      EXPECT_TRUE(live_edge.has_value()) << item << " -> " << neighbor;
+      EXPECT_TRUE(recovered_edge.has_value()) << item << " -> " << neighbor;
+      if (live_edge.has_value() && recovered_edge.has_value()) {
+        EXPECT_EQ(Bits(*recovered_edge), Bits(*live_edge)) << item << " -> " << neighbor;
+      }
+      ++edges_compared;
+    }
+  }
+
+  // Stored popularity is expressed at the shared base position.
+  const double popularity_factor = std::exp(decay.popularity_base_log - decay.decay_log);
+  const auto significant = [popularity_factor](const std::vector<std::pair<std::string, double>>& stored) {
+    std::vector<std::pair<std::string, uint64_t>> kept;
+    for (const auto& [id, value] : stored) {
+      if (value * popularity_factor >= 2.0 * events::kMinItemScore) {
+        kept.emplace_back(id, Bits(value));
+      }
+    }
+    return kept;
+  };
+  const auto live_popularity = significant(live.co_index->GetStoredItemScores());
+  EXPECT_EQ(significant(recovered.co_index->GetStoredItemScores()), live_popularity);
+  return {edges_compared, live_popularity.size()};
 }
 
 }  // namespace
@@ -225,10 +357,7 @@ TEST(FeedRecovery, ItemScoresMatchAfterReplayAndDecay) {
     a.EnableWalForLiveWrites();
     SeedTwoItems(a);
 
-    // Log the decay epoch the way the maintenance scheduler does, then apply it.
-    const auto payload = EncodeMaintenance(0.5, /*prune=*/false);
-    ASSERT_TRUE(a.wal.Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size()).has_value());
-    a.co_index->ApplyDecay(0.5);
+    a.LogAndApplyDecay(0.5, /*decay_time_sec=*/1'700'000'000ULL);
     const auto live_scores = a.co_index->GetAllItemScores();
     a.wal.Close();
 
@@ -254,7 +383,7 @@ TEST(FeedRecovery, ItemScoresSurviveSnapshotRoundTrip) {
   {
     FeedRecoveryInstance a(root);
     SeedTwoItems(a);
-    a.co_index->ApplyDecay(0.5);
+    a.co_index->ApplyDecay(0.5, /*decay_time_sec=*/1'700'000'000ULL);
     const auto live_scores = a.co_index->GetAllItemScores();
     ASSERT_EQ(live_scores.size(), 2U);
     a.SaveSnapshot(snapshot_path);
@@ -262,6 +391,120 @@ TEST(FeedRecovery, ItemScoresSurviveSnapshotRoundTrip) {
     FeedRecoveryInstance b(root);
     b.LoadSnapshot(snapshot_path);
     EXPECT_EQ(b.co_index->GetAllItemScores(), live_scores);
+  }
+
+  fs::remove_all(root);
+}
+
+TEST(FeedRecovery, RecoveredStateEqualsLiveStateAfterSweeps) {
+  const std::string root = MakeTempDir("sweeps");
+  const std::string wal_dir = root + "/wal";
+  fs::create_directories(wal_dir);
+  const std::string snapshot_path = root + "/snap.nvec";
+
+  {
+    FeedRecoveryInstance a(root);
+    a.OpenWal(wal_dir);
+    a.EnableWalForLiveWrites();
+    for (const char* event :
+         {"EVENT u1 ADD a 10 timestamp=1000", "EVENT u1 ADD b 20 timestamp=1001", "EVENT u1 ADD c 1 timestamp=1002",
+          "EVENT u2 ADD a 5 timestamp=1003", "EVENT u2 ADD d 7 timestamp=1004", "EVENT u3 ADD c 1 timestamp=1005",
+          "EVENT u3 ADD d 1 timestamp=1006"}) {
+      ASSERT_EQ(a.Dispatch(event), "OK EVENT\r\n") << event;
+    }
+    a.LogAndApplyDecay(0.5, /*decay_time_sec=*/10'000);
+    a.Sweep();
+    ASSERT_EQ(a.Dispatch("EVENT u1 SET b 3 timestamp=1100"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u2 ADD e 9 timestamp=1101"), "OK EVENT\r\n");
+
+    const uint64_t captured = a.SaveSnapshot(snapshot_path);
+    ASSERT_GT(captured, 0U);
+    ASSERT_TRUE(storage::WriteWalCheckpoint(snapshot_path, captured).has_value());
+    ASSERT_TRUE(a.wal.Truncate(captured).has_value());
+
+    // Two decays take every pair of "c" below the threshold; only the live side reclaims them.
+    a.LogAndApplyDecay(1e-4, /*decay_time_sec=*/20'000);
+    a.LogAndApplyDecay(1e-3, /*decay_time_sec=*/30'000);
+    ASSERT_TRUE(a.co_index->GetRawRow("c").has_value());
+    a.Sweep();
+    ASSERT_FALSE(a.co_index->GetRawRow("c").has_value());
+
+    // Writes that land on reclaimed entries, a retraction, both deletions and a no-op.
+    ASSERT_EQ(a.Dispatch("EVENT u3 ADD c 5 timestamp=1200"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u4 ADD a 50 timestamp=1201"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u4 ADD d 60 timestamp=1202"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u2 DEL a timestamp=1203"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u4 SET a 50 timestamp=1201"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("CTXDEL u1"), "OK CTXDEL\r\n");
+    ASSERT_EQ(a.Dispatch("ITEMDEL e"), "OK ITEMDEL\r\n");
+    a.Sweep();
+    a.LogAndApplyDecay(0.9, /*decay_time_sec=*/40'000);
+    ASSERT_EQ(a.Dispatch("EVENT u4 ADD b 2 timestamp=1300"), "OK EVENT\r\n");
+    a.Sweep();
+    a.wal.Close();
+
+    FeedRecoveryInstance b(root);
+    b.LoadSnapshot(snapshot_path);
+    b.OpenWal(wal_dir);
+    auto checkpoint = storage::ReadWalCheckpoint(snapshot_path);
+    ASSERT_TRUE(checkpoint.has_value()) << checkpoint.error().message();
+    // 3 decays, 5 state-changing events, 1 context removal, 1 item deletion.
+    EXPECT_EQ(b.Replay(/*from=*/*checkpoint + 1), 10U);
+    EXPECT_EQ(b.stats.wal_replay_records_skipped.load(), 0U);
+
+    const auto [edges_compared, popularity_compared] = ExpectRecoveredEqualsLive(a, b);
+    // c-d and a-d (each in both rows) survive every decay, as do a, b, c and d.
+    EXPECT_GE(edges_compared, 4U);
+    EXPECT_GE(popularity_compared, 4U);
+    EXPECT_EQ(b.co_index->GetLastDecayTime(), 40'000U);
+  }
+
+  fs::remove_all(root);
+}
+
+TEST(FeedRecovery, CtxdelSurvivesRestart) {
+  const std::string root = MakeTempDir("ctxdel");
+  const std::string wal_dir = root + "/wal";
+  fs::create_directories(wal_dir);
+  const std::string snapshot_path = root + "/snap.nvec";
+
+  {
+    FeedRecoveryInstance a(root);
+    a.OpenWal(wal_dir);
+    a.EnableWalForLiveWrites();
+    ASSERT_EQ(a.Dispatch("EVENT u1 ADD a 10"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u1 ADD b 20"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u2 ADD a 3"), "OK EVENT\r\n");
+    ASSERT_EQ(a.Dispatch("EVENT u2 ADD b 4"), "OK EVENT\r\n");
+    const uint64_t captured = a.SaveSnapshot(snapshot_path);
+    ASSERT_GT(captured, 0U);
+    ASSERT_TRUE(storage::WriteWalCheckpoint(snapshot_path, captured).has_value());
+    ASSERT_TRUE(a.wal.Truncate(captured).has_value());
+
+    ASSERT_EQ(a.Dispatch("CTXDEL u1"), "OK CTXDEL\r\n");
+    ASSERT_EQ(a.Dispatch("CTXDEL nobody"), "OK CTXDEL\r\n");
+    a.wal.Close();
+  }
+
+  {
+    FeedRecoveryInstance b(root);
+    b.LoadSnapshot(snapshot_path);
+    // The snapshot predates the removal.
+    ASSERT_TRUE(b.event_store->HasContext("u1"));
+    ASSERT_FLOAT_EQ(b.co_index->GetScore("a", "b"), 212.0F);
+
+    b.OpenWal(wal_dir);
+    auto checkpoint = storage::ReadWalCheckpoint(snapshot_path);
+    ASSERT_TRUE(checkpoint.has_value()) << checkpoint.error().message();
+    // Removing a context that does not exist logged nothing.
+    EXPECT_EQ(b.Replay(/*from=*/*checkpoint + 1), 1U);
+    EXPECT_EQ(b.stats.wal_replay_records_skipped.load(), 0U);
+
+    EXPECT_FALSE(b.event_store->HasContext("u1"));
+    EXPECT_EQ(b.event_store->GetStates("u2").size(), 2U);
+    // What u2 contributed is all that is left: 3 * 4, and its two scores.
+    EXPECT_FLOAT_EQ(b.co_index->GetScore("a", "b"), 12.0F);
+    EXPECT_EQ(b.co_index->GetAllItemScores(), (std::vector<std::pair<std::string, double>>{{"a", 3.0}, {"b", 4.0}}));
   }
 
   fs::remove_all(root);

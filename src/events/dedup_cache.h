@@ -104,9 +104,10 @@ class DedupCache {
   /**
    * @brief Record an already accepted event without testing for a duplicate.
    *
-   * Used by snapshot restore and WAL replay so the window is seeded exactly as
-   * a live accept would leave it. The stored timestamp only moves forward.
-   * Counters are untouched.
+   * Used by WAL replay so the window is seeded exactly as a live accept would
+   * leave it. A snapshot restore cannot seed it: a stored state does not carry
+   * the score of the event that set it. The stored timestamp only moves
+   * forward. Counters are untouched.
    */
   void Seed(const EventKey& key, uint64_t timestamp);
 

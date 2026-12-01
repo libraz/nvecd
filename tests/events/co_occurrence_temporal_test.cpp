@@ -1,111 +1,166 @@
 /**
  * @file co_occurrence_temporal_test.cpp
- * @brief Unit tests for temporal co-occurrence feature
+ * @brief Tests for temporal co-occurrence weighting
  */
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <vector>
 
+#include "../utils/item_store_probes.h"
 #include "events/co_occurrence_index.h"
 
 namespace nvecd::events {
+namespace {
 
-// Helper to create events with specific timestamps
-Event MakeEvent(const std::string& id, int score, uint64_t timestamp) {
-  return Event(id, score, timestamp, EventType::ADD);
+using test::EventFeed;
+
+CoOccurrenceIndex::IngestOptions Temporal(double half_life_sec) {
+  CoOccurrenceIndex::IngestOptions options;
+  options.temporal_enabled = true;
+  options.half_life_sec = half_life_sec;
+  return options;
 }
 
 TEST(CoOccurrenceTemporalTest, TemporalDisabledByDefault) {
-  CoOccurrenceIndex index;
+  EventFeed feed;
+  feed.Apply("ctx", "a", 10, EventType::SET, 1000);
+  feed.Apply("ctx", "b", 10, EventType::SET, 999999);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F);
 
-  // Without temporal (existing behavior)
-  std::vector<Event> events1 = {MakeEvent("a", 10, 1000), MakeEvent("b", 10, 1000)};
-  index.UpdateFromEvents("ctx", events1, false, 0.0);
-
-  float score_no_temporal = index.GetScore("a", "b");
-
-  // Reset
-  index.Clear();
-
-  // Same events, temporal disabled should produce identical scores
-  index.UpdateFromEvents("ctx", events1, false, 86400.0);
-  float score_disabled = index.GetScore("a", "b");
-
-  EXPECT_FLOAT_EQ(score_no_temporal, score_disabled);
+  // A half-life alone does not enable the weighting.
+  CoOccurrenceIndex::IngestOptions half_life_only;
+  half_life_only.half_life_sec = 86400.0;
+  EventFeed disabled({}, half_life_only);
+  disabled.Apply("ctx", "a", 10, EventType::SET, 1000);
+  disabled.Apply("ctx", "b", 10, EventType::SET, 999999);
+  EXPECT_FLOAT_EQ(disabled.index.GetScore("a", "b"), 100.0F);
 }
 
-TEST(CoOccurrenceTemporalTest, RecentEventsScoreHigher) {
-  CoOccurrenceIndex index;
-
-  // a-b spans one half-life, while c-d is simultaneous. Decay is pair-local,
-  // so absolute wall-clock position must not affect a pair with equal times.
-  std::vector<Event> events = {MakeEvent("a", 10, 1000), MakeEvent("b", 10, 4600), MakeEvent("c", 10, 9000),
-                               MakeEvent("d", 10, 9000)};
-
-  index.UpdateFromEvents("ctx", events, true, 3600.0);  // 1 hour half-life
-
-  // c-d has no intra-pair age, while a-b has a one-half-life age difference.
-  float score_cd = index.GetScore("c", "d");
-  float score_ab = index.GetScore("a", "b");
-
-  EXPECT_GT(score_cd, score_ab);
-  EXPECT_GT(score_cd, 0.0F);
-  EXPECT_GT(score_ab, 0.0F);
+TEST(CoOccurrenceTemporalTest, NonPositiveHalfLifeDisablesTheWeighting) {
+  for (const double half_life : {0.0, -100.0}) {
+    EventFeed feed({}, Temporal(half_life));
+    feed.Apply("ctx", "a", 10, EventType::SET, 1000);
+    feed.Apply("ctx", "b", 10, EventType::SET, 999999);
+    EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F) << half_life;
+  }
 }
 
-TEST(CoOccurrenceTemporalTest, HalfLifeCorrectness) {
-  // Test that score at exactly one half-life is approximately half
-  CoOccurrenceIndex index1;
-  CoOccurrenceIndex index2;
+TEST(CoOccurrenceTemporalTest, WeightHalvesPerHalfLifeOfTheGap) {
+  EventFeed feed({}, Temporal(100.0));
+  feed.Apply("one", "a", 10, EventType::SET, 1000);
+  feed.Apply("one", "b", 10, EventType::SET, 1100);
+  feed.Apply("three", "c", 10, EventType::SET, 1300);
+  feed.Apply("three", "d", 10, EventType::SET, 1000);
 
-  double half_life = 100.0;  // 100 seconds
-
-  // Both events at same time (no decay)
-  std::vector<Event> events_same = {MakeEvent("a", 10, 1000), MakeEvent("b", 10, 1000)};
-  index1.UpdateFromEvents("ctx", events_same, true, half_life);
-  float score_same = index1.GetScore("a", "b");
-
-  // One event at time 0, one at time 100 (one half-life apart)
-  // max_ts = 1100, event a age = 100, event b age = 0
-  // decay_a = exp2(-100/100) = 0.5, decay_b = exp2(0) = 1.0
-  // score = 10*10 * 0.5 * 1.0 = 50
-  std::vector<Event> events_apart = {MakeEvent("c", 10, 1000), MakeEvent("d", 10, 1100)};
-  index2.UpdateFromEvents("ctx", events_apart, true, half_life);
-  float score_apart = index2.GetScore("c", "d");
-
-  // score_apart should be ~half of score_same (50 vs 100)
-  EXPECT_NEAR(score_apart / score_same, 0.5, 0.01);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 50.0F);
+  // The gap is symmetric: which of the two states is the newer one does not matter.
+  EXPECT_FLOAT_EQ(feed.index.GetScore("c", "d"), 12.5F);
 }
 
-TEST(CoOccurrenceTemporalTest, VeryOldEventsNearZero) {
-  CoOccurrenceIndex index;
+TEST(CoOccurrenceTemporalTest, EachPairWeighsByItsOwnGap) {
+  EventFeed feed({}, Temporal(3600.0));
+  feed.Apply("ctx", "a", 10, EventType::SET, 1000);
+  feed.Apply("ctx", "b", 10, EventType::SET, 4600);
+  feed.Apply("ctx", "c", 10, EventType::SET, 9000);
+  feed.Apply("ctx", "d", 10, EventType::SET, 9000);
 
-  double half_life = 10.0;  // 10 seconds
-  // Event a at time 0, event b at time 1000 (100 half-lives apart)
-  std::vector<Event> events = {MakeEvent("a", 10, 0), MakeEvent("b", 10, 1000)};
-
-  index.UpdateFromEvents("ctx", events, true, half_life);
-
-  float score = index.GetScore("a", "b");
-  // After 100 half-lives, decay factor for event a is ~2^-100 ≈ 0
-  // But clamped to 1e-6
-  EXPECT_GT(score, 0.0F);
-  EXPECT_LT(score, 0.01F);
+  // The weight depends on the pair's gap alone, not on where the pair sits in time.
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 50.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("c", "d"), 100.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("b", "c"), static_cast<float>(100.0 * std::exp2(-4400.0 / 3600.0)));
 }
 
-TEST(CoOccurrenceTemporalTest, SameTimestampNoDecay) {
-  CoOccurrenceIndex index1;
-  CoOccurrenceIndex index2;
+TEST(CoOccurrenceTemporalTest, WeightIsFlooredForDistantTimestamps) {
+  EventFeed feed({}, Temporal(10.0));
+  feed.Apply("ctx", "a", 10, EventType::SET, 1);
+  feed.Apply("ctx", "b", 10, EventType::SET, 1001);  // 100 half-lives apart
 
-  // All same timestamps
-  std::vector<Event> events = {MakeEvent("a", 10, 5000), MakeEvent("b", 10, 5000)};
-
-  index1.UpdateFromEvents("ctx", events, true, 86400.0);
-  index2.UpdateFromEvents("ctx", events, false, 0.0);
-
-  // Should produce identical scores (age = 0 for all, decay = 1.0)
-  EXPECT_FLOAT_EQ(index1.GetScore("a", "b"), index2.GetScore("a", "b"));
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F * 1e-6F);
 }
 
+TEST(CoOccurrenceTemporalTest, SameTimestampWeighsExactlyOne) {
+  EventFeed temporal({}, Temporal(86400.0));
+  EventFeed plain;
+  for (EventFeed* feed : {&temporal, &plain}) {
+    feed->Apply("ctx", "a", 10, EventType::SET, 5000);
+    feed->Apply("ctx", "b", 10, EventType::SET, 5000);
+  }
+
+  EXPECT_EQ(temporal.index.GetScore("a", "b"), plain.index.GetScore("a", "b"));
+  EXPECT_EQ(temporal.index.GetScore("a", "b"), 100.0F);
+}
+
+TEST(CoOccurrenceTemporalTest, TimestampAndHalfLifeExtremes) {
+  const uint64_t largest_timestamp = std::numeric_limits<uint64_t>::max();
+  const double shortest_half_life = std::numeric_limits<double>::denorm_min();
+  const double longest_half_life = std::numeric_limits<double>::max();
+  struct Case {
+    const char* name;
+    uint64_t first_timestamp;
+    uint64_t second_timestamp;
+    double half_life_sec;
+    float expected_score;
+  };
+  const std::vector<Case> cases = {
+      {"equal timestamps", 42, 42, 100.0, 200.0F},
+      {"newer state second", 100, 200, 100.0, 100.0F},
+      {"newer state first", 200, 100, 100.0, 100.0F},
+      {"huge gap", 1, largest_timestamp, 100.0, 200.0F * 1e-6F},
+      {"huge gap reversed", largest_timestamp, 1, 100.0, 200.0F * 1e-6F},
+      {"equal timestamps with tiny half-life", 42, 42, shortest_half_life, 200.0F},
+      {"different timestamps with tiny half-life", 1, 2, shortest_half_life, 200.0F * 1e-6F},
+      {"huge half-life", 1, largest_timestamp, longest_half_life, 200.0F},
+  };
+
+  for (const auto& test_case : cases) {
+    EventFeed feed({}, Temporal(test_case.half_life_sec));
+    feed.Apply("ctx", "a", 10, EventType::SET, test_case.first_timestamp);
+    feed.Apply("ctx", "b", 20, EventType::SET, test_case.second_timestamp);
+
+    EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), test_case.expected_score) << test_case.name;
+    EXPECT_EQ(feed.index.GetScore("b", "a"), feed.index.GetScore("a", "b")) << test_case.name;
+  }
+}
+
+TEST(CoOccurrenceTemporalTest, TimestampOnlyChangeMovesTheWeightAlone) {
+  EventFeed feed({}, Temporal(100.0));
+  feed.Apply("ctx", "a", 10, EventType::SET, 1000);
+  feed.Apply("ctx", "b", 10, EventType::SET, 1000);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F);
+
+  // Same score, newer timestamp: the pair is now one half-life apart.
+  const auto moved = feed.Apply("ctx", "b", 10, EventType::SET, 1100);
+  ASSERT_TRUE(moved.transition.has_value());
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 50.0F);
+  // Popularity has no temporal weight, so it stays.
+  EXPECT_EQ(feed.index.GetAllItemScores(), (test::ItemScores{{"a", 10.0}, {"b", 10.0}}));
+
+  // An older timestamp changes nothing.
+  const auto late = feed.Apply("ctx", "b", 10, EventType::SET, 1050);
+  EXPECT_TRUE(late.deduped);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 50.0F);
+}
+
+TEST(CoOccurrenceTemporalTest, RetractionTakesBackTheWeightedContribution) {
+  EventFeed feed({}, Temporal(100.0));
+  feed.Apply("ctx", "a", 10, EventType::SET, 1000);
+  feed.Apply("ctx", "b", 10, EventType::SET, 1100);
+  feed.Apply("other", "a", 10, EventType::SET, 2000);
+  feed.Apply("other", "b", 10, EventType::SET, 2000);
+  ASSERT_FLOAT_EQ(feed.index.GetScore("a", "b"), 150.0F);
+
+  feed.Apply("ctx", "a", 0, EventType::DEL, 1000);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), 100.0F);
+
+  ASSERT_TRUE(feed.RemoveContext("other"));
+  EXPECT_EQ(feed.index.GetScore("a", "b"), 0.0F);
+  EXPECT_EQ(feed.index.GetItemCount(), 0U);
+}
+
+}  // namespace
 }  // namespace nvecd::events

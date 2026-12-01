@@ -48,7 +48,7 @@ namespace {
 
 bool IsSnapshotProtectedWrite(CommandType type) {
   return type == CommandType::kEvent || type == CommandType::kVecset || type == CommandType::kVecdel ||
-         type == CommandType::kMetaset || type == CommandType::kItemdel;
+         type == CommandType::kMetaset || type == CommandType::kItemdel || type == CommandType::kCtxdel;
 }
 
 bool IsSearchCommand(CommandType type) {
@@ -109,26 +109,41 @@ utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Comma
   return {};
 }
 
-/// Co-occurrence delta and cache invalidation for an event the store appended,
+/// Temporal and negative-signal options every index update of this server uses.
+events::CoOccurrenceIndex::IngestOptions IngestOptionsFor(const HandlerContext& ctx) {
+  events::CoOccurrenceIndex::IngestOptions options;
+  if (ctx.config != nullptr) {
+    options.temporal_enabled = ctx.config->events.temporal_cooccurrence;
+    options.half_life_sec = ctx.config->events.temporal_half_life_sec;
+    options.negative_signals = ctx.config->events.negative_signals;
+    options.negative_weight = ctx.config->events.negative_weight;
+  }
+  return options;
+}
+
+/// Decay position a state whose score changes is stamped with; the write gate keeps it still.
+double CurrentDecayLog(const HandlerContext& ctx) {
+  return ctx.co_index != nullptr ? ctx.co_index->GetDecayLog() : 0.0;
+}
+
+/// Selective cache invalidation for the items a write changed.
+void InvalidateItems(HandlerContext& ctx, const std::vector<std::string>& ids) {
+  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
+  if (cache_ptr == nullptr) {
+    return;
+  }
+  for (const auto& id : ids) {
+    cache_ptr->InvalidateByItemId(id);
+  }
+}
+
+/// Index update and cache invalidation for an event the store accepted,
 /// shared by live ingestion and WAL replay.
 void IndexStoredEvent(HandlerContext& ctx, const Command& cmd, const events::EventStore::IngestResult& stored) {
-  // Update co-occurrence index incrementally (only new pairs, once each).
-  if (ctx.co_index != nullptr) {
-    events::CoOccurrenceIndex::IngestOptions options;
-    if (ctx.config != nullptr) {
-      options.temporal_enabled = ctx.config->events.temporal_cooccurrence;
-      options.half_life_sec = ctx.config->events.temporal_half_life_sec;
-      options.negative_signals = ctx.config->events.negative_signals;
-      options.negative_weight = ctx.config->events.negative_weight;
-    }
-    ctx.co_index->ApplyIngestedEvent(cmd.ctx, stored.prior_events, stored.stored_event, options);
+  if (ctx.co_index != nullptr && stored.transition.has_value()) {
+    ctx.co_index->ApplyTransition(*stored.transition, IngestOptionsFor(ctx));
   }
-
-  // Selective cache invalidation for mutated item
-  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
-  if (cache_ptr != nullptr) {
-    cache_ptr->InvalidateByItemId(cmd.id);
-  }
+  InvalidateItems(ctx, {cmd.id});
 }
 
 utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, const Command& cmd) {
@@ -140,12 +155,13 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
   if (!prepared) {
     return utils::MakeUnexpected(prepared.error());
   }
+  const double decay_log = CurrentDecayLog(ctx);
 
   if (prepared->deleted_item) {
     // A late event for a deleted item is dropped without a WAL record; the
     // store call only advances its dropped-event counter.
     auto dropped =
-        ctx.event_store->AddEventAndGetPrior(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp);
+        ctx.event_store->ApplyEvent(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp, decay_log);
     if (!dropped || !dropped->deleted_item) {
       LatchDurabilityFailure(ctx);
       return utils::MakeUnexpected(
@@ -155,10 +171,10 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
   }
 
   if (prepared->deduped) {
-    // Apply the no-op through the normal path so observability counters remain
-    // accurate, but do not write a WAL record for a deduplicated event.
+    // An event that changes nothing, or an in-window ADD repeat, goes through
+    // the store so its counters stay accurate, but writes no WAL record.
     auto duplicate =
-        ctx.event_store->AddEventAndGetPrior(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp);
+        ctx.event_store->ApplyEvent(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp, decay_log);
     if (!duplicate || !duplicate->deduped) {
       LatchDurabilityFailure(ctx);
       return utils::MakeUnexpected(
@@ -178,9 +194,9 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
 
   // Apply only after the WAL record has been accepted. The write gate keeps the
   // preview and commit free from competing mutations.
-  auto result = ctx.event_store->AddEventAndGetPrior(cmd.ctx, cmd.id, prepared->event.score, prepared->event.type,
-                                                     prepared->event.timestamp);
-  if (!result || result->deduped) {
+  auto result = ctx.event_store->ApplyEvent(cmd.ctx, cmd.id, prepared->event.score, prepared->event.type,
+                                            prepared->event.timestamp, decay_log);
+  if (!result || !result->transition.has_value()) {
     LatchDurabilityFailure(ctx);
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInternalError, "Event apply diverged after WAL acceptance"));
@@ -190,8 +206,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
   return WriteOutcome{CommandType::kEvent, /*dimension=*/0};
 }
 
-/// Apply a WAL EVENT record: appended unconditionally, since the live run
-/// already judged it against the dedup and state caches when it was logged.
+/// Apply a WAL EVENT record: the time window is seeded rather than judged,
+/// since the live run already accepted the record when it was logged.
 utils::Expected<void, utils::Error> ReplayEventRecord(HandlerContext& ctx, const Command& cmd) {
   if (ctx.event_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
@@ -201,7 +217,7 @@ utils::Expected<void, utils::Error> ReplayEventRecord(HandlerContext& ctx, const
     write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
   }
   auto result = ctx.event_store->ReplayEvent(
-      cmd.ctx, events::Event(cmd.id, cmd.score, cmd.timestamp.value_or(0), cmd.event_type));
+      cmd.ctx, events::Event(cmd.id, cmd.score, cmd.timestamp.value_or(0), cmd.event_type), CurrentDecayLog(ctx));
   if (!result) {
     return utils::MakeUnexpected(result.error());
   }
@@ -394,7 +410,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, co
 
   // The tombstone goes in first so no later write can bring the item back.
   const auto deletion = ctx.event_store->DeleteItem(cmd.id);
-  bool state_removed = deletion.events_removed > 0 || deletion.contexts_removed > 0;
+  bool state_removed = deletion.states_removed > 0 || deletion.contexts_removed > 0;
   if (ctx.co_index != nullptr && ctx.co_index->RemoveItem(cmd.id)) {
     state_removed = true;
   }
@@ -415,6 +431,44 @@ utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, co
   }
 
   return WriteOutcome{CommandType::kItemdel, /*dimension=*/0};
+}
+
+/**
+ * @brief Removes a context and retracts what its states still contribute
+ *
+ * An unknown context succeeds and writes no WAL record. Contributions of
+ * states the context no longer held are left to decay.
+ */
+utils::Expected<WriteOutcome, utils::Error> ApplyCtxdel(HandlerContext& ctx, const Command& cmd) {
+  if (ctx.event_store == nullptr) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
+  }
+  if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
+    return utils::MakeUnexpected(ctx_check.error());
+  }
+  if (!ctx.event_store->HasContext(cmd.ctx)) {
+    return WriteOutcome{CommandType::kCtxdel, /*dimension=*/0};
+  }
+
+  auto wal_result = AppendToWal(ctx, cmd);
+  if (!wal_result) {
+    return utils::MakeUnexpected(wal_result.error());
+  }
+
+  // The write gate keeps the context in place between the check above and here.
+  std::vector<events::ItemState> states =
+      ctx.event_store->RemoveContext(cmd.ctx).value_or(std::vector<events::ItemState>{});
+  std::vector<std::string> ids;
+  ids.reserve(states.size());
+  for (const auto& state : states) {
+    ids.push_back(state.item_id);
+  }
+  if (ctx.co_index != nullptr) {
+    ctx.co_index->RetractContext(std::move(states), IngestOptionsFor(ctx));
+  }
+  InvalidateItems(ctx, ids);
+
+  return WriteOutcome{CommandType::kCtxdel, /*dimension=*/0};
 }
 
 }  // namespace
@@ -440,6 +494,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
       return ApplyMetaset(ctx, cmd);
     case CommandType::kItemdel:
       return ApplyItemdel(ctx, cmd);
+    case CommandType::kCtxdel:
+      return ApplyCtxdel(ctx, cmd);
 
     // Not writes: these never mutate a store and must not reach this function.
     case CommandType::kSim:
@@ -754,6 +810,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     case CommandType::kVecdel:
     case CommandType::kMetaset:
     case CommandType::kItemdel:
+    case CommandType::kCtxdel:
       result = HandleWrite(*cmd);
       break;
 
@@ -880,6 +937,8 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const 
       return FormatOK("METASET");
     case CommandType::kItemdel:
       return FormatOK("ITEMDEL");
+    case CommandType::kCtxdel:
+      return FormatOK("CTXDEL");
     default:
       break;
   }
@@ -1073,11 +1132,15 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
 
 utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storage::WalRecord& record) {
   if (record.op == storage::WalOpType::kCoOccurrenceMaintenance) {
-    auto maintenance = DecodeMaintenance(record.payload);
+    auto maintenance = DecodeMaintenance(record.payload, record.timestamp_us);
     if (!maintenance) {
       return utils::MakeUnexpected(maintenance.error());
     }
-    ctx_.co_index->ApplyDecay(maintenance->alpha);
+    std::unique_lock<std::mutex> write_serialization_guard;
+    if (ctx_.write_serialization_gate != nullptr) {
+      write_serialization_guard = std::unique_lock(*ctx_.write_serialization_gate);
+    }
+    ctx_.co_index->ApplyDecay(maintenance->alpha, maintenance->decay_time_sec);
     if (maintenance->prune) {
       ctx_.co_index->Prune();
     }

@@ -70,7 +70,7 @@ class RecommendTest : public ::testing::Test {
 
   bool AddEvent(const std::string& ctx, const std::string& item_id, int score,
                 events::EventType type = events::EventType::ADD, std::uint64_t timestamp = 1000) {
-    return event_store_->AddEvent(ctx, item_id, score, type, timestamp).has_value();
+    return event_store_->ApplyEvent(ctx, item_id, score, type, timestamp, co_index_->GetDecayLog()).has_value();
   }
 
   config::EventsConfig events_config_;
@@ -152,7 +152,7 @@ TEST_F(RecommendTest, SeenItemsAreExcludedByDefault) {
   EXPECT_EQ(results->results[0].item_id, "fresh");
 }
 
-TEST_F(RecommendTest, ExcludeSeenOffReturnsBufferedItems) {
+TEST_F(RecommendTest, ExcludeSeenOffReturnsContextItems) {
   ASSERT_TRUE(AddEvent("reader", "seed", 10));
   ASSERT_TRUE(AddEvent("reader", "seen", 10));
   ASSERT_TRUE(co_index_->SetScore("seed", "seen", 5.0F));
@@ -245,7 +245,7 @@ TEST_F(RecommendTest, EventScoreSumsEverySeedRegardlessOfTopK) {
   EXPECT_FLOAT_EQ(top_three->results[0].score, 8.0F);
 }
 
-TEST_F(RecommendTest, ArrivalOrderDecidesDelAndSeedCut) {
+TEST_F(RecommendTest, DelClearsTheSeedAndTimestampDecidesSeedCut) {
   ASSERT_TRUE(AddEvent("reader", "old_seed", 10, events::EventType::ADD, 100));
   ASSERT_TRUE(AddEvent("reader", "middle_seed", 10, events::EventType::ADD, 500));
   ASSERT_TRUE(AddEvent("reader", "old_seed", 0, events::EventType::DEL, 10));
@@ -272,9 +272,12 @@ TEST_F(RecommendTest, ArrivalOrderDecidesDelAndSeedCut) {
   query.max_seeds = 2;
   const auto capped = engine_->SearchByContext("reader", 10, query);
   ASSERT_TRUE(capped.has_value()) << capped.error().message();
+  // The two newest timestamps are middle_seed (500) and later_seed (200), weighing 0.5 each.
   ASSERT_EQ(capped->results.size(), 2U);
-  EXPECT_EQ(capped->results[0].item_id, "last_candidate");
-  EXPECT_EQ(capped->results[1].item_id, "later_candidate");
+  EXPECT_EQ(capped->results[0].item_id, "later_candidate");
+  EXPECT_FLOAT_EQ(capped->results[0].score, 15.0F);
+  EXPECT_EQ(capped->results[1].item_id, "middle_candidate");
+  EXPECT_FLOAT_EQ(capped->results[1].score, 10.0F);
 }
 
 TEST_F(RecommendTest, ExplainListsContributingSeeds) {

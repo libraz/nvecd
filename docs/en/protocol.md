@@ -816,6 +816,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `VECDEL requires 1 argument: <id>` | `VECDEL` arity |
 | `Vector not found: <id>` | `VECDEL` on an unknown ID |
 | `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` arity |
+| `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` arity |
 | `Item is deleted: <id>` | `VECSET` or `METASET` on an ID that `ITEMDEL` deleted |
 | `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` arity |
 | `METASET requires at least one key:value pair` | `METASET` whose pair list is empty |
@@ -863,6 +864,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Invalid filepath: <reason>` | snapshot path the filesystem cannot resolve |
 | `Invalid dump directory: <reason>` | `snapshot.dir` cannot be resolved |
 | `Failed to load snapshot from <path>: <reason>` | every `DUMP LOAD` failure, with an integrity detail appended in parentheses when there is one |
+| `Context already holds a state for item: <id>` | reason of a `DUMP LOAD` failure: the snapshot carries the same item twice in one context |
 | `Snapshot verification failed for <path>: <reason>` | every `DUMP VERIFY` failure, with the same optional detail |
 | `Failed to read snapshot info from <path>: <reason>` | `DUMP INFO` could not read the header |
 | `Another snapshot load is already in progress` | a second concurrent `DUMP LOAD` |
