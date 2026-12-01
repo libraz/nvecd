@@ -39,6 +39,8 @@ An event says that an item was acted on inside a context. The context is any gro
 
 Each one answers `EVENT`. The score is an integer weight in the range 0 to 100; it is not a rating, only a relative strength for that interaction.
 
+`CTXGET alice` lists what a context holds now: one line per item with its score and the timestamp of its last change, oldest change first. It is a read command, so it needs no authentication.
+
 ## Search on co-occurrence
 
 ```bash
@@ -233,6 +235,7 @@ cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=4,failed=0
 cmdstat_itemdel: calls=0,failed=0
 cmdstat_ctxdel: calls=0,failed=0
+cmdstat_ctxget: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0

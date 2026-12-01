@@ -62,6 +62,14 @@ Semantic rules beyond the ranges above: `ctx_buffer_size` must be greater than z
 
 `ctx_buffer_size` counts distinct items, not events: a context holds one state per item and drops the state changed longest ago when a new item arrives at a full context. Memory per context follows the number of states it actually holds. `max_contexts` evicts the context written least recently; reading never refreshes it. `dedup_cache_size` sizes the cache behind the `ADD` time window and nothing else, because `SET` and `DEL` repeats are recognised from the states themselves. `decay_interval_sec` and `decay_alpha` set the schedule described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#decay), which continues across restarts.
 
+`retract_on_evict` decides whether a state dropped by `ctx_buffer_size` or `max_contexts` takes its contribution to co-occurrence and popularity with it. With `false` the contribution stays and fades with decay, and it stays for good when `decay_interval_sec` is 0. With `true` it is subtracted when the state is dropped, which costs an extra update of the dropped state's pairs on each such write, and, for an evicted context, a number of updates that grows with the square of its states. The two behaviours and their approximations are described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#what-a-dropped-state-leaves-behind). The key is read at startup. Dropped states are not written to the WAL; replay derives them under the setting in force at the restart, so after a change the new setting applies from the WAL records after the newest snapshot. Take a snapshot before changing it. States dropped while the key was `false` are not retracted when it becomes `true`.
+
+A snapshot loaded under a smaller `ctx_buffer_size` or `max_contexts` than it was written with keeps its newest states and contexts, and with `retract_on_evict: true` the load also subtracts the contribution of the rest. The subtraction takes time that grows with the number of contexts dropped; set `retract_on_evict: false` for that start to drop them without it.
+
+`seed_recency_floor` bounds the recency factor of a `REC` seed from below, so a state older than a few half-lives keeps `score × seed_recency_floor` instead of fading to nothing. Its range is `1e-6` to 1, the default `1e-6` leaves the weights as the half-life alone sets them, and `1` removes recency from the seed weights altogether. A value above the default makes an old state count as the same fixed fraction of a new one however old it is: with `0.25` and `temporal_half_life_sec: 86400`, a state two days or more older than the newest one weighs a quarter of its score, so a bulk import stamped long before the first live action keeps a stable weight against it. The floor applies to a user's own old actions as well; with `0.25`, 99 old actions and one new one, all at score 100, give the new action about 3.9% of the weight. [protocol.md](./protocol.md#rec) works the example through.
+
+A change to `temporal_half_life_sec`, or to `temporal_cooccurrence`, followed by a restart changes the weight that a retraction computes for states loaded before the restart. With `temporal_cooccurrence: true`, the subtraction made by `DEL`, `CTXDEL` and an eviction under `retract_on_evict` is then approximate: it stops at zero and never goes negative, but may not equal what was added. Replaying the events restores exactness.
+
 ## `vectors`
 
 <!-- BEGIN GENERATED: options vectors -->
@@ -177,7 +185,7 @@ api:
     port: 8080
 ```
 
-HTTP `/info` and `GET /config` report `tcp_enabled` from this key. A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enable` and `api.http.enable` false; `nvecd-cli` connects over TCP only, so the tooling for such a deployment is the socket itself, for example `nc -U`.
+HTTP `/info` and `GET /config` report `tcp_enabled` from this key. A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enable` and `api.http.enable` false; `nvecd-cli -s <path>` connects over the socket, as does `nc -U`.
 
 ### `api.http`
 
@@ -229,6 +237,8 @@ The three numeric keys are checked for positivity only when `enable` is true. Ra
 The list is fail-closed: an empty list denies every address, so a deployment that omits it accepts no TCP or HTTP traffic at all. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener and to every HTTP route, and does not apply to the Unix socket.
 
 When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and every refused connection or request carries the reason `allow_cidrs_empty`. A server started without a configuration file is the one case that fills the list: it allows `127.0.0.1/32` only.
+
+`monitoring_allow_cidrs` admits addresses to five HTTP routes only: `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`. An address in this list and not in `allow_cidrs` is answered `403` on every other route. The list is empty by default, the check is fail-closed, and the TCP port and the Unix socket do not consult it. Entries are validated like those of `allow_cidrs`, and the startup warning `network_acl_empty` looks at `allow_cidrs` alone. The key is also summarized as `monitoring_allow_cidrs_configured` in `GET /config`.
 
 To try the server from the same machine, allow the loopback address:
 

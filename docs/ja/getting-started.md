@@ -39,6 +39,8 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 
 いずれも `EVENT` と応答します。スコアは 0 から 100 の整数の重みで、評価点ではなく、その操作の相対的な強さを表します。
 
+`CTXGET alice` は、コンテキストがいま保持している状態を一覧します。アイテムごとに 1 行で、スコアと最後に変更された時刻が付き、変更の古いものが先に並びます。読み取りコマンドなので、認証は要りません。
+
 ## 共起で検索する
 
 ```bash
@@ -233,6 +235,7 @@ cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=4,failed=0
 cmdstat_itemdel: calls=0,failed=0
 cmdstat_ctxdel: calls=0,failed=0
+cmdstat_ctxget: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0

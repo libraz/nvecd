@@ -20,6 +20,8 @@ The listener applies `network.allow_cidrs` before routing, so an address outside
 
 All request bodies are JSON. The server does not require a `Content-Type` header, and every JSON response is served as `application/json` except `/metrics`.
 
+A request that times out on the client side may still be applied. The server handles a request once it has read it and does not undo a write because the client gave up or the connection dropped before the reply arrived, so a timeout means the outcome is unknown. `POST /event` with `SET` or `DEL` can be sent again. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`; read the context with `GET /context` before deciding. The same applies to the TCP protocol, described in [protocol.md](./protocol.md).
+
 ## Route table
 
 | Method | Path | TCP counterpart | Privilege |
@@ -31,6 +33,7 @@ All request bodies are JSON. The server does not require a `Content-Type` header
 | `POST` | `/metaset` | `METASET` | write |
 | `DELETE` | `/item` | `ITEMDEL` | write |
 | `DELETE` | `/context` | `CTXDEL` | write |
+| `GET` | `/context` | `CTXGET` | read |
 | `POST` | `/sim` | `SIM` | read |
 | `POST` | `/simv` | `SIMV` | read |
 | `POST` | `/rec` | `REC` | read |
@@ -62,6 +65,8 @@ Each route declares the TCP command it is the HTTP form of, and that single decl
 
 When `security.requirepass` is empty, every route is open. When it is set, the write and admin routes require credentials on each request; the read routes and the probe endpoints stay open, matching the TCP privilege split.
 
+`GET /context` is a read route and is served without credentials, like `POST /rec`, whose `explain` names the seed items drawn from the same states.
+
 These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `DELETE /vecset`, `POST /metaset`, `DELETE /item`, `DELETE /context`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `POST /dump/verify`, `POST /dump/info`, `GET /dump/status`.
 
 Two credential forms are accepted:
@@ -90,10 +95,10 @@ with status `401`. The check runs before the handler reads any state or assemble
 |---|---|
 | `200` | success |
 | `204` | CORS preflight (`OPTIONS`) |
-| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds` or `explain` value the matching TCP option rejects |
+| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, a malformed query string on a route that reads an identifier from it, an identifier given both in the query string and in the body, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds` or `explain` value the matching TCP option rejects |
 | `401` | credentials missing or wrong on a gated route |
 | `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
-| `404` | unknown route or method; unknown item ID; snapshot or configuration file not found |
+| `404` | unknown route or method; an unknown item ID in the `vectors` mode of `/sim` (and in `fusion` mode when the item also has no co-occurrence candidate); a snapshot or configuration file not found. A `/sim` in `events` mode answers `200` with no results for an item it has never seen, because the mode does not consult the vector store |
 | `409` | a snapshot save or load while another snapshot operation is running |
 | `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `413` | request body larger than `performance.max_query_length` |
@@ -186,7 +191,7 @@ The rate limiter counts the request once. Statistics count each element as one `
 {"status":"ok"}
 ```
 
-The ID is read from a JSON body, not from the path or query string, so a client library that drops bodies on `DELETE` has to be configured to send one. A missing `id`, or one that is empty or carries whitespace or a control character, is `400`; an unknown ID is `404` with `Vector not found: <id>`. The item's metadata stays; `DELETE /item` removes everything.
+The ID is read from a JSON body or from the query string (`DELETE /vecset?id=item1`); see [Identifiers on `DELETE` routes](#identifiers-on-delete-routes). A missing `id`, or one that is empty or carries whitespace or a control character, is `400`; an unknown ID is `404` with `Vector not found: <id>`. The item's metadata stays; `DELETE /item` removes everything.
 
 ### `POST /metaset`
 
@@ -210,7 +215,7 @@ The ID is read from a JSON body, not from the path or query string, so a client 
 {"status":"ok"}
 ```
 
-Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.md](./protocol.md) lists what is removed and how each command treats the ID afterwards. The response is the same for an ID nvecd never knew and for one already deleted. As on `DELETE /vecset`, the ID is read from a JSON body. A missing `id`, or one that is empty or carries whitespace or a control character, is `400`.
+Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.md](./protocol.md) lists what is removed and how each command treats the ID afterwards. The response is the same for an ID nvecd never knew and for one already deleted. As on `DELETE /vecset`, the ID is read from a JSON body or from the query string (`DELETE /item?id=flange`). A missing `id`, or one that is empty or carries whitespace or a control character, is `400`.
 
 ### `DELETE /context`
 
@@ -222,7 +227,46 @@ Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.
 {"status":"ok"}
 ```
 
-Forgets a context, as TCP `CTXDEL` does: it subtracts what the context's states contributed to co-occurrence and popularity, then removes them. The response is the same for a context nvecd never knew and for one already removed, and an unknown context is not written to the WAL, so repeating the call is safe. A known context is logged to the WAL first. [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) states what the subtraction covers and what it cannot reach; the cost grows with the square of the number of states in the context. As on `DELETE /item`, the value is read from a JSON body. A missing `ctx`, or one that is empty or carries whitespace or a control character, is `400`.
+Forgets a context, as TCP `CTXDEL` does: it subtracts what the context's states contributed to co-occurrence and popularity, then removes them. The response is the same for a context nvecd never knew and for one already removed, and an unknown context is not written to the WAL, so repeating the call is safe. A known context is logged to the WAL first. [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) states what the subtraction covers and what it cannot reach; the cost grows with the square of the number of states in the context. As on `DELETE /item`, the value is read from a JSON body or from the query string (`DELETE /context?ctx=user_alice`). A missing `ctx`, or one that is empty or carries whitespace or a control character, is `400`.
+
+### Identifiers on `DELETE` routes
+
+`DELETE /vecset`, `DELETE /item` and `DELETE /context` take their one identifier (`id` for the first two, `ctx` for the last) from the query string or from a JSON body. `GET /context` reads `ctx` from the query string alone.
+
+- A request whose query string has no such field reads the body, whatever else the query holds. A query field other than the identifier is ignored on that path, so a proxy's tracking parameter does not matter.
+- A request whose query string names the field reads the query and takes the body to be empty.
+
+A query is read in these steps, and the first failing step answers `400` with the message shown:
+
+1. A `%` that is not followed by two hexadecimal digits in any key or value: `Invalid percent-encoding in query string`.
+2. A key other than the identifier: `Unknown field: <key>`.
+3. The identifier given more than once, even with the same value: `Field given more than once: <field>`.
+4. The identifier absent, which only `GET /context` can reach: `Missing required field: <field>`.
+5. A body that is not empty on a `DELETE` whose query names the identifier: `Give <field> in the query string or in the body, not both`.
+6. A value that is empty or carries whitespace or a control character: the same message as for a body.
+
+Keys and values are percent-decoded. A `+` stays a `+` and is not turned into a space, so `?id=a+b` names the item `a+b`; an identifier never contains a space, and a client that encodes a `+` as `%2B` names the same item. Empty segments between `&` characters are skipped, and a segment without `=` has an empty value.
+
+```bash
+curl -X DELETE 'http://127.0.0.1:8080/item?id=flange'
+curl -X DELETE 'http://127.0.0.1:8080/context?ctx=user_alice'
+```
+
+A query string is written to access logs and seen by every proxy on the way. To keep an identifier out of them, send it in the JSON body.
+
+## Read routes
+
+### `GET /context`
+
+```bash
+curl 'http://127.0.0.1:8080/context?ctx=user_alice'
+```
+
+```json
+{"count":2,"ctx":"user_alice","states":[{"id":"item1","score":100,"timestamp":1730000000},{"id":"item2","score":0,"timestamp":1730000100}],"status":"ok"}
+```
+
+The HTTP form of `CTXGET`. The context is taken from the query string only; the route has no body. A context the server does not know answers `200` with `"count":0` and `"states":[]`. `states` is ordered by the time of the last change, oldest first, and lists states at score 0. The response carries `Cache-Control: no-store`, so no cache between the server and the caller keeps a user's history. A missing or malformed `ctx` is `400`, as described under [Identifiers on `DELETE` routes](#identifiers-on-delete-routes). While a snapshot load is publishing the route answers `503`.
 
 ## Search routes
 
@@ -323,7 +367,7 @@ The HTTP form of `REC`; [protocol.md](./protocol.md) describes how seeds are cho
 {"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and `min_score` are not fields of this route and are `400` as `Invalid TOP option: <name>`; `explain` is `400` as `explain option is not supported`.
+The HTTP form of `TOP`. Results are ordered by score descending, a tie going to the lower item ID, so the same data gives the same order every time. `mode` is always `"popularity"`. `mode`, `adaptive` and `min_score` are not fields of this route and are `400` as `Invalid TOP option: <name>`; `explain` is `400` as `explain option is not supported`.
 
 ## Introspection routes
 
@@ -346,6 +390,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
     "cache": {"calls": 0, "failed": 0},
     "config": {"calls": 0, "failed": 0},
     "ctxdel": {"calls": 0, "failed": 0},
+    "ctxget": {"calls": 0, "failed": 0},
     "dump": {"calls": 0, "failed": 0},
     "event": {"calls": 0, "failed": 0},
     "info": {"calls": 1, "failed": 0},
@@ -597,7 +642,7 @@ Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, wit
 {"snapshot":{"status":"idle"},"status":"ok"}
 ```
 
-`snapshot` describes the background writer, which every fork snapshot goes through: a `/dump/save` under `snapshot.mode: fork`, the snapshot scheduler's and the decay maintenance snapshot. A lock-mode save runs in the request thread and never appears here, but with `snapshot.mode: lock` the scheduler and maintenance snapshots still do, so the status is not always `idle`. The top-level `status` is `ok` whenever the request itself succeeded.
+`file_size` is a string here, like every other value. The size as a number is `snapshot_last_size_bytes` in `GET /info` and `nvecd_snapshot_last_size_bytes` in `/metrics`. `snapshot` describes the background writer, which every fork snapshot goes through: a `/dump/save` under `snapshot.mode: fork`, the snapshot scheduler's and the decay maintenance snapshot. A lock-mode save runs in the request thread and never appears here, but with `snapshot.mode: lock` the scheduler and maintenance snapshots still do, so the status is not always `idle`. The top-level `status` is `ok` whenever the request itself succeeded.
 
 ## Debug routes
 
@@ -611,9 +656,9 @@ with status `410`. Debug mode is a property of one connection, which a request-s
 
 ## Health probes
 
-Four probes, none gated and none counted as commands.
+Four probes, none gated by credentials and none counted as commands. The probes and `/metrics` are the five routes that `network.monitoring_allow_cidrs` admits; the address check described under [Metrics](#metrics) applies to them first.
 
-`GET /health` — a plain liveness answer, always `200`:
+`GET /health` — a plain liveness answer, `200` for every address the listener admits. A source address outside `network.allow_cidrs` and outside `network.monitoring_allow_cidrs` is answered `403` before any handler runs, on this route and on the other three probes and `/metrics`:
 
 ```json
 {"status":"ok","timestamp":1788427653}
@@ -659,6 +704,16 @@ The top-level `status` is `degraded` while a snapshot is loading and `healthy` o
 
 `GET /metrics` serves the Prometheus text exposition format with content type `text/plain; version=0.0.4; charset=utf-8`.
 
+A request is admitted when its source address is in `network.allow_cidrs`. For `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics` an address in `network.monitoring_allow_cidrs` is admitted as well, so a monitoring host can scrape without being allowed to search or read. The list is empty by default, which leaves only `allow_cidrs`. `POST /metrics`, a path with a trailing slash and `OPTIONS` are not among the five routes, so a source that is only in `monitoring_allow_cidrs` gets `403` there, as it does on every search, write and introspection route. The list does not apply to the TCP port or the Unix socket. A broad range in it exposes the probe and metric values to every address in the range.
+
+```yaml
+network:
+  allow_cidrs:
+    - "10.0.1.0/24"
+  monitoring_allow_cidrs:
+    - "10.0.9.5/32"
+```
+
 ```text
 # HELP nvecd_uptime_seconds Server uptime in seconds
 # TYPE nvecd_uptime_seconds counter
@@ -673,6 +728,7 @@ nvecd_commands_total{command="vecdel"} 0
 nvecd_commands_total{command="metaset"} 0
 nvecd_commands_total{command="itemdel"} 0
 nvecd_commands_total{command="ctxdel"} 0
+nvecd_commands_total{command="ctxget"} 0
 nvecd_commands_total{command="rec"} 0
 nvecd_commands_total{command="top"} 0
 nvecd_commands_total{command="info"} 0
@@ -690,6 +746,7 @@ nvecd_commands_failed_total{command="vecdel"} 0
 nvecd_commands_failed_total{command="metaset"} 0
 nvecd_commands_failed_total{command="itemdel"} 0
 nvecd_commands_failed_total{command="ctxdel"} 0
+nvecd_commands_failed_total{command="ctxget"} 0
 nvecd_commands_failed_total{command="rec"} 0
 nvecd_commands_failed_total{command="top"} 0
 nvecd_commands_failed_total{command="info"} 0
@@ -790,7 +847,7 @@ nvecd_cache_memory_bytes 0
 | Metric | Type | Meaning |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | seconds since start |
-| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `ctxdel`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
+| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `ctxdel`, `ctxget`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
 | `nvecd_commands_failed_total` | counter | commands that did not succeed, with the same `command` labels |
 | `nvecd_memory_bytes` | gauge | event store, vector store and co-occurrence index combined |
 | `nvecd_vectors_total` | gauge | vectors stored |

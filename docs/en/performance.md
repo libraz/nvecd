@@ -40,6 +40,23 @@ events:
 
 Set at least one of `max_neighbors_per_item` and `min_support` on a workload with heavy-tailed popularity. Leaving both unbounded is the usual reason event memory grows without a ceiling.
 
+### The cost of `retract_on_evict`
+
+With `events.retract_on_evict` on, a state pushed out of a context by `ctx_buffer_size` costs one more update of its pairs, equal in size to the update of the event that pushed it out. A context evicted by `max_contexts` costs a number of pair updates that grows with the square of the states it held, the same cost as `CTXDEL` (4,950 pairs at 100 states), paid by the write that creates the new context while other writes wait and reads continue between steps. A deployment with `max_contexts` below its live contexts and a large `ctx_buffer_size` pays that on every first write of a new context; raise `max_contexts` to the number of contexts in use, or lower `ctx_buffer_size`.
+
+Measured with `stream_scale_benchmark` in a release build at `NVECD_BENCH_SCALE=0.1`, which writes 203,942 contexts against `max_contexts` of 100,000:
+
+| `ctx_buffer_size` | `retract_on_evict` | Ingest per second | Longest write (ms) | Longest `REC` wait (ms) | Contexts evicted | States evicted |
+|---|---|---|---|---|---|---|
+| 20 | off | 26,128 | 58.9 | 5.9 | 103,942 | 750,742 |
+| 20 | on | 23,643 | 19.1 | 4.9 | 103,942 | 750,742 |
+| 100 | off | 28,569 | 5.8 | 8.1 | 103,942 | 0 |
+| 100 | on | 30,413 | 3.5 | 6.3 | 103,942 | 0 |
+
+At `ctx_buffer_size` 20 the ingest rate is about 10% lower with the key on. At 100, where contexts are evicted but no state is pushed out, the rate with the key on is higher, and single runs cannot say whether that is more than noise. The longest write was shorter with the key on in both configurations. These are one run each on one machine, so read them as the order of magnitude of the cost rather than as a ranking.
+
+Loading a snapshot under smaller limits than it was written with does the same work once, at the end of the load: with the key on, each context and state the limits no longer allow is subtracted from the index, which takes longer the more contexts are dropped. The load logs the number dropped and the time it took as `snapshot_limits_enforced`. No figure is given here because none has been measured. To skip the subtraction for one start, set `retract_on_evict: false`.
+
 ## Choosing an index type
 
 `similarity.index_type` selects the structure that answers a vector query.

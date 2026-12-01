@@ -52,7 +52,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 |---|---|---|
 | ステータス行 | `OK VECSET` | 書き込み系、`CACHE`、`DEBUG` |
 | 結果セット | `OK RESULTS <n>` に続く `<id> <score>` 行 | `SIM`、`SIMV`、`REC`、`TOP` |
-| ブロック | `+OK` または `OK <VERB>`、本文行、`END` | `INFO`、`CONFIG`、`DUMP INFO`、`DUMP STATUS`、`CACHE STATS` |
+| ブロック | `+OK` または `OK <VERB>`、本文行、`END` | `INFO`、`CONFIG`、`DUMP INFO`、`DUMP STATUS`、`CACHE STATS`、`CTXGET` |
 | RESP バルク／配列 | `$<len>` と値、`*<n>` と `$<len>`／値の組 | `GET`、`SHOW VARIABLES` |
 | エラー | `ERROR <message>` | すべての失敗 |
 
@@ -64,11 +64,11 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 | 権限 | コマンド |
 |---|---|
-| 読み取り | `SIM`、`SIMV`、`REC`、`TOP`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES` |
+| 読み取り | `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES` |
 | 書き込み | `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL`、`SET`、`CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
 | 管理 | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO`、`DUMP STATUS`、`CONFIG VERIFY` |
 
-認証は接続単位であり、再接続には引き継がれません。
+`CTXGET` は読み取りコマンドなので、`security.requirepass` を設定していても `AUTH` なしで提供されます。返されるコンテキストの状態は、`explain=on` の `REC` が示すシードと同じ状態に由来するため、読み取りの範囲です。認証は接続単位であり、再接続には引き継がれません。
 
 ### `AUTH <password>`
 
@@ -94,6 +94,8 @@ ERROR ERR invalid password
 ```
 
 ## 書き込みコマンド
+
+応答が届かなかった書き込み（クライアントがタイムアウトした場合や、接続が切れた場合）は、適用されていることがあります。サーバーはコマンドを読み終えた時点で適用し、応答を届けられなくても取り消しません。したがってタイムアウトは、失敗ではなく結果が不明であることを意味します。`SET` と `DEL` は、状態が変わらない再送なら何も変えないので、送り直せます。`ADD` を送り直すと、最初の 1 件が `events.dedup_window_sec` の時間窓の中にあって重複として捨てられる場合を除き、二重に数えられます。窓が 0 の場合や窓を過ぎた場合は、望むスコアで `SET` を送るか、先に `CTXGET` でコンテキストを読んでください。
 
 ### `EVENT`
 
@@ -247,6 +249,30 @@ OK CTXDEL
 
 引かれるのは、コンテキストの状態表がまだ保持している分です。`events.ctx_buffer_size` や `events.max_contexts` で捨てられた状態、`events.max_neighbors_per_item` や `events.min_support` で刈られたペア、負のシグナル、古い形式のスナップショットから読み込んだ値は、正確には取り消せません。該当するものは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に挙げています。コストはコンテキストの状態数の 2 乗で増え、状態が 100 件なら約 5,000 ペア、上限の 10,000 件なら約 5,000 万ペアです。実行中はほかの書き込みが待たされます。HTTP の形は `DELETE /context` です。
 
+## 読み取りコマンド
+
+### `CTXGET`
+
+```text
+CTXGET <ctx>
+```
+
+コンテキストが現在保持している状態を返します。1 行目は `OK CTXGET <n>`、続いて `<id> <score> <timestamp>` の行が `n` 行、最後が `END` です。状態は最後に変更された順で、古いものが先に並びます。コンテキストが満杯のとき、先頭の行が次の新しいアイテムに押し出される状態です。`DEL` が残すスコア 0 の状態も載ります。未知のコンテキストには `OK CTXGET 0` と `END` を返します。
+
+```text
+> CTXGET user_alice
+OK CTXGET 2
+item1 100 1730000000
+item2 0 1730000100
+END
+```
+
+識別子に空白や改行は含められないので、行が `END` の行と衝突することはありません。応答を 1 行目だけで読み切るクライアントは、この応答を `END` で終わるブロックとして扱う必要があります。
+
+読み取りは何も変えません。並び順は動かず、WAL には書かれず、クエリキャッシュを通らず、イベントとしても数えられません。コマンドグループは `ctxget` で、`INFO` と `/metrics` が報告します。スナップショットの読み込みの反映中は、検索コマンドと同じく `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の形は `GET /context` です。
+
+件数を見れば、コンテキストが満杯かどうかが分かります。`events.ctx_buffer_size` 件の状態を持つコンテキストは、新しいアイテムのイベントごとに状態を 1 件押し出します。
+
 ## 検索コマンド
 
 ### `SIM`
@@ -357,11 +383,15 @@ REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>
 シードは、コンテキストの状態から選ばれます。
 
 - 現在のスコアが正のアイテムがシードになります。`DEL` が残すスコア 0 のアイテムはシードになりません。
-- 重みは、そのアイテムのスコアです。スコアは、コンテキストの状態のうち最も新しいタイムスタンプ（スコア 0 の状態も含む）を基準に `events.temporal_half_life_sec` で減衰させます。この半減期は `events.temporal_cooccurrence` の設定に関係なく適用されます。
+- 重みは、そのアイテムのスコアです。スコアは、コンテキストの状態のうち最も新しいタイムスタンプ（スコア 0 の状態も含む）を基準に `events.temporal_half_life_sec` で減衰させ、減衰の係数は `events.seed_recency_floor` を下回りません。この半減期は `events.temporal_cooccurrence` の設定に関係なく適用されます。
 - シードはタイムスタンプの新しい順に並び、同じタイムスタンプなら、より最近変更された状態が先です。`seeds=<n>` は先頭の `n` 個を残します。順序はイベントの `timestamp=` で決まるので、過去の時刻を付けた一括取り込みが、最近の行動をシードから押し出すことはありません。
 - 残した重みは、合計が 1 になるよう正規化されます。
 
 すべてのイベントに同じタイムスタンプを付けた一括取り込みでは、取り込まれた状態はどれも同じ新しさを持ちます。その後に最初のイベントが届くと、経過した時間ぶんがまとめて割り引かれたうえで、重みが比べられます。取り込みのタイムスタンプをどれだけ過去に置くかが、取り込みと実際の行動の重みの比を決めます。
+
+下限はこの比を固定します。`seed_recency_floor: 0.25`、半減期 1 日のとき、コンテキストの最新の状態より 2 日以上前の時刻を付けた取り込みは、それがどれだけ古くても `score × 0.25` の重みになります。同じ時刻を付けた取り込み 3 件と、その 13 日後の実際の行動 1 件が、すべてスコア 100 なら、重みは 25、25、25、100 で、正規化した seed の重みは 1/7、1/7、1/7、4/7 です。行動が 60 日後でも同じです。取り込みには、明示した古い `timestamp=` を付けてください。付けないと、サーバーは現在の時刻を付け、取り込みが実際の行動と同じ重みになります。
+
+下限は取り込みに限らず、すべての状態に適用されます。`seed_recency_floor: 0.25`、半減期 1 日で、2 日より古い行動 99 件と新しい行動 1 件がすべてスコア 100 なら、新しい行動の重みは 100 / (100 + 99 × 25)、つまり合計の約 3.9% です。既定の `1e-6` ではほぼ全体になります。`1` にすると新しさが効かなくなり、seed の重みはスコアだけで決まります。コンテキストの最新の状態と同じタイムスタンプの状態は減衰しないので、下限の影響を受けません。
 
 各モードは候補を次のように採点します。
 
@@ -524,6 +554,7 @@ cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=0,failed=0
 cmdstat_itemdel: calls=0,failed=0
 cmdstat_ctxdel: calls=0,failed=0
+cmdstat_ctxget: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
@@ -698,7 +729,7 @@ has_statistics: false
 END
 ```
 
-`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
+`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
 
 ### `CACHE`
 
@@ -961,7 +992,7 @@ cache.ttl_seconds=600 (mutable)
 
 ## nvecd-cli
 
-`nvecd-cli` は同じプロトコルを話す REPL であり、単発コマンドの実行環境でもあります。接続は TCP のみで、Unix ソケットのオプションはありません。
+`nvecd-cli` は同じプロトコルを話す REPL であり、単発コマンドの実行環境でもあります。接続は TCP のほか、`-s` で Unix ドメインソケットでも行えます。TCP リスナーを無効にした配備では、`-s` が入口になります。
 
 ```text
 Usage: nvecd-cli [OPTIONS] [COMMAND]
@@ -971,6 +1002,7 @@ Usage: nvecd-cli [OPTIONS] [COMMAND]
 |---|---|
 | `-h HOST` | サーバーのホスト名または IPv4 アドレス（既定値 `127.0.0.1`） |
 | `-p PORT` | サーバーのポート（既定値 `11017`） |
+| `-s SOCKET` | サーバーの Unix ドメインソケットのパス（`api.unix_socket.path`）。`-h`、`-p` とは併用できない |
 | `--retry N` | 接続を拒否されたとき N 回再試行する（既定値 `0`） |
 | `--wait-ready` | サーバーが受け付けるまで最大 100 回再試行する |
 | `--password-file FILE` | `AUTH` のパスワードを専用ファイルから読む |
@@ -992,7 +1024,11 @@ $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"
 exit=1
 ```
 
-エラー応答は非ゼロで終了するため、単発の形はスクリプトで使えます。再試行が効くのは接続を拒否された場合だけです。名前解決に失敗した場合やその他の接続エラーは即座に失敗します。
+エラー応答は非ゼロで終了するため、単発の形はスクリプトで使えます。再試行が効くのは接続を拒否された場合だけです。名前解決に失敗した場合やその他の接続エラーは即座に失敗します。Unix ソケットでは、ソケットファイルがまだ存在しない場合も再試行します。サーバーが起動してからファイルを作るためです。
+
+```bash
+$ nvecd-cli -s /var/run/nvecd.sock INFO
+```
 
 `--password-file` と `--password-env` は排他で、どちらか一方だけを指定できます。パスワードファイルは実行ユーザーが所有するモード `0600` 以下の通常ファイルであり、4096 バイトを超えず、CR、LF、NUL を含まないことが必要です。末尾の改行 1 個は取り除かれます。パスワードは接続直後に `AUTH` で送られ、拒否された場合はコマンドを 1 つも実行せずに中断します。
 

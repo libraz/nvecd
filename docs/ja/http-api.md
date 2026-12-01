@@ -20,6 +20,8 @@ network:
 
 リクエストボディはすべて JSON です。サーバーは `Content-Type` ヘッダを要求せず、`/metrics` を除くすべての JSON 応答を `application/json` として返します。
 
+クライアント側でタイムアウトしたリクエストは、適用されていることがあります。サーバーはリクエストを読み終えた時点で処理し、クライアントが待つのをやめた場合や、応答が届く前に接続が切れた場合でも、書き込みを取り消しません。したがってタイムアウトは、結果が不明であることを意味します。`SET` や `DEL` の `POST /event` は送り直せます。`ADD` を送り直すと、最初の 1 件が `events.dedup_window_sec` の時間窓の中にある場合を除き、二重に数えられます。判断する前に `GET /context` でコンテキストを読んでください。TCP プロトコルでも同じで、[protocol.md](./protocol.md) に記載しています。
+
 ## ルート一覧
 
 | メソッド | パス | 対応する TCP コマンド | 権限 |
@@ -31,6 +33,7 @@ network:
 | `POST` | `/metaset` | `METASET` | 書き込み |
 | `DELETE` | `/item` | `ITEMDEL` | 書き込み |
 | `DELETE` | `/context` | `CTXDEL` | 書き込み |
+| `GET` | `/context` | `CTXGET` | 読み取り |
 | `POST` | `/sim` | `SIM` | 読み取り |
 | `POST` | `/simv` | `SIMV` | 読み取り |
 | `POST` | `/rec` | `REC` | 読み取り |
@@ -62,6 +65,8 @@ network:
 
 `security.requirepass` が空の場合、すべてのルートが開放されています。設定した場合、書き込みルートと管理ルートはリクエストごとに資格情報を要求し、読み取りルートとヘルスチェックは開放されたままです。これは TCP の権限区分と一致します。
 
+`GET /context` は読み取りルートなので、`POST /rec` と同じく資格情報なしで利用できます。`POST /rec` の `explain` は、同じ状態から選ばれたシードのアイテムを示します。
+
 対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`DELETE /context`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status` です。
 
 資格情報の形は 2 つ受け付けます。
@@ -90,10 +95,10 @@ curl -X POST http://127.0.0.1:8080/vecset \
 |---|---|
 | `200` | 成功 |
 | `204` | CORS プリフライト（`OPTIONS`） |
-| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`seeds`・`explain` の値 |
+| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、識別子をクエリ文字列から読むルートでのクエリ文字列の不正、識別子をクエリ文字列とボディの両方で指定した場合、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`seeds`・`explain` の値 |
 | `401` | 対象ルートで資格情報がない、または誤っている |
 | `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
-| `404` | 未知のルートまたはメソッド、未知のアイテム ID、スナップショットや設定ファイルが見つからない |
+| `404` | 未知のルートまたはメソッド、`/sim` の `vectors` モードでの未知のアイテム ID（`fusion` モードでは、共起の候補もないとき）、スナップショットや設定ファイルが見つからない。`events` モードの `/sim` は、見たことのないアイテムに `200` と空の結果を返します。このモードはベクトルストアを参照しないためです |
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み |
 | `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `413` | リクエストボディが `performance.max_query_length` より大きい |
@@ -186,7 +191,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 {"status":"ok"}
 ```
 
-ID はパスやクエリ文字列ではなく JSON ボディから読むため、`DELETE` でボディを送らないクライアントライブラリは送るように設定する必要があります。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400`、未知の ID の場合は `404` で `Vector not found: <id>` を返します。アイテムのメタデータは残ります。すべてを削除するのは `DELETE /item` です。
+ID は JSON ボディまたはクエリ文字列（`DELETE /vecset?id=item1`）から読みます。[`DELETE` ルートの識別子](#delete-ルートの識別子)を参照してください。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400`、未知の ID の場合は `404` で `Vector not found: <id>` を返します。アイテムのメタデータは残ります。すべてを削除するのは `DELETE /item` です。
 
 ### `POST /metaset`
 
@@ -210,7 +215,7 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 {"status":"ok"}
 ```
 
-TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒久的に削除します。何が消え、削除後に各コマンドがその ID をどう扱うかは [protocol.md](./protocol.md) に記載しています。応答は、nvecd が知らなかった ID でも、すでに削除済みの ID でも同じです。`DELETE /vecset` と同じく ID は JSON ボディから読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
+TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒久的に削除します。何が消え、削除後に各コマンドがその ID をどう扱うかは [protocol.md](./protocol.md) に記載しています。応答は、nvecd が知らなかった ID でも、すでに削除済みの ID でも同じです。`DELETE /vecset` と同じく ID は JSON ボディまたはクエリ文字列（`DELETE /item?id=flange`）から読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
 
 ### `DELETE /context`
 
@@ -222,7 +227,46 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 {"status":"ok"}
 ```
 
-TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキストの状態が共起と人気に与えた寄与を引き、そのあと状態を消します。応答は、nvecd が知らなかったコンテキストでも、すでに消したコンテキストでも同じです。未知のコンテキストは WAL に書かれないので、繰り返し呼んでも安全です。既知のコンテキストは先に WAL に記録されます。引き算が何を対象にし、何に届かないかは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に記載しています。コストはコンテキストの状態数の 2 乗で増えます。`DELETE /item` と同じく、値は JSON ボディから読みます。`ctx` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
+TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキストの状態が共起と人気に与えた寄与を引き、そのあと状態を消します。応答は、nvecd が知らなかったコンテキストでも、すでに消したコンテキストでも同じです。未知のコンテキストは WAL に書かれないので、繰り返し呼んでも安全です。既知のコンテキストは先に WAL に記録されます。引き算が何を対象にし、何に届かないかは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に記載しています。コストはコンテキストの状態数の 2 乗で増えます。`DELETE /item` と同じく、値は JSON ボディまたはクエリ文字列（`DELETE /context?ctx=user_alice`）から読みます。`ctx` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
+
+### `DELETE` ルートの識別子
+
+`DELETE /vecset`、`DELETE /item`、`DELETE /context` は、1 つだけの識別子（前の 2 つは `id`、最後は `ctx`）をクエリ文字列または JSON ボディから受け取ります。`GET /context` は `ctx` をクエリ文字列からだけ読みます。
+
+- クエリ文字列にその欄がないリクエストは、クエリのほかの内容にかかわらずボディを読みます。識別子以外のクエリの欄はこの経路では無視されるので、中継が付ける追跡用のパラメータは影響しません。
+- クエリ文字列がその欄を含むリクエストは、クエリを読み、ボディは空であるものとして扱います。
+
+クエリは次の順に読み、最初に失敗した段階が、示したメッセージで `400` になります。
+
+1. キーまたは値の中に、16 進 2 桁が続かない `%` がある: `Invalid percent-encoding in query string`。
+2. 識別子以外のキーがある: `Unknown field: <key>`。
+3. 識別子が 2 回以上ある（値が同じでも）: `Field given more than once: <field>`。
+4. 識別子がない（`GET /context` だけで起こります）: `Missing required field: <field>`。
+5. クエリが識別子を含む `DELETE` で、ボディが空でない: `Give <field> in the query string or in the body, not both`。
+6. 値が空、または空白や制御文字を含む: ボディの場合と同じメッセージ。
+
+キーと値は `%XX` を復号します。`+` はそのままの文字で、空白にはなりません。`?id=a+b` はアイテム `a+b` を指します。識別子は空白を含まないので、`+` を `%2B` と符号化して送るクライアントも同じアイテムを指します。`&` の間の空の区切りは捨てられ、`=` のない区切りの値は空です。
+
+```bash
+curl -X DELETE 'http://127.0.0.1:8080/item?id=flange'
+curl -X DELETE 'http://127.0.0.1:8080/context?ctx=user_alice'
+```
+
+クエリ文字列はアクセスログに残り、経路上のすべての中継に見えます。識別子をログに残したくない場合は、JSON ボディで送ってください。
+
+## 読み取りルート
+
+### `GET /context`
+
+```bash
+curl 'http://127.0.0.1:8080/context?ctx=user_alice'
+```
+
+```json
+{"count":2,"ctx":"user_alice","states":[{"id":"item1","score":100,"timestamp":1730000000},{"id":"item2","score":0,"timestamp":1730000100}],"status":"ok"}
+```
+
+`CTXGET` の HTTP の形です。コンテキストはクエリ文字列からだけ読み、このルートにボディはありません。サーバーが知らないコンテキストには `200` で `"count":0` と `"states":[]` を返します。`states` は最後に変更された順で、古いものが先です。スコア 0 の状態も載ります。応答には `Cache-Control: no-store` が付くので、サーバーと呼び出し元の間のキャッシュが利用者の履歴を保持することはありません。`ctx` の欠落や不正は `400` で、[`DELETE` ルートの識別子](#delete-ルートの識別子)に記載したとおりです。スナップショットの読み込みの反映中は `503` を返します。
 
 ## 検索ルート
 
@@ -323,7 +367,7 @@ TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキ
 {"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-`TOP` の HTTP の形です。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score` はこのルートのフィールドではなく、`Invalid TOP option: <name>` で `400` になります。`explain` は `explain option is not supported` で `400` になります。
+`TOP` の HTTP の形です。結果はスコアの降順で、同点ならアイテム ID の小さい方が先なので、同じデータなら毎回同じ順序になります。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score` はこのルートのフィールドではなく、`Invalid TOP option: <name>` で `400` になります。`explain` は `explain option is not supported` で `400` になります。
 
 ## 内省ルート
 
@@ -346,6 +390,7 @@ TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキ
     "cache": {"calls": 0, "failed": 0},
     "config": {"calls": 0, "failed": 0},
     "ctxdel": {"calls": 0, "failed": 0},
+    "ctxget": {"calls": 0, "failed": 0},
     "dump": {"calls": 0, "failed": 0},
     "event": {"calls": 0, "failed": 0},
     "info": {"calls": 1, "failed": 0},
@@ -597,7 +642,7 @@ JSON オブジェクトでないボディも `400` です。
 {"snapshot":{"status":"idle"},"status":"ok"}
 ```
 
-`snapshot` はバックグラウンドの書き込みプロセスを表し、fork によるスナップショットはすべてここを通ります。`snapshot.mode: fork` での `/dump/save`、スナップショットスケジューラ、減衰保守のスナップショットがそれです。lock モードの保存はリクエストのスレッドで実行されるため表示されませんが、`snapshot.mode: lock` でもスケジューラと保守のスナップショットは表示されるので、常に `idle` になるわけではありません。最上位の `status` は、リクエスト自体が成功していれば常に `ok` です。
+`file_size` はほかの値と同じく文字列です。数値のサイズは、`GET /info` の `snapshot_last_size_bytes` と `/metrics` の `nvecd_snapshot_last_size_bytes` にあります。`snapshot` はバックグラウンドの書き込みプロセスを表し、fork によるスナップショットはすべてここを通ります。`snapshot.mode: fork` での `/dump/save`、スナップショットスケジューラ、減衰保守のスナップショットがそれです。lock モードの保存はリクエストのスレッドで実行されるため表示されませんが、`snapshot.mode: lock` でもスケジューラと保守のスナップショットは表示されるので、常に `idle` になるわけではありません。最上位の `status` は、リクエスト自体が成功していれば常に `ok` です。
 
 ## デバッグルート
 
@@ -611,9 +656,9 @@ JSON オブジェクトでないボディも `400` です。
 
 ## ヘルスチェック
 
-4 つあり、いずれも認証の対象外で、コマンドとしても計上されません。
+4 つあり、いずれも資格情報による認証の対象外で、コマンドとしても計上されません。4 つのプローブと `/metrics` の 5 つのルートが、`network.monitoring_allow_cidrs` の許可の対象です。これらには、[メトリクス](#メトリクス)に記載したアドレスの検査が先に適用されます。
 
-`GET /health` — 素朴な生存確認で、常に `200` です。
+`GET /health` — 素朴な生存確認で、リスナーが受け付けるアドレスには `200` を返します。`network.allow_cidrs` の外側かつ `network.monitoring_allow_cidrs` の外側の送信元には、ハンドラが動く前に `403` を返します。ほかの 3 つのプローブと `/metrics` も同じです。
 
 ```json
 {"status":"ok","timestamp":1788427653}
@@ -659,6 +704,16 @@ JSON オブジェクトでないボディも `400` です。
 
 `GET /metrics` は Prometheus のテキスト表現形式を、コンテンツタイプ `text/plain; version=0.0.4; charset=utf-8` で返します。
 
+リクエストは、送信元アドレスが `network.allow_cidrs` に入っていれば受け付けられます。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` では、`network.monitoring_allow_cidrs` に入っているアドレスも受け付けられます。これにより、監視のホストは、検索や読み取りを許されないまま取得できます。リストは既定で空で、その場合は `allow_cidrs` だけが効きます。`POST /metrics`、末尾にスラッシュを付けたパス、`OPTIONS` はこの 5 つのルートに含まれないので、`monitoring_allow_cidrs` にだけ入っている送信元には `403` を返します。検索・書き込み・内省の各ルートでも同じです。このリストは TCP ポートと Unix ソケットには適用されません。広い範囲を入れると、その範囲のすべてのアドレスにプローブとメトリクスの値が見えます。
+
+```yaml
+network:
+  allow_cidrs:
+    - "10.0.1.0/24"
+  monitoring_allow_cidrs:
+    - "10.0.9.5/32"
+```
+
 ```text
 # HELP nvecd_uptime_seconds Server uptime in seconds
 # TYPE nvecd_uptime_seconds counter
@@ -673,6 +728,7 @@ nvecd_commands_total{command="vecdel"} 0
 nvecd_commands_total{command="metaset"} 0
 nvecd_commands_total{command="itemdel"} 0
 nvecd_commands_total{command="ctxdel"} 0
+nvecd_commands_total{command="ctxget"} 0
 nvecd_commands_total{command="rec"} 0
 nvecd_commands_total{command="top"} 0
 nvecd_commands_total{command="info"} 0
@@ -690,6 +746,7 @@ nvecd_commands_failed_total{command="vecdel"} 0
 nvecd_commands_failed_total{command="metaset"} 0
 nvecd_commands_failed_total{command="itemdel"} 0
 nvecd_commands_failed_total{command="ctxdel"} 0
+nvecd_commands_failed_total{command="ctxget"} 0
 nvecd_commands_failed_total{command="rec"} 0
 nvecd_commands_failed_total{command="top"} 0
 nvecd_commands_failed_total{command="info"} 0
@@ -790,7 +847,7 @@ nvecd_cache_memory_bytes 0
 | メトリクス | 型 | 意味 |
 |---|---|---|
 | `nvecd_uptime_seconds` | counter | 起動からの秒数 |
-| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`ctxdel`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
+| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`ctxdel`、`ctxget`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
 | `nvecd_commands_failed_total` | counter | 成功しなかったコマンド数。`command` ラベルは同じ |
 | `nvecd_memory_bytes` | gauge | イベントストア、ベクトルストア、共起索引の合計 |
 | `nvecd_vectors_total` | gauge | 保持しているベクトル数 |

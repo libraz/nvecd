@@ -49,6 +49,19 @@ A repeat `ADD` of the same context, item and score within `events.dedup_window_s
 
 Set `events.dedup_window_sec: 0` to count every repeat. Each repeat adds its score to the item's score in that context, so three views at 30 give 90, and the score saturates at 100: a context cannot inflate an edge by repeating one item. `events.dedup_cache_size` sizes the `ADD` window only; repeated `SET` and `DEL` events are recognised from the stored state whatever its value.
 
+## Importing prior preferences
+
+A feed can start a viewer from preferences stated elsewhere, such as the categories picked at sign-up. Import them as events with an explicit old timestamp, so the import is not stamped with the time it ran:
+
+```bash
+nvecd-cli -p 11017 EVENT u_carol SET topic_travel 100 timestamp=1788000000
+nvecd-cli -p 11017 EVENT u_carol SET topic_food 100 timestamp=1788000000
+```
+
+`REC` weights each state by its score and by its age against the newest state in the context, halving per `events.temporal_half_life_sec`. Without a floor, how much the import counts against the viewer's first actions depends on the day the viewer arrives, because the import keeps fading until then. `events.seed_recency_floor` stops the fade at a fixed fraction. With `0.25` and a one-day half-life, an import stamped two or more days before the newest state weighs a quarter of its score, whether the viewer arrives 13 days or 60 days later. Two imported topics and one live action, all at score 100, then weigh 25, 25 and 100, so the live action carries 2/3 of the seed weight on either day.
+
+The floor applies to every state in the context. At `0.25` and a one-day half-life, every action older than two days is held at the same weight, so a viewer with 99 old actions and one new one gives the new action about 3.9% of the weight. Choose the floor for the import and check that it does not bury the viewer's own history; the default of `1e-6` leaves the weights as the half-life alone sets them, and `1` removes recency from them. `REC` with `explain=on` shows which seeds contributed to a result.
+
 ## Bounding memory
 
 Nothing in a continuous write stream stops the index growing. These five keys bound the per-context states and the co-occurrence edges. They do not bound the deleted list, which keeps one ID per item passed to `ITEMDEL`, or the popularity table, which keeps one entry per item that drew a positive score until decay or `ITEMDEL` removes it.
@@ -61,7 +74,7 @@ Nothing in a continuous write stream stops the index growing. These five keys bo
 | `events.min_support` | Floor on absolute score below which an edge is removed. `0` disables the check. |
 | `events.dedup_cache_size` | Entries in the `ADD` deduplication LRU. |
 
-`max_contexts` is the one that scales with audience and is unlimited by default. A feed with one context per viewer accumulates one entry per viewer who has ever been seen, so set it to the number of active viewers the process should hold rather than leaving it open. A viewer who is gone for good is removed with `CTXDEL`, which also takes the viewer's contribution back out of the graph.
+`max_contexts` is the one that scales with audience and is unlimited by default. A feed with one context per viewer accumulates one entry per viewer who has ever been seen, so set it to the number of active viewers the process should hold rather than leaving it open. A viewer who is gone for good is removed with `CTXDEL`, which also takes the viewer's contribution back out of the graph. A viewer evicted by `max_contexts` or a state pushed out by `ctx_buffer_size` leaves its contribution in the graph, to fade with decay, unless `events.retract_on_evict` is `true`, which subtracts it in the write that drops it at the cost described in [Performance](../performance.md#the-cost-of-retract_on_evict).
 
 `min_support` and global decay work as a pair: decay pushes stale edges towards zero on a timer, and `min_support` is what removes them once they get there. With `min_support` at its default of `0`, a decay pass still erases an edge once its score falls below `1e-6`, so only edges decayed to effectively nothing leave; a meaningful `min_support` is what removes stale edges while they still carry weight.
 

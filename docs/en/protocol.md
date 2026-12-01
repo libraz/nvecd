@@ -52,7 +52,7 @@ Responses take five shapes:
 |---|---|---|
 | Status line | `OK VECSET` | writes, `CACHE`, `DEBUG` |
 | Result set | `OK RESULTS <n>` followed by `<id> <score>` lines | `SIM`, `SIMV`, `REC`, `TOP` |
-| Block | `+OK` or `OK <VERB>`, body lines, then `END` | `INFO`, `CONFIG`, `DUMP INFO`, `DUMP STATUS`, `CACHE STATS` |
+| Block | `+OK` or `OK <VERB>`, body lines, then `END` | `INFO`, `CONFIG`, `DUMP INFO`, `DUMP STATUS`, `CACHE STATS`, `CTXGET` |
 | RESP bulk or array | `$<len>` then the value; `*<n>` then `$<len>`/value pairs | `GET`, `SHOW VARIABLES` |
 | Error | `ERROR <message>` | any failure |
 
@@ -64,11 +64,11 @@ Every command carries one of three privilege levels. When `security.requirepass`
 
 | Privilege | Commands |
 |---|---|
-| Read | `SIM`, `SIMV`, `REC`, `TOP`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES` |
+| Read | `SIM`, `SIMV`, `REC`, `TOP`, `CTXGET`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES` |
 | Write | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL`, `CTXDEL`, `SET`, `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
 | Admin | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`, `DUMP STATUS`, `CONFIG VERIFY` |
 
-Authentication is per connection and is not carried across reconnects.
+`CTXGET` is a read command, so it is served without `AUTH` even when `security.requirepass` is set; the contexts it returns are as readable as the results of `REC`, which names the same states in `explain=on`. Authentication is per connection and is not carried across reconnects.
 
 ### `AUTH <password>`
 
@@ -94,6 +94,8 @@ On a server with no password configured, `AUTH` succeeds and says so:
 ```
 
 ## Write commands
+
+A write whose reply never arrives, because the client timed out or the connection dropped, may still be applied. The server applies a command once it has read it and does not undo it when the reply cannot be delivered, so a timeout means the outcome is unknown rather than that the write failed. A `SET` or a `DEL` can be sent again, since a repeat that leaves the state as it is changes nothing. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`, which drops the repeat; with the window at 0, or after it has passed, send a `SET` with the score you want, or read the context with `CTXGET` first.
 
 ### `EVENT`
 
@@ -247,6 +249,30 @@ The reply is the same whether or not the server knew the context, and an unknown
 
 What is subtracted is what the context's state table still holds. A state that `events.ctx_buffer_size` or `events.max_contexts` already dropped, a pair trimmed by `events.max_neighbors_per_item` or `events.min_support`, a negative signal and a value loaded from a snapshot of an older format cannot be taken back exactly; [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) lists them. The cost grows with the square of the number of states in the context, about 5,000 pairs for 100 states and about 50 million at the 10,000 limit, and other writes wait while it runs. The HTTP form is `DELETE /context`.
 
+## Read commands
+
+### `CTXGET`
+
+```text
+CTXGET <ctx>
+```
+
+Returns the states a context currently holds. The first line is `OK CTXGET <n>`, followed by `n` lines of `<id> <score> <timestamp>`, then `END`. The states are ordered by the time of their last change, oldest first, so the first line is the state the next new item pushes out when the context is full. A state at score 0, which is what `DEL` leaves, is listed. An unknown context answers `OK CTXGET 0` and `END`.
+
+```text
+> CTXGET user_alice
+OK CTXGET 2
+item1 100 1730000000
+item2 0 1730000100
+END
+```
+
+The identifiers cannot contain a space or a newline, so a row never collides with the `END` line. A client that reads a reply by its first line alone must treat this reply as a block that ends at `END`.
+
+Reading changes nothing: it does not move a state in the order, is not written to the WAL, does not pass through the query cache and is not counted as an event. The command group is `ctxget`, which `INFO` and `/metrics` report. While a snapshot load is publishing, it is refused with `ERROR LOADING Snapshot load in progress`, like the search commands. The HTTP form is `GET /context`.
+
+The count tells an application whether a context is full: a context holding `events.ctx_buffer_size` states pushes one out on every event for a new item.
+
 ## Search commands
 
 ### `SIM`
@@ -357,11 +383,15 @@ Recommends items for a context, using the items in that context's state table as
 The seeds are chosen from the context's states:
 
 - An item is a seed when its current score is positive. An item at score 0, which is what `DEL` leaves, is not a seed.
-- Its weight is its score, decayed by `events.temporal_half_life_sec` relative to the newest timestamp among the context's states, a state at score 0 included. The half-life applies here whether or not `events.temporal_cooccurrence` is on.
+- Its weight is its score, decayed by `events.temporal_half_life_sec` relative to the newest timestamp among the context's states, a state at score 0 included, and the decay factor never falls below `events.seed_recency_floor`. The half-life applies here whether or not `events.temporal_cooccurrence` is on.
 - Seeds are ordered by their timestamp, newest first, a tie going to the state changed more recently, and `seeds=<n>` keeps the first `n`. The `timestamp=` of the events decides the order, so a bulk import stamped in the past does not push recent activity out of the seeds.
 - The kept weights are normalized to sum to 1.
 
 A bulk import that stamps every event with one timestamp gives all its states the same recency. The first later event is then weighted against them with the whole elapsed time discounted at once, so the age of that import timestamp sets how much the import counts against live activity.
+
+The floor keeps that ratio fixed. With `seed_recency_floor: 0.25` and a half-life of one day, an imported state stamped two or more days before the newest state of the context weighs `score × 0.25` however much older it is. Three imported states stamped at one time and one live action 13 days later, all at score 100, weigh 25, 25, 25 and 100, so their normalized seed weights are 1/7, 1/7, 1/7 and 4/7. The same holds when the action comes 60 days later. Stamp an import with an explicit old timestamp: without `timestamp=` the server stamps the event with the current time, and the import weighs as much as the live action.
+
+The floor applies to every state, not to imports alone. At `seed_recency_floor: 0.25` and a half-life of one day, 99 actions older than two days and one new action, all at score 100, give the new action a weight of 100 / (100 + 99 × 25), about 3.9% of the total. At the default of `1e-6` it is almost all of it. The value `1` turns recency off, and the seed weights follow the scores alone. A state whose timestamp equals the newest one in the context is not decayed, so the floor does not affect it.
 
 Each mode then scores candidates as follows:
 
@@ -524,6 +554,7 @@ cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=0,failed=0
 cmdstat_itemdel: calls=0,failed=0
 cmdstat_ctxdel: calls=0,failed=0
+cmdstat_ctxget: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
@@ -698,7 +729,7 @@ has_statistics: false
 END
 ```
 
-While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC` and `TOP` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
+While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC`, `TOP` and `CTXGET` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
 
 ### `CACHE`
 
@@ -961,7 +992,7 @@ Error codes are partitioned by module: 1000–1999 configuration, 2000–2999 ev
 
 ## nvecd-cli
 
-`nvecd-cli` is a REPL and a one-shot command runner over the same protocol. It connects over TCP only; it has no Unix-socket option.
+`nvecd-cli` is a REPL and a one-shot command runner over the same protocol. It connects over TCP, or over a Unix domain socket with `-s`, which is the way in for a deployment that has disabled the TCP listener.
 
 ```text
 Usage: nvecd-cli [OPTIONS] [COMMAND]
@@ -971,6 +1002,7 @@ Usage: nvecd-cli [OPTIONS] [COMMAND]
 |---|---|
 | `-h HOST` | server hostname or IPv4 address (default `127.0.0.1`) |
 | `-p PORT` | server port (default `11017`) |
+| `-s SOCKET` | path of the server's Unix domain socket (`api.unix_socket.path`); cannot be combined with `-h` or `-p` |
 | `--retry N` | retry the connection N times when it is refused (default `0`) |
 | `--wait-ready` | keep retrying until the server accepts, up to 100 attempts |
 | `--password-file FILE` | read the `AUTH` password from a private file |
@@ -992,7 +1024,11 @@ $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"
 exit=1
 ```
 
-An error response exits non-zero, which makes the one-shot form usable in scripts. Retries apply only to a refused connection: a name that does not resolve, or any other connection error, fails immediately.
+An error response exits non-zero, which makes the one-shot form usable in scripts. Retries apply only to a refused connection: a name that does not resolve, or any other connection error, fails immediately. Over a Unix socket a missing socket file is retried as well, because the server creates it after it starts.
+
+```bash
+$ nvecd-cli -s /var/run/nvecd.sock INFO
+```
 
 `--password-file` and `--password-env` are mutually exclusive, and only one may be given. The password file must be a regular file owned by the current user with mode `0600` or stricter, must not exceed 4096 bytes, and must contain no CR, LF or NUL; one trailing newline is stripped. The password is sent with `AUTH` immediately after connecting, and a rejected password aborts before any command runs.
 

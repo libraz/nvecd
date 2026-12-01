@@ -62,6 +62,14 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 `ctx_buffer_size` はイベント数ではなく相異なるアイテムの数を数えます。コンテキストはアイテムごとに 1 つの状態を持ち、満杯のコンテキストに新しいアイテムが届くと、最も長く変更されていない状態を捨てます。コンテキストあたりのメモリは、実際に持っている状態の数に従います。`max_contexts` は、最後に書かれてから最も時間が経ったコンテキストを追い出します。読み取りで更新されることはありません。`dedup_cache_size` が決めるのは `ADD` の時間窓のキャッシュだけです。`SET` と `DEL` の再送は、状態そのものから判別できるからです。`decay_interval_sec` と `decay_alpha` は [events-and-co-occurrence.md](./events-and-co-occurrence.md#減衰) の減衰スケジュールを決め、スケジュールは再起動をまたいで続きます。
 
+`retract_on_evict` は、`ctx_buffer_size` や `max_contexts` で捨てられた状態が、共起と人気への寄与を道連れにするかどうかを決めます。`false` では寄与が残り、減衰で薄れます。`decay_interval_sec` が 0 なら残り続けます。`true` では、状態が捨てられた時点で寄与が引かれます。そのため、状態が押し出されるたびに、捨てられた状態のペアの更新が 1 回増えます。追い出されたコンテキストでは、その状態数の 2 乗で増える数の更新が必要です。2 つの挙動とその近似は [events-and-co-occurrence.md](./events-and-co-occurrence.md#捨てられた状態が残すもの) に記載しています。このキーは起動時に読まれます。捨てられた状態は WAL に書かれず、再生は再起動時の設定で導き直すので、変更後は、最新のスナップショットより後の WAL のレコードから新しい設定が効きます。変更する前にスナップショットを取ってください。`false` のあいだに捨てられた状態の寄与は、`true` にしても引かれません。
+
+書き込んだときより小さい `ctx_buffer_size` や `max_contexts` でスナップショットを読み込むと、新しい状態とコンテキストが残ります。`retract_on_evict: true` なら、読み込みで残りの寄与も引かれます。この取り消しには、捨てるコンテキストの数に応じた時間がかかります。その起動だけ引かずに捨てたいときは、`retract_on_evict: false` にします。
+
+`seed_recency_floor` は、`REC` のシードの新しさの係数に下限を設けます。数半減期より古い状態は、ゼロに向かって薄れる代わりに `score × seed_recency_floor` の重みを保ちます。範囲は `1e-6` から 1 で、既定の `1e-6` は、重みを半減期だけで決めます。`1` にすると、シードの重みから新しさが完全に外れます。既定より大きくすると、古い状態は、どれだけ古くても新しい状態に対する一定の割合で数えられます。`0.25`、`temporal_half_life_sec: 86400` なら、最新の状態より 2 日以上古い状態の重みはスコアの 4 分の 1 になります。最初の実際の行動よりずっと前の時刻を付けた一括取り込みも、その行動に対して安定した重みを保ちます。下限は利用者自身の古い行動にも同じように効きます。`0.25` で、古い行動 99 件と新しい行動 1 件がすべてスコア 100 なら、新しい行動の重みは約 3.9% です。例は [protocol.md](./protocol.md#rec) で順を追って示しています。
+
+`temporal_half_life_sec` や `temporal_cooccurrence` を変えて再起動すると、再起動前に読み込まれた状態について、取り消しが計算する重みが変わります。`temporal_cooccurrence: true` では、`DEL`、`CTXDEL`、`retract_on_evict` による追い出しの取り消しが近似になります。0 で止まり、負にはなりませんが、足した量と一致しないことがあります。イベントを流し直すと、厳密さが戻ります。
+
 ## `vectors`
 
 <!-- BEGIN GENERATED: options vectors -->
@@ -177,7 +185,7 @@ api:
     port: 8080
 ```
 
-HTTP の `/info` と `GET /config` の `tcp_enabled` は、このキーの値を報告します。Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enable` と `api.http.enable` を false のままにします。`nvecd-cli` は TCP にしかつながらないので、その配備では `nc -U` のようにソケットを直接使います。
+HTTP の `/info` と `GET /config` の `tcp_enabled` は、このキーの値を報告します。Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enable` と `api.http.enable` を false のままにします。`nvecd-cli -s <path>` は、`nc -U` と同じくソケット経由で接続します。
 
 ### `api.http`
 
@@ -229,6 +237,8 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 このリストはフェイルクローズです。空のリストはすべてのアドレスを拒否するため、これを省いた構成は TCP も HTTP もいっさい受け付けません。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナーとすべての HTTP ルートに適用され、Unix ソケットには適用されません。
 
 リストが空で、TCP か HTTP のリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否した接続やリクエストには理由 `allow_cidrs_empty` を付けます。設定ファイルなしで起動したサーバーだけは、このリストを埋めます。許可されるのは `127.0.0.1/32` のみです。
+
+`monitoring_allow_cidrs` が許可するのは 5 つの HTTP ルートだけです。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` です。このリストに入っていて `allow_cidrs` に入っていないアドレスには、それ以外のすべてのルートで `403` を返します。リストは既定で空で、検査は fail-closed です。TCP ポートと Unix ソケットは、このリストを参照しません。エントリの検証は `allow_cidrs` と同じで、起動時の警告 `network_acl_empty` が見るのは `allow_cidrs` だけです。このキーは `GET /config` に `monitoring_allow_cidrs_configured` として要約されます。
 
 同じマシンから試すには、ループバックアドレスを許可します。
 

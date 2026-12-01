@@ -66,6 +66,26 @@ so an event that arrives late never makes a state look older. Scores on `ADD` an
 `SET` are integers in the inclusive range 0–100, checked both at parse time and in
 the event store.
 
+A context that is sent only `ADD` events (which stop at 100) and `SET 100` ends up
+with the same state regardless of arrival order, because the sum saturates at the same
+value in any order and the timestamp is the latest of the events. Two limits apply: the
+`ADD` window of `dedup_window_sec` drops a repeat by arrival time, and a state that
+`ctx_buffer_size` pushes out depends on which states were changed last. Any other `SET`
+overwrites, so the last one to arrive wins.
+
+When the context is full and the item has no state, `DEL` and `SET 0` still create a state
+at score 0 for it, and that state pushes out the oldest one. To know whether an item is
+held before deleting it, read the context with `CTXGET`.
+
+### Reading a context
+
+`CTXGET <ctx>` returns the states a context holds, each with its item, score and timestamp,
+ordered by the time of the last change with the oldest first. The first state is the one the
+next new item pushes out. Reading does not change that order, does not use the query cache
+and is not written to the write-ahead log. A context the server does not know answers with
+zero states. The HTTP form is `GET /context?ctx=<ctx>`. Both forms are described in
+[protocol.md](./protocol.md#ctxget) and [http-api.md](./http-api.md#get-context).
+
 ### Events that change nothing
 
 An event that leaves the item's state exactly as it is — the same score and a
@@ -76,6 +96,15 @@ reports. Re-sending a `SET` or a `DEL` with the same `timestamp=` is therefore
 idempotent whatever the time between the two, and replaying a seeding run that
 carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
 an item that has a state is the same no-op.
+
+That holds while every replayed item still has its state in the context. A state that
+`ctx_buffer_size` has already pushed out re-enters at the end of the list, and in a full
+context it pushes out the state at the front, which may be one from live activity.
+With `retract_on_evict` off, the contribution of the first copy is also still in the index,
+so the replay counts it twice. With it on, the contribution is subtracted when the state
+is pushed out and nothing is counted twice, but a replay into a full context still pushes
+out live states. Replay only into contexts that hold fewer than `ctx_buffer_size` states,
+which `CTXGET` counts.
 
 An event that carries the same score and a newer timestamp is stored and
 logged, because it moves the state's recency, which decides its place in the
@@ -109,9 +138,10 @@ items holds three states regardless of the limit.
 
 A changed state moves to the end of the list. When the list is full and an
 event arrives for a new item, the state at the front, the one changed longest ago,
-is dropped. A dropped state no longer takes part in later scoring, and the
-contribution it already made is not taken back; it fades with decay. An event
-for an item the context already holds never drops anything.
+is dropped. A dropped state no longer takes part in later scoring. What happens to
+the contribution it already made depends on `retract_on_evict`, described under
+[Retention bounds](#retention-bounds). An event for an item the context already holds
+never drops anything.
 
 `ctx_buffer_size` bounds how many items a pair can be drawn from within one
 context, so it also bounds the cost of one event: scoring compares the changed
@@ -264,7 +294,7 @@ item to 0 and setting it back to its value in a loop leaves no trace in the inde
 
 `CTXDEL <ctx>` takes back an entire context: it subtracts the contribution of every
 state the context holds, then removes the context and its states. The HTTP form
-is `DELETE /context` with `{"ctx": "<ctx>"}`. Both are written to the write-ahead
+is `DELETE /context` with `{"ctx": "<ctx>"}` or `DELETE /context?ctx=<ctx>`. Both are written to the write-ahead
 log and answer success, `OK CTXDEL` over TCP, whether or not the context
 existed, so a repeated `CTXDEL` does nothing. Cached search results that involve
 the context's items are invalidated.
@@ -282,9 +312,15 @@ the table no longer reaches:
   no value left to subtract. A retraction never drives an edge below zero, so
   it takes back nothing on such a pair, and it can take away a part of what other
   contexts added to the same edge after the trim.
-- A state dropped by `ctx_buffer_size` or by `max_contexts` keeps the contribution
-  it made. It is no longer in the table to be taken back, so it only fades with
-  decay.
+- With `retract_on_evict` off, a state dropped by `ctx_buffer_size` or by `max_contexts`
+  keeps the contribution it made. It is no longer in the table to be taken back, so it
+  only fades with decay, and with `decay_interval_sec` at 0 it stays. With `retract_on_evict`
+  on, the contribution is taken back when the state is dropped, and `CTXDEL` of every
+  remaining context empties the index, within the other approximations in this list.
+- With `temporal_cooccurrence` on, a retraction recomputes the weight of each pair from the
+  half-life in force now. After `temporal_half_life_sec` or `temporal_cooccurrence` changes
+  across a restart, the amount subtracted for a state loaded before the change differs
+  from what was added. The result is approximate, stops at zero and never goes negative.
 - A negative signal is a penalty rather than a contribution and is not taken back.
 - Edges and popularity loaded from a snapshot written by an older version are not
   tracked. Changing or deleting a state loaded from such a snapshot does not
@@ -327,13 +363,44 @@ too drop below it.
 `max_contexts` caps how many contexts the event store keeps. When a new context
 arrives and the cap is reached, the context written least recently is evicted,
 which is the one whose newest state change is oldest; reads do not count. The
-limit accepts values up to 100,000,000, and 0 (the default) means unlimited. Only the
-context's states are lost: every co-occurrence score that context already contributed
-stays in the index and fades with decay. The cost is that the evicted context starts
-from an empty list, so its next event pairs with nothing and the association between
-its older and newer items is never formed. A deployment that mints a context
-per visitor should set a limit, because the number of contexts otherwise grows
-without bound.
+limit accepts values up to 100,000,000, and 0 (the default) means unlimited. The
+evicted context starts from an empty list, so its next event pairs with nothing and the
+association between its older and newer items is never formed. What becomes of the
+scores the context already contributed is decided by `retract_on_evict`, below. A deployment
+that mints a context per visitor should set a limit, because the number of contexts
+otherwise grows without bound.
+
+### What a dropped state leaves behind
+
+`ctx_buffer_size` drops a state and `max_contexts` drops every state of a context. The key
+`events.retract_on_evict` chooses between two behaviours for the contribution those states
+already made.
+
+- **Off (the default).** The contribution stays in the index and only fades with decay, so
+  the index keeps what it learned after the state was dropped. This suits a deployment that
+  treats co-occurrence as accumulated knowledge. A `DEL` or `CTXDEL` then takes back only what
+  the context still holds. With `decay_interval_sec` at 0 nothing fades, so the dropped
+  contribution stays for good.
+- **On.** The contribution of each dropped state is subtracted in the same write that drops
+  it, as if the state had been set to 0 first: the pairs with the other states it was
+  compared with, and its share of the item's popularity. A state the table no longer holds
+  is then absent from the index too, so `DEL` and `CTXDEL` keep their promise for a context
+  at the limit as for any other, and a context that is reset leaves nothing behind. The
+  approximations listed under [Retraction](#retraction) apply to this subtraction as they
+  do to `DEL`.
+
+When a context pushes out another one, the subtraction costs a number of pair updates that
+grows with the square of the states the evicted context held, as `CTXDEL` does, and other
+writes wait for it. A dropped state in a context costs one extra update of its pairs in the
+write that dropped it. Reads are held up only between steps. With `max_contexts` below the
+number of live contexts and a large `ctx_buffer_size`, the first write of a new context pays
+this. [performance.md](./performance.md#the-cost-of-retract_on_evict) gives measured figures.
+
+The same applies when a snapshot is loaded under smaller limits than it was written with.
+The load keeps every state while it reads, then drops what the limits no longer allow,
+the oldest contexts and then the oldest states of each, and with `retract_on_evict` on
+subtracts what they contributed, so that the table and the index agree after the load. With
+it off the load only drops them.
 
 `INFO` reports `id_count`, the number of items holding at least one neighbour,
 and `ctx_count`, the number of contexts holding states, and its `# Maintenance`
