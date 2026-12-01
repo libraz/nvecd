@@ -400,7 +400,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
   "total_commands_processed": 1,
   "total_requests": 1,
   "uptime_seconds": 0,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "wal_replay_records_skipped": 0
 }
 ```

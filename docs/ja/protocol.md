@@ -503,7 +503,7 @@ INFO
 OK INFO
 
 # Server
-version: 0.5.0
+version: 0.6.0
 uptime_seconds: 0
 
 # Stats
@@ -983,7 +983,7 @@ $ nvecd-cli -p 11017 INFO
 INFO
 
 # Server
-version: 0.5.0
+version: 0.6.0
 ...
 
 $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"
