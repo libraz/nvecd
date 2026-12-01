@@ -404,6 +404,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
 struct Config {
   std::string host{nvecd::client::kDefaultHost};
   uint16_t port = nvecd::client::kDefaultPort;
+  std::string socket_path;  // Unix domain socket path (empty = use TCP)
   bool interactive = true;
   int retry_count = 0;     // Number of retries (0 = no retry)
   int retry_interval = 3;  // Seconds between retries
@@ -438,35 +439,41 @@ class NvecdClient {
         sleep(config_.retry_interval);
       }
 
-      struct addrinfo* candidates = nullptr;
-      if (auto resolve_error = nvecd::client::transport::ResolveHostV4(config_.host, config_.port, &candidates)) {
-        std::cerr << *resolve_error << '\n';
-        sock_ = nvecd::utils::FDGuard{};
-        return false;  // A name that does not resolve will not resolve on a retry
-      }
-      const nvecd::utils::ScopeGuard release_candidates([candidates]() { ::freeaddrinfo(candidates); });
-
-      // Resolution can yield several addresses for one name; try them in order so
-      // an unreachable first candidate does not fail an otherwise usable host.
       bool connected = false;
       int saved_errno = 0;
-      for (const struct addrinfo* candidate = candidates; candidate != nullptr; candidate = candidate->ai_next) {
-        sock_ = nvecd::utils::FDGuard{socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol)};
-        if (sock_.Get() < 0) {
-          std::cerr << "Failed to create socket: " << strerror(errno) << '\n';
-          continue;
+      if (!config_.socket_path.empty()) {
+        sock_ = nvecd::utils::FDGuard{nvecd::client::transport::ConnectUnixSocket(config_.socket_path, kCliTimeoutMs)};
+        connected = sock_.Get() >= 0;
+        saved_errno = connected ? 0 : errno;
+      } else {
+        struct addrinfo* candidates = nullptr;
+        if (auto resolve_error = nvecd::client::transport::ResolveHostV4(config_.host, config_.port, &candidates)) {
+          std::cerr << *resolve_error << '\n';
+          sock_ = nvecd::utils::FDGuard{};
+          return false;  // A name that does not resolve will not resolve on a retry
         }
-        (void)nvecd::client::transport::ConfigureNoSigpipe(sock_.Get());
+        const nvecd::utils::ScopeGuard release_candidates([candidates]() { ::freeaddrinfo(candidates); });
 
-        nvecd::client::transport::ApplySocketTimeouts(sock_.Get(), kCliTimeoutMs);
+        // Resolution can yield several addresses for one name; try them in order so
+        // an unreachable first candidate does not fail an otherwise usable host.
+        for (const struct addrinfo* candidate = candidates; candidate != nullptr; candidate = candidate->ai_next) {
+          sock_ = nvecd::utils::FDGuard{socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol)};
+          if (sock_.Get() < 0) {
+            std::cerr << "Failed to create socket: " << strerror(errno) << '\n';
+            continue;
+          }
+          (void)nvecd::client::transport::ConfigureNoSigpipe(sock_.Get());
 
-        if (connect(sock_.Get(), candidate->ai_addr, candidate->ai_addrlen) == 0) {
-          connected = true;
-          break;
+          nvecd::client::transport::ApplySocketTimeouts(sock_.Get(), kCliTimeoutMs);
+
+          if (connect(sock_.Get(), candidate->ai_addr, candidate->ai_addrlen) == 0) {
+            connected = true;
+            break;
+          }
+          // Read errno before the guard closes the descriptor, which may overwrite it.
+          saved_errno = errno;
+          sock_ = nvecd::utils::FDGuard{};
         }
-        // Read errno before the guard closes the descriptor, which may overwrite it.
-        saved_errno = errno;
-        sock_ = nvecd::utils::FDGuard{};
       }
 
       if (!connected) {
@@ -478,7 +485,11 @@ class NvecdClient {
         std::cerr << "Connection failed: " << strerror(saved_errno) << '\n';
 
         // Provide helpful hints based on error type
-        if (saved_errno == ECONNREFUSED) {
+        if (!config_.socket_path.empty()) {
+          if (saved_errno == ECONNREFUSED || saved_errno == ENOENT) {
+            std::cerr << "\nCheck that the nvecd server is running and listening on " << config_.socket_path << "\n";
+          }
+        } else if (saved_errno == ECONNREFUSED) {
           std::cerr << "\nPossible reasons:\n";
           std::cerr << "  1. nvecd server is not running\n";
           std::cerr << "  2. Server is still initializing (loading snapshot)\n";
@@ -492,8 +503,9 @@ class NvecdClient {
           std::cerr << "\nNetwork is unreachable. Check hostname and network connectivity.\n";
         }
 
-        // Only retry on ECONNREFUSED (server not ready yet)
-        if (saved_errno != ECONNREFUSED) {
+        // Only retry while the server is not ready yet: refused, or (Unix socket) not created yet
+        const bool not_ready = saved_errno == ECONNREFUSED || (!config_.socket_path.empty() && saved_errno == ENOENT);
+        if (!not_ready) {
           return false;
         }
 
@@ -611,8 +623,13 @@ class NvecdClient {
     return response;
   }
 
+  /// Server address shown to the user: the socket path, or host:port.
+  [[nodiscard]] std::string Endpoint() const {
+    return config_.socket_path.empty() ? config_.host + ":" + std::to_string(config_.port) : config_.socket_path;
+  }
+
   void RunInteractive() const {
-    std::cout << "nvecd-cli " << config_.host << ":" << config_.port << '\n';
+    std::cout << "nvecd-cli " << Endpoint() << '\n';
 #ifdef USE_READLINE
     std::cout << "Type 'quit' or 'exit' to exit, 'help' for help" << '\n';
     std::cout << "Use TAB for context-aware command completion" << '\n';
@@ -632,7 +649,7 @@ class NvecdClient {
 
 #ifdef USE_READLINE
       // Use readline for better line editing and history
-      std::string prompt = config_.host + ":" + std::to_string(config_.port) + "> ";
+      std::string prompt = Endpoint() + "> ";
       // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
       char* raw_input = readline(prompt.c_str());
 
@@ -662,7 +679,7 @@ class NvecdClient {
       // input is automatically freed by unique_ptr destructor
 #else
       // Fallback to std::getline
-      std::cout << config_.host << ":" << config_.port << "> ";
+      std::cout << Endpoint() << "> ";
       std::cout.flush();
 
       if (!std::getline(std::cin, line)) {
@@ -838,6 +855,7 @@ void PrintUsage(const char* program_name) {
   std::cout << "  -h HOST         Server hostname or IPv4 address (default: " << nvecd::client::kDefaultHost << ")"
             << '\n';
   std::cout << "  -p PORT         Server port (default: " << nvecd::client::kDefaultPort << ")" << '\n';
+  std::cout << "  -s SOCKET       Unix domain socket path (cannot be combined with -h/-p)" << '\n';
   std::cout << "  --retry N       Retry connection N times if refused (default: 0)" << '\n';
   std::cout << "  --wait-ready    Keep retrying until server is ready (max 100 attempts)" << '\n';
   std::cout << "  --password-file FILE  Read AUTH password from a private file" << '\n';
@@ -848,6 +866,7 @@ void PrintUsage(const char* program_name) {
   std::cout << "  " << program_name << "                           # Interactive mode" << '\n';
   std::cout << "  " << program_name << " -h localhost -p " << nvecd::client::kDefaultPort
             << "     # Connect to specific server" << '\n';
+  std::cout << "  " << program_name << " -s /tmp/nvecd.sock INFO   # Connect over a Unix socket" << '\n';
   std::cout << "  " << program_name << " --retry 5 INFO            # Retry 5 times if server not ready" << '\n';
   std::cout << "  " << program_name << " --wait-ready INFO         # Wait until server is ready" << '\n';
   std::cout << "  " << program_name << " SIM product123 10         # Execute single command" << '\n';
@@ -862,6 +881,7 @@ int main(int argc, char* argv[]) {
 
   Config config;
   std::vector<std::string> command_args;
+  bool tcp_endpoint_given = false;  // -h or -p present
 
   // Parse arguments
   for (int i = 1; i < argc; ++i) {
@@ -875,6 +895,7 @@ int main(int argc, char* argv[]) {
     if (arg == "-h") {
       if (i + 1 < argc) {
         config.host = argv[++i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        tcp_endpoint_given = true;
       } else {
         std::cerr << "Error: -h requires an argument" << '\n';
         return 1;
@@ -891,8 +912,16 @@ int main(int argc, char* argv[]) {
           return 1;
         }
         config.port = static_cast<uint16_t>(port_val);
+        tcp_endpoint_given = true;
       } else {
         std::cerr << "Error: -p requires an argument" << '\n';
+        return 1;
+      }
+    } else if (arg == "-s") {
+      if (i + 1 < argc && argv[i + 1][0] != '\0') {  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+        config.socket_path = argv[++i];              // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+      } else {
+        std::cerr << "Error: -s requires an argument" << '\n';
         return 1;
       }
     } else if (arg == "--retry") {
@@ -952,6 +981,11 @@ int main(int argc, char* argv[]) {
       config.interactive = false;
       break;
     }
+  }
+
+  if (!config.socket_path.empty() && tcp_endpoint_given) {
+    std::cerr << "Error: -s cannot be combined with -h or -p" << '\n';
+    return 1;
   }
 
   // An empty argument would vanish from the joined command line and shift the

@@ -12,7 +12,6 @@
 #include <netdb.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <sys/un.h>
 #include <unistd.h>
 
 #include <cctype>
@@ -248,30 +247,13 @@ class NvecdClient::Impl {
 
     // Unix domain socket connection
     if (!config_.unix_socket_path.empty()) {
-      sock_ = socket(AF_UNIX, SOCK_STREAM, 0);
+      sock_ = transport::ConnectUnixSocket(config_.unix_socket_path, config_.timeout_ms);
       if (sock_ < 0) {
+        if (errno == ENAMETOOLONG) {
+          return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Unix socket path is too long"));
+        }
         return MakeUnexpected(MakeError(ErrorCode::kClientConnectionFailed,
-                                        "Failed to create unix socket: " + std::string(strerror(errno))));
-      }
-      (void)transport::ConfigureNoSigpipe(sock_);
-
-      transport::ApplySocketTimeouts(sock_, config_.timeout_ms);
-
-      struct sockaddr_un server_addr = {};
-      server_addr.sun_family = AF_UNIX;
-      if (config_.unix_socket_path.size() >= sizeof(server_addr.sun_path)) {
-        close(sock_);
-        sock_ = -1;
-        return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Unix socket path is too long"));
-      }
-      std::memcpy(server_addr.sun_path, config_.unix_socket_path.c_str(), config_.unix_socket_path.size() + 1);
-
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Required for socket API
-      if (connect(sock_, reinterpret_cast<struct sockaddr*>(&server_addr), sizeof(server_addr)) < 0) {
-        std::string err = "Unix socket connection failed: " + std::string(strerror(errno));
-        close(sock_);
-        sock_ = -1;
-        return MakeUnexpected(MakeError(ErrorCode::kClientConnectionFailed, err));
+                                        "Unix socket connection failed: " + std::string(strerror(errno))));
       }
 
       return {};  // Skip TCP connection code

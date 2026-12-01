@@ -361,6 +361,34 @@ TEST(NvecdClientConfigTest, ZeroTimeoutAndBufferSizeFallBackToDefaults) {
   client.Disconnect();
 }
 
+TEST(NvecdClientFramingTest, ConnectsOverAUnixSocket) {
+  const std::string path = nvecd::testing::CannedResponseServer::UniqueUnixSocketPath();
+  nvecd::testing::CannedResponseServer server({"OK pong\r\n"}, false, std::chrono::milliseconds::zero(), path);
+  ASSERT_TRUE(server.Listening());
+
+  ClientConfig config;
+  config.unix_socket_path = path;
+  NvecdClient client(config);
+  auto connected = client.Connect();
+  ASSERT_TRUE(connected) << connected.error().message();
+
+  auto reply = client.SendCommand("PING");
+  ASSERT_TRUE(reply) << reply.error().message();
+  EXPECT_EQ(*reply, "OK pong");
+  ASSERT_EQ(server.Commands().size(), 1U);
+  EXPECT_EQ(server.Commands()[0], "PING\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientFramingTest, OverlongUnixSocketPathIsAnInvalidArgument) {
+  ClientConfig config;
+  config.unix_socket_path = "/tmp/" + std::string(300, 'a');
+  NvecdClient client(config);
+  auto connected = client.Connect();
+  ASSERT_FALSE(connected);
+  EXPECT_EQ(connected.error().message(), "Unix socket path is too long");
+}
+
 TEST(NvecdClientTransportTest, SendAllHandlesPartialWritesAndSuppressesSigpipe) {
   int sockets[2] = {-1, -1};
   ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);

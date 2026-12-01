@@ -8,6 +8,8 @@
 #include <netdb.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -16,6 +18,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iomanip>
 #include <limits>
 #include <optional>
@@ -779,6 +782,32 @@ inline bool ConfigureNoSigpipe(int socket_fd) {
   (void)socket_fd;
   return true;
 #endif
+}
+
+/// Connects a stream socket to a Unix domain path. Returns the descriptor, or -1 with errno set
+/// (ENAMETOOLONG when the path does not fit sockaddr_un).
+inline int ConnectUnixSocket(const std::string& path, uint32_t timeout_ms) {
+  struct sockaddr_un address = {};
+  address.sun_family = AF_UNIX;
+  if (path.size() >= sizeof(address.sun_path)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  const int socket_fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (socket_fd < 0) {
+    return -1;
+  }
+  (void)ConfigureNoSigpipe(socket_fd);
+  ApplySocketTimeouts(socket_fd, timeout_ms);
+  std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Required for socket API
+  if (::connect(socket_fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) < 0) {
+    const int saved_errno = errno;
+    ::close(socket_fd);
+    errno = saved_errno;
+    return -1;
+  }
+  return socket_fd;
 }
 
 inline bool SendAll(int socket_fd, std::string_view bytes, int* error_out = nullptr) {

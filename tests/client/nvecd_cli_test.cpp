@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -208,6 +209,28 @@ TEST(NvecdCliTest, ABareErrorReplyIsPrintedWithoutCrashing) {
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "INFO"});
   EXPECT_EQ(run.exit_code, 1) << run.output;
   EXPECT_NE(run.output.find("(error)"), std::string::npos) << run.output;
+}
+
+TEST(NvecdCliTest, ConnectsOverAUnixSocket) {
+  const std::string path = nvecd::testing::CannedResponseServer::UniqueUnixSocketPath();
+  nvecd::testing::CannedResponseServer server({"OK pong\r\n"}, false, std::chrono::milliseconds::zero(), path);
+  ASSERT_TRUE(server.Listening());
+
+  const CliRun run = RunCliArgs({"-s", path, "PING"});
+  EXPECT_EQ(run.exit_code, 0) << run.output;
+  EXPECT_NE(run.output.find("pong"), std::string::npos) << run.output;
+  ASSERT_EQ(server.Commands().size(), 1U);
+  EXPECT_EQ(server.Commands()[0], "PING\n");
+}
+
+TEST(NvecdCliTest, SocketAndHostAreMutuallyExclusive) {
+  const CliRun with_host = RunCliArgs({"-s", "/tmp/nvecd-never-created.sock", "-h", "127.0.0.1", "PING"});
+  EXPECT_NE(with_host.exit_code, 0) << with_host.output;
+  EXPECT_NE(with_host.output.find("-s cannot be combined with -h or -p"), std::string::npos) << with_host.output;
+
+  const CliRun with_port = RunCliArgs({"-p", "1", "-s", "/tmp/nvecd-never-created.sock", "PING"});
+  EXPECT_NE(with_port.exit_code, 0) << with_port.output;
+  EXPECT_NE(with_port.output.find("-s cannot be combined with -h or -p"), std::string::npos) << with_port.output;
 }
 
 TEST(NvecdCliTest, InteractiveHelpListsStatusCacheToggleAndAuthCommands) {

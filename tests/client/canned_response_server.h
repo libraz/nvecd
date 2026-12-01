@@ -13,10 +13,13 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,18 +29,28 @@
 namespace nvecd::testing {
 
 /**
- * @brief TCP listener that replies to each request line from a fixed script
+ * @brief Loopback TCP or Unix socket listener that replies to each request line from a fixed script
  *
  * Accepts a single connection. The n-th complete line received is answered
  * with the n-th scripted reply; once the script is exhausted the last reply is
  * repeated. The peer must disconnect before the server is destroyed. A non-zero
  * @c reply_delay holds every reply back for that long after its request line.
+ * A non-empty @c unix_socket_path listens on that Unix socket path instead of TCP;
+ * the path is unlinked before binding and when the server is destroyed.
  */
 class CannedResponseServer {
  public:
   explicit CannedResponseServer(std::vector<std::string> replies, bool close_after_script = false,
-                                std::chrono::milliseconds reply_delay = std::chrono::milliseconds::zero())
-      : replies_(std::move(replies)), close_after_script_(close_after_script), reply_delay_(reply_delay) {
+                                std::chrono::milliseconds reply_delay = std::chrono::milliseconds::zero(),
+                                std::string unix_socket_path = {})
+      : replies_(std::move(replies)),
+        close_after_script_(close_after_script),
+        reply_delay_(reply_delay),
+        unix_socket_path_(std::move(unix_socket_path)) {
+    if (!unix_socket_path_.empty()) {
+      ListenOnUnixSocket();
+      return;
+    }
     listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
     if (listener_ < 0) {
       return;
@@ -66,6 +79,9 @@ class CannedResponseServer {
     if (listener_ >= 0) {
       ::close(listener_);
     }
+    if (!unix_socket_path_.empty()) {
+      ::unlink(unix_socket_path_.c_str());
+    }
   }
 
   CannedResponseServer(const CannedResponseServer&) = delete;
@@ -75,12 +91,42 @@ class CannedResponseServer {
 
   [[nodiscard]] uint16_t Port() const { return port_; }
 
+  /// Whether the listener is up, over either transport.
+  [[nodiscard]] bool Listening() const { return worker_.joinable(); }
+
+  /// A short path under /tmp, unique per process and call (sun_path is about 104 bytes on macOS).
+  static std::string UniqueUnixSocketPath() {
+    static std::atomic<int> counter{0};
+    return "/tmp/nvecd-canned-" + std::to_string(::getpid()) + "-" + std::to_string(counter.fetch_add(1)) + ".sock";
+  }
+
   [[nodiscard]] std::vector<std::string> Commands() const {
     std::lock_guard lock(commands_mutex_);
     return commands_;
   }
 
  private:
+  void ListenOnUnixSocket() {
+    sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    if (unix_socket_path_.size() >= sizeof(address.sun_path)) {
+      return;
+    }
+    std::memcpy(address.sun_path, unix_socket_path_.c_str(), unix_socket_path_.size() + 1);
+    ::unlink(unix_socket_path_.c_str());
+    listener_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listener_ < 0) {
+      return;
+    }
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Required for socket API
+    if (::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || ::listen(listener_, 1) != 0) {
+      ::close(listener_);
+      listener_ = -1;
+      return;
+    }
+    worker_ = std::thread([this]() { Serve(); });
+  }
+
   void Serve() {
     if (replies_.empty()) {
       return;
@@ -131,6 +177,7 @@ class CannedResponseServer {
   uint16_t port_ = 0;
   bool close_after_script_ = false;
   std::chrono::milliseconds reply_delay_;
+  std::string unix_socket_path_;
   std::thread worker_;
 };
 
