@@ -51,3 +51,24 @@ gtest_discover_tests(feed_benchmark
     TIMEOUT 1800
     LABELS benchmark
 )
+
+add_executable(stream_scale_benchmark
+  stream_scale_benchmark.cpp
+)
+
+target_link_libraries(stream_scale_benchmark
+  nvecd_storage
+  nvecd_vectors
+  nvecd_config
+  nvecd_events
+  nvecd_similarity
+  gtest_main
+)
+
+gtest_discover_tests(stream_scale_benchmark
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    TIMEOUT 3600
+    LABELS benchmark
+)
