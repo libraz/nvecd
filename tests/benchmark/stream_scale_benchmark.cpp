@@ -4,14 +4,18 @@
  *
  * Library calls only. Workload: contexts whose event counts are geometric (mean 18, clipped to
  * 1..100) over Zipf(s = 1) item ids, each context sending its latest 50 events as SET 100.
- * The stream test scales context and item counts by NVECD_BENCH_SCALE (default 0.1).
+ * The stream test scales context and item counts by NVECD_BENCH_SCALE (default 0.1). It also reads
+ * NVECD_BENCH_MAX_CONTEXTS, NVECD_BENCH_CTX_BUFFER_SIZE, NVECD_BENCH_MAX_NEIGHBORS and
+ * NVECD_BENCH_RETRACT_ON_EVICT; an unreadable or out-of-range value fails the test.
  */
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -27,6 +31,7 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "events/index_ingest.h"
 #include "similarity/seed_selection.h"
 #include "storage/snapshot_format_v1.h"
 #include "utils/memory_utils.h"
@@ -63,13 +68,40 @@ double ElapsedMs(Clock::time_point start) {
   return Milliseconds(Clock::now() - start).count();
 }
 
-double Scale() {
-  const char* raw = std::getenv("NVECD_BENCH_SCALE");
-  if (raw == nullptr) {
-    return 0.1;
+/// Reads a positive number from the environment (unset or empty keeps @p fallback); a bad value fails the test.
+bool ReadEnvScale(const char* name, double fallback, double& out) {
+  const char* raw = std::getenv(name);
+  out = fallback;
+  if (raw == nullptr || *raw == '\0') {
+    return true;
   }
-  const double value = std::strtod(raw, nullptr);
-  return value > 0.0 ? value : 0.1;
+  char* end = nullptr;
+  errno = 0;
+  const double value = std::strtod(raw, &end);
+  if (end == raw || *end != '\0' || errno == ERANGE || !std::isfinite(value) || value <= 0.0) {
+    ADD_FAILURE() << name << "=" << raw << " is not a positive number";
+    return false;
+  }
+  out = value;
+  return true;
+}
+
+/// Integer counterpart of ReadEnvScale; the value must lie in [min, max].
+bool ReadEnvInt(const char* name, int64_t fallback, int64_t min, int64_t max, int64_t& out) {
+  const char* raw = std::getenv(name);
+  out = fallback;
+  if (raw == nullptr || *raw == '\0') {
+    return true;
+  }
+  char* end = nullptr;
+  errno = 0;
+  const long long value = std::strtoll(raw, &end, 10);
+  if (end == raw || *end != '\0' || errno == ERANGE || value < min || value > max) {
+    ADD_FAILURE() << name << "=" << raw << " is not an integer in " << min << ".." << max;
+    return false;
+  }
+  out = value;
+  return true;
 }
 
 std::string ItemId(size_t rank) {
@@ -97,39 +129,44 @@ class ZipfSampler {
   std::vector<double> cdf_;
 };
 
-events::CoOccurrenceIndex::Config IndexConfig() {
+events::CoOccurrenceIndex::Config IndexConfig(uint32_t max_neighbors = kMaxNeighbors) {
   events::CoOccurrenceIndex::Config config;
-  config.max_neighbors_per_item = kMaxNeighbors;
+  config.max_neighbors_per_item = max_neighbors;
   return config;
 }
 
-config::EventsConfig StoreConfig(uint32_t ctx_buffer_size, uint32_t max_contexts) {
+config::EventsConfig StoreConfig(uint32_t ctx_buffer_size, uint32_t max_contexts,
+                                 uint32_t max_neighbors = kMaxNeighbors, bool retract_on_evict = false) {
   config::EventsConfig config;
   config.ctx_buffer_size = ctx_buffer_size;
   config.max_contexts = max_contexts;
-  config.max_neighbors_per_item = kMaxNeighbors;
+  config.retract_on_evict = retract_on_evict;
+  config.max_neighbors_per_item = max_neighbors;
   config.decay_alpha = kDecayAlpha;
   config.dedup_window_sec = 0;
   config.dedup_cache_size = 0;
   return config;
 }
 
-/// Applies one SET 100 the way the request dispatcher does.
-void SetState(events::EventStore& store, events::CoOccurrenceIndex& index, const std::string& ctx,
-              const std::string& item) {
-  const auto result = store.ApplyEvent(ctx, item, 100, events::EventType::SET, kTimestamp, index.GetDecayLog());
+/// Applies one SET 100 the way the request dispatcher does; reports the call-to-applied time in @p write_ms.
+void SetState(events::EventStore& store, events::CoOccurrenceIndex& index, const config::EventsConfig& events_config,
+              const std::string& ctx, const std::string& item, double* write_ms = nullptr) {
+  const auto start = Clock::now();
+  auto result = store.ApplyEvent(ctx, item, 100, events::EventType::SET, kTimestamp, index.GetDecayLog());
   ASSERT_TRUE(static_cast<bool>(result)) << result.error().message();
-  if (result->transition) {
-    index.ApplyTransition(*result->transition, {});
+  events::ApplyIngestResult(index, std::move(*result), events::MakeIngestOptions(events_config));
+  if (write_ms != nullptr) {
+    *write_ms = ElapsedMs(start);
   }
 }
 
 /// Time to remove a context holding @p states states and retract everything it contributed.
 double TimeContextDeletion(size_t states) {
-  events::EventStore store(StoreConfig(static_cast<uint32_t>(states), 0));
+  const config::EventsConfig events_config = StoreConfig(static_cast<uint32_t>(states), 0);
+  events::EventStore store(events_config);
   events::CoOccurrenceIndex index(IndexConfig());
   for (size_t i = 0; i < states; ++i) {
-    SetState(store, index, "synthetic", ItemId(i + 1));
+    SetState(store, index, events_config, "synthetic", ItemId(i + 1));
   }
   const auto start = Clock::now();
   auto removed = store.RemoveContext("synthetic");
@@ -172,22 +209,41 @@ TEST(StreamScaleBenchmark, DISABLED_DecayPassAtTwentyMillionEntries) {
 }
 
 TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
-  const double scale = Scale();
+  double scale = 0.0;
+  ASSERT_TRUE(ReadEnvScale("NVECD_BENCH_SCALE", 0.1, scale));
   const auto scaled = [scale](size_t full) { return std::max<size_t>(1, static_cast<size_t>(full * scale)); };
   const size_t contexts = scaled(kFullContexts);
   const size_t items = scaled(kFullItems);
   const size_t total_events = scaled(kFullTotalEvents);
-  const size_t max_contexts = std::min(contexts, scaled(kFullMaxContexts));
+  int64_t max_contexts_value = 0;
+  int64_t ctx_buffer_value = 0;
+  int64_t max_neighbors_value = 0;
+  int64_t retract_value = 0;
+  ASSERT_TRUE(ReadEnvInt("NVECD_BENCH_MAX_CONTEXTS", static_cast<int64_t>(scaled(kFullMaxContexts)), 0, 100'000'000,
+                         max_contexts_value));
+  ASSERT_TRUE(ReadEnvInt("NVECD_BENCH_CTX_BUFFER_SIZE", kCtxBufferSize, 10, 10'000, ctx_buffer_value));
+  ASSERT_TRUE(ReadEnvInt("NVECD_BENCH_MAX_NEIGHBORS", kMaxNeighbors, 0, UINT32_MAX, max_neighbors_value));
+  ASSERT_TRUE(ReadEnvInt("NVECD_BENCH_RETRACT_ON_EVICT", 0, 0, 1, retract_value));
+  const auto max_contexts = static_cast<uint32_t>(max_contexts_value);
+  const auto ctx_buffer_size = static_cast<uint32_t>(ctx_buffer_value);
+  const auto max_neighbors = static_cast<uint32_t>(max_neighbors_value);
   std::cout << "scale=" << scale << " contexts=" << contexts << " items=" << items << '\n';
+  std::cout << "max_contexts=" << max_contexts << '\n'
+            << "ctx_buffer_size=" << ctx_buffer_size << '\n'
+            << "max_neighbors_per_item=" << max_neighbors << '\n'
+            << "retract_on_evict=" << retract_value << '\n';
 
   std::mt19937_64 rng(kSeed);
   const ZipfSampler zipf(items);
   std::geometric_distribution<size_t> geometric(1.0 / kMeanContextEvents);  // mean 17 before the +1
 
-  events::EventStore store(StoreConfig(kCtxBufferSize, static_cast<uint32_t>(max_contexts)));
-  events::CoOccurrenceIndex index(IndexConfig());
+  const config::EventsConfig events_config =
+      StoreConfig(ctx_buffer_size, max_contexts, max_neighbors, retract_value == 1);
+  events::EventStore store(events_config);
+  events::CoOccurrenceIndex index(IndexConfig(max_neighbors));
 
-  // ---- Ingest
+  // ---- Ingest (a context sends at most 50 events, so buffer eviction needs ctx_buffer_size < 50)
+  double ingest_max_write_ms = 0.0;
   size_t sent = 0;
   size_t counted = 0;
   size_t ctx_count = 0;
@@ -197,7 +253,9 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
     counted += count;
     const std::string ctx = "ctx_" + std::to_string(c);
     for (size_t k = 0; k < std::min(count, kSentPerContext); ++k) {
-      SetState(store, index, ctx, ItemId(zipf.Draw(rng)));
+      double write_ms = 0.0;
+      SetState(store, index, events_config, ctx, ItemId(zipf.Draw(rng)), &write_ms);
+      ingest_max_write_ms = std::max(ingest_max_write_ms, write_ms);
       ++sent;
     }
     ++ctx_count;
@@ -205,6 +263,7 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
   const double ingest_sec = ElapsedMs(ingest_start) / 1000.0;
   std::cout << std::fixed << std::setprecision(3);
   std::cout << "ingest_per_sec=" << static_cast<double>(sent) / ingest_sec << '\n';
+  std::cout << "ingest_max_write_ms=" << ingest_max_write_ms << '\n';
   std::cout << "contexts_ingested=" << ctx_count << " contexts_resident=" << store.GetContextCount()
             << " items_indexed=" << index.GetItemCount() << '\n';
 
@@ -214,7 +273,7 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
   // ---- Snapshot
   const std::filesystem::path snapshot_path = std::filesystem::temp_directory_path() / "nvecd_stream_scale.snapshot";
   config::Config full_config;
-  full_config.events = StoreConfig(kCtxBufferSize, static_cast<uint32_t>(max_contexts));
+  full_config.events = events_config;
   {
     vectors::VectorStore vector_store(full_config.vectors);
     const auto write_start = Clock::now();
@@ -227,7 +286,7 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
 
     config::Config loaded_config;
     events::EventStore loaded_store(full_config.events);
-    events::CoOccurrenceIndex loaded_index(IndexConfig());
+    events::CoOccurrenceIndex loaded_index(IndexConfig(max_neighbors));
     vectors::VectorStore loaded_vectors(loaded_config.vectors);
     const auto load_start = Clock::now();
     const auto loaded = storage::snapshot_v1::ReadSnapshotV1(snapshot_path.string(), loaded_config, loaded_store,
