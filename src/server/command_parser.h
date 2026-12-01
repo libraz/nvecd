@@ -38,7 +38,7 @@ struct Command {
   CommandType type = CommandType::kUnknown;
 
   // EVENT fields
-  std::string ctx;                                        // Context ID (EVENT, REC, CTXDEL)
+  std::string ctx;                                        // Context ID (EVENT, REC, CTXDEL, CTXGET)
   std::string id;                                         // Item ID (EVENT, SIM, VECSET, VECDEL, ITEMDEL)
   int score = 0;                                          // Event score (EVENT)
   events::EventType event_type = events::EventType::ADD;  // Event type (ADD/SET/DEL)
@@ -88,6 +88,7 @@ struct Command {
  * - METASET <id> <key:value[,key:value...]>
  * - ITEMDEL <id>
  * - CTXDEL <ctx>
+ * - CTXGET <ctx>
  * - SIM <id> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
  *   [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off]
  * - SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|...] [diversify=<field>:<n>]

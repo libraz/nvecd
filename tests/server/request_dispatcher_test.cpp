@@ -238,10 +238,11 @@ constexpr std::array<CommandType, 10> kWriteCommands = {
 constexpr std::array<CommandType, 6> kAdminCommands = {CommandType::kDumpSave,   CommandType::kDumpLoad,
                                                        CommandType::kDumpVerify, CommandType::kDumpInfo,
                                                        CommandType::kDumpStatus, CommandType::kConfigVerify};
-constexpr std::array<CommandType, 12> kReadCommands = {
-    CommandType::kSim,      CommandType::kSimv,       CommandType::kRec,        CommandType::kTop,
-    CommandType::kInfo,     CommandType::kConfigHelp, CommandType::kConfigShow, CommandType::kDebugOn,
-    CommandType::kDebugOff, CommandType::kCacheStats, CommandType::kGet,        CommandType::kShowVariables};
+constexpr std::array<CommandType, 13> kReadCommands = {
+    CommandType::kSim,          CommandType::kSimv,     CommandType::kRec,        CommandType::kTop,
+    CommandType::kCtxget,       CommandType::kInfo,     CommandType::kConfigHelp, CommandType::kConfigShow,
+    CommandType::kDebugOn,      CommandType::kDebugOff, CommandType::kCacheStats, CommandType::kGet,
+    CommandType::kShowVariables};
 /// Not reachable as a gated command: AUTH is answered before the gate, an
 /// unparsed request never reaches a handler, and kCount is the sentinel. They
 /// must nonetheless be classified fail-closed.
@@ -1527,6 +1528,101 @@ TEST_F(RequestDispatcherTest, ReplayedCtxdelRemovesTheContextAndToleratesAMissin
 
   ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(ctxdel)).has_value());
   EXPECT_EQ(stats_.wal_replay_records_skipped.load(), 0U);
+}
+
+// ============================================================================
+// CTXGET
+// ============================================================================
+
+TEST_F(RequestDispatcherTest, CtxgetListsStatesOldestChangeFirst) {
+  ASSERT_EQ(Dispatch("EVENT u ADD a 30 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u SET b 100 timestamp=1001\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u DEL c timestamp=1002\r\n"), "OK EVENT\r\n");
+  // Changing "a" moves it behind the others.
+  ASSERT_EQ(Dispatch("EVENT u ADD a 20 timestamp=1003\r\n"), "OK EVENT\r\n");
+
+  EXPECT_EQ(Dispatch("CTXGET u\r\n"), "OK CTXGET 3\r\nb 100 1001\r\nc 0 1002\r\na 50 1003\r\nEND\r\n");
+}
+
+TEST_F(RequestDispatcherTest, CtxgetOfUnknownContextIsAnEmptyBlock) {
+  EXPECT_EQ(Dispatch("CTXGET nobody\r\n"), "OK CTXGET 0\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("CTXGET 0\r\n"), "OK CTXGET 0\r\nEND\r\n");
+  EXPECT_FALSE(event_store_->HasContext("nobody"));
+}
+
+TEST_F(RequestDispatcherTest, CtxgetRejectsMalformedRequests) {
+  EXPECT_EQ(Dispatch("CTXGET\r\n"), "ERROR CTXGET requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXGET a b\r\n"), "ERROR CTXGET requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXGET a\x01\r\n"), "ERROR " + ValidateContextId("a\x01").error().message() + "\r\n");
+}
+
+TEST_F(RequestDispatcherTest, CtxgetDoesNotChangeWriteRecency) {
+  nvecd::config::EventsConfig capped = events_cfg_;
+  capped.max_contexts = 2;
+  nvecd::events::EventStore store(capped);
+  ctx_->event_store = &store;
+  config_->events = capped;
+
+  ASSERT_EQ(Dispatch("EVENT older ADD a 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT newer ADD b 10 timestamp=1001\r\n"), "OK EVENT\r\n");
+  // Reading the least recently written context does not save it from eviction.
+  ASSERT_EQ(Dispatch("CTXGET older\r\n"), "OK CTXGET 1\r\na 10 1000\r\nEND\r\n");
+  ASSERT_EQ(Dispatch("EVENT third ADD c 10 timestamp=1002\r\n"), "OK EVENT\r\n");
+
+  EXPECT_FALSE(store.HasContext("older"));
+  EXPECT_TRUE(store.HasContext("newer"));
+  EXPECT_EQ(Dispatch("CTXGET older\r\n"), "OK CTXGET 0\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("CTXGET newer\r\n"), "OK CTXGET 1\r\nb 10 1001\r\nEND\r\n");
+  ctx_->event_store = event_store_.get();
+}
+
+TEST_F(RequestDispatcherTest, CtxgetWritesNothingAndLeavesTheIndexAlone) {
+  ASSERT_EQ(Dispatch("EVENT u ADD a 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u ADD b 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  const auto generation_before = co_index_->GetGeneration();
+  const auto events_before = event_store_->GetStatistics().total_events;
+
+  // A closed log rejects every append, so a successful read wrote none.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  EXPECT_EQ(Dispatch("CTXGET u\r\n"), "OK CTXGET 2\r\na 10 1000\r\nb 10 1000\r\nEND\r\n");
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+  ctx_->wal = nullptr;
+
+  EXPECT_EQ(co_index_->GetGeneration(), generation_before);
+  EXPECT_EQ(event_store_->GetStatistics().total_events, events_before);
+}
+
+TEST_F(RequestDispatcherTest, CtxgetIsReadWithoutAuthenticationAndDuringALockModeSave) {
+  ASSERT_EQ(Dispatch("EVENT u ADD a 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ctx_->requirepass = "secret123";
+  read_only_.store(true, std::memory_order_release);
+
+  ConnectionContext conn_ctx;
+  conn_ctx.authenticated = false;
+  EXPECT_EQ(Dispatch("CTXGET u\r\n", conn_ctx), "OK CTXGET 1\r\na 10 1000\r\nEND\r\n");
+  read_only_.store(false, std::memory_order_release);
+}
+
+TEST_F(RequestDispatcherTest, CtxgetIsRefusedWhileASnapshotLoads) {
+  loading_.store(true, std::memory_order_release);
+  EXPECT_EQ(Dispatch("CTXGET u\r\n"), "ERROR LOADING Snapshot load in progress\r\n");
+  loading_.store(false, std::memory_order_release);
+}
+
+TEST_F(RequestDispatcherTest, CtxgetIsCountedUnderItsOwnGroup) {
+  ASSERT_EQ(Dispatch("CTXGET u\r\n"), "OK CTXGET 0\r\nEND\r\n");
+  ASSERT_EQ(Dispatch("CTXGET\r\n").rfind("ERROR ", 0), 0U);
+
+  EXPECT_NE(Dispatch("INFO\r\n").find("cmdstat_ctxget: calls=2,failed=1"), std::string::npos);
+}
+
+TEST_F(RequestDispatcherTest, CtxgetWithoutAnEventStoreReportsTheStoreError) {
+  ctx_->event_store = nullptr;
+  auto states = ReadContextStates(*ctx_, "u");
+  ctx_->event_store = event_store_.get();
+  ASSERT_FALSE(states.has_value());
+  EXPECT_EQ(states.error().message(), "EventStore not initialized");
 }
 
 // ============================================================================

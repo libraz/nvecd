@@ -286,13 +286,24 @@ class HttpServer {
    */
   void HandleCtxdel(const httplib::Request& req, httplib::Response& res);
 
+  /**
+   * @brief Handle GET /context
+   *
+   * Reads `ctx` from the query string only; the response is never cached by intermediaries.
+   */
+  void HandleCtxget(const httplib::Request& req, httplib::Response& res);
+
   /// Identifier rule applied to the one field an id-only DELETE route takes.
   using IdentifierCheck = utils::Expected<void, utils::Error> (*)(const std::string&);
 
   /**
-   * @brief Shared body of the DELETE routes whose body is one identifier
+   * @brief Shared body of the DELETE routes that take one identifier
    *
-   * @param field JSON field holding the identifier
+   * The identifier comes from the query string when the query names @p field,
+   * and then the body must be empty; otherwise it comes from the JSON body and
+   * the rest of the query is ignored.
+   *
+   * @param field Query key and JSON field holding the identifier
    * @param validate Rule the identifier must pass
    * @param target Command member the identifier is stored in
    * @param handler_name Label for the exception log

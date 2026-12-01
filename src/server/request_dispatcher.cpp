@@ -58,7 +58,7 @@ bool IsSearchCommand(CommandType type) {
 }
 
 bool IsSnapshotProtectedCommand(CommandType type) {
-  return IsSnapshotProtectedWrite(type) || IsSearchCommand(type);
+  return IsSnapshotProtectedWrite(type) || IsSearchCommand(type) || type == CommandType::kCtxget;
 }
 
 /// Latch the fail-stop state after a durability step failed for an admitted
@@ -501,6 +501,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
       return ApplyCtxdel(ctx, cmd);
 
     // Not writes: these never mutate a store and must not reach this function.
+    case CommandType::kCtxget:
     case CommandType::kSim:
     case CommandType::kSimv:
     case CommandType::kRec:
@@ -738,6 +739,14 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
   return outcome;
 }
 
+utils::Expected<std::vector<events::ItemState>, utils::Error> ReadContextStates(HandlerContext& ctx,
+                                                                                const std::string& context_id) {
+  if (ctx.event_store == nullptr) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
+  }
+  return ctx.event_store->GetStates(context_id);
+}
+
 RequestDispatcher::RequestDispatcher(HandlerContext& handler_ctx) : ctx_(handler_ctx) {}
 
 std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionContext& conn_ctx) {
@@ -824,6 +833,10 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     case CommandType::kRec:
     case CommandType::kTop:
       result = HandleSearch(*cmd, conn_ctx);
+      break;
+
+    case CommandType::kCtxget:
+      result = HandleCtxget(*cmd);
       break;
 
     case CommandType::kInfo:
@@ -998,6 +1011,20 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
                                               static_cast<int>(outcome->results.size()));
   }
   return response;
+}
+
+utils::Expected<std::string, utils::Error> RequestDispatcher::HandleCtxget(const Command& cmd) const {
+  auto states = ReadContextStates(ctx_, cmd.ctx);
+  if (!states) {
+    return utils::MakeUnexpected(states.error());
+  }
+  std::ostringstream oss;
+  oss << "OK CTXGET " << states->size() << "\r\n";
+  for (const auto& state : *states) {
+    oss << state.item_id << ' ' << state.score << ' ' << state.timestamp << "\r\n";
+  }
+  oss << "END\r\n";
+  return oss.str();
 }
 
 utils::Expected<std::string, utils::Error> RequestDispatcher::HandleInfo(const Command& /* cmd */) {

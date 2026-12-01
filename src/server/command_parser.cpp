@@ -479,6 +479,18 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return utils::MakeUnexpected(ctx_check.error());
     }
 
+  } else if (cmd_name == "CTXGET") {
+    // CTXGET <ctx>
+    if (tokens.size() != 2) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "CTXGET requires 1 argument: <ctx>"));
+    }
+    cmd.type = CommandType::kCtxget;
+    cmd.ctx = tokens[1];
+    if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
+      return utils::MakeUnexpected(ctx_check.error());
+    }
+
   } else if (cmd_name == "METASET") {
     // METASET <id> <key:value[,key:value...]>
     if (tokens.size() != 3) {
@@ -773,13 +785,26 @@ CommandType ClassifyRequest(const std::string& request) {
     CommandType type;
   };
   // Subcommand verbs map to one member of their family; only the group is used.
-  static constexpr std::array<VerbType, 19> kVerbs = {{
-      {"EVENT", CommandType::kEvent},     {"VECSET", CommandType::kVecset},    {"VECDEL", CommandType::kVecdel},
-      {"METASET", CommandType::kMetaset}, {"ITEMDEL", CommandType::kItemdel},  {"CTXDEL", CommandType::kCtxdel},
-      {"SIM", CommandType::kSim},         {"SIMV", CommandType::kSimv},        {"REC", CommandType::kRec},
-      {"TOP", CommandType::kTop},         {"INFO", CommandType::kInfo},        {"CONFIG", CommandType::kConfigShow},
-      {"DUMP", CommandType::kDumpStatus}, {"CACHE", CommandType::kCacheStats}, {"DEBUG", CommandType::kDebugOn},
-      {"SET", CommandType::kSet},         {"GET", CommandType::kGet},          {"SHOW", CommandType::kShowVariables},
+  static constexpr std::array<VerbType, 20> kVerbs = {{
+      {"EVENT", CommandType::kEvent},
+      {"VECSET", CommandType::kVecset},
+      {"VECDEL", CommandType::kVecdel},
+      {"METASET", CommandType::kMetaset},
+      {"ITEMDEL", CommandType::kItemdel},
+      {"CTXDEL", CommandType::kCtxdel},
+      {"CTXGET", CommandType::kCtxget},
+      {"SIM", CommandType::kSim},
+      {"SIMV", CommandType::kSimv},
+      {"REC", CommandType::kRec},
+      {"TOP", CommandType::kTop},
+      {"INFO", CommandType::kInfo},
+      {"CONFIG", CommandType::kConfigShow},
+      {"DUMP", CommandType::kDumpStatus},
+      {"CACHE", CommandType::kCacheStats},
+      {"DEBUG", CommandType::kDebugOn},
+      {"SET", CommandType::kSet},
+      {"GET", CommandType::kGet},
+      {"SHOW", CommandType::kShowVariables},
       {"AUTH", CommandType::kAuth},
   }};
   for (const auto& entry : kVerbs) {

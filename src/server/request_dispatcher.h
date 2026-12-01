@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "events/item_state.h"
 #include "server/command_parser.h"
 #include "server/server_types.h"
 #include "similarity/similarity_result.h"
@@ -103,6 +104,22 @@ struct SearchOutcome {
  * @return The search outcome, or the error the client must be told about
  */
 utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, const Command& cmd);
+
+/**
+ * @brief Item states a context holds, oldest change first (CTXGET on both surfaces)
+ *
+ * A copy taken under the store's shared lock: context recency is not touched,
+ * the cache is not consulted and nothing reaches the WAL. Score-0 states are
+ * included; an unknown context yields an empty list. The caller has already
+ * validated the context id and holds the snapshot admission, as for
+ * ExecuteSearch.
+ *
+ * @param ctx Handler context owning the event store
+ * @param context_id Context to read
+ * @return The states, or the error the client must be told about
+ */
+utils::Expected<std::vector<events::ItemState>, utils::Error> ReadContextStates(HandlerContext& ctx,
+                                                                                const std::string& context_id);
 
 /**
  * @brief Request dispatcher
@@ -201,6 +218,11 @@ class RequestDispatcher {
    * @brief Run a search command through ExecuteSearch and render its TCP response
    */
   utils::Expected<std::string, utils::Error> HandleSearch(const Command& cmd, ConnectionContext& conn_ctx) const;
+
+  /**
+   * @brief Run CTXGET through ReadContextStates and render its END-terminated TCP response
+   */
+  utils::Expected<std::string, utils::Error> HandleCtxget(const Command& cmd) const;
 
   // Handler methods
   utils::Expected<std::string, utils::Error> HandleInfo(const Command& cmd);

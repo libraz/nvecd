@@ -879,6 +879,7 @@ cache.ttl_seconds=600 (mutable)
 | `Vector not found: <id>` | 未知の ID への `VECDEL` |
 | `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` の引数個数 |
 | `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` の引数個数 |
+| `CTXGET requires 1 argument: <ctx>` | `CTXGET` の引数個数 |
 | `Item is deleted: <id>` | `ITEMDEL` で削除した ID への `VECSET` または `METASET` |
 | `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` の引数個数 |
 | `METASET requires at least one key:value pair` | 組の並びが空の `METASET` |

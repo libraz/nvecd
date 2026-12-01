@@ -21,6 +21,7 @@ namespace nvecd::server {
  * - METASET: Register item metadata
  * - ITEMDEL: Permanently delete an item from every store
  * - CTXDEL: Remove a context and retract what it contributes
+ * - CTXGET: Item states a context holds, oldest change first
  * - SIM: Similarity search by ID
  * - SIMV: Similarity search by vector
  * - REC: Recommendation from a context's recent events
@@ -40,6 +41,7 @@ enum class CommandType : std::uint8_t {
   kMetaset,
   kItemdel,
   kCtxdel,
+  kCtxget,
   kSim,
   kSimv,
   kRec,
@@ -96,6 +98,8 @@ inline const char* CommandTypeToString(CommandType type) {
       return "ITEMDEL";
     case CommandType::kCtxdel:
       return "CTXDEL";
+    case CommandType::kCtxget:
+      return "CTXGET";
     case CommandType::kSim:
       return "SIM";
     case CommandType::kSimv:
@@ -194,6 +198,7 @@ inline CommandPrivilege GetCommandPrivilege(CommandType type) {
     case CommandType::kSimv:
     case CommandType::kRec:
     case CommandType::kTop:
+    case CommandType::kCtxget:
     case CommandType::kInfo:
     case CommandType::kConfigHelp:
     case CommandType::kConfigShow:

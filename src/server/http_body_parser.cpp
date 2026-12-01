@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
@@ -40,6 +41,40 @@ std::optional<int64_t> JsonInteger(const json& value) {
 
 utils::Error FieldError(const std::string& message) {
   return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, message);
+}
+
+/// Value of one hex digit, or -1 for any other character.
+int HexDigit(char digit) {
+  if (digit >= '0' && digit <= '9') {
+    return digit - '0';
+  }
+  if (digit >= 'a' && digit <= 'f') {
+    return digit - 'a' + 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
+  }
+  if (digit >= 'A' && digit <= 'F') {
+    return digit - 'A' + 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
+  }
+  return -1;
+}
+
+/// Decode %XX escapes; '+' is kept as a literal character.
+utils::Expected<std::string, utils::Error> PercentDecode(std::string_view text) {
+  std::string decoded;
+  decoded.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '%') {
+      decoded.push_back(text[i]);
+      continue;
+    }
+    const int high = i + 1 < text.size() ? HexDigit(text[i + 1]) : -1;
+    const int low = i + 2 < text.size() ? HexDigit(text[i + 2]) : -1;
+    if (high < 0 || low < 0) {
+      return utils::MakeUnexpected(FieldError("Invalid percent-encoding in query string"));
+    }
+    decoded.push_back(static_cast<char>((high << 4) | low));  // NOLINT(hicpp-signed-bitwise)
+    i += 2;
+  }
+  return decoded;
 }
 
 }  // namespace
@@ -369,6 +404,67 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
   command.event_type = event_type;
   command.timestamp = timestamp;
   return command;
+}
+
+utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::string_view target,
+                                                                          std::string_view field, bool field_required) {
+  const size_t question = target.find('?');
+  const std::string_view query = question == std::string_view::npos ? std::string_view{} : target.substr(question + 1);
+
+  std::vector<std::pair<std::string_view, std::string_view>> raw_pairs;
+  size_t start = 0;
+  while (start < query.size()) {
+    size_t end = query.find('&', start);
+    if (end == std::string_view::npos) {
+      end = query.size();
+    }
+    const std::string_view segment = query.substr(start, end - start);
+    start = end + 1;
+    if (segment.empty()) {
+      continue;
+    }
+    const size_t equals = segment.find('=');
+    raw_pairs.emplace_back(segment.substr(0, equals),
+                           equals == std::string_view::npos ? std::string_view{} : segment.substr(equals + 1));
+  }
+
+  // A query that does not name the field leaves the request on the body path, malformed escapes included.
+  const bool names_field = std::any_of(raw_pairs.begin(), raw_pairs.end(), [field](const auto& raw) {
+    const auto key = PercentDecode(raw.first);
+    return key && *key == field;
+  });
+  if (!names_field && !field_required) {
+    return std::optional<std::string>();
+  }
+
+  std::vector<std::pair<std::string, std::string>> pairs;
+  pairs.reserve(raw_pairs.size());
+  for (const auto& [raw_key, raw_value] : raw_pairs) {
+    auto key = PercentDecode(raw_key);
+    if (!key) {
+      return utils::MakeUnexpected(key.error());
+    }
+    auto value = PercentDecode(raw_value);
+    if (!value) {
+      return utils::MakeUnexpected(value.error());
+    }
+    pairs.emplace_back(std::move(*key), std::move(*value));
+  }
+
+  const auto named =
+      std::count_if(pairs.begin(), pairs.end(), [field](const auto& pair) { return pair.first == field; });
+  for (const auto& pair : pairs) {
+    if (pair.first != field) {
+      return utils::MakeUnexpected(FieldError("Unknown field: " + pair.first));
+    }
+  }
+  if (named > 1) {
+    return utils::MakeUnexpected(FieldError("Field given more than once: " + std::string(field)));
+  }
+  if (named == 0) {
+    return utils::MakeUnexpected(FieldError("Missing required field: " + std::string(field)));
+  }
+  return std::optional<std::string>(std::move(pairs.front().second));
 }
 
 }  // namespace nvecd::server

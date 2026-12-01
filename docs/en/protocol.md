@@ -879,6 +879,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Vector not found: <id>` | `VECDEL` on an unknown ID |
 | `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` arity |
 | `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` arity |
+| `CTXGET requires 1 argument: <ctx>` | `CTXGET` arity |
 | `Item is deleted: <id>` | `VECSET` or `METASET` on an ID that `ITEMDEL` deleted |
 | `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` arity |
 | `METASET requires at least one key:value pair` | `METASET` whose pair list is empty |

@@ -504,6 +504,7 @@ void HttpServer::SetupRoutes() {
   RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset);
   RegisterRoute(RouteMethod::kDelete, "/item", CommandType::kItemdel, &HttpServer::HandleItemdel);
   RegisterRoute(RouteMethod::kDelete, "/context", CommandType::kCtxdel, &HttpServer::HandleCtxdel);
+  RegisterRoute(RouteMethod::kGet, "/context", CommandType::kCtxget, &HttpServer::HandleCtxget);
   RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim);
   RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv);
   RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec);
@@ -1277,29 +1278,45 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
 
   // Safety net at httplib library boundary - catches unexpected exceptions only
   try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {field}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto identifier = RequiredString(*body, field);
-    if (!identifier) {
-      SendError(res, kHttpBadRequest, identifier.error().message());
+    auto from_query = QueryIdentifier(req.target, field, /*field_required=*/false);
+    if (!from_query) {
+      SendError(res, kHttpBadRequest, from_query.error().message());
       return;
     }
 
-    if (auto identifier_check = validate(*identifier); !identifier_check) {
+    std::string identifier;
+    if (from_query->has_value()) {
+      if (!req.body.empty()) {
+        SendError(res, kHttpBadRequest, std::string("Give ") + field + " in the query string or in the body, not both");
+        return;
+      }
+      identifier = std::move(**from_query);
+    } else {
+      auto body = ParseObjectBody(req.body);
+      if (!body) {
+        SendError(res, kHttpBadRequest, body.error().message());
+        return;
+      }
+      if (auto fields = CheckFields(*body, {field}); !fields) {
+        SendError(res, kHttpBadRequest, fields.error().message());
+        return;
+      }
+      auto from_body = RequiredString(*body, field);
+      if (!from_body) {
+        SendError(res, kHttpBadRequest, from_body.error().message());
+        return;
+      }
+      identifier = std::move(*from_body);
+    }
+
+    if (auto identifier_check = validate(identifier); !identifier_check) {
       SendError(res, kHttpBadRequest, identifier_check.error().message());
       return;
     }
 
     Command command;
     command.type = type;
-    command.*target = std::move(*identifier);
+    command.*target = std::move(identifier);
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
@@ -1333,6 +1350,56 @@ void HttpServer::HandleItemdel(const httplib::Request& req, httplib::Response& r
 
 void HttpServer::HandleCtxdel(const httplib::Request& req, httplib::Response& res) {
   HandleIdOnlyWrite(req, res, CommandType::kCtxdel, "ctx", &ValidateContextId, &Command::ctx, "HandleCtxdel");
+}
+
+void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& res) {
+  // The states are a user's history; no intermediary may keep any answer of this route.
+  res.set_header("Cache-Control", "no-store");
+
+  SnapshotCoordinator::AccessGuard snapshot_access;
+  if (!AdmitSearch(handler_context_, &snapshot_access)) {
+    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+    return;
+  }
+
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    auto ctx = QueryIdentifier(req.target, "ctx", /*field_required=*/true);
+    if (!ctx) {
+      SendError(res, kHttpBadRequest, ctx.error().message());
+      return;
+    }
+    const std::string& context_id = **ctx;
+    if (auto ctx_check = ValidateContextId(context_id); !ctx_check) {
+      SendError(res, kHttpBadRequest, ctx_check.error().message());
+      return;
+    }
+
+    auto states = ReadContextStates(*handler_context_, context_id);
+    if (!states) {
+      SendError(res, ErrorCodeToHttpStatus(states.error().code()), states.error().message());
+      return;
+    }
+
+    json rows = json::array();
+    for (const auto& state : *states) {
+      json row;
+      row["id"] = state.item_id;
+      row["score"] = state.score;
+      row["timestamp"] = state.timestamp;
+      rows.push_back(std::move(row));
+    }
+    json response;
+    response["status"] = "ok";
+    response["ctx"] = context_id;
+    response["count"] = states->size();
+    response["states"] = std::move(rows);
+    SendJson(res, kHttpOk, response);
+
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in HandleCtxget: {}", e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
 }
 
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {

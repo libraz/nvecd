@@ -73,4 +73,8 @@ utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const nlohman
 /// Build an EVENT command from an object shaped like the POST /event body.
 utils::Expected<Command, utils::Error> ParseEventObject(const nlohmann::json& body);
 
+/// Identifier a request carries in its query string. `nullopt` means the query does not name `field`.
+utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::string_view target,
+                                                                          std::string_view field, bool field_required);
+
 }  // namespace nvecd::server

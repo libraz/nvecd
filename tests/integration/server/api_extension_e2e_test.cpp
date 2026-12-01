@@ -328,6 +328,66 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   EXPECT_EQ("ERROR " + nlohmann::json::parse(refused->body)["error"].get<std::string>() + "\r\n", tcp_error);
 }
 
+// --- CTXGET over both surfaces ---
+
+TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
+  server_->Stop();
+  config_.api.http.enable = true;
+  config_.api.http.bind = "127.0.0.1";
+  config_.api.http.port = 0;
+  server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
+  ASSERT_TRUE(server_->Start().has_value());
+  port_ = server_->GetPort();
+  ASSERT_GT(server_->GetHttpPort(), 0);
+  httplib::Client http("127.0.0.1", server_->GetHttpPort());
+  http.set_path_encode(false);
+  TcpClient tcp("127.0.0.1", port_);
+
+  ASSERT_EQ(tcp.SendCommand("EVENT u ADD a 30 timestamp=1000"), "OK EVENT\r\n");
+  ASSERT_EQ(tcp.SendCommand("EVENT u SET b 100 timestamp=1001"), "OK EVENT\r\n");
+  ASSERT_EQ(tcp.SendCommand("EVENT u DEL c timestamp=1002"), "OK EVENT\r\n");
+  ASSERT_EQ(tcp.SendCommand("EVENT u ADD a 20 timestamp=1003"), "OK EVENT\r\n");
+
+  // Oldest change first; the DEL keeps a score-0 state and the second ADD moves "a" to the end.
+  const std::string block = tcp.SendCommand("CTXGET u");
+  ASSERT_EQ(block, "OK CTXGET 3\r\nb 100 1001\r\nc 0 1002\r\na 50 1003\r\nEND\r\n");
+
+  auto read = http.Get("/context?ctx=u");
+  ASSERT_TRUE(read);
+  ASSERT_EQ(read->status, 200) << read->body;
+  EXPECT_EQ(read->get_header_value("Cache-Control"), "no-store");
+  const auto body = nlohmann::json::parse(read->body);
+  EXPECT_EQ(body["status"], "ok");
+  EXPECT_EQ(body["ctx"], "u");
+  ASSERT_EQ(body["count"], 3);
+  std::string rendered = "OK CTXGET " + std::to_string(body["count"].get<size_t>()) + "\r\n";
+  for (const auto& state : body["states"]) {
+    rendered += state["id"].get<std::string>() + " " + std::to_string(state["score"].get<int>()) + " " +
+                std::to_string(state["timestamp"].get<uint64_t>()) + "\r\n";
+  }
+  EXPECT_EQ(rendered + "END\r\n", block);
+
+  // An unknown context is an empty success on both surfaces.
+  EXPECT_EQ(tcp.SendCommand("CTXGET nobody"), "OK CTXGET 0\r\nEND\r\n");
+  auto unknown = http.Get("/context?ctx=nobody");
+  ASSERT_TRUE(unknown);
+  ASSERT_EQ(unknown->status, 200) << unknown->body;
+  EXPECT_EQ(nlohmann::json::parse(unknown->body),
+            nlohmann::json::parse(R"({"status":"ok","ctx":"nobody","count":0,"states":[]})"));
+
+  // The same context id rule refuses the request on both surfaces.
+  const std::string tcp_error = tcp.SendCommand("CTXGET bad\x01id");
+  ASSERT_EQ(tcp_error.rfind("ERROR ", 0), 0U) << tcp_error;
+  auto refused = http.Get("/context?ctx=bad%01id");
+  ASSERT_TRUE(refused);
+  EXPECT_EQ(refused->status, 400);
+  EXPECT_EQ("ERROR " + nlohmann::json::parse(refused->body)["error"].get<std::string>() + "\r\n", tcp_error);
+
+  // Reading wrote nothing: the context still holds the same three states.
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "1");
+  EXPECT_EQ(tcp.SendCommand("CTXGET u"), block);
+}
+
 // --- HTTP surface through the real NvecdServer wiring ---
 
 /**
