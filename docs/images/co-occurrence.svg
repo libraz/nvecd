@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 640" width="900" height="640" role="img" aria-labelledby="ttl dsc">
-  <title id="ttl">How per-context event streams become item-to-item scores</title>
-  <desc id="dsc">Three contexts, each a ring buffer of recent events keyed by a context id such as a user or a session. Every pair of items inside one context contributes the product of their two event weights to a symmetric item-to-item score, written in both directions, so a pair that shows up in more contexts accumulates a higher score. An optional time decay multiplies each contribution by two raised to minus the gap between the pair's two events over the half-life, which is why the pair one day apart contributes half. Two configured bounds constrain the matrix itself: a cap on neighbours per item and a minimum support floor, both applied to every touched item under the same write lock as the update.</desc>
+  <title id="ttl">How per-context item states become item-to-item scores</title>
+  <desc id="dsc">Three contexts, each a table with one state per item (a score and a timestamp), keyed by a context id such as a user or a session. Every pair of items inside one context contributes the product of their two state scores to a symmetric item-to-item score, written in both directions, so a pair that shows up in more contexts accumulates a higher score. An optional time decay multiplies each contribution by two raised to minus the gap between the pair's two state timestamps over the half-life, which is why the pair one day apart contributes half. Two configured bounds constrain the matrix itself: a cap on neighbours per item and a minimum support floor, both applied to every touched item under the same write lock as the update.</desc>
 
   <style>
     .bg    { fill:#f7f5f1 }
@@ -42,7 +42,7 @@
 
   <rect class="grp" x="48" y="64" width="804" height="172" rx="8"/>
   <text class="lbl" x="64" y="86">CONTEXTS</text>
-  <text class="s" x="148" y="86">one ring buffer per context id — a user, a session — holding its most recent events</text>
+  <text class="s" x="148" y="86">one state table per context id — a user, a session — one state per item</text>
   <text class="mono" x="648" y="86">events.ctx_buffer_size</text>
 
   <rect class="alt" x="64" y="100" width="248" height="120" rx="6"/>
@@ -123,7 +123,7 @@
   <text class="mono" x="596" y="328">events.temporal_half_life_sec</text>
   <text class="mono" x="596" y="352">contribution × 2^(−Δt / H)</text>
   <text class="s" x="596" y="371">Δt = the gap between the pair's</text>
-  <text class="s" x="596" y="386">two events; H = the half-life</text>
+  <text class="s" x="596" y="386">two states; H = the half-life</text>
   <text class="s" x="596" y="406">in user:2 the pair is one day</text>
   <text class="s" x="596" y="421">apart: 4 → 2, and itemA–itemB</text>
   <text class="s" x="596" y="436">totals 8, not 10</text>

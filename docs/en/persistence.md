@@ -11,7 +11,7 @@ nvecd keeps its data in memory. Two mechanisms put that data on disk: a snapshot
 | `fork` (default) | The process forks; the child serializes the copy-on-write image while the parent keeps serving | Write traffic during the child's run dirties pages, and each dirtied page is copied |
 | `lock` | The server publishes a read-only flag, drains in-flight writes, and serializes in the calling thread | Every write is refused for the whole serialization; searches keep being served |
 
-Fork is the default because the parent excludes writers only across the sequence capture and the `fork()` call, not across the serialization. Lock mode has no copy-on-write memory cost, but a client that sends `EVENT`, `VECSET`, `VECDEL`, `METASET` or `ITEMDEL` during a lock-mode save receives `ERROR READONLY Snapshot in progress`.
+Fork is the default because the parent excludes writers only across the sequence capture and the `fork()` call, not across the serialization. Lock mode has no copy-on-write memory cost, but a client that sends `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `CTXDEL` during a lock-mode save receives `ERROR READONLY Snapshot in progress`.
 
 `snapshot.mode` governs `DUMP SAVE`. Automated snapshots — the scheduler's and the decay maintenance snapshot written without a WAL — always use the fork writer regardless of the setting.
 
@@ -60,35 +60,43 @@ V1 header         header_size uint32
                   total_file_size uint64
                   file_crc32 uint32
                   reserved_length uint32 + reserved bytes
-Config section    length uint32 + crc32 uint32 + serialized configuration
-Statistics        length uint32 + crc32 uint32 + snapshot statistics
+Config section    length uint64 + crc32 uint32 + serialized configuration
+Statistics        length uint64 + crc32 uint32 + snapshot statistics
                   (present only when the kWithStatistics flag is set)
 Store data        store_count uint32
                   per store:
                     store name (length-prefixed string)
-                    store statistics (length uint32 + crc32 uint32 + data,
+                    store statistics (length uint64 + crc32 uint32 + data,
                                       or a zero length when absent)
-                    store data (length uint32 + crc32 uint32 + data)
+                    store data (length uint64 + crc32 uint32 + data)
 ```
+
+Section lengths are `uint64`, so one section can exceed 4 GiB. Files of version 1 and 2 carry `uint32` lengths in the same positions. Counts and string lengths stay `uint32`.
 
 The whole-file CRC32 lives in the header, not at the end of the file. The writer emits the header with that field zeroed, writes every section, seeks back to record the real total size, then recomputes the CRC32 over the complete file with the field still zeroed and patches it in at its fixed offset.
 
-The current format is version 2. It always writes **six** store sections, in this order: `events`, `co_occurrence`, `vectors`, `metadata`, `deleted_items`, `item_scores`. A version 2 file must carry exactly those six in that order. A version 1 file, written before the last two existed, carries three sections (no metadata store) or four, and is still read. The reader rejects an unknown name and a repeated name in either version, and a version 2 section out of order.
+The current format is version 3. It always writes **six** store sections, in this order: `events`, `co_occurrence`, `vectors`, `metadata`, `deleted_items`, `item_scores`. A version 2 or 3 file must carry exactly those six in that order. A version 1 file, written before the last two existed, carries three sections (no metadata store) or four, and is still read. The reader rejects an unknown name and a repeated name in every version, and a section out of order in version 2 and 3.
 
 | Section | Contents |
 |---|---|
+| `events` | `uint32` context count, then per context its name and a `uint32` state count, then per state the item ID, the score as `int32`, the timestamp as `uint64` and the decay position as `float64`. Contexts are written least recently written first and states in list order, so a load reproduces the eviction order |
+| `co_occurrence` | the decay position, the floor position (contributions stamped at or below it are untracked) and the time of the newest decay, then a `uint32` row count and per row the item ID, the row's own decay position and its neighbours as an ID and a `float64`. Values are stored as they are in memory, with no decay factor applied, one direction per row |
 | `deleted_items` | `uint32` count, then that many item IDs as length-prefixed strings |
-| `item_scores` | `uint32` count, then that many entries of an item ID (length-prefixed string) and its popularity as a little-endian `float64` |
+| `item_scores` | the popularity base position as `float64`, then a `uint32` count and that many entries of an item ID (length-prefixed string) and its stored popularity as a little-endian `float64` |
 
-The load also checks what the two sections mean, not only their checksums. A repeated ID in `deleted_items` and a repeated ID in `item_scores` are each rejected. So is a popularity that is not finite or not above zero. A deleted ID that still has state in any other section — an event, a co-occurrence row, a vector, metadata or a popularity score — fails the load with `Deleted item '<id>' has live state`, because a snapshot that holds both contradicts itself.
+The load also checks what the sections mean, not only their checksums. A repeated ID in `deleted_items` and a repeated ID in `item_scores` are each rejected. So is a popularity that is not finite or not above zero. A state with a score outside 0–100, an ID that breaks the identifier rules, or a decay position that is not finite fails the load, and so does a state, a row, the floor or the popularity base whose position is ahead of the co-occurrence index's own, because such a value would take back more than was ever added. A deleted ID that still has state in any other section — a state, a co-occurrence row, a vector, metadata or a popularity score — fails the load with `Deleted item '<id>' has live state`, because a snapshot that holds both contradicts itself.
+
+After every section is in, the load applies the configured retention bounds once, so a snapshot written under looser `max_neighbors_per_item` or `min_support` values than the running configuration is trimmed to the new ones. With unchanged settings nothing is removed.
 
 Loading a version 1 file starts with an empty deleted list and no popularity scores. `TOP` then counts only the events applied after the load.
 
-A release that predates version 2 refuses such a file with `Unsupported version: 2`. To move back to that release, restore a version 1 snapshot taken before the upgrade.
+A snapshot of version 1 or 2 stores events as a ring of events instead of states, and its co-occurrence edges and popularity as plain values. The load folds the events into states and takes the values as they are, at the current decay position. Nothing in such a snapshot records which context added how much, so that amount cannot be taken back: later events, `DEL` and `CTXDEL` retract only what they add after the load, and the carried-over values fade with decay. The first snapshot the server writes afterwards is version 3.
+
+A release that predates version 3 refuses such a file with `Unsupported version: 3`. To move back to that release, restore a snapshot of version 1 or 2 taken before the upgrade.
 
 The flags word carries `kWithCRC` (`0x10`), which is always set, and `kWithStatistics` (`0x08`), set only when the caller supplies statistics. Neither the server's save paths nor the fork child supplies them, so snapshots written by a running server report `flags: 16` and `has_statistics: false`.
 
-The format rejects a file larger than 3 GiB.
+No fixed size limit applies to a file. A load checks `total_file_size` against the size of the file on disk, each section length against the bytes that remain, and each count against the smallest record it could describe, all before allocating, so a damaged length is refused instead of becoming a huge allocation. The configuration and statistics sections are capped at 16 MiB and a single string at 256 MiB. A load reads a section whole into memory, so starting from a very large snapshot needs temporary memory of about the size of its largest section, on top of what the loaded data then occupies.
 
 ### Integrity
 
@@ -108,13 +116,15 @@ Segments are files named `wal-NNNNNN.log` in `wal.dir`. Each starts with an 8-by
 [body_length uint32] [crc32 uint32] [sequence uint64] [timestamp_us uint64] [op uint8] [payload]
 ```
 
-Sequence numbers are contiguous across segments; replay treats a gap as corruption. The record kinds written are an event add, an event delete, a vector set, a vector delete, a metadata set, an item delete, and a co-occurrence maintenance epoch that records a decay factor and whether the pass also pruned.
+Sequence numbers are contiguous across segments; replay treats a gap as corruption. The record kinds written are an event (`ADD` and `SET` share one kind, `DEL` has its own), a vector set, a vector delete, a metadata set, an item delete, a context delete, and a co-occurrence maintenance record that carries a decay factor and the Unix time the decay is scheduled at. The decay time is what lets a restart continue the decay schedule instead of restarting it. A maintenance record whose factor is 1 only stamps that time and decays nothing.
 
 ### Ordering
 
-**The record is appended before the in-memory mutation, not after.** A write handler validates the command, appends the record, and only then applies it to the stores. A refused append propagates as an error, so a client never receives `OK` for a write the log would not accept; the server also latches a fail-stop state, because a WAL that cannot accept a record can no longer describe what the server did. Until a restart, `EVENT`, `VECSET`, `VECDEL`, `METASET` and `ITEMDEL` are refused on both surfaces, over TCP with `ERROR READONLY Persistence failure; writes are refused until restart` and over HTTP with `503` and `{"error":"READONLY Persistence failure; writes are refused until restart"}`; the latch is separate from the lock-mode snapshot flag, so a save finishing does not clear it.
+**The record is appended before the in-memory mutation, not after.** A write handler validates the command, appends the record, and only then applies it to the stores. A refused append propagates as an error, so a client never receives `OK` for a write the log would not accept; the server also latches a fail-stop state, because a WAL that cannot accept a record can no longer describe what the server did. Until a restart, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused on both surfaces, over TCP with `ERROR READONLY Persistence failure; writes are refused until restart` and over HTTP with `503` and `{"error":"READONLY Persistence failure; writes are refused until restart"}`; the latch is separate from the lock-mode snapshot flag, so a save finishing does not clear it.
 
-An event that the deduplication window rejects is applied as a no-op and writes no record. An event for an item that `ITEMDEL` deleted is dropped the same way and writes no record either.
+An event that the deduplication window rejects is applied as a no-op and writes no record. So does an event that would leave its context's state unchanged, and an event for an item that `ITEMDEL` deleted. A `CTXDEL` for a context the server does not hold writes no record either; a known one is logged before it is applied, so replay performs the same removal and retraction.
+
+Replay applies each record under the same decay position the live server had when it wrote it, so the recovered states and values equal the live ones. The one difference is an entry within rounding distance of the pruning threshold, which the background sweep may or may not have removed by the time the server stopped.
 
 The mutation and its append run together under a serialization mutex shared by the TCP and HTTP surfaces. WAL order therefore matches dependency order across both: a `VECDEL` cannot be replayed before the `VECSET` that created the vector it removed, and a `VECSET` refused after an `ITEMDEL` never reaches the log at all.
 
@@ -173,6 +183,8 @@ OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/backup.nvec
 
 In lock mode the response comes back after the whole handshake has completed, as `OK DUMP_SAVED /var/lib/nvecd/snapshots/backup.nvec`.
 
+A fork-mode save is finished when `DUMP STATUS` (over HTTP, `POST /dump/save` followed by `GET /dump/status`) reports `completed` for the path that was requested. Poll it, then read `file_size`; `failed` carries the reason. Only after that is the file safe to copy or verify. `INFO` shows the same figures as `snapshot_last_size_bytes` and `snapshot_last_duration_ms`.
+
 One snapshot session runs at a time: a lock-mode save, a load, or a background save from its capture until its child has been reaped. A `DUMP SAVE` or `DUMP LOAD` that arrives while another session is running is refused rather than queued, and once shutdown has begun both are refused with `ERROR Server is shutting down; snapshot operations are refused`.
 
 **`DUMP LOAD <path>`** replaces the live state with a snapshot. The file is deserialized into staged stores first, so a corrupt or semantically invalid snapshot can only damage those; the live stores are swapped in under exclusive gates, the ANN index is rebuilt and the query cache is cleared. With a WAL configured, a load is treated as a deliberate rollback: the loaded snapshot becomes the newest recovery base and the pre-load WAL tail is discarded, so a later restart does not replay the mutations the operator just rolled back. Because the loaded file becomes the recovery base, its name must end in `.nvec` or `.dmp` when a WAL is configured; without a WAL any name loads. A load is refused while a background fork save is still writing, since that save would finish later and outrank the loaded snapshot. If any durability step of a load fails after publication, the server latches the same fail-stop state, keeps refusing commands as loading, and needs a restart — it will not resume serving on a state whose recovery base is uncertain.
@@ -189,10 +201,10 @@ For a snapshot of a server that holds one four-dimensional vector and one event 
 
 ```text
 OK DUMP_INFO /var/lib/nvecd/snapshots/backup.nvec
-version: 2
+version: 3
 stores: 6
 flags: 16
-file_size: 374
+file_size: 465
 timestamp: 1795872917
 has_statistics: false
 END
@@ -204,7 +216,7 @@ END
 |---|---|
 | `idle` | none |
 | `in_progress` | `filepath`, `pid`, `start_time` |
-| `completed` | `filepath`, `start_time`, `end_time` |
+| `completed` | `filepath`, `start_time`, `end_time`, `file_size` |
 | `failed` | `filepath`, `start_time`, `end_time`, `error` |
 
 ```text
@@ -213,10 +225,11 @@ status: completed
 filepath: /var/lib/nvecd/snapshots/backup.nvec
 start_time: 1767225600
 end_time: 1767225601
+file_size: 465
 END
 ```
 
-`completed` and `failed` describe the last snapshot, not a current one, and persist until the next save starts. Issuing `DUMP STATUS` also publishes a finished background snapshot's outcome, which is how a server with no snapshot scheduler running leaves `in_progress`.
+`file_size` is the size in bytes of the published file. `completed` and `failed` describe the last snapshot, not a current one, and persist until the next save starts. Issuing `DUMP STATUS` also publishes a finished background snapshot's outcome, which is how a server with no snapshot scheduler running leaves `in_progress`.
 
 ## Automated snapshots
 
@@ -237,7 +250,9 @@ Each scheduler tick also publishes the outcome of a finished background snapshot
 
 ### Decay maintenance without a WAL
 
-With the WAL disabled, every co-occurrence decay pass (`events.decay_interval_sec`, hourly by default) that changes anything is followed by a fork snapshot to `maintenance.nvec` in `snapshot.dir`, whether or not the scheduler is enabled. Writes are excluded only across its capture and `fork()`, as for any fork snapshot. When it is the newest snapshot, restart selects it by the ordinary rules, so decayed or pruned pairs do not come back. If the snapshot cannot start because another save is running, or its child fails, the failure is logged and the server stays writable; the decayed scores already in memory reach disk with the next snapshot. With the WAL enabled, a decay pass is a WAL record instead and no maintenance snapshot is written.
+With the WAL disabled, every co-occurrence decay (`events.decay_interval_sec`, hourly by default) is followed by a fork snapshot to `maintenance.nvec` in `snapshot.dir`, whether or not the snapshot scheduler is enabled. A time stamp without a decay, which the decay scheduler records the first time it runs on an index that has never decayed, takes no snapshot. Writes are excluded only across its capture and `fork()`, as for any fork snapshot. When it is the newest snapshot, restart selects it by the ordinary rules, so decayed or pruned pairs do not come back. If the snapshot cannot start because another save is running, or its child fails, the failure is logged and the server stays writable; the decayed scores already in memory reach disk with the next snapshot. With the WAL enabled, a decay is a WAL record instead and no maintenance snapshot is written.
+
+The time of the newest decay is part of the index state. A snapshot stores it and a WAL record carries it, so after a restart the scheduler computes how many intervals were missed and applies them at once, as described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#decay). When the system clock is behind the stored time, or more than 366 days ahead of it, the scheduler logs `decay_clock_untrusted` and decays nothing until the clock is sane.
 
 Temporary files left by a writer whose process no longer exists are reclaimed at startup and on every retention pass. A temporary is named `.<snapshot name>.tmp.<pid>.<n>` and can only be published by the process that created it, so one whose owner is gone can never complete.
 
@@ -279,4 +294,14 @@ Take a `DUMP SAVE` before stopping the old server, and let the new one start fro
 
 In a release without `ITEMDEL`, `VECDEL` also removed the item's metadata. Now `VECDEL` removes only the vector. A WAL written by the older release still holds its `VECDEL` records, and replaying them on the new server keeps the metadata those deletes had removed. A snapshot taken just before the upgrade truncates the WAL, so no such record is replayed.
 
-The older snapshot itself loads as version 1, as described under [Snapshot file format](#snapshot-file-format). The first snapshot the new server writes is version 2, which the older release cannot read.
+The older snapshot itself loads as version 1, as described under [Snapshot file format](#snapshot-file-format). The first snapshot the new server writes is version 3, which the older release cannot read.
+
+### Upgrading to snapshot format version 3
+
+Take a `DUMP SAVE` before stopping the old server and let the new one start from that snapshot. With a WAL, the snapshot also truncates the log, so no record in the old form is replayed.
+
+- A release that predates version 3 cannot read a version 3 file and refuses it with `Unsupported version: 3`. The first snapshot or maintenance snapshot the new server writes is version 3, so keep the last older snapshot if a rollback may be needed.
+- The WAL records of the new release, the context delete and the maintenance record with its decay time, are not understood by an older release. A WAL written by an older release replays on the new one, but its events are applied with the current rules: a repeated `ADD` saturates at 100, and `SET` and `DEL` act on states.
+- Repeated `ADD` and `SET` events no longer behave as before. An `ADD` of an item the context already holds is added to its score up to 100, a repeated `SET` changes nothing, and a `DEL` takes the item's contribution back, so scores built from the same event stream differ from those of an older release.
+- Data loaded from an older snapshot keeps its values, and they decay as usual, but a later `DEL` or `CTXDEL` cannot take them back, as described under [Snapshot file format](#snapshot-file-format). To get exact retraction for all data, load the events into an empty data directory again.
+- `events.ctx_buffer_size` counts items rather than events and `events.dedup_cache_size` sizes the `ADD` window only. The `ADD` window is not primed from a snapshot after a restart.

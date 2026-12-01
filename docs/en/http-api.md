@@ -16,7 +16,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address. Request bodies are capped at `performance.max_query_length`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enable` is set, requests are token-bucketed per client address.
+The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address; the server logs the warning `network_acl_empty` once at startup and tags each refused request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_length`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enable` is set, requests are token-bucketed per client address.
 
 All request bodies are JSON. The server does not require a `Content-Type` header, and every JSON response is served as `application/json` except `/metrics`.
 
@@ -30,6 +30,7 @@ All request bodies are JSON. The server does not require a `Content-Type` header
 | `DELETE` | `/vecset` | `VECDEL` | write |
 | `POST` | `/metaset` | `METASET` | write |
 | `DELETE` | `/item` | `ITEMDEL` | write |
+| `DELETE` | `/context` | `CTXDEL` | write |
 | `POST` | `/sim` | `SIM` | read |
 | `POST` | `/simv` | `SIMV` | read |
 | `POST` | `/rec` | `REC` | read |
@@ -61,7 +62,7 @@ Each route declares the TCP command it is the HTTP form of, and that single decl
 
 When `security.requirepass` is empty, every route is open. When it is set, the write and admin routes require credentials on each request; the read routes and the probe endpoints stay open, matching the TCP privilege split.
 
-These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `DELETE /vecset`, `POST /metaset`, `DELETE /item`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `POST /dump/verify`, `POST /dump/info`, `GET /dump/status`.
+These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `DELETE /vecset`, `POST /metaset`, `DELETE /item`, `DELETE /context`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `POST /dump/verify`, `POST /dump/info`, `GET /dump/status`.
 
 Two credential forms are accepted:
 
@@ -151,9 +152,9 @@ Sends several events in one request. Each element of `events` takes the fields o
 {"accepted":2,"rejected":1,"results":[{"status":"ok"},{"error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
 ```
 
-The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array, empty or longer than 1000 elements is `400`, and no event is applied: `Missing required field: events`, `Field 'events' must be an array`, `Field 'events' must not be empty` or `events accepts at most 1000 items, got <n>`. A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
+The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array or longer than 1000 elements is `400`, and no event is applied: `Missing required field: events`, `Field 'events' must be an array` or `events accepts at most 1000 items, got <n>`. An empty array is a valid batch: the answer is `200` with `accepted` and `rejected` at 0 and an empty `results`, so a sender does not need a branch for "nothing to send". A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
 
-Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>"}` with the message `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message in its entry, while the elements before it stay applied. An event the deduplication window drops and an event for a deleted item both count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
+Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>"}` with the message `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message in its entry, while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
 
 The rate limiter counts the request once. Statistics count each element as one `EVENT`, so the `event` entry of `commandstats` grows by the batch size; a request refused as a whole, including one without credentials, counts as one failed `EVENT`.
 
@@ -211,6 +212,18 @@ The ID is read from a JSON body, not from the path or query string, so a client 
 
 Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.md](./protocol.md) lists what is removed and how each command treats the ID afterwards. The response is the same for an ID nvecd never knew and for one already deleted. As on `DELETE /vecset`, the ID is read from a JSON body. A missing `id`, or one that is empty or carries whitespace or a control character, is `400`.
 
+### `DELETE /context`
+
+```json
+{"ctx": "user_alice"}
+```
+
+```json
+{"status":"ok"}
+```
+
+Forgets a context, as TCP `CTXDEL` does: it subtracts what the context's states contributed to co-occurrence and popularity, then removes them. The response is the same for a context nvecd never knew and for one already removed, and an unknown context is not written to the WAL, so repeating the call is safe. A known context is logged to the WAL first. [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) states what the subtraction covers and what it cannot reach; the cost grows with the square of the number of states in the context. As on `DELETE /item`, the value is read from a JSON body. A missing `ctx`, or one that is empty or carries whitespace or a control character, is `400`.
+
 ## Search routes
 
 ### `POST /sim`
@@ -244,7 +257,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":1,"mode":"fusion","results":[{"explain":{"event_norm":1.0,"event_score":10000.0,"event_weight":0.4,"vector_norm":1.0,"vector_score":0.994,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify` and `explain` follow the TCP options of the same names. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array is `400` as an empty TCP list is. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer` or `Field 'explain' must be a boolean`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)`. An `id` that is empty or carries whitespace or a control character is `400`, and an `id` with no vector is `404` with `Query vector not found: <id>` in the `vectors` mode, and in the `fusion` mode when it also has no co-occurrence candidate that passes `filter` and `exclude`.
+`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify` and `explain` follow the TCP options of the same names. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array excludes nothing, as an empty TCP list does; the list holds at most 10000 entries. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer` or `Field 'explain' must be a boolean`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)`. An `id` that is empty or carries whitespace or a control character is `400`, and an `id` with no vector is `404` with `Query vector not found: <id>` in the `vectors` mode, and in the `fusion` mode when it also has no co-occurrence candidate that passes `filter` and `exclude`. In the `events` mode the vector store is not consulted: an `id` that nvecd has never seen answers `200` with `"count":0`. A deployment without vectors sets `"mode": "events"` on every `/sim` and `/rec` request.
 
 ### `POST /simv`
 
@@ -332,6 +345,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
   "commandstats": {
     "cache": {"calls": 0, "failed": 0},
     "config": {"calls": 0, "failed": 0},
+    "ctxdel": {"calls": 0, "failed": 0},
     "dump": {"calls": 0, "failed": 0},
     "event": {"calls": 0, "failed": 0},
     "info": {"calls": 1, "failed": 0},
@@ -349,7 +363,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
     "co_pairs": 0,
     "context_states_evicted": 0,
     "contexts_evicted": 0,
-    "decay_last_duration_ms": 0,
+    "decay_last_duration_ms": 0.0,
     "decay_last_time": 0,
     "decay_runs": 0,
     "snapshot_last_duration_ms": 0,
@@ -391,7 +405,7 @@ The HTTP form of `TOP`. `mode` is always `"popularity"`. `mode`, `adaptive` and 
 }
 ```
 
-`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone. `maintenance` carries the figures of the `# Maintenance` section of TCP `INFO` under the same names; `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first).
+`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone. `maintenance` carries the figures of the `# Maintenance` section of TCP `INFO` under the same names, explained in [protocol.md](./protocol.md): `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `co_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `stores.event_store.total_events` counts the events that changed a state.
 
 ### `GET /config`
 
@@ -493,7 +507,9 @@ Both set the `cache.enabled` runtime variable, so the change survives until it i
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
 ```
 
-`filepath` is the resolved absolute path the server used. Under the default `snapshot.mode: fork`, the response arrives as soon as the writer child exists and the file is not readable yet — unlike TCP `DUMP SAVE`, whose reply keyword distinguishes the two modes, this body is identical either way. Poll `GET /dump/status` before reading or copying the file.
+`filepath` is the resolved absolute path the server used. Under the default `snapshot.mode: fork`, the response arrives as soon as the writer child exists and the file is not readable yet — unlike TCP `DUMP SAVE`, whose reply keyword distinguishes the two modes, this body is identical either way.
+
+To know that a background save has finished, call `GET /dump/status` until `snapshot.status` is `completed` and `snapshot.filepath` is the path returned here, or `failed`, whose `error` says why. Then read `snapshot.file_size` for the size of the published file. Copy or load the file only after that.
 
 ### `POST /dump/load`
 
@@ -543,10 +559,10 @@ The status is the mapped error status: `404` for a missing file, `422` for an un
   "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": "2",
+    "version": "3",
     "stores": "6",
     "flags": "16",
-    "file_size": "374",
+    "file_size": "465",
     "timestamp": "1795872917",
     "has_statistics": "false"
   }
@@ -563,11 +579,11 @@ Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, wit
 |---|---|
 | `idle` | none |
 | `in_progress` | `filepath`, `pid`, `start_time` |
-| `completed` | `filepath`, `start_time`, `end_time` |
+| `completed` | `filepath`, `start_time`, `end_time`, `file_size` |
 | `failed` | `filepath`, `start_time`, `end_time`, `error` |
 
 ```json
-{"snapshot":{"end_time":"1788427643","filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":"1788427643","status":"completed"},"status":"ok"}
+{"snapshot":{"end_time":"1788427643","file_size":"465","filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":"1788427643","status":"completed"},"status":"ok"}
 ```
 
 ```json
@@ -649,6 +665,7 @@ nvecd_commands_total{command="vecset"} 0
 nvecd_commands_total{command="vecdel"} 0
 nvecd_commands_total{command="metaset"} 0
 nvecd_commands_total{command="itemdel"} 0
+nvecd_commands_total{command="ctxdel"} 0
 nvecd_commands_total{command="rec"} 0
 nvecd_commands_total{command="top"} 0
 nvecd_commands_total{command="info"} 0
@@ -665,6 +682,7 @@ nvecd_commands_failed_total{command="vecset"} 0
 nvecd_commands_failed_total{command="vecdel"} 0
 nvecd_commands_failed_total{command="metaset"} 0
 nvecd_commands_failed_total{command="itemdel"} 0
+nvecd_commands_failed_total{command="ctxdel"} 0
 nvecd_commands_failed_total{command="rec"} 0
 nvecd_commands_failed_total{command="top"} 0
 nvecd_commands_failed_total{command="info"} 0
@@ -696,6 +714,46 @@ nvecd_deleted_items 0
 # HELP nvecd_deleted_item_events_dropped_total Events dropped because their item was deleted
 # TYPE nvecd_deleted_item_events_dropped_total counter
 nvecd_deleted_item_events_dropped_total 0
+
+# HELP nvecd_decay_runs_total Decays applied with alpha below 1
+# TYPE nvecd_decay_runs_total counter
+nvecd_decay_runs_total 0
+
+# HELP nvecd_decay_last_duration_seconds Time the newest decay held the co-occurrence index
+# TYPE nvecd_decay_last_duration_seconds gauge
+nvecd_decay_last_duration_seconds 0
+
+# HELP nvecd_decay_last_timestamp_seconds Unix time of the newest decay (0 = none)
+# TYPE nvecd_decay_last_timestamp_seconds gauge
+nvecd_decay_last_timestamp_seconds 0
+
+# HELP nvecd_cooccurrence_pairs Stored directed co-occurrence edges
+# TYPE nvecd_cooccurrence_pairs gauge
+nvecd_cooccurrence_pairs 0
+
+# HELP nvecd_cooccurrence_sweep_passes_total Full passes the background sweep completed
+# TYPE nvecd_cooccurrence_sweep_passes_total counter
+nvecd_cooccurrence_sweep_passes_total 0
+
+# HELP nvecd_cooccurrence_sweep_removed_total Directed edges the background sweep removed
+# TYPE nvecd_cooccurrence_sweep_removed_total counter
+nvecd_cooccurrence_sweep_removed_total 0
+
+# HELP nvecd_contexts_evicted_total Contexts evicted by events.max_contexts
+# TYPE nvecd_contexts_evicted_total counter
+nvecd_contexts_evicted_total 0
+
+# HELP nvecd_context_states_evicted_total Item states dropped by events.ctx_buffer_size
+# TYPE nvecd_context_states_evicted_total counter
+nvecd_context_states_evicted_total 0
+
+# HELP nvecd_snapshot_last_size_bytes Size of the newest successful snapshot
+# TYPE nvecd_snapshot_last_size_bytes gauge
+nvecd_snapshot_last_size_bytes 0
+
+# HELP nvecd_snapshot_last_duration_seconds Time the newest successful snapshot took
+# TYPE nvecd_snapshot_last_duration_seconds gauge
+nvecd_snapshot_last_duration_seconds 0
 
 # HELP nvecd_cache_queries_total Total cache queries
 # TYPE nvecd_cache_queries_total counter
@@ -729,8 +787,8 @@ nvecd_cache_memory_bytes 0
 | `nvecd_commands_failed_total` | counter | commands that did not succeed, with the same `command` labels |
 | `nvecd_memory_bytes` | gauge | event store, vector store and co-occurrence index combined |
 | `nvecd_vectors_total` | gauge | vectors stored |
-| `nvecd_events_total` | counter | events accepted since start (`INFO` `event_count`) |
-| `nvecd_contexts_total` | gauge | active contexts |
+| `nvecd_events_total` | counter | events that changed a context's state since start (`INFO` `event_count`) |
+| `nvecd_contexts_total` | gauge | contexts holding at least one state |
 | `nvecd_deleted_items` | gauge | item IDs permanently deleted by `ITEMDEL` (`INFO` `deleted_items`) |
 | `nvecd_deleted_item_events_dropped_total` | counter | events dropped because their item was deleted (`INFO` `deleted_item_events_dropped`) |
 | `nvecd_decay_runs_total` | counter | decays applied with `alpha` below 1 since start, a catch-up after downtime counted once and WAL replay included (`INFO` `decay_runs`) |

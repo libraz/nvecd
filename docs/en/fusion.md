@@ -18,8 +18,10 @@ SIM item42 10 using=vectors
 SIM item42 10 using=fusion
 ```
 
-`using=events` ranks by accumulated co-occurrence score alone. It works for any
-item that has appeared in an event, whether or not it has a vector. See
+`using=events` ranks by co-occurrence score alone. It works for any
+item that has appeared in an event, whether or not it has a vector, and an item
+with no co-occurrence neighbours gives an empty result rather than an error, so
+a deployment without vectors uses it on every request. See
 [events-and-co-occurrence.md](./events-and-co-occurrence.md).
 
 `using=vectors` ranks by the configured distance metric alone. It requires the
@@ -38,7 +40,7 @@ from which to look up co-occurrence neighbours.
 
 The two signals are not on the same scale. A co-occurrence score is a sum of
 products of event scores, each pair contributing up to 10000, and it grows
-without bound as events accumulate. A cosine similarity sits between −1 and 1.
+without bound as contexts accumulate. A cosine similarity sits between −1 and 1.
 Adding those directly would make the co-occurrence term dominate by several
 orders of magnitude, and the vector weight would have no observable effect.
 

@@ -30,13 +30,13 @@ events:
   min_support: 0.0
 ```
 
-`ctx_buffer_size` is the ring buffer length per context: how many recent events a single context remembers. Every event that arrives co-occurs with the events still in the buffer, so the buffer length sets how far back an association can reach, and the work an `EVENT` costs grows with it. A short buffer models a session; a long one models a history.
+`ctx_buffer_size` is the number of distinct items a single context keeps a state for. An event pairs its item with every other state in the context, so this number sets how many items an association can span, and the work an `EVENT` costs grows with it. A small limit models a session; a large one models a history. `CTXDEL` costs time proportional to the square of the number of states the context holds, since every pair is taken back once, and other writes wait while it runs, so a large `ctx_buffer_size` makes deleting a full context slower: about 5,000 pairs at 100 states and about 50 million at the maximum of 10,000.
 
-`max_contexts` caps how many contexts stay resident, pruning least-recently-active first. Left at 0 it is unlimited, and a workload that mints a fresh context per visitor grows without bound. Set it whenever contexts are not drawn from a closed set.
+`max_contexts` caps how many contexts stay resident, evicting the one written least recently first. Left at 0 it is unlimited, and a workload that mints a fresh context per visitor grows without bound. Set it whenever contexts are not drawn from a closed set. A context allocates only for the states it holds, so a high limit costs nothing until contexts fill.
 
 `max_neighbors_per_item` caps the neighbour set an item accumulates. The co-occurrence index is a map of maps, so this is the setting that decides its width; unbounded, a popular item accumulates an edge to everything it has ever appeared with, and both memory and the cost of a co-occurrence query grow with that count.
 
-`min_support` drops edges whose absolute score falls below a threshold, which removes the long tail of associations seen once. It prunes by score rather than by count, so it interacts with decay: with `decay_alpha` below 1, an edge that stops being reinforced eventually falls under the threshold and is dropped.
+`min_support` drops edges whose absolute score falls below a threshold, which removes the long tail of associations seen once. It prunes by score rather than by count, so it interacts with decay: with `decay_alpha` below 1, an edge that stops being reinforced eventually falls under the threshold and is dropped. Decay itself costs a constant amount of work however large the index is, and a background sweep reclaims the entries it leaves under the threshold; `INFO` reports the sweep and the time the newest decay held the index in its `# Maintenance` section.
 
 Set at least one of `max_neighbors_per_item` and `min_support` on a workload with heavy-tailed popularity. Leaving both unbounded is the usual reason event memory grows without a ceiling.
 
@@ -151,7 +151,7 @@ bytes ≈ vectors × dimension × 4      (the matrix, float32)
 
 The matrix dominates the store as soon as the dimension is more than a few dozen: at dimension 768, a million vectors is about 3 GB of matrix, and everything else in the store is rounding. An ANN index is a separate allocation on top of that. `hnsw` keeps its own copy of every vector (another `vectors × dimension × 4`) plus a norm per vector and the graph's adjacency lists, so an HNSW server needs more than twice the figure above. `ivf` holds the centroids, the inverted lists of ids, and a copy of each vector still waiting in the write buffer. None of this appears in `INFO` or in the memory metrics. Deleting a vector does not shrink the matrix — it sets a tombstone, and the space returns when the store defragments.
 
-Event memory has no comparable formula, because the co-occurrence index is a map of maps whose width depends on the data. It grows with the number of items that have neighbours, times the neighbour count each has accumulated, and both string keys are stored. `max_neighbors_per_item` is what bounds it.
+Event memory has no comparable formula, because the co-occurrence index is a map of maps whose width depends on the data. It grows with the number of items that have neighbours, times the neighbour count each has accumulated, and both string keys are stored, plus one state per item per context. `max_neighbors_per_item` is what bounds it.
 
 Cache memory is bounded by `max_memory_mb` and reported exactly by `CACHE STATS`.
 

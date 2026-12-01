@@ -4,7 +4,7 @@ nvecd は TCP ポート上で行区切りのテキストプロトコルを提供
 
 ## 接続する
 
-TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`（既定値 `11017`）にバインドします。`network.allow_cidrs` に一致しないアドレスからの接続は応答を返さず切断され、`network.allow_cidrs` が空の場合はすべてのアドレスを拒否するため、到達可能な構成では最低ひとつの CIDR を列挙します。[configuration.md](./configuration.md) を参照してください。
+TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`（既定値 `11017`）にバインドします。`api.tcp.enable: false` にするとリスナーを作りません。その場合の入口は Unix ソケットか HTTP サーバーです。TCP、HTTP、Unix ソケットをすべて無効にした設定は拒否されます。`network.allow_cidrs` に一致しないアドレスからの接続は応答を返さず切断され、`network.allow_cidrs` が空の場合はすべてのアドレスを拒否するため、到達可能な構成では最低ひとつの CIDR を列挙します。空のリストは起動時に警告 `network_acl_empty` として 1 回ログに出力され、拒否した接続のログには理由 `allow_cidrs_empty` が付きます。[configuration.md](./configuration.md) を参照してください。
 
 行単位で扱えるクライアントであれば何でも使えます。`nc` の場合は次のようになります。
 
@@ -65,7 +65,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 | 権限 | コマンド |
 |---|---|
 | 読み取り | `SIM`、`SIMV`、`REC`、`TOP`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES` |
-| 書き込み | `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`SET`、`CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
+| 書き込み | `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL`、`SET`、`CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
 | 管理 | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO`、`DUMP STATUS`、`CONFIG VERIFY` |
 
 認証は接続単位であり、再接続には引き継がれません。
@@ -103,7 +103,7 @@ EVENT <ctx> SET <id> <score> [timestamp=<epoch_sec>]
 EVENT <ctx> DEL <id> [timestamp=<epoch_sec>]
 ```
 
-アイテム `<id>` がコンテキスト `<ctx>` に現れたことを記録します。`ADD` と `SET` はスコアを取り、`DEL` は取りません。スコアは 0〜100 の範囲の整数（両端を含む）で、サブコマンドのキーワードは大文字小文字を区別しません。`timestamp=` は 10 進数字だけで書いた符号なしの epoch 秒を取ります。符号、小数部、2^64−1 を超える値は拒否され、HTTP 面が受け付ける集合と一致します。省略した場合はサーバー自身の時計で刻印します。3 つの形すべてが `OK EVENT` を返します。これは何も変えない重複排除済みの再送でも同じです。
+コンテキスト `<ctx>` がアイテム `<id>` について持つ状態にイベントを適用します。`ADD` と `SET` はスコアを取り、`DEL` は取りません。スコアは 0〜100 の範囲の整数（両端を含む）で、サブコマンドのキーワードは大文字小文字を区別しません。`timestamp=` は 10 進数字だけで書いた符号なしの epoch 秒を取ります。符号、小数部、2^64−1 を超える値は拒否され、HTTP 面が受け付ける集合と一致します。省略した場合はサーバー自身の時計で刻印します。3 つの形すべてが `OK EVENT` を返します。これは何も変えない重複排除済みの再送でも同じです。
 
 ```text
 > EVENT user_alice ADD item1 100
@@ -116,7 +116,15 @@ OK EVENT
 OK EVENT
 ```
 
-`ADD` は加算し、`SET` はそのコンテキストにおけるそのアイテムの保存済みスコアを置き換え、`DEL` は取り除きます。それぞれが共起グラフに何をするかは [events-and-co-occurrence.md](./events-and-co-occurrence.md) で説明します。
+コンテキストはアイテムごとに 1 つの状態を持ち、各動詞はその遷移です。
+
+| 動詞 | コンテキスト内のアイテムの新しいスコア |
+|---|---|
+| `ADD n` | 現在のスコアに `n` を加えた値。100 で頭打ち |
+| `SET n` | `n` |
+| `DEL` | 0。アイテムは「見た」扱いのままコンテキストに残り、信号は持たない |
+
+状態をまったく変えないイベント（スコアが同じで、タイムスタンプが保存済みの値以前）は、重複と同じように `OK EVENT` で応答され、WAL に書かれず、共起にも人気にも影響しません。したがって、同じ `timestamp=` を付けた `SET` や `DEL` の再送は冪等です。スコアが同じでタイムスタンプが新しいイベントは、`timestamp=` を省略した場合も含めて、状態の新しさだけを更新します。`events.ctx_buffer_size` は、コンテキストが保持する相異なるアイテムの数です。それぞれの遷移が共起グラフと人気に何をするかは [events-and-co-occurrence.md](./events-and-co-occurrence.md) で説明します。
 
 2 つの識別子はどちらも検証されます。空であってはならず、`0x20` 以下のバイトと `0x7F` の削除バイトを含んでもなりません。ID にそうしたバイトが入ると、ある取り込み面が別の面のフレーミングを壊せてしまうためです。`0x80` 以上のバイトはそのまま通すので、マルチバイトの UTF-8 識別子は使えます。空白区切りのコマンドではどちらの違反も送れないため、これらの拒否に届くのは JSON 面からです。
 
@@ -191,13 +199,13 @@ ITEMDEL <id>
 
 アイテムをすべてのストアから恒久的に削除します。対象は次のとおりです。
 
-- すべてのコンテキストバッファにあるそのアイテムのイベント
+- すべてのコンテキストにあるそのアイテムの状態
 - 共起グラフの行と、そのアイテムを指すすべての辺
 - 人気スコア
 - ベクトルと ANN エントリ
 - メタデータ
 
-バッファがそのアイテムだけだったコンテキストは一緒に消えます。削除後の ID は削除済みリストに残り、元に戻す手段はありません。
+ほかのアイテムを持たなかったコンテキストは一緒に消えます。削除後の ID は削除済みリストに残り、元に戻す手段はありません。
 
 ```text
 > ITEMDEL flange
@@ -218,9 +226,26 @@ OK ITEMDEL
 
 登録系の書き込みをはっきり失敗させるのは、削除済みアイテムを送り直す定期同期ジョブはそのジョブの不具合だからです。書き込みを拒否すれば、アイテムが気付かれずに復活することはありません。イベントを黙って捨てるのは、削除を知りようのないクライアントから遅れて届くものだからです。
 
-ストアは順に消去されるため、同時に走っている検索がアイテムを途中まで削除された状態で見ることがあります。たとえばイベントは消えているのにベクトルはまだ残っている状態です。その間に書き込みでアイテムが復活することはありません。どのストアに触れるよりも前に、ID が削除済みリストに入るためです。
+ストアは順に消去されるため、同時に走っている検索がアイテムを途中まで削除された状態で見ることがあります。たとえば状態は消えているのにベクトルはまだ残っている状態です。その間に書き込みでアイテムが復活することはありません。どのストアに触れるよりも前に、ID が削除済みリストに入るためです。
 
 削除済みリストはスナップショットに含まれます。`ITEMDEL` より前に取ったスナップショットを読み込むとアイテムが戻ります。その対処は [persistence.md](./persistence.md#itemdel-後の復元) で説明します。
+
+### `CTXDEL`
+
+```text
+CTXDEL <ctx>
+```
+
+コンテキストを忘れます。コンテキストが保持するすべての状態の寄与を共起と人気から引き、そのあとで状態とコンテキストを消します。コンテキスト識別子は `EVENT` のコンテキストと同じ規則に従います。
+
+```text
+> CTXDEL user_alice
+OK CTXDEL
+```
+
+応答は、サーバーがそのコンテキストを知っていたかどうかに関係なく同じです。未知のコンテキストは WAL に書かれないので、`CTXDEL` を繰り返しても何も起きません。既知のコンテキストは適用の前に WAL に記録され、そのコンテキストが持っていたアイテムのキャッシュ済みの結果は無効になります。`CTXDEL` は書き込みコマンドで、書き込み権限が必要です。`lock` モードの保存がストアを掴んでいる間は拒否されます。
+
+引かれるのは、コンテキストの状態表がまだ保持している分です。`events.ctx_buffer_size` や `events.max_contexts` で捨てられた状態、`events.max_neighbors_per_item` や `events.min_support` で刈られたペア、負のシグナル、古い形式のスナップショットから読み込んだ値は、正確には取り消せません。該当するものは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に挙げています。コストはコンテキストの状態数の 2 乗で増え、状態が 100 件なら約 5,000 ペア、上限の 10,000 件なら約 5,000 万ペアです。実行中はほかの書き込みが待たされます。HTTP の形は `DELETE /context` です。
 
 ## 検索コマンド
 
@@ -278,6 +303,8 @@ ERROR Invalid SIM option: bogus=1
 ERROR Query vector not found: nosuch
 ```
 
+`using=events` はベクトルストアを参照しません。そのため、共起の隣接を持たない ID は、nvecd が一度も見ていない ID も含めて、エラーではなく `OK RESULTS 0` を返します。ベクトルを持たない配備では、すべての `SIM` と `REC` に `using=events` を付けます。既定の `fusion` モードは、共起の候補がある場合にしか、ベクトルのない ID に答えません。HTTP のルートでは同じ選択を `mode` で指定し、TCP が `Query vector not found` を返す場面では `404` を返します。
+
 3 つのモードについては [vector-search.md](./vector-search.md) と [fusion.md](./fusion.md) で説明します。
 
 ### `SIMV`
@@ -320,19 +347,21 @@ REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>
                   [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
 ```
 
-コンテキストのイベントバッファにあるアイテムをクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じです。`using=`、`adaptive=`、`filter=`、`min_score=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次の 2 つです。
+コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じです。`using=`、`adaptive=`、`filter=`、`min_score=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次の 2 つです。
 
 | オプション | 値 | 既定値 |
 |---|---|---|
 | `seeds=` | 1〜10000 の整数 | すべてのシード |
 | `exclude_seen=` | `on`、`off` | `on` |
 
-シードは、コンテキストのイベントバッファから到着順に選ばれます。
+シードは、コンテキストの状態から選ばれます。
 
-- バッファ内で最後のイベントが `DEL` ではなく、重みが正のアイテムがシードになります。
-- 重みは、そのアイテムの `ADD` と `SET` イベントのスコアの和です。各スコアは、バッファ内で最も新しいタイムスタンプを基準に `events.temporal_half_life_sec` で減衰させてから足します。この半減期は `events.temporal_cooccurrence` の設定に関係なく適用されます。
-- シードは最後のイベントの到着が新しい順に並び、`seeds=<n>` は先頭の `n` 個を残します。この並び順も、`DEL` が `ADD` を打ち消すかどうかも、`timestamp=` の値ではなく到着順で決まります。
-- 残したシードの重みは合計が 1 になるよう正規化されます。
+- 現在のスコアが正のアイテムがシードになります。`DEL` が残すスコア 0 のアイテムはシードになりません。
+- 重みは、そのアイテムのスコアです。スコアは、コンテキストの状態のうち最も新しいタイムスタンプ（スコア 0 の状態も含む）を基準に `events.temporal_half_life_sec` で減衰させます。この半減期は `events.temporal_cooccurrence` の設定に関係なく適用されます。
+- シードはタイムスタンプの新しい順に並び、同じタイムスタンプなら、より最近変更された状態が先です。`seeds=<n>` は先頭の `n` 個を残します。順序はイベントの `timestamp=` で決まるので、過去の時刻を付けた一括取り込みが、最近の行動をシードから押し出すことはありません。
+- 残した重みは、合計が 1 になるよう正規化されます。
+
+すべてのイベントに同じタイムスタンプを付けた一括取り込みでは、取り込まれた状態はどれも同じ新しさを持ちます。その後に最初のイベントが届くと、経過した時間ぶんがまとめて割り引かれたうえで、重みが比べられます。取り込みのタイムスタンプをどれだけ過去に置くかが、取り込みと実際の行動の重みの比を決めます。
 
 各モードは候補を次のように採点します。
 
@@ -340,7 +369,7 @@ REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>
 - **vectors**: ベクトルを持つシードが 1 つなら、`SIM` と同じくそのベクトルをそのまま使います。複数あれば、それらのベクトルの重み付き平均（距離関数が cosine なら各ベクトルを先に単位長にそろえます）をクエリとして `SIMV` と同じように検索します。
 - **fusion**: 両方のリストを `SIM` と同じソースごとの深さで切り、同じ方法で混ぜます。`adaptive=on` の成熟度は、シードの正の近傍数を同じ重みで足して求めます。
 
-`exclude_seen=on` では、バッファにあるすべてのアイテムが結果から除外されます。削除済みのアイテムも含みます。`off` ではバッファ内のアイテムも返りうるので、あるシードが別のシードの近傍として戻ってくることもあります。
+`exclude_seen=on` では、コンテキストが状態を持つすべてのアイテムが結果から除外されます。スコア 0 のアイテムも含みます。`off` ではそれらのアイテムも返りうるので、あるシードが別のシードの近傍として戻ってくることもあります。
 
 ```text
 > EVENT dave ADD widget 100 timestamp=1767225600
@@ -366,11 +395,11 @@ widget 5000.0000
 flange 4750.0000
 ```
 
-carol の 2 つのアイテムは同じタイムスタンプで重み 100 なので、どちらも重み 0.5 のシードです。`flange` は dave のバッファで `widget` と 100 × 95 = 9500 で共起し、スコアは 0.5 × 9500 = 4750 です。2 つのシードどうしは carol のバッファで 100 × 100 = 10000 で共起するので、`exclude_seen=off` ではそれぞれが相手の近傍として 0.5 × 10000 = 5000 で返ります。
+carol の 2 つのアイテムは同じタイムスタンプで重み 100 なので、どちらも重み 0.5 のシードです。`flange` は dave のコンテキストで `widget` と 100 × 95 = 9500 で共起し、スコアは 0.5 × 9500 = 4750 です。2 つのシードどうしは carol のコンテキストで 100 × 100 = 10000 で共起するので、`exclude_seen=off` ではそれぞれが相手の近傍として 0.5 × 10000 = 5000 で返ります。
 
 未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `OK RESULTS 0` を返します。ベクトルを持つシードがない状態での `using=vectors` も空の結果です。同じ状況で `Query vector not found` を返す `SIM` とはここが違います。既定の `using=fusion` では、ベクトルを持たないシードについてはイベント側だけで答えます。空の答えを受け取ったアプリケーションは `TOP` に切り替えられます。
 
-バッファにアイテムが 1 つだけあり、`exclude_seen` が `on` で、そのアイテムでの `SIM` が成功する場合、`REC` は 3 つのモードすべてで、同じオプションを付けた `SIM <item>` とまったく同じ結果を返します。`exclude_seen=off` では、そのアイテム自身がベクトルの近傍として返ることがあります。
+コンテキストにアイテムが 1 つだけあり、`exclude_seen` が `on` で、そのアイテムでの `SIM` が成功する場合、`REC` は 3 つのモードすべてで、同じオプションを付けた `SIM <item>` とまったく同じ結果を返します。`exclude_seen=off` では、そのアイテム自身がベクトルの近傍として返ることがあります。
 
 ### `TOP`
 
@@ -378,7 +407,7 @@ carol の 2 つのアイテムは同じタイムスタンプで重み 100 なの
 TOP <top_k> [filter=<expr>] [exclude=<id>|<id>...] [diversify=<field>:<n>]
 ```
 
-人気の高いアイテムを、スコアの降順、同点なら ID の昇順で返します。アイテムの人気は、すべてのコンテキストにわたって、そのアイテムについて保存された `ADD` と `SET` のイベントのスコアをすべて足したものです。`DEL` は差し引きません。`SET 80`、`SET 20`、`DEL` の順に送ると人気は 100 になります。このスコアが測るのは、アイテムが集めた反応の量であって、いまの状態ではありません。
+人気の高いアイテムを、スコアの降順、同点なら ID の昇順で返します。アイテムの人気は、すべてのコンテキストにわたって、各コンテキストがそのアイテムに現在付けているスコアの合計です。人気はイベントではなく状態に従います。`SET 80` のあとに `SET 20` を送ると 20 になり、`DEL` はそのコンテキストでのアイテムのスコアを 0 に戻し、`CTXDEL` はコンテキスト全体の分を取り除きます。
 
 ```text
 > TOP 2
@@ -387,13 +416,13 @@ widget 300.0000
 gasket 180.0000
 ```
 
-人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、`1e-6` 未満になったスコアは消します。`events.decay_interval_sec: 0` ではスコアは単純な累計になります。刈り込みは人気に影響しません。スコアが正の `ADD` または `SET` のイベントを受け取っていないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
+人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、スコアが `1e-6` 以下になったアイテムは外れます。`events.decay_interval_sec: 0` ではスコアは古びません。刈り込みは人気に影響しません。どのコンテキストでも正のスコアを持たないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
 
 `TOP` は `min_score=`、`using=`、`adaptive=` を取らず、これらには `Invalid TOP option: <token>` を返します。`explain=` は `explain option is not supported` で拒否します。結果はキャッシュされません。
 
 ### `exclude=`
 
-`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。並びは空であってはならず、空の要素も含められません。ID は最大 1000 個で、重複をまとめる前の個数で数えます。`|` を含む ID はここには書けません。HTTP 面はこの並びを JSON 配列で受け取るため、その制約はありません。
+`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。空の並び、つまり等号の後ろに何も書かない `exclude=` は何も除外せず、オプションを付けない要求と同じに扱われます。空の要素は含められません。ID は最大 10000 個で、重複をまとめる前の個数で数えます。`|` を含む ID はここには書けません。HTTP 面はこの並びを JSON 配列で受け取るため、その制約はありません。要求全体は引き続き `performance.max_query_length` で制限されるので、ID がとても長ければ、個数より先にその上限に達します。
 
 空でない `exclude=` を付けた `SIM` と `SIMV` は、クエリキャッシュを読みも書きもしません。
 
@@ -494,6 +523,7 @@ cmdstat_vecset: calls=0,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=0,failed=0
 cmdstat_itemdel: calls=0,failed=0
+cmdstat_ctxdel: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
@@ -520,10 +550,39 @@ vector_count: 0
 event_count: 0
 deleted_items: 0
 deleted_item_events_dropped: 0
+
+# Maintenance
+decay_runs: 0
+decay_last_duration_ms: 0
+decay_last_time: 0
+co_pairs: 0
+sweep_passes: 0
+sweep_removed: 0
+contexts_evicted: 0
+context_states_evicted: 0
+snapshot_last_size_bytes: 0
+snapshot_last_duration_ms: 0
 END
 ```
 
-`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。
+`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`event_count` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。
+
+`# Maintenance` セクションは、共起索引とスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。名前の対応は [http-api.md](./http-api.md) にあります。
+
+| 行 | 意味 |
+|---|---|
+| `decay_runs` | 起動以降に適用した、係数が 1 未満の減衰の回数。停止後の追い付きは 1 回と数え、WAL から再生した減衰も数えます |
+| `decay_last_duration_ms` | 直近の減衰が索引を排他的に握っていた時間。読み手が待たされた最長の時間にあたります |
+| `decay_last_time` | 直近の減衰の Unix 時刻。一度も減衰していなければ 0 |
+| `co_pairs` | 保存されている有向の辺の数。掃除がまだ消していない閾値未満の辺も含むので、ペア 1 組は 2 と数えます |
+| `sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
+| `sweep_removed` | 掃除が消した辺の数 |
+| `contexts_evicted` | `events.max_contexts` で追い出したコンテキストの数 |
+| `context_states_evicted` | `events.ctx_buffer_size` で捨てた状態の数 |
+| `snapshot_last_size_bytes` | 直近に成功したスナップショットの大きさ。まだなければ 0 |
+| `snapshot_last_duration_ms` | そのスナップショットにかかった時間 |
+
+書き込みの合間に掃除が 1 周を終えられないと、`sweep_passes` が進まないまま `co_pairs` が増え続けます。閾値未満の値は結果に返らないので、検索結果には影響せず、遅れるのはメモリの回収だけです。
 
 ### `CONFIG`
 
@@ -608,10 +667,13 @@ status: completed
 filepath: /var/lib/nvecd/snapshots/nvecd.nvec
 start_time: 1788427643
 end_time: 1788427643
+file_size: 465
 END
 ```
 
-`in_progress` 状態は `pid` を、`failed` 状態は `error` を追加します。
+`in_progress` 状態は `pid` を、`failed` 状態は `error` を追加します。`completed` 状態は `file_size` を追加します。公開されたファイルのバイト数で、fork の保存では、親が子の終了を確認した時点で読みます。
+
+`fork` モードの `DUMP SAVE` はファイルができる前に応答を返します。バックグラウンドの保存が終わったことを知るには、`status` が `completed` になり、`filepath` が要求したファイルを指すまで `DUMP STATUS` をポーリングし、そのあとで `file_size` を読みます。`failed` なら `error` に理由があります。スナップショットが 1 度でも成功していれば、`INFO` の `snapshot_last_size_bytes` も同じ大きさを報告します。
 
 `DUMP LOAD` は稼働中のストアをスナップショットの内容で置き換え、ANN 索引を再構築し、キャッシュを消去します。WAL を設定している場合は、そのスナップショットを復旧の基点にし、読み込み前の WAL の末尾を破棄します。WAL がない場合、再起動時の復旧は通常どおり更新時刻が最も新しいスナップショットを選びます。`DUMP VERIFY` は読み込まずに整合性を検査します。`DUMP INFO` はヘッダを読みます。空のサーバから始めた例です。
 
@@ -627,16 +689,16 @@ OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/nvecd.nvec
 
 > DUMP INFO nvecd.nvec
 OK DUMP_INFO /var/lib/nvecd/snapshots/nvecd.nvec
-version: 2
+version: 3
 stores: 6
 flags: 16
-file_size: 374
+file_size: 465
 timestamp: 1795872917
 has_statistics: false
 END
 ```
 
-`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 5 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
+`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
 
 ### `CACHE`
 
@@ -785,7 +847,7 @@ cache.ttl_seconds=600 (mutable)
 | `NOAUTH Authentication required` | 未認証接続での書き込み／管理コマンド |
 | `ERR invalid password` | `AUTH` のパスワード誤り |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` が反映中 |
-| `READONLY Snapshot in progress` | `lock` モードの `DUMP SAVE` がストアを掴んでいる間の `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL` |
+| `READONLY Snapshot in progress` | `lock` モードの `DUMP SAVE` がストアを掴んでいる間の `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` |
 | `READONLY Persistence failure; writes are refused until restart` | WAL 追記の失敗後の同じ書き込み。再起動でしか解除されない |
 | `AUTH requires 1 argument: <password>` | 区切りの後に何もない `AUTH` |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` の引数個数 |
@@ -799,7 +861,7 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid timestamp value: <v>` | `timestamp=` が 64 ビットに収まる符号なし 10 進数字でない |
 | `Invalid option: <t> (expected timestamp=<value>)` | スコアの後（`DEL` では ID の後）のトークンが `timestamp=` でない |
 | `Context cannot be empty` ／ `ID cannot be empty` | `EVENT` のコンテキストまたはアイテム ID が空 |
-| `Context must not contain whitespace or control characters` | `EVENT` または `REC` のコンテキストに `0x20` 以下のバイトか `0x7F` が含まれる |
+| `Context must not contain whitespace or control characters` | `EVENT`、`CTXDEL`、`REC` のコンテキストに `0x20` 以下のバイトか `0x7F` が含まれる |
 | `ID must not contain whitespace or control characters` | 同じ規則を、`EVENT` のアイテム ID、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`SIM` の ID、`exclude=` の各要素に適用 |
 | `VECSET requires at least 2 arguments: <id> <floats>` | `VECSET` の引数個数 |
 | `Invalid float: <t>` | 末尾に余分な文字が付いた浮動小数点トークン（16 進表記を含む）、`nan` や `inf` などの非有限の綴り、または浮動小数点の範囲を超える大きさ |

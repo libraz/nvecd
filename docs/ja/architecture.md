@@ -10,7 +10,7 @@ nvecd は単一のプロセスで、すべてのデータをメモリに保持�
 
 **ディスパッチ**。`command_parser` がリクエスト行を `Command` に変換します。`RequestDispatcher` が認証し、ライフサイクルのゲートを確認し、振り分けます。クエリ以外のコマンドは `src/server/handlers/` の下のハンドラが担当します（`info_handler`、`admin_handler`、`debug_handler`、`dump_handler`、`cache_handler`、`variable_handler`）。`filter_parser` は `filter=` の式を `MetadataFilter` に変換します。
 
-**ドメイン**。`EventStore` はコンテキストごとに直近のイベントを有界のリングで保持します。`CoOccurrenceIndex` はそこから導かれた項目間の関連を保持します。`VectorStore` はベクトルを、`MetadataStore` はフィルタが照合する項目ごとの属性を保持します。`SimilarityEngine` は 4 つすべてを読み、共起検索・ベクトル検索・統合検索に応答します。ANN 索引を所有するのもこのクラスです。
+**ドメイン**。`EventStore` はコンテキストごとに、アイテムごとに 1 つの状態を有界の列で保持します。`CoOccurrenceIndex` はその状態から導かれた項目間の関連とアイテムの人気を保持し、状態の変化を差分として適用します。`VectorStore` はベクトルを、`MetadataStore` はフィルタが照合する項目ごとの属性を保持します。`SimilarityEngine` は 4 つすべてを読み、共起検索・ベクトル検索・統合検索に応答します。ANN 索引を所有するのもこのクラスです。
 
 **ANN 索引**。インタフェースが `AnnIndex` で、その背後に `HnswIndex` と `IvfIndex` があり、`similarity.index_type`（`flat`、`hnsw`、`ivf`）に従って `ann_index_factory` が選びます。索引を所有するのは **`VectorStore` ではなく `SimilarityEngine`** です。ストアはベクトルを持ち、エンジンはそれを検索する構造を持ちます。
 

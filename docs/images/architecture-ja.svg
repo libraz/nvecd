@@ -114,8 +114,8 @@
   <rect class="alt" x="68" y="502" width="148" height="76" rx="5"/>
   <text class="h" x="142" y="522" text-anchor="middle">EventStore</text>
   <text class="s" x="142" y="540" text-anchor="middle">コンテキストごとに</text>
-  <text class="s" x="142" y="556" text-anchor="middle">リングバッファ、</text>
-  <text class="s" x="142" y="572" text-anchor="middle">重複と状態キャッシュ</text>
+  <text class="s" x="142" y="556" text-anchor="middle">アイテム別の状態と、</text>
+  <text class="s" x="142" y="572" text-anchor="middle">ADD の重複判定</text>
   <rect class="alt" x="232" y="502" width="148" height="76" rx="5"/>
   <text class="h" x="306" y="522" text-anchor="middle">CoOccurrenceIndex</text>
   <text class="s" x="306" y="540" text-anchor="middle">同じコンテキストに</text>

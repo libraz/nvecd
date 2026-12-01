@@ -16,7 +16,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。リクエストボディは `performance.max_query_length` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enable` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
+リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_length` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enable` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
 
 リクエストボディはすべて JSON です。サーバーは `Content-Type` ヘッダを要求せず、`/metrics` を除くすべての JSON 応答を `application/json` として返します。
 
@@ -30,6 +30,7 @@ network:
 | `DELETE` | `/vecset` | `VECDEL` | 書き込み |
 | `POST` | `/metaset` | `METASET` | 書き込み |
 | `DELETE` | `/item` | `ITEMDEL` | 書き込み |
+| `DELETE` | `/context` | `CTXDEL` | 書き込み |
 | `POST` | `/sim` | `SIM` | 読み取り |
 | `POST` | `/simv` | `SIMV` | 読み取り |
 | `POST` | `/rec` | `REC` | 読み取り |
@@ -61,7 +62,7 @@ network:
 
 `security.requirepass` が空の場合、すべてのルートが開放されています。設定した場合、書き込みルートと管理ルートはリクエストごとに資格情報を要求し、読み取りルートとヘルスチェックは開放されたままです。これは TCP の権限区分と一致します。
 
-対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status` です。
+対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`DELETE /context`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status` です。
 
 資格情報の形は 2 つ受け付けます。
 
@@ -151,9 +152,9 @@ curl -X POST http://127.0.0.1:8080/vecset \
 {"accepted":2,"rejected":1,"results":[{"status":"ok"},{"error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
 ```
 
-外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・空である・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`Field 'events' must not be empty`、`events accepts at most 1000 items, got <n>` のいずれかです。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
+外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`events accepts at most 1000 items, got <n>` のいずれかです。空の配列は有効なバッチです。`200` が返り、`accepted` と `rejected` は 0、`results` は空になります。送り手が「送るものがなければ送らない」という分岐を持つ必要はありません。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
 
-この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
+この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
 
 レート制限はこの要求を 1 回と数えます。統計は各要素を 1 回の `EVENT` と数えるので、`commandstats` の `event` はバッチの要素数だけ増えます。全体として拒否された要求は、認証情報のないものも含めて、失敗した `EVENT` 1 回と数えます。
 
@@ -211,6 +212,18 @@ ID はパスやクエリ文字列ではなく JSON ボディから読むため�
 
 TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒久的に削除します。何が消え、削除後に各コマンドがその ID をどう扱うかは [protocol.md](./protocol.md) に記載しています。応答は、nvecd が知らなかった ID でも、すでに削除済みの ID でも同じです。`DELETE /vecset` と同じく ID は JSON ボディから読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
 
+### `DELETE /context`
+
+```json
+{"ctx": "user_alice"}
+```
+
+```json
+{"status":"ok"}
+```
+
+TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキストの状態が共起と人気に与えた寄与を引き、そのあと状態を消します。応答は、nvecd が知らなかったコンテキストでも、すでに消したコンテキストでも同じです。未知のコンテキストは WAL に書かれないので、繰り返し呼んでも安全です。既知のコンテキストは先に WAL に記録されます。引き算が何を対象にし、何に届かないかは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に記載しています。コストはコンテキストの状態数の 2 乗で増えます。`DELETE /item` と同じく、値は JSON ボディから読みます。`ctx` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
+
 ## 検索ルート
 
 ### `POST /sim`
@@ -244,7 +257,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 {"count":1,"mode":"fusion","results":[{"explain":{"event_norm":1.0,"event_score":10000.0,"event_weight":0.4,"vector_norm":1.0,"vector_score":0.994,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。`exclude`、`diversify`、`explain` は同じ名前の TCP オプションに従います。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく `400` です。`diversify` は `field` と `limit` 以外のキーを取りません。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Missing required field: limit`、`Field 'limit' must be an integer`、`Field 'explain' must be a boolean` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400`、ベクトルを持たない `id` は、`vectors` モードでは `404` の `Query vector not found: <id>` を返します。`fusion` モードで同じ応答になるのは、その ID に `filter` と `exclude` を通る共起の候補もない場合です。
+`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。`exclude`、`diversify`、`explain` は同じ名前の TCP オプションに従います。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく何も除外せず、リストは 10000 件までです。`diversify` は `field` と `limit` 以外のキーを取りません。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Missing required field: limit`、`Field 'limit' must be an integer`、`Field 'explain' must be a boolean` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400`、ベクトルを持たない `id` は、`vectors` モードでは `404` の `Query vector not found: <id>` を返します。`fusion` モードで同じ応答になるのは、その ID に `filter` と `exclude` を通る共起の候補もない場合です。`events` モードはベクトルストアを参照しないので、nvecd が一度も見ていない `id` でも `200` と `"count":0` を返します。ベクトルを持たない配備では、すべての `/sim` と `/rec` のリクエストに `"mode": "events"` を指定します。
 
 ### `POST /simv`
 
@@ -332,6 +345,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
   "commandstats": {
     "cache": {"calls": 0, "failed": 0},
     "config": {"calls": 0, "failed": 0},
+    "ctxdel": {"calls": 0, "failed": 0},
     "dump": {"calls": 0, "failed": 0},
     "event": {"calls": 0, "failed": 0},
     "info": {"calls": 1, "failed": 0},
@@ -349,7 +363,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
     "co_pairs": 0,
     "context_states_evicted": 0,
     "contexts_evicted": 0,
-    "decay_last_duration_ms": 0,
+    "decay_last_duration_ms": 0.0,
     "decay_last_time": 0,
     "decay_runs": 0,
     "snapshot_last_duration_ms": 0,
@@ -391,7 +405,7 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 }
 ```
 
-`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。 `maintenance` は TCP の `INFO` の `# Maintenance` セクションと同じ名前で同じ値を持ちます。`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。
+`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。 `maintenance` は TCP の `INFO` の `# Maintenance` セクションと同じ名前で同じ値を持ち、各項目の意味は [protocol.md](./protocol.md) で説明します。`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`co_pairs` は有向の辺の数、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。`stores.event_store.total_events` は、状態を変えたイベントの数です。
 
 ### `GET /config`
 
@@ -493,7 +507,9 @@ JSON オブジェクトでないボディも `400` です。
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
 ```
 
-`filepath` はサーバーが使った解決済みの絶対パスです。既定の `snapshot.mode: fork` では、書き込みプロセスの子が生成された時点で応答が返り、ファイルはまだ読めません。応答のキーワードで 2 つのモードを区別する TCP の `DUMP SAVE` と違い、この本文はどちらのモードでも同一です。ファイルを読んだりコピーしたりする前に `GET /dump/status` をポーリングしてください。
+`filepath` はサーバーが使った解決済みの絶対パスです。既定の `snapshot.mode: fork` では、書き込みプロセスの子が生成された時点で応答が返り、ファイルはまだ読めません。応答のキーワードで 2 つのモードを区別する TCP の `DUMP SAVE` と違い、この本文はどちらのモードでも同一です。
+
+バックグラウンドの保存が終わったことを知るには、`snapshot.status` が `completed` で `snapshot.filepath` がここで返ったパスになるまで、または `failed`（`error` に理由があります）になるまで `GET /dump/status` を呼びます。そのあと `snapshot.file_size` で公開されたファイルの大きさを読みます。ファイルのコピーや読み込みは、その後に行ってください。
 
 ### `POST /dump/load`
 
@@ -543,10 +559,10 @@ JSON オブジェクトでないボディも `400` です。
   "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": "2",
+    "version": "3",
     "stores": "6",
     "flags": "16",
-    "file_size": "374",
+    "file_size": "465",
     "timestamp": "1795872917",
     "has_statistics": "false"
   }
@@ -563,11 +579,11 @@ JSON オブジェクトでないボディも `400` です。
 |---|---|
 | `idle` | なし |
 | `in_progress` | `filepath`、`pid`、`start_time` |
-| `completed` | `filepath`、`start_time`、`end_time` |
+| `completed` | `filepath`、`start_time`、`end_time`、`file_size` |
 | `failed` | `filepath`、`start_time`、`end_time`、`error` |
 
 ```json
-{"snapshot":{"end_time":"1788427643","filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":"1788427643","status":"completed"},"status":"ok"}
+{"snapshot":{"end_time":"1788427643","file_size":"465","filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":"1788427643","status":"completed"},"status":"ok"}
 ```
 
 ```json
@@ -649,6 +665,7 @@ nvecd_commands_total{command="vecset"} 0
 nvecd_commands_total{command="vecdel"} 0
 nvecd_commands_total{command="metaset"} 0
 nvecd_commands_total{command="itemdel"} 0
+nvecd_commands_total{command="ctxdel"} 0
 nvecd_commands_total{command="rec"} 0
 nvecd_commands_total{command="top"} 0
 nvecd_commands_total{command="info"} 0
@@ -665,6 +682,7 @@ nvecd_commands_failed_total{command="vecset"} 0
 nvecd_commands_failed_total{command="vecdel"} 0
 nvecd_commands_failed_total{command="metaset"} 0
 nvecd_commands_failed_total{command="itemdel"} 0
+nvecd_commands_failed_total{command="ctxdel"} 0
 nvecd_commands_failed_total{command="rec"} 0
 nvecd_commands_failed_total{command="top"} 0
 nvecd_commands_failed_total{command="info"} 0
@@ -696,6 +714,46 @@ nvecd_deleted_items 0
 # HELP nvecd_deleted_item_events_dropped_total Events dropped because their item was deleted
 # TYPE nvecd_deleted_item_events_dropped_total counter
 nvecd_deleted_item_events_dropped_total 0
+
+# HELP nvecd_decay_runs_total Decays applied with alpha below 1
+# TYPE nvecd_decay_runs_total counter
+nvecd_decay_runs_total 0
+
+# HELP nvecd_decay_last_duration_seconds Time the newest decay held the co-occurrence index
+# TYPE nvecd_decay_last_duration_seconds gauge
+nvecd_decay_last_duration_seconds 0
+
+# HELP nvecd_decay_last_timestamp_seconds Unix time of the newest decay (0 = none)
+# TYPE nvecd_decay_last_timestamp_seconds gauge
+nvecd_decay_last_timestamp_seconds 0
+
+# HELP nvecd_cooccurrence_pairs Stored directed co-occurrence edges
+# TYPE nvecd_cooccurrence_pairs gauge
+nvecd_cooccurrence_pairs 0
+
+# HELP nvecd_cooccurrence_sweep_passes_total Full passes the background sweep completed
+# TYPE nvecd_cooccurrence_sweep_passes_total counter
+nvecd_cooccurrence_sweep_passes_total 0
+
+# HELP nvecd_cooccurrence_sweep_removed_total Directed edges the background sweep removed
+# TYPE nvecd_cooccurrence_sweep_removed_total counter
+nvecd_cooccurrence_sweep_removed_total 0
+
+# HELP nvecd_contexts_evicted_total Contexts evicted by events.max_contexts
+# TYPE nvecd_contexts_evicted_total counter
+nvecd_contexts_evicted_total 0
+
+# HELP nvecd_context_states_evicted_total Item states dropped by events.ctx_buffer_size
+# TYPE nvecd_context_states_evicted_total counter
+nvecd_context_states_evicted_total 0
+
+# HELP nvecd_snapshot_last_size_bytes Size of the newest successful snapshot
+# TYPE nvecd_snapshot_last_size_bytes gauge
+nvecd_snapshot_last_size_bytes 0
+
+# HELP nvecd_snapshot_last_duration_seconds Time the newest successful snapshot took
+# TYPE nvecd_snapshot_last_duration_seconds gauge
+nvecd_snapshot_last_duration_seconds 0
 
 # HELP nvecd_cache_queries_total Total cache queries
 # TYPE nvecd_cache_queries_total counter
@@ -729,8 +787,8 @@ nvecd_cache_memory_bytes 0
 | `nvecd_commands_failed_total` | counter | 成功しなかったコマンド数。`command` ラベルは同じ |
 | `nvecd_memory_bytes` | gauge | イベントストア、ベクトルストア、共起索引の合計 |
 | `nvecd_vectors_total` | gauge | 保持しているベクトル数 |
-| `nvecd_events_total` | counter | 起動以降に受け付けたイベント数（`INFO` の `event_count`） |
-| `nvecd_contexts_total` | gauge | アクティブなコンテキスト数 |
+| `nvecd_events_total` | counter | 起動以降にコンテキストの状態を変えたイベント数（`INFO` の `event_count`） |
+| `nvecd_contexts_total` | gauge | 状態を 1 つ以上持つコンテキスト数 |
 | `nvecd_deleted_items` | gauge | `ITEMDEL` で恒久に削除されたアイテム ID の数（`INFO` の `deleted_items`） |
 | `nvecd_deleted_item_events_dropped_total` | counter | アイテムが削除済みのため捨てられたイベント数（`INFO` の `deleted_item_events_dropped`） |
 | `nvecd_decay_runs_total` | counter | 起動以降に適用した `alpha` が 1 未満の減衰の回数。停止中に見送った分の追い付きは 1 回、WAL の再生分も数える（`INFO` の `decay_runs`） |

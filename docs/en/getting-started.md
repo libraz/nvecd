@@ -232,6 +232,7 @@ cmdstat_vecset: calls=4,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=4,failed=0
 cmdstat_itemdel: calls=0,failed=0
+cmdstat_ctxdel: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
@@ -258,10 +259,22 @@ vector_count: 4
 event_count: 6
 deleted_items: 0
 deleted_item_events_dropped: 0
+
+# Maintenance
+decay_runs: 0
+decay_last_duration_ms: 0
+decay_last_time: 1788427790
+co_pairs: 6
+sweep_passes: 3
+sweep_removed: 0
+contexts_evicted: 0
+context_states_evicted: 0
+snapshot_last_size_bytes: 0
+snapshot_last_duration_ms: 0
 END
 ```
 
-`id_count` is 3, not 4: it counts items known to the co-occurrence index, and `bolt` has only a vector. `used_memory_bytes` covers the vector matrix alone — four vectors of four floats.
+`id_count` is 3, not 4: it counts items known to the co-occurrence index, and `bolt` has only a vector. `co_pairs` is 6 because each of the three pairs is stored in both directions. The `# Maintenance` section reports the decay, the background sweep, the eviction counters and the newest snapshot; `decay_last_time` is the moment the decay schedule started, because nothing has decayed yet. `used_memory_bytes` covers the vector matrix alone — four vectors of four floats.
 
 The cache stored nothing. Every query above ran far below `cache.min_query_cost_ms`, which is 10 ms, and a query cheaper than that is not worth caching. The eight misses are the eight `SIM` lookups; an unfiltered `SIMV` is not cached at all under the default policy. [Caching](./caching.md) covers the policies and the invalidation rules.
 
@@ -289,6 +302,7 @@ status: completed
 filepath: /tmp/nvecd-data/nvecd.dmp
 start_time: 1788427835
 end_time: 1788427836
+file_size: 1065
 END
 ```
 

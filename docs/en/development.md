@@ -12,7 +12,7 @@ Source is split by concern under `src/`. Each subdirectory becomes one static li
 |---|---|
 | `src/utils/` | `Expected`, `Error`, structured logging, string, memory, path and network helpers, RAII guards for file descriptors and flags |
 | `src/config/` | The YAML parser, the JSON schema it validates against, the embedded copy of that schema generated at build time, `CONFIG SHOW` rendering, and the runtime variable manager |
-| `src/events/` | The event ring buffers, the co-occurrence index, the deduplication cache and the state cache |
+| `src/events/` | The per-context item states, the co-occurrence index and the `ADD` deduplication cache |
 | `src/vectors/` | The vector store, the HNSW and IVF indexes, the metadata store and filter, CPU feature detection and the scalar, AVX2 and NEON distance kernels |
 | `src/similarity/` | The search engine that owns the ANN index and combines the vector and co-occurrence signals |
 | `src/cache/` | The query cache, its key generation and MD5, LZ4 result compression, and the controller that enables and disables it at runtime |

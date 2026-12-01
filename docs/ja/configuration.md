@@ -58,6 +58,8 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 `temporal_half_life_sec` が共起の組を重み付けるのは `temporal_cooccurrence` が true のときだけですが、`REC` はその設定に関係なくシードの重み付けにこの値を使います。`negative_weight` は `negative_signals` が true でなければ効きません。グラフの成長を抑える境界は `max_contexts`、`max_neighbors_per_item`、`min_support` の 3 つです。既定値のままではグラフは無制限で、データに比例して増えます。
 
+`ctx_buffer_size` はイベント数ではなく相異なるアイテムの数を数えます。コンテキストはアイテムごとに 1 つの状態を持ち、満杯のコンテキストに新しいアイテムが届くと、最も長く変更されていない状態を捨てます。コンテキストあたりのメモリは、実際に持っている状態の数に従います。`max_contexts` は、最後に書かれてから最も時間が経ったコンテキストを追い出します。読み取りで更新されることはありません。`dedup_cache_size` が決めるのは `ADD` の時間窓のキャッシュだけです。`SET` と `DEL` の再送は、状態そのものから判別できるからです。`decay_interval_sec` と `decay_alpha` は [events-and-co-occurrence.md](./events-and-co-occurrence.md#減衰) の減衰スケジュールを決め、スケジュールは再起動をまたいで続きます。
+
 ## `vectors`
 
 <!-- BEGIN GENERATED: options vectors -->
@@ -162,7 +164,18 @@ nvecd -t -c /etc/nvecd/config.yaml
 | `port` | int | 11017 | TCP ポート (1-65535) |
 <!-- END GENERATED: options api.tcp -->
 
-TCP リスナーは常に起動します。これを無効にするキーはありません。
+`enable: false` にすると、サーバーは TCP リスナーを開きません。その場合は `api.http` か `api.unix_socket` で応答します。3 つをすべて無効にした設定は `api: at least one of tcp, http or unix_socket must be enabled` で拒否されます。HTTP だけで動かす設定は次のとおりです。
+
+```yaml
+api:
+  tcp:
+    enable: false
+  http:
+    enable: true
+    port: 8080
+```
+
+HTTP の `/info` と `GET /config` の `tcp_enabled` は、このキーの値を報告します。Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enable` と `api.http.enable` を false のままにします。`nvecd-cli` は TCP にしかつながらないので、その配備では `nc -U` のようにソケットを直接使います。
 
 ### `api.http`
 
@@ -211,6 +224,18 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 <!-- END GENERATED: options network -->
 
 このリストはフェイルクローズです。空のリストはすべてのアドレスを拒否するため、これを省いた構成は TCP も HTTP もいっさい受け付けません。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナーとすべての HTTP ルートに適用され、Unix ソケットには適用されません。
+
+リストが空で、TCP か HTTP のリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否した接続やリクエストには理由 `allow_cidrs_empty` を付けます。設定ファイルなしで起動したサーバーだけは、このリストを埋めます。許可されるのは `127.0.0.1/32` のみです。
+
+同じマシンから試すには、ループバックアドレスを許可します。
+
+```yaml
+network:
+  allow_cidrs:
+    - "127.0.0.1/32"
+```
+
+ほかのホストにもサービスする配備では、そのホストの範囲を並べます。
 
 ```yaml
 network:
@@ -301,7 +326,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-これ以外はすべて既定値になります。`network` セクションがないとサーバーは起動しますが、すべての接続を拒否します。
+これ以外はすべて既定値になります。`network` セクションがないとサーバーは起動し、`network_acl_empty` をログに出力して、すべての接続を拒否します。
 
 ## 堅牢寄りの設定
 

@@ -10,17 +10,17 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **checkpoint sidecar** — A file named `<snapshot>.walseq` written next to a snapshot, holding the write-ahead log sequence number the snapshot covers. Recovery with the WAL enabled replays only records after that sequence. See [Persistence](./persistence.md).
 
-**co-occurrence** — The association between two items that were acted on in the same context. Each shared context contributes the product of the two event scores, and the contributions accumulate into one symmetric score per pair. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**co-occurrence** — The association between two items that were acted on in the same context. Each context that holds both items contributes the product of their two scores, and the contributions add up into one symmetric score per pair. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**co-occurrence search** — `SIM <item> <k> using=events`. Returns the query item's highest-scoring co-occurrence neighbours, with their raw accumulated scores. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**co-occurrence search** — `SIM <item> <k> using=events`. Returns the query item's highest-scoring co-occurrence neighbours, with their raw summed scores. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**context** — The grouping key of an `EVENT` command: a session, a user, a basket, or anything else that makes two interactions belong together. Items in the same context co-occur. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**context** — The grouping key of an `EVENT` command: a session, a user, a basket, or anything else that makes two interactions belong together. Items in the same context co-occur. A context is forgotten with `CTXDEL`. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **cosine** — The default distance metric. Scores are cosine similarities computed from vector norms recorded at write time; higher is closer. See [Vector search](./vector-search.md).
 
-**decay** — The periodic reduction of every co-occurrence score by the factor `events.decay_alpha`, applied every `events.decay_interval_sec` seconds by a background scheduler, with periodic pruning. It is what keeps old behaviour from dominating and what bounds the growth of the scores. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**decay** — The periodic reduction of every co-occurrence score by the factor `events.decay_alpha`, applied every `events.decay_interval_sec` seconds by a background scheduler. The reduction is lazy and constant-time, a background sweep removes what falls under the threshold, and the schedule continues across restarts. It is what keeps old behaviour from dominating and what bounds the growth of the scores. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**dedup window** — `events.dedup_window_sec`. An `ADD` event repeating the same context, item and score inside the window is acknowledged but not applied, so a client retry does not inflate a co-occurrence score. `SET` and `DEL` are deduplicated against the recorded state of the pair instead of against a time window. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**dedup window** — `events.dedup_window_sec`. An `ADD` event repeating the same context, item and score inside the window is acknowledged but not applied, so a client retry does not inflate a co-occurrence score. `SET` and `DEL` need no window: a repeat leaves the stored state unchanged. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **dimension** — The component count of every vector in the store. It is fixed by the first vector stored and every later vector must match it; `vectors.default_dimension` sizes the ANN index before that first write. See [Vector search](./vector-search.md).
 
@@ -28,7 +28,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **dot** — The dot-product metric. The score is the raw dot product, so it is unbounded and sensitive to vector magnitude. See [Vector search](./vector-search.md).
 
-**event** — One reported interaction: `EVENT <context> <ADD|SET> <item> <score> [timestamp=<epoch_sec>]` or `EVENT <context> DEL <item> [timestamp=<epoch_sec>]`. An event for an item `ITEMDEL` deleted is dropped; otherwise all three forms append to the context's ring buffer unless deduplicated, and differ in how they are deduplicated: `ADD` against the dedup window, `SET` against the last score recorded for that context and item, `DEL` against a deletion mark that an accepted `ADD` or `SET` for the same pair clears. A `DEL` is stored with score 0, so it forms no new co-occurrence contribution. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**event** — One reported interaction: `EVENT <context> <ADD|SET> <item> <score> [timestamp=<epoch_sec>]` or `EVENT <context> DEL <item> [timestamp=<epoch_sec>]`. Each form changes the item's state in the context: `ADD` adds to the score up to 100, `SET` replaces it and `DEL` sets it to 0, taking back the item's contribution. An event for an item `ITEMDEL` deleted is dropped, and an event that leaves the state unchanged is acknowledged without being stored or logged. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **flat index** — The default `similarity.index_type`. No index structure exists; a query scans the stored vectors directly, which is exact unless sampling engages. See [Vector search](./vector-search.md).
 
@@ -46,7 +46,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **min score** — The `min_score=` option. Results scoring below it are dropped after scoring. The scale it refers to differs per mode: a similarity in `using=vectors`, a normalized blend in `using=fusion`, a raw co-occurrence sum in `using=events`. See [TCP protocol](./protocol.md).
 
-**negative signal** — With `events.negative_signals` enabled, a `DEL` event subtracts from the removed item's co-occurrence scores against the items still in the context, by each of their scores times `events.negative_weight`. A pair driven to zero or below stops appearing in results. Disabled by default, in which case a `DEL` adds nothing itself, and the item's earlier `ADD` and `SET` events still in the buffer keep pairing with later events until they are overwritten. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**negative signal** — With `events.negative_signals` enabled, a `DEL` event subtracts from the removed item's co-occurrence scores against the other items in the context, by each of their scores times `events.negative_weight`, in addition to taking the item's own contribution back. A pair driven to zero or below stops appearing in results. Disabled by default, in which case a `DEL` only takes its own contribution back. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **normalization (scores)** — The min–max rescaling a fusion search applies to each source's candidate list before blending, which puts an unbounded co-occurrence sum and a bounded similarity on the same range. It is relative to the candidates at hand: the weakest candidate of a source contributes zero from that source. A single candidate, or a list whose scores are all within 1e-4 of each other, is clamped into [0, 1] instead. See [Fusion](./fusion.md).
 
@@ -56,17 +56,17 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **recovery** — What a server does at startup: load the newest valid snapshot, and, with the WAL enabled, replay the log records after the snapshot's checkpoint before accepting writes. See [Persistence](./persistence.md).
 
-**ring buffer** — The fixed-size per-context event buffer, sized by `events.ctx_buffer_size`. A new event overwrites the oldest one, and only the events still in the buffer take part in the co-occurrence pairs a later event forms. See [Events and co-occurrence](./events-and-co-occurrence.md).
-
 **sampling** — Approximate scanning controlled by `similarity.sample_size`: once the live vectors exceed twice that value, an unfiltered flat scan scores a random sample rather than every vector; a flat scan with `filter=` covers every row. Setting it to 0 makes the flat path exact; a ready `hnsw` or `ivf` index stays approximate. See [Vector search](./vector-search.md).
 
 **score** — Two distinct things. On an `EVENT`, an integer weight in the range 0 to 100 that a client assigns to an interaction. In a `SIM` or `SIMV` result, the ranking value the search produced, rendered on the wire with four decimal places. See [TCP protocol](./protocol.md).
 
-**snapshot** — A single file holding the configuration, the events, the co-occurrence index, the vectors and the metadata at one point in time. Written by `DUMP SAVE`, by the scheduler when `snapshot.interval_sec` is set, and read back by `DUMP LOAD` or by startup recovery. See [Persistence](./persistence.md).
+**snapshot** — A single file holding the configuration, the context states, the co-occurrence index, the vectors and the metadata at one point in time. Written by `DUMP SAVE`, by the scheduler when `snapshot.interval_sec` is set, and read back by `DUMP LOAD` or by startup recovery. See [Persistence](./persistence.md).
 
-**support (minimum support)** — `events.min_support`. Co-occurrence edges whose absolute score is below it are removed when the index is pruned, which bounds memory in a long-running index whose scores decay. Zero disables it. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**state** — The score an item currently holds in one context, with the timestamp of the newest event applied to it. A context holds at most one state per item and at most `events.ctx_buffer_size` states; the state changed longest ago is dropped first. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**temporal co-occurrence** — With `events.temporal_cooccurrence` enabled, each pair's contribution is multiplied by a decay factor derived from the age of the two events against `events.temporal_half_life_sec`, so events far apart in time associate their items less strongly. The decay is computed per pair, so a streaming update produces the same index as a batch rebuild. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**support (minimum support)** — `events.min_support`. Co-occurrence edges whose absolute score is below it are removed on writes and by the background sweep, which bounds memory in a long-running index whose scores decay. Zero disables it. See [Events and co-occurrence](./events-and-co-occurrence.md).
+
+**temporal co-occurrence** — With `events.temporal_cooccurrence` enabled, each pair's contribution is multiplied by a decay factor derived from the gap between the timestamps of the two states against `events.temporal_half_life_sec`, so states far apart in time associate their items less strongly. The factor depends on the pair alone, so a streaming update produces the same index as a batch rebuild. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **top-k** — The number of results a search is asked for, the second argument of `SIM` and the first of `SIMV`. It must be positive and no larger than `similarity.max_top_k`, which is checked when the command is parsed. See [TCP protocol](./protocol.md).
 

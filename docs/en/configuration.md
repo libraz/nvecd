@@ -58,6 +58,8 @@ Semantic rules beyond the ranges above: `ctx_buffer_size` must be greater than z
 
 `temporal_half_life_sec` weights co-occurrence pairs only when `temporal_cooccurrence` is true; `REC` uses it to weight its seeds whether or not it is. `negative_weight` has no effect unless `negative_signals` is true. `max_contexts`, `max_neighbors_per_item` and `min_support` are the three bounds on graph growth; left at their defaults the graph is unbounded and grows with the data.
 
+`ctx_buffer_size` counts distinct items, not events: a context holds one state per item and drops the state changed longest ago when a new item arrives at a full context. Memory per context follows the number of states it actually holds. `max_contexts` evicts the context written least recently; reading never refreshes it. `dedup_cache_size` sizes the cache behind the `ADD` time window and nothing else, because `SET` and `DEL` repeats are recognised from the states themselves. `decay_interval_sec` and `decay_alpha` set the schedule described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#decay), which continues across restarts.
+
 ## `vectors`
 
 <!-- BEGIN GENERATED: options vectors -->
@@ -162,7 +164,18 @@ These keys are not TCP-only. The HTTP server derives its own limits from them: `
 | `port` | int | 11017 | TCP port (1-65535) |
 <!-- END GENERATED: options api.tcp -->
 
-The TCP listener is always started; there is no key that disables it.
+`enable: false` stops the server from opening the TCP listener. The server then answers over `api.http` or `api.unix_socket`, and a configuration that disables all three is rejected with `api: at least one of tcp, http or unix_socket must be enabled`. HTTP-only operation:
+
+```yaml
+api:
+  tcp:
+    enable: false
+  http:
+    enable: true
+    port: 8080
+```
+
+HTTP `/info` and `GET /config` report `tcp_enabled` from this key. A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enable` and `api.http.enable` false; `nvecd-cli` connects over TCP only, so the tooling for such a deployment is the socket itself, for example `nc -U`.
 
 ### `api.http`
 
@@ -211,6 +224,18 @@ The three numeric keys are checked for positivity only when `enable` is true. Ra
 <!-- END GENERATED: options network -->
 
 The list is fail-closed: an empty list denies every address, so a deployment that omits it accepts no TCP or HTTP traffic at all. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener and to every HTTP route, and does not apply to the Unix socket.
+
+When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and every refused connection or request carries the reason `allow_cidrs_empty`. A server started without a configuration file is the one case that fills the list: it allows `127.0.0.1/32` only.
+
+To try the server from the same machine, allow the loopback address:
+
+```yaml
+network:
+  allow_cidrs:
+    - "127.0.0.1/32"
+```
+
+A deployment that serves other hosts lists their ranges:
 
 ```yaml
 network:
@@ -301,7 +326,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-Everything else takes its default. Without the `network` section the server starts but refuses every connection.
+Everything else takes its default. Without the `network` section the server starts, logs `network_acl_empty` and refuses every connection.
 
 ## A hardened configuration
 

@@ -51,7 +51,7 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 2) gasket (score: 8000)
 ```
 
-`widget` は `flange` と 1 回（`bob`、重み 100 と 95）、`gasket` と 1 回（`alice`、重み 100 と 80）同じコンテキストに現れました。コンテキストを共有するたびに 2 つのイベント重みの積が加算され、合計が 9500 と 8000 になります。共起スコアは上限のない累積和で、[0, 1] の類似度ではありません。異なるクエリアイテム同士でスコアを比べても意味はありません。スコアの計算規則、減衰、枝刈りは [イベントと共起](./events-and-co-occurrence.md) で扱います。
+`widget` は `flange` と 1 回（`bob`、重み 100 と 95）、`gasket` と 1 回（`alice`、重み 100 と 80）同じコンテキストに現れました。コンテキストごとに 2 つの重みの積が加算され、合計が 9500 と 8000 になります。共起スコアは上限のない累積和で、[0, 1] の類似度ではありません。異なるクエリアイテム同士でスコアを比べても意味はありません。スコアの計算規則、減衰、枝刈りは [イベントと共起](./events-and-co-occurrence.md) で扱います。
 
 一度もイベントに現れていないアイテムは、索引に項目自体がありません。
 
@@ -232,6 +232,7 @@ cmdstat_vecset: calls=4,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=4,failed=0
 cmdstat_itemdel: calls=0,failed=0
+cmdstat_ctxdel: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
@@ -258,10 +259,22 @@ vector_count: 4
 event_count: 6
 deleted_items: 0
 deleted_item_events_dropped: 0
+
+# Maintenance
+decay_runs: 0
+decay_last_duration_ms: 0
+decay_last_time: 1788427790
+co_pairs: 6
+sweep_passes: 3
+sweep_removed: 0
+contexts_evicted: 0
+context_states_evicted: 0
+snapshot_last_size_bytes: 0
+snapshot_last_duration_ms: 0
 END
 ```
 
-`id_count` が 4 ではなく 3 なのは、これが共起索引の知っているアイテムを数えていて、`bolt` はベクトルしか持たないからです。`used_memory_bytes` はベクトル行列だけを対象にした値で、4 次元のベクトル 4 本ぶんです。
+`id_count` が 4 ではなく 3 なのは、これが共起索引の知っているアイテムを数えていて、`bolt` はベクトルしか持たないからです。`co_pairs` が 6 なのは、3 つのペアがそれぞれ両方向に保存されているためです。`# Maintenance` セクションは、減衰、バックグラウンドの掃除、追い出しのカウンタ、直近のスナップショットを報告します。まだ何も減衰していないので、`decay_last_time` は減衰スケジュールが始まった時刻です。`used_memory_bytes` はベクトル行列だけを対象にした値で、4 次元のベクトル 4 本ぶんです。
 
 キャッシュには何も入っていません。ここまでのクエリはいずれも `cache.min_query_cost_ms` の 10 ミリ秒をはるかに下回っており、それより安いクエリは保存する価値がないと判断されます。ミス 8 件は `SIM` の照会 8 件で、絞り込みのない `SIMV` は既定の方針ではキャッシュ対象になりません。方針と無効化の規則は [キャッシュ](./caching.md) で扱います。
 
@@ -289,6 +302,7 @@ status: completed
 filepath: /tmp/nvecd-data/nvecd.dmp
 start_time: 1788427835
 end_time: 1788427836
+file_size: 1065
 END
 ```
 

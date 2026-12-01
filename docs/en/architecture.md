@@ -10,7 +10,7 @@ nvecd is a single process holding all of its data in memory, serving two protoco
 
 **Dispatch.** `command_parser` turns a request line into a `Command`. `RequestDispatcher` authenticates, checks the lifecycle gates, and routes. Handlers under `src/server/handlers/` own the non-query commands: `info_handler`, `admin_handler`, `debug_handler`, `dump_handler`, `cache_handler`, `variable_handler`. `filter_parser` turns a `filter=` expression into a `MetadataFilter`.
 
-**Domain.** `EventStore` holds a bounded ring of recent events per context. `CoOccurrenceIndex` holds the item-to-item associations derived from them. `VectorStore` holds the vectors. `MetadataStore` holds the per-item attributes a filter matches against. `SimilarityEngine` reads all four and answers co-occurrence, vector and fusion searches; it also owns the ANN index.
+**Domain.** `EventStore` holds a bounded list of item states per context, one state per item. `CoOccurrenceIndex` holds the item-to-item associations and the item popularity derived from those states, and applies each state change as a difference. `VectorStore` holds the vectors. `MetadataStore` holds the per-item attributes a filter matches against. `SimilarityEngine` reads all four and answers co-occurrence, vector and fusion searches; it also owns the ANN index.
 
 **ANN index.** `AnnIndex` is the interface, with `HnswIndex` and `IvfIndex` behind it, selected by `similarity.index_type` (`flat`, `hnsw`, `ivf`) through `ann_index_factory`. The index is **owned by `SimilarityEngine`, not by `VectorStore`** — the store holds vectors, the engine holds the structure that searches them.
 

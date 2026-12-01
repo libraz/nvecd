@@ -151,7 +151,7 @@ The reverse index reclaims the memory. Each entry records the item IDs it
 involves — the query ID plus the result IDs, up to 50 per entry — and a write to
 any of them erases the entries referencing it immediately, rather than leaving
 them to age out. `EVENT`, `VECSET` and `VECDEL` all invalidate this way, on the
-mutated ID only.
+mutated ID only, and `CTXDEL` does so for every item the removed context held.
 
 Selective invalidation reclaims memory; it does not keep the cache warm under a
 live event stream. Every events or fusion `SIM` key records the co-occurrence

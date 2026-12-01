@@ -113,9 +113,9 @@
 
   <rect class="alt" x="68" y="502" width="148" height="76" rx="5"/>
   <text class="h" x="142" y="522" text-anchor="middle">EventStore</text>
-  <text class="s" x="142" y="540" text-anchor="middle">a ring buffer per</text>
-  <text class="s" x="142" y="556" text-anchor="middle">context, plus dedup</text>
-  <text class="s" x="142" y="572" text-anchor="middle">and state caches</text>
+  <text class="s" x="142" y="540" text-anchor="middle">one state per item</text>
+  <text class="s" x="142" y="556" text-anchor="middle">in each context, plus</text>
+  <text class="s" x="142" y="572" text-anchor="middle">the ADD dedup cache</text>
   <rect class="alt" x="232" y="502" width="148" height="76" rx="5"/>
   <text class="h" x="306" y="522" text-anchor="middle">CoOccurrenceIndex</text>
   <text class="s" x="306" y="540" text-anchor="middle">how often two items</text>

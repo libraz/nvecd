@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 724" width="900" height="724" role="img" aria-labelledby="ttl dsc">
   <title id="ttl">EVENT コマンド 1 件の書き込み経路と順序</title>
-  <desc id="dsc">EVENT コマンド 1 件が、受信から応答までにたどる経路を 5 つの帯で示しています。コマンドは解析され、認証とスナップショットのゲートを通過し、書き込みゲートを共有で、書き込み直列化ミューテックスを排他で取得します。イベントストアはタイムスタンプを解決し、DEL のスコアを 0 に固定して検証したのち、動詞に応じた重複キャッシュを照会します。ADD は時間窓、SET は最終値、DEL は受理された ADD か SET で解除される削除フラグです。重複ならここで終了します。そうでなければ、どのストアに触れるよりも先に WAL レコードを追記し、そのあとでコンテキスト別リングバッファと共起インデックスに反映します。最後の帯で該当項目の類似度キャッシュを無効化し、応答を返します。</desc>
+  <desc id="dsc">EVENT コマンド 1 件が、受信から応答までにたどる経路を 5 つの帯で示しています。コマンドは解析され、認証とスナップショットのゲートを通過し、書き込みゲートを共有で、書き込み直列化ミューテックスを排他で取得します。イベントストアはタイムスタンプを解決し、DEL のスコアを 0 に固定して検証したのち、イベントが何かを変えるかを確かめます。ADD は時間窓の重複キャッシュで、SET と DEL はアイテムの現在の状態と照合し、状態が変わらないイベントはここで終了します。そうでなければ、どのストアに触れるよりも先に WAL レコードを追記し、そのあとでコンテキスト内のアイテムの状態を更新し、その遷移を共起インデックスに渡します。共起インデックスは各ペアについて旧状態の寄与を取り消し、新状態の寄与を加えます。最後の帯で該当アイテムの類似度キャッシュを無効化し、応答を返します。</desc>
 
   <style>
     .bg    { fill:#f7f5f1 }
@@ -49,7 +49,7 @@
 
   <rect class="grp" x="24" y="148" width="852" height="152" rx="8"/>
   <text class="lbl" x="38" y="168">前処理</text>
-  <text class="s" x="150" y="168">EventStore::PrepareEvent — 検証したうえで、重複キャッシュを更新せずに照会する</text>
+  <text class="s" x="150" y="168">EventStore::PrepareEvent — 検証し、ADD の時間窓と現在の状態を確定せずに照会する</text>
   <rect class="alt" x="38" y="178" width="130" height="32" rx="5"/>
   <text class="s" x="103" y="198" text-anchor="middle">タイムスタンプ解決</text>
   <path class="ln2" d="M 168 194 H 186" marker-end="url(#b)"/>
@@ -62,12 +62,12 @@
   <text class="s" x="164" y="243" text-anchor="middle">ADD — DedupCache</text>
   <text class="s" x="164" y="258" text-anchor="middle">時間窓内の同一キー</text>
   <rect class="alt" x="302" y="224" width="252" height="46" rx="5"/>
-  <text class="s" x="428" y="243" text-anchor="middle">SET — StateCache</text>
-  <text class="s" x="428" y="258" text-anchor="middle">同じ id への同じ最終値</text>
+  <text class="s" x="428" y="243" text-anchor="middle">SET — アイテムの状態</text>
+  <text class="s" x="428" y="258" text-anchor="middle">同じスコアで新しくない</text>
   <rect class="alt" x="566" y="224" width="252" height="46" rx="5"/>
-  <text class="s" x="692" y="243" text-anchor="middle">DEL — StateCache</text>
-  <text class="s" x="692" y="258" text-anchor="middle">前回の DEL 以降 ADD/SET なし</text>
-  <text class="s" x="38" y="288">重複ならここで終了。WAL 記録もリングバッファ追加も共起更新も行わないが、応答は OK</text>
+  <text class="s" x="692" y="243" text-anchor="middle">DEL — アイテムの状態</text>
+  <text class="s" x="692" y="258" text-anchor="middle">状態が 0 で新しくない</text>
+  <text class="s" x="38" y="288">変化がなければここで終了。WAL 記録も状態の更新も共起更新も行わないが、応答は OK</text>
 
   <path class="ln2" d="M 170 300 V 324" marker-end="url(#b)"/>
 
@@ -87,19 +87,19 @@
 
   <rect class="grp" x="24" y="430" width="852" height="134" rx="8"/>
   <text class="lbl" x="38" y="450">メモリへの反映</text>
-  <text class="s" x="150" y="450">EventStore::AddEventAndGetPrior のあと CoOccurrenceIndex::ApplyIngestedEvent</text>
+  <text class="s" x="150" y="450">EventStore::ApplyEvent のあと CoOccurrenceIndex::ApplyTransition</text>
   <rect class="alt" x="38" y="460" width="130" height="32" rx="5"/>
   <text class="s" x="103" y="480" text-anchor="middle">重複エントリを確定</text>
   <path class="ln2" d="M 168 476 H 186" marker-end="url(#b)"/>
   <rect class="alt" x="186" y="460" width="232" height="32" rx="5"/>
-  <text class="s" x="302" y="480" text-anchor="middle">コンテキスト別リングバッファへ Push</text>
+  <text class="s" x="302" y="480" text-anchor="middle">コンテキストの状態を更新</text>
   <path class="ln2" d="M 418 476 H 436" marker-end="url(#b)"/>
   <rect class="alt" x="436" y="460" width="150" height="32" rx="5"/>
-  <text class="s" x="511" y="480" text-anchor="middle">直前イベント列を控える</text>
+  <text class="s" x="511" y="480" text-anchor="middle">遷移前後の状態を控える</text>
   <path class="ln2" d="M 586 476 H 604" marker-end="url(#b)"/>
   <rect class="alt" x="604" y="460" width="110" height="32" rx="5"/>
-  <text class="s" x="659" y="480" text-anchor="middle">共起スコア更新</text>
-  <text class="s" x="38" y="512">(新規, 直前) の各ペアを new × prior で加点し、必要なら半減期で時間減衰させる</text>
+  <text class="s" x="659" y="480" text-anchor="middle">取り消しと加算</text>
+  <text class="s" x="38" y="512">各ペアで旧状態の寄与を取り消し、新状態の寄与を加える。必要なら半減期で減衰</text>
   <text class="s" x="38" y="530">そのうえで <tspan class="mono">max_neighbors_per_item</tspan> と <tspan class="mono">min_support</tspan> で刈り込み、インデックス世代を進める</text>
   <text class="s" x="38" y="548"><tspan class="mono">max_contexts</tspan> を超えたコンテキストは LRU で追い出し、<tspan class="mono">negative_signals</tspan> 有効時の DEL は削除項目の辺も減衰させる</text>
 

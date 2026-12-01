@@ -157,7 +157,7 @@ The default prefix is `/usr/local`. Installed files:
 | `etc/nvecd/config-schema.json` | The schema the server validates configuration against |
 | `share/doc/nvecd/` | `README.md` and the `docs/` tree (`en`, `ja` and `images`), laid out so the relative links resolve |
 
-The server reads `/etc/nvecd/config.yaml` when no path is given. Installation never creates or removes that file, so an edited configuration survives reinstalling and uninstalling. Copy the sample into place and edit the copy:
+The server does not search for a configuration file. Started with no path it runs on the built-in defaults and accepts local clients only (`network.allow_cidrs` is `127.0.0.1/32`). Installation never creates or removes `/etc/nvecd/config.yaml`, so an edited configuration survives reinstalling and uninstalling. Copy the sample into place, edit the copy and start the server with `-c /etc/nvecd/config.yaml`:
 
 ```bash
 sudo mkdir -p /etc/nvecd

@@ -4,7 +4,7 @@ The smallest thing nvecd does: a recommender built from a stream of interactions
 
 ## The model
 
-An `EVENT` records that one item was acted on inside one context. Two items that appear in the same context become co-occurrence neighbours, and the strength of that association is the product of the two event scores, accumulated over every context the pair appears in. `SIM` returns an item's neighbours, highest score first.
+An `EVENT` records that one item was acted on inside one context. Two items that appear in the same context become co-occurrence neighbours, and the strength of that association is the product of the two item scores, summed over every context the pair appears in. `SIM` returns an item's neighbours, highest score first.
 
 That is the whole model. The index exists from the second event onwards; there is nothing to train and nothing to rebuild.
 
@@ -19,9 +19,9 @@ The context is the grouping unit — it decides what "together" means. It is an 
 | `order_<id>` | Items bought in one transaction |
 | `playlist_<id>` | Items a curator put side by side |
 
-A context holds the `events.ctx_buffer_size` most recent events in a ring buffer, and only items inside that buffer co-occur. The buffer length is therefore the window over which "together" is defined: a per-user context with a 50-event buffer associates an item with that user's last 50 interactions, while a per-order context associates it with the rest of that order and nothing else. Narrower contexts give sharper associations from more events; wider ones build a usable graph sooner.
+A context holds one state per item, up to `events.ctx_buffer_size` items (the item changed longest ago is dropped first), and only items the context currently holds co-occur. That limit is therefore the window over which "together" is defined: a per-user context with the default of 50 associates an item with the 50 items that user touched most recently, while a per-order context associates it with the rest of that order and nothing else. Narrower contexts give sharper associations from more events; wider ones build a usable graph sooner.
 
-`events.max_contexts` caps how many contexts are retained, evicting the least recently active first. It defaults to `0`, which is unlimited.
+`events.max_contexts` caps how many contexts are retained, evicting the one written least recently first. It defaults to `0`, which is unlimited. A context that is no longer needed is removed with `CTXDEL <ctx>`, which also takes its contribution out of the graph.
 
 Context and item identifiers must be non-empty and must not contain whitespace or control characters. Bytes at or above `0x80` are accepted, so UTF-8 identifiers work.
 
@@ -43,15 +43,15 @@ The absolute numbers matter less than the gaps between them. Choose the gaps so 
 
 ## ADD, SET and DEL
 
-`EVENT` takes one of three types, which differ in how a repeat is handled:
+`EVENT` takes one of three types, each a change to the item's score in that context:
 
-| Type | Meaning | Repeat behaviour |
+| Type | Meaning | Effect on the item's score in the context |
 |---|---|---|
-| `ADD` | A stream event: a click, a view, a purchase | A repeat of the same context, item and score within `events.dedup_window_sec` is dropped |
-| `SET` | A state event: a rating, a bookmark, a like | Re-sending the same value for the same context and item is a no-op |
-| `DEL` | A removal: an unlike, a removed bookmark | Takes no score and is stored with score `0`, so it contributes no association |
+| `ADD` | A stream event: a click, a view, a purchase | Added to the current score, saturating at 100; a repeat within `events.dedup_window_sec` is dropped |
+| `SET` | A state event: a rating, a bookmark, a like | Replaces the score; re-sending the same value is a no-op |
+| `DEL` | A removal: an unlike, a removed bookmark | Sets the score to `0`, which takes back what the item contributed |
 
-`SET` is what makes a client safe to retry. Sending `EVENT dave SET widget 90` twice leaves the index in the same state as sending it once, so a resend after a timeout cannot inflate a score.
+`SET` is what makes a client safe to retry. Sending `EVENT dave SET widget 90` twice, with the same `timestamp=`, leaves the index in the same state as sending it once, so a resend after a timeout cannot inflate a score. Seeding a context from a list of favourites with `SET` can likewise be run twice without effect.
 
 ## A worked session
 
@@ -102,7 +102,7 @@ flange 9500.0000
 gasket 8000.0000
 ```
 
-Scores in `using=events` are the raw accumulated products. They are unbounded, they grow as the same pair keeps appearing, and they are comparable only within one result set — `9500` says nothing on its own.
+Scores in `using=events` are the raw sums of the products. They are unbounded, they grow as more contexts hold the same pair, and they are comparable only within one result set — `9500` says nothing on its own.
 
 Omitting `using=` selects fusion, which is the default mode. With no vectors in the store, fusion falls back to the event signal alone. A lone source is taken at weight one and is not normalised, so the answer is the events-mode answer, raw sums included:
 
@@ -124,9 +124,9 @@ nvecd-cli -p 11017 SIM widget 10 using=events min_score=9000
 
 ## Ageing associations out
 
-Co-occurrence scores accumulate without bound unless something removes weight. Two independent mechanisms do that.
+Co-occurrence scores grow without bound as contexts are added unless something removes weight. Two independent mechanisms do that.
 
-Global decay multiplies every score in the index by `events.decay_alpha` every `events.decay_interval_sec` seconds. The shipped defaults are `0.99` every hour. Slower decay suits stable preferences; faster decay suits catalogues where relevance turns over quickly.
+Global decay multiplies every score in the index by `events.decay_alpha` every `events.decay_interval_sec` seconds. The shipped defaults are `0.99` every hour, and the schedule carries across restarts. Slower decay suits stable preferences; faster decay suits catalogues where relevance turns over quickly.
 
 Pruning drops what has already decayed into irrelevance. `events.min_support` removes edges whose score falls below a threshold, and `events.max_neighbors_per_item` keeps only the strongest neighbours of each item. Both default to disabled, which is fine for a small catalogue and not fine for a large one — see the [real-time feed guide](./real-time-feed.md) for the settings that keep a high-write workload bounded.
 
@@ -141,6 +141,8 @@ nvecd-cli -p 11017 SIM sprocket 10 using=events
 ```text
 (0 results)
 ```
+
+That empty answer is specific to `using=events`. The default fusion mode reports `Query vector not found` for an item that has neither a vector nor a co-occurrence neighbour, and HTTP answers `404` there, so a deployment without vectors sends `using=events` (HTTP: `"mode": "events"`) on every `SIM` and `REC`.
 
 There is no fallback: no amount of tuning makes an unobserved item recommendable from events. That is the cold-start limit, and it is the reason to add vectors.
 
@@ -158,19 +160,19 @@ METASET
 
 ## Recommending for a session
 
-`SIM` answers "what goes with this item". `REC` answers "what goes with what this user has been doing", using the context's own event buffer as the query:
+`SIM` answers "what goes with this item". `REC` answers "what goes with what this user has been doing", using the items the context holds as the query:
 
 ```bash
 nvecd-cli -p 11017 REC alice 5 using=events
 ```
 
-The items in the buffer are excluded from the answer by default, so the user is not recommended what they just viewed. A context with no usable history answers with no results rather than an error; `TOP` is the fallback for that case, ranking items by the reactions they have collected across every context:
+The items the context holds, including those removed with `DEL`, are excluded from the answer by default, so the user is not recommended what they just viewed. A context with no usable history answers with no results rather than an error; `TOP` is the fallback for that case, ranking items by the scores contexts currently hold for them:
 
 ```bash
 nvecd-cli -p 11017 TOP 5
 ```
 
-A removed listing goes away with `ITEMDEL`, which purges it from every buffer and from the graph and keeps late events for it from bringing it back. [Protocol](../protocol.md) has the full option list for all three commands.
+A removed listing goes away with `ITEMDEL`, which purges it from every context and from the graph and keeps late events for it from bringing it back. [Protocol](../protocol.md) has the full option list for all three commands.
 
 ## When vectors start to pay
 

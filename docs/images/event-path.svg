@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 724" width="900" height="724" role="img" aria-labelledby="ttl dsc">
   <title id="ttl">The ordered write path of a single EVENT command</title>
-  <desc id="dsc">Five stacked bands follow one EVENT command from the wire to the reply. The command is parsed and passes the auth and snapshot gates, holding the write gate shared and the write serialization mutex exclusively. The event store then resolves the timestamp, forces a DEL score to zero, validates, and probes a dedup cache chosen by verb: a time window for ADD, the last value for SET, a deletion flag for DEL that an accepted ADD or SET clears. A duplicate stops there. Otherwise the WAL record is appended before any store is touched, and only then does the event reach the per-context ring buffer and the co-occurrence index. The last band invalidates the similarity cache for the item and replies.</desc>
+  <desc id="dsc">Five stacked bands follow one EVENT command from the wire to the reply. The command is parsed and passes the auth and snapshot gates, holding the write gate shared and the write serialization mutex exclusively. The event store then resolves the timestamp, forces a DEL score to zero, validates, and checks whether the event changes anything: an ADD is probed against a time-window dedup cache, a SET or DEL against the item's current state, and an event that would leave the state unchanged stops there. Otherwise the WAL record is appended before any store is touched, and only then is the item's state in its context updated and the transition handed to the co-occurrence index, which retracts the old contribution to each pair and applies the new one. The last band invalidates the similarity cache for the item and replies.</desc>
 
   <style>
     .bg    { fill:#f7f5f1 }
@@ -49,7 +49,7 @@
 
   <rect class="grp" x="24" y="148" width="852" height="152" rx="8"/>
   <text class="lbl" x="38" y="168">PREPARE</text>
-  <text class="s" x="236" y="168">EventStore::PrepareEvent — validate, then probe the dedup caches without committing</text>
+  <text class="s" x="236" y="168">EventStore::PrepareEvent — validate, then check the ADD window and the item's state</text>
   <rect class="alt" x="38" y="178" width="170" height="32" rx="5"/>
   <text class="s" x="123" y="198" text-anchor="middle">resolve timestamp</text>
   <path class="ln2" d="M 208 194 H 226" marker-end="url(#b)"/>
@@ -62,12 +62,12 @@
   <text class="s" x="164" y="243" text-anchor="middle">ADD — DedupCache</text>
   <text class="s" x="164" y="258" text-anchor="middle">same key inside the time window</text>
   <rect class="alt" x="302" y="224" width="252" height="46" rx="5"/>
-  <text class="s" x="428" y="243" text-anchor="middle">SET — StateCache</text>
-  <text class="s" x="428" y="258" text-anchor="middle">same last value for the id</text>
+  <text class="s" x="428" y="243" text-anchor="middle">SET — item state</text>
+  <text class="s" x="428" y="258" text-anchor="middle">same score, no newer time</text>
   <rect class="alt" x="566" y="224" width="252" height="46" rx="5"/>
-  <text class="s" x="692" y="243" text-anchor="middle">DEL — StateCache</text>
-  <text class="s" x="692" y="258" text-anchor="middle">deleted, no ADD/SET accepted since</text>
-  <text class="s" x="38" y="288">a duplicate stops here: no WAL record, no ring-buffer push, no co-occurrence update — the reply is still OK</text>
+  <text class="s" x="692" y="243" text-anchor="middle">DEL — item state</text>
+  <text class="s" x="692" y="258" text-anchor="middle">already 0, no newer time</text>
+  <text class="s" x="38" y="288">a no-change event stops here: no WAL record, no state update, no co-occurrence update — the reply is still OK</text>
 
   <path class="ln2" d="M 170 300 V 324" marker-end="url(#b)"/>
 
@@ -87,19 +87,19 @@
 
   <rect class="grp" x="24" y="430" width="852" height="134" rx="8"/>
   <text class="lbl" x="38" y="450">APPLY IN MEMORY</text>
-  <text class="s" x="236" y="450">EventStore::AddEventAndGetPrior, then CoOccurrenceIndex::ApplyIngestedEvent</text>
+  <text class="s" x="236" y="450">EventStore::ApplyEvent, then CoOccurrenceIndex::ApplyTransition</text>
   <rect class="alt" x="38" y="460" width="176" height="32" rx="5"/>
   <text class="s" x="126" y="480" text-anchor="middle">commit the dedup entry</text>
   <path class="ln2" d="M 214 476 H 232" marker-end="url(#b)"/>
   <rect class="alt" x="232" y="460" width="204" height="32" rx="5"/>
-  <text class="s" x="334" y="480" text-anchor="middle">per-context ring buffer: Push</text>
+  <text class="s" x="334" y="480" text-anchor="middle">update the context's item state</text>
   <path class="ln2" d="M 436 476 H 454" marker-end="url(#b)"/>
   <rect class="alt" x="454" y="460" width="182" height="32" rx="5"/>
-  <text class="s" x="545" y="480" text-anchor="middle">snapshot the prior events</text>
+  <text class="s" x="545" y="480" text-anchor="middle">record old and new state</text>
   <path class="ln2" d="M 636 476 H 654" marker-end="url(#b)"/>
   <rect class="alt" x="654" y="460" width="152" height="32" rx="5"/>
-  <text class="s" x="730" y="480" text-anchor="middle">co-occurrence update</text>
-  <text class="s" x="38" y="512">every (new, prior) pair scores new × prior, with optional temporal decay by half-life</text>
+  <text class="s" x="730" y="480" text-anchor="middle">retract and apply</text>
+  <text class="s" x="38" y="512">each pair loses the old contribution and gains the new, with optional half-life decay</text>
   <text class="s" x="38" y="530">then prunes by <tspan class="mono">max_neighbors_per_item</tspan> and <tspan class="mono">min_support</tspan>; the index generation is bumped</text>
   <text class="s" x="38" y="548">a context beyond <tspan class="mono">max_contexts</tspan> is evicted LRU; DEL with <tspan class="mono">negative_signals</tspan> also dampens the removed item's edges</text>
 

@@ -14,9 +14,9 @@ Recency has to be part of the score rather than a post-processing step, because 
 
 nvecd ages associations out in two independent ways. A feed usually wants both.
 
-**Global decay** multiplies every score in the co-occurrence index by `events.decay_alpha` every `events.decay_interval_sec` seconds. It runs on a timer, applies uniformly, and does not care when any particular event arrived. It is what stops scores growing without bound.
+**Global decay** multiplies every score in the co-occurrence index by `events.decay_alpha` every `events.decay_interval_sec` seconds. It runs on a timer, applies uniformly, and does not care when any particular event arrived. It is what stops scores growing without bound. The pass is constant-time whatever the size of the index, so it does not stall reads or writes, and its schedule survives a restart: a server that was down for several intervals applies the missed ones when it starts.
 
-**Temporal decay** is per pair and applies at ingestion. With `events.temporal_cooccurrence` enabled, the contribution of a pair is multiplied by an exponential factor derived from how far each of the two events sits behind the newer of them, halving once per `events.temporal_half_life_sec` seconds of that gap. Two events at the same instant contribute their full product; two events an hour apart under a one-hour half-life contribute half.
+**Temporal decay** is per pair and applies when a state is scored. With `events.temporal_cooccurrence` enabled, the contribution of a pair is multiplied by an exponential factor derived from the gap between the timestamps of the two states, halving once per `events.temporal_half_life_sec` seconds of that gap. Two events at the same instant contribute their full product; two events an hour apart under a one-hour half-life contribute half.
 
 The distinction matters because they answer different questions. Global decay asks how old the association is; temporal decay asks how far apart the two engagements were. An item watched immediately after another is a stronger signal than one watched an hour later in the same session, and only temporal decay expresses that.
 
@@ -35,33 +35,33 @@ Send the explicit form whenever the event is replayed from a queue or a log, so 
 
 ## Negative signals
 
-A skip, a dismissal or an unfollow is information, and scoring it as a weak positive keeps it in the graph as a weak positive. `EVENT <ctx> DEL <id>` is the removal form: it takes no score and is stored with score `0`, so it contributes no association of its own.
+A skip, a dismissal or an unfollow is information, and scoring it as a weak positive keeps it in the graph as a weak positive. `EVENT <ctx> DEL <id>` is the removal form: it takes no score and sets the item's score in that context to `0`. That takes back the item's contribution to every pair it formed in the context and to its popularity, so a dismissed item stops counting as co-engaged with what the user saw next to it.
 
-With `events.negative_signals` enabled it does more. The removed item's edges to everything else still in that context are reduced by `other_event_score × events.negative_weight`. The reduction is symmetric and applies once per prior event of the other item in the buffer.
+With `events.negative_signals` enabled it does more. After the contribution is taken back, the item's edges to every other positively scored item in that context are reduced by `other_item_score × events.negative_weight`. The reduction is symmetric, it is not taken back by anything later, and it can leave an edge below zero, which search results leave out.
 
-Two properties are worth knowing before relying on it. The reduction is linear in the other item's score while a positive co-occurrence is the product of two scores, so one dismissal trims an edge rather than erasing it — the mechanism is a correction, not an undo. And a second `DEL` for the same context and item is deduplicated and changes nothing until the item is engaged with again in that context.
+A second `DEL` for the same item changes nothing, and so does the negative reduction: it fires once, when the item goes from a positive score, or from no state at all, to `0`. It fires again only after the item is engaged with and removed again.
 
 For a graded signal, a low `ADD` score is often the better tool: a two-second view at score `5` against a completed view at score `95` already separates them by a factor of nineteen on every pair it forms.
 
 ## Repeat engagement
 
-By default a repeat of the same context, item and score within `events.dedup_window_sec` seconds is dropped. That default protects a catalogue application from double-submitted forms, and it silently discards real signal in a feed where re-watching the same clip three times is exactly what the ranking should notice.
+A repeat `ADD` of the same context, item and score within `events.dedup_window_sec` seconds is dropped by default. That default protects a catalogue application from double-submitted forms, and it silently discards real signal in a feed where re-watching the same clip three times is exactly what the ranking should notice.
 
-Set `events.dedup_window_sec: 0` to count every repeat. Leave `events.dedup_cache_size` alone: setting it to `0` disables deduplication entirely, including the `SET` and `DEL` idempotency tracking that negative signals depend on.
+Set `events.dedup_window_sec: 0` to count every repeat. Each repeat adds its score to the item's score in that context, so three views at 30 give 90, and the score saturates at 100: a context cannot inflate an edge by repeating one item. `events.dedup_cache_size` sizes the `ADD` window only; repeated `SET` and `DEL` events are recognised from the stored state whatever its value.
 
 ## Bounding memory
 
-Nothing in a continuous write stream stops the index growing. These five keys bound the event buffers and the co-occurrence edges. They do not bound the deleted list, which keeps one ID per item passed to `ITEMDEL`, or the popularity table, which keeps one entry per item that drew a positive score until decay or `ITEMDEL` removes it.
+Nothing in a continuous write stream stops the index growing. These five keys bound the per-context states and the co-occurrence edges. They do not bound the deleted list, which keeps one ID per item passed to `ITEMDEL`, or the popularity table, which keeps one entry per item that drew a positive score until decay or `ITEMDEL` removes it.
 
 | Key | Bounds |
 |---|---|
-| `events.ctx_buffer_size` | Events retained per context, as a ring buffer. Also the window over which two items count as co-engaged. |
-| `events.max_contexts` | Contexts retained, least recently active evicted first. `0` is unlimited. |
+| `events.ctx_buffer_size` | Distinct items retained per context, the state changed longest ago dropped first. Also the set of items that can count as co-engaged. |
+| `events.max_contexts` | Contexts retained, the one written least recently evicted first. `0` is unlimited. |
 | `events.max_neighbors_per_item` | Neighbours kept per item, ranked by absolute score. `0` is unlimited. |
 | `events.min_support` | Floor on absolute score below which an edge is removed. `0` disables the check. |
-| `events.dedup_cache_size` | Entries in the deduplication LRU. |
+| `events.dedup_cache_size` | Entries in the `ADD` deduplication LRU. |
 
-`max_contexts` is the one that scales with audience and is unlimited by default. A feed with one context per viewer accumulates one entry per viewer who has ever been seen, so set it to the number of active viewers the process should hold rather than leaving it open.
+`max_contexts` is the one that scales with audience and is unlimited by default. A feed with one context per viewer accumulates one entry per viewer who has ever been seen, so set it to the number of active viewers the process should hold rather than leaving it open. A viewer who is gone for good is removed with `CTXDEL`, which also takes the viewer's contribution back out of the graph.
 
 `min_support` and global decay work as a pair: decay pushes stale edges towards zero on a timer, and `min_support` is what removes them once they get there. With `min_support` at its default of `0`, a decay pass still erases an edge once its score falls below `1e-6`, so only edges decayed to effectively nothing leave; a meaningful `min_support` is what removes stale edges while they still carry weight.
 
@@ -122,12 +122,11 @@ nvecd-cli -p 11017 SIM clip_sunset 5 using=events
 ```
 
 ```text
-(2 results)
-1) clip_reef (score: 8505)
-2) clip_forest (score: 4275)
+(1 results)
+1) clip_forest (score: 4275)
 ```
 
-`clip_sunset` scored `90`, so the edge lost `90 × 0.5 = 45`. Repeating the same `DEL` changes nothing, because it is deduplicated against the state already recorded for that context and item.
+The `DEL` took back the `8550` that Alice's two clips had contributed, and `negative_signals` then subtracted `90 × 0.5 = 45` from the edge, which leaves it at `-45`, below the results cut-off. Repeating the same `DEL` changes nothing, because the item already has score `0` in that context.
 
 ## Limits
 

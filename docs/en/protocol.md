@@ -4,7 +4,7 @@ nvecd serves a line-delimited text protocol on its TCP port and, when configured
 
 ## Connecting
 
-The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). A peer whose address does not match `network.allow_cidrs` is disconnected without a response, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. See [configuration.md](./configuration.md).
+The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enable: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is disconnected without a response, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and each refused connection is logged with the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
 
 Any line-oriented client works. With `nc`:
 
@@ -65,7 +65,7 @@ Every command carries one of three privilege levels. When `security.requirepass`
 | Privilege | Commands |
 |---|---|
 | Read | `SIM`, `SIMV`, `REC`, `TOP`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES` |
-| Write | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL`, `SET`, `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
+| Write | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL`, `CTXDEL`, `SET`, `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
 | Admin | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`, `DUMP STATUS`, `CONFIG VERIFY` |
 
 Authentication is per connection and is not carried across reconnects.
@@ -103,7 +103,7 @@ EVENT <ctx> SET <id> <score> [timestamp=<epoch_sec>]
 EVENT <ctx> DEL <id> [timestamp=<epoch_sec>]
 ```
 
-Records that item `<id>` occurred in context `<ctx>`. `ADD` and `SET` take a score; `DEL` does not. The score is an integer in the inclusive range 0–100, and the subcommand keyword is case-insensitive. `timestamp=` takes unsigned epoch seconds written as decimal digits only — a sign, a fraction or a value beyond 2^64−1 is rejected, the same set the HTTP surface accepts — and, when omitted, the server stamps the event with its own clock. All three forms answer `OK EVENT`, including a deduplicated repeat that changes nothing.
+Applies an event to the state that context `<ctx>` holds for item `<id>`. `ADD` and `SET` take a score; `DEL` does not. The score is an integer in the inclusive range 0–100, and the subcommand keyword is case-insensitive. `timestamp=` takes unsigned epoch seconds written as decimal digits only — a sign, a fraction or a value beyond 2^64−1 is rejected, the same set the HTTP surface accepts — and, when omitted, the server stamps the event with its own clock. All three forms answer `OK EVENT`, including a deduplicated repeat that changes nothing.
 
 ```text
 > EVENT user_alice ADD item1 100
@@ -116,7 +116,15 @@ OK EVENT
 OK EVENT
 ```
 
-`ADD` accumulates, `SET` replaces the stored score for that item in that context, and `DEL` removes it. What each does to the co-occurrence graph is described in [events-and-co-occurrence.md](./events-and-co-occurrence.md).
+A context holds one state per item, and each verb is a transition of it:
+
+| Verb | New score of the item in the context |
+|---|---|
+| `ADD n` | the current score plus `n`, saturating at 100 |
+| `SET n` | `n` |
+| `DEL` | 0; the item stays in the context as seen, with no signal |
+
+An event that leaves the state as it is, with the same score and a timestamp no later than the stored one, is answered `OK EVENT` like a duplicate, is not written to the WAL and does not change co-occurrence or popularity. Re-sending a `SET` or `DEL` with the same `timestamp=` is therefore idempotent. The same score with a newer timestamp, which includes an event without `timestamp=`, updates the state's recency only. `events.ctx_buffer_size` is the number of distinct items a context keeps. What each transition does to the co-occurrence graph and to popularity is described in [events-and-co-occurrence.md](./events-and-co-occurrence.md).
 
 Both identifiers are validated: neither may be empty, and neither may carry a byte at or below `0x20` or the `0x7F` delete byte, because such a byte in an ID lets one ingestion surface corrupt another's framing. Bytes at or above `0x80` are left alone, so multi-byte UTF-8 identifiers work. A space-delimited command cannot carry either violation, so these rejections are reached through the JSON surface rather than from here.
 
@@ -191,13 +199,13 @@ ITEMDEL <id>
 
 Permanently deletes an item from every store:
 
-- its events in every context buffer
+- its state in every context
 - its co-occurrence row and every edge that points at it
 - its popularity score
 - its vector and ANN entry
 - its metadata
 
-A context whose buffer held nothing else disappears with it. The ID then stays on a deleted list with no way back.
+A context that held no other item disappears with it. The ID then stays on a deleted list with no way back.
 
 ```text
 > ITEMDEL flange
@@ -218,9 +226,26 @@ After the delete, each command treats the ID as follows:
 
 Registration writes fail loudly because a periodic sync job that re-sends a deleted item is a bug in that job; a refused write keeps the item from coming back silently. Events are dropped quietly because they arrive late from clients that cannot know about the delete.
 
-The stores are cleared one after another, so a search running at the same moment can see the item partly removed — its events gone and its vector still present. A write cannot bring it back in between, because the ID is on the deleted list before any store is touched.
+The stores are cleared one after another, so a search running at the same moment can see the item partly removed — its states gone and its vector still present. A write cannot bring it back in between, because the ID is on the deleted list before any store is touched.
 
 The deleted list is part of the snapshot. Loading a snapshot taken before an `ITEMDEL` brings the item back; [persistence.md](./persistence.md#restoring-after-itemdel) describes what to do about that.
+
+### `CTXDEL`
+
+```text
+CTXDEL <ctx>
+```
+
+Forgets a context: the command subtracts the contribution of every state the context holds from co-occurrence and popularity, then removes the states and the context. The context identifier follows the rules of an `EVENT` context.
+
+```text
+> CTXDEL user_alice
+OK CTXDEL
+```
+
+The reply is the same whether or not the server knew the context, and an unknown context is not written to the WAL, so a repeated `CTXDEL` does nothing. A known one is logged to the WAL before it is applied, and the cached results of every item it held are invalidated. `CTXDEL` is a write command: it needs the write privilege and is refused while a lock-mode save holds the stores.
+
+What is subtracted is what the context's state table still holds. A state that `events.ctx_buffer_size` or `events.max_contexts` already dropped, a pair trimmed by `events.max_neighbors_per_item` or `events.min_support`, a negative signal and a value loaded from a snapshot of an older format cannot be taken back exactly; [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) lists them. The cost grows with the square of the number of states in the context, about 5,000 pairs for 100 states and about 50 million at the 10,000 limit, and other writes wait while it runs. The HTTP form is `DELETE /context`.
 
 ## Search commands
 
@@ -278,6 +303,8 @@ An ID with no vector cannot seed a `using=vectors` search. Under `using=fusion` 
 ERROR Query vector not found: nosuch
 ```
 
+`using=events` never consults the vector store, so an ID with no co-occurrence neighbours, including one nvecd has never seen, answers `OK RESULTS 0` instead of an error. A deployment that has no vectors therefore adds `using=events` to every `SIM` and `REC`; the default `fusion` mode answers an ID without vectors only when it has co-occurrence candidates. The HTTP routes take the same choice as `mode` and answer `404` where TCP answers `Query vector not found`.
+
 The three modes are described in [vector-search.md](./vector-search.md) and [fusion.md](./fusion.md).
 
 ### `SIMV`
@@ -320,19 +347,21 @@ REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>
                   [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
 ```
 
-Recommends items for a context, using the items in that context's event buffer as the query. The reply has the same shape as `SIM`. `using=`, `adaptive=`, `filter=` and `min_score=` behave as they do on `SIM`; the two options only `REC` takes are:
+Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`. `using=`, `adaptive=`, `filter=` and `min_score=` behave as they do on `SIM`; the two options only `REC` takes are:
 
 | Option | Values | Default |
 |---|---|---|
 | `seeds=` | integer from 1 to 10000 | every seed |
 | `exclude_seen=` | `on`, `off` | `on` |
 
-The seeds are chosen from the context's event buffer, in arrival order:
+The seeds are chosen from the context's states:
 
-- An item is a seed when its latest event in the buffer is not a `DEL` and its weight is positive.
-- Its weight is the sum of the scores of its `ADD` and `SET` events, each decayed by `events.temporal_half_life_sec` relative to the newest timestamp in the buffer. The half-life applies here whether or not `events.temporal_cooccurrence` is on.
-- Seeds are ordered by the arrival of their latest event, newest first, and `seeds=<n>` keeps the first `n`. Arrival order, not the `timestamp=` value, decides both this order and whether a `DEL` cancels an `ADD`.
+- An item is a seed when its current score is positive. An item at score 0, which is what `DEL` leaves, is not a seed.
+- Its weight is its score, decayed by `events.temporal_half_life_sec` relative to the newest timestamp among the context's states, a state at score 0 included. The half-life applies here whether or not `events.temporal_cooccurrence` is on.
+- Seeds are ordered by their timestamp, newest first, a tie going to the state changed more recently, and `seeds=<n>` keeps the first `n`. The `timestamp=` of the events decides the order, so a bulk import stamped in the past does not push recent activity out of the seeds.
 - The kept weights are normalized to sum to 1.
+
+A bulk import that stamps every event with one timestamp gives all its states the same recency. The first later event is then weighted against them with the whole elapsed time discounted at once, so the age of that import timestamp sets how much the import counts against live activity.
 
 Each mode then scores candidates as follows:
 
@@ -340,7 +369,7 @@ Each mode then scores candidates as follows:
 - **vectors**: one seed with a vector is used exactly as `SIM` would use it. With several, the query is the weighted mean of their vectors (unit-normalized first when the metric is cosine), searched like `SIMV`.
 - **fusion**: both lists are cut to the same per-source depth `SIM` uses and blended the same way. `adaptive=on` takes its maturity from the seeds' neighbour counts, weighted the same way.
 
-With `exclude_seen=on`, every item in the buffer is excluded from the results, a deleted one included. With `off`, buffered items can be returned, and a seed can come back as the neighbour of another seed.
+With `exclude_seen=on`, every item the context holds a state for is excluded from the results, one at score 0 included. With `off`, those items can be returned, and a seed can come back as the neighbour of another seed.
 
 ```text
 > EVENT dave ADD widget 100 timestamp=1767225600
@@ -366,11 +395,11 @@ widget 5000.0000
 flange 4750.0000
 ```
 
-Both of carol's items have weight 100 at the same timestamp, so each is a seed of weight 0.5. `flange` co-occurs with `widget` at 100 × 95 = 9500 in dave's buffer and scores 0.5 × 9500 = 4750. The two seeds co-occur with each other at 100 × 100 = 10000 in carol's buffer, so with `exclude_seen=off` each comes back as the other's neighbour at 0.5 × 10000 = 5000.
+Both of carol's items have weight 100 at the same timestamp, so each is a seed of weight 0.5. `flange` co-occurs with `widget` at 100 × 95 = 9500 in dave's context and scores 0.5 × 9500 = 4750. The two seeds co-occur with each other at 100 × 100 = 10000 in carol's context, so with `exclude_seen=off` each comes back as the other's neighbour at 0.5 × 10000 = 5000.
 
 An unknown context, a context with no seeds, and a search with no candidates all answer `OK RESULTS 0`, never an error. `using=vectors` with no seed that has a vector is also an empty result, unlike `SIM`, which reports `Query vector not found` in the same situation. Under the default `using=fusion`, seeds without vectors leave the answer to the events side alone. An application that gets an empty answer can fall back to `TOP`.
 
-When the buffer holds a single item, `exclude_seen` is `on` and `SIM` on that item succeeds, `REC` returns exactly what `SIM <item>` with the same options returns, in all three modes. With `exclude_seen=off` the item can come back as its own vector neighbour.
+When the context holds a single item, `exclude_seen` is `on` and `SIM` on that item succeeds, `REC` returns exactly what `SIM <item>` with the same options returns, in all three modes. With `exclude_seen=off` the item can come back as its own vector neighbour.
 
 ### `TOP`
 
@@ -378,7 +407,7 @@ When the buffer holds a single item, `exclude_seen` is `on` and `SIM` on that it
 TOP <top_k> [filter=<expr>] [exclude=<id>|<id>...] [diversify=<field>:<n>]
 ```
 
-Returns the most popular items, score descending and ties by ascending ID. An item's popularity is the sum of the scores of every stored `ADD` and `SET` event for it, across all contexts. `DEL` does not subtract: `SET 80`, then `SET 20`, then `DEL` leaves 100. The score measures how much reaction an item drew, not its current state.
+Returns the most popular items, score descending and ties by ascending ID. An item's popularity is the sum, across all contexts, of the score each context currently holds for it. It follows the states, not the events: `SET 80` followed by `SET 20` leaves 20, `DEL` takes the item's score in that context back to 0, and `CTXDEL` removes the whole context's share.
 
 ```text
 > TOP 2
@@ -387,13 +416,13 @@ widget 300.0000
 gasket 180.0000
 ```
 
-Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha` and drops scores below `1e-6`, and with `events.decay_interval_sec: 0` the score is a running total. Pruning does not touch it. An item that has received no `ADD` or `SET` event with a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
+Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha`, an item whose score falls to `1e-6` or below drops out, and with `events.decay_interval_sec: 0` the score does not age. Pruning does not touch it. An item that no context holds at a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
 
 `TOP` takes neither `min_score=`, `using=` nor `adaptive=`, which are answered `Invalid TOP option: <token>`, and it refuses `explain=` with `explain option is not supported`. Its results are not cached.
 
 ### `exclude=`
 
-`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. The list may not be empty or contain an empty entry, and it holds at most 1000 IDs, counted before duplicates are collapsed. An ID containing `|` cannot be written here; the HTTP surface takes the list as a JSON array and has no such limit.
+`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. An empty list, `exclude=` with nothing after the equals sign, excludes nothing and is answered like a request without the option. An entry may not be empty, and the list holds at most 10000 IDs, counted before duplicates are collapsed. An ID containing `|` cannot be written here; the HTTP surface takes the list as a JSON array and has no such limit. The request as a whole is still bounded by `performance.max_query_length`, so very long IDs reach that limit before the count.
 
 A `SIM` or `SIMV` with a non-empty `exclude=` neither reads nor fills the query cache.
 
@@ -494,6 +523,7 @@ cmdstat_vecset: calls=0,failed=0
 cmdstat_vecdel: calls=0,failed=0
 cmdstat_metaset: calls=0,failed=0
 cmdstat_itemdel: calls=0,failed=0
+cmdstat_ctxdel: calls=0,failed=0
 cmdstat_rec: calls=0,failed=0
 cmdstat_top: calls=0,failed=0
 cmdstat_info: calls=1,failed=0
@@ -520,10 +550,39 @@ vector_count: 0
 event_count: 0
 deleted_items: 0
 deleted_item_events_dropped: 0
+
+# Maintenance
+decay_runs: 0
+decay_last_duration_ms: 0
+decay_last_time: 0
+co_pairs: 0
+sweep_passes: 0
+sweep_removed: 0
+contexts_evicted: 0
+context_states_evicted: 0
+snapshot_last_size_bytes: 0
+snapshot_last_duration_ms: 0
 END
 ```
 
-`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot.
+`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot. `event_count` is the number of events that changed a context's state; an event that changed nothing, and one the deduplication window dropped, is not in it.
+
+The `# Maintenance` section reports the background work on the co-occurrence index and the snapshots. HTTP `/info` carries the same figures in its `maintenance` object and `/metrics` as the `nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*` series; [http-api.md](./http-api.md) maps each name.
+
+| Line | Meaning |
+|---|---|
+| `decay_runs` | decays applied with a factor below 1 since start; a catch-up after downtime counts once, and decays replayed from the WAL count |
+| `decay_last_duration_ms` | how long the newest decay held the index exclusively, which is the longest a reader waited on it |
+| `decay_last_time` | Unix time of the newest decay, 0 when none was applied |
+| `co_pairs` | directed edges stored, including those below the threshold that the sweep has not removed yet, so each pair counts twice |
+| `sweep_passes` | complete passes of the background sweep over the index |
+| `sweep_removed` | edges the sweep removed |
+| `contexts_evicted` | contexts evicted by `events.max_contexts` |
+| `context_states_evicted` | states dropped by `events.ctx_buffer_size` |
+| `snapshot_last_size_bytes` | size of the newest successful snapshot, 0 before the first |
+| `snapshot_last_duration_ms` | how long that snapshot took |
+
+A `co_pairs` that keeps growing while `sweep_passes` does not move means the sweep cannot finish a pass between writes; search results are unaffected, because values under the threshold are never returned, and only memory reclamation is late.
 
 ### `CONFIG`
 
@@ -608,10 +667,13 @@ status: completed
 filepath: /var/lib/nvecd/snapshots/nvecd.nvec
 start_time: 1788427643
 end_time: 1788427643
+file_size: 465
 END
 ```
 
-The `in_progress` state adds `pid`, and the `failed` state adds `error`.
+The `in_progress` state adds `pid`, and the `failed` state adds `error`. `completed` adds `file_size`, the size of the published file in bytes, which for a fork save is read once the parent has seen the child exit.
+
+A fork-mode `DUMP SAVE` returns before the file exists, so the way to know that a background save finished is to poll `DUMP STATUS` until `status` is `completed` and `filepath` names the file that was requested, then read `file_size`; `failed` carries the reason in `error`. `INFO` reports the same size as `snapshot_last_size_bytes` once a snapshot has succeeded.
 
 `DUMP LOAD` replaces the live stores with the snapshot's contents, rebuilds the ANN index and clears the cache. With a WAL configured it also makes that snapshot the recovery base and discards the pre-load WAL tail; without one, restart recovery picks the newest snapshot by modification time as usual. `DUMP VERIFY` checks integrity without loading. `DUMP INFO` reads the header. Starting from an empty server:
 
@@ -627,16 +689,16 @@ OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/nvecd.nvec
 
 > DUMP INFO nvecd.nvec
 OK DUMP_INFO /var/lib/nvecd/snapshots/nvecd.nvec
-version: 2
+version: 3
 stores: 6
 flags: 16
-file_size: 374
+file_size: 465
 timestamp: 1795872917
 has_statistics: false
 END
 ```
 
-While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET` and `ITEMDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC` and `TOP` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same five writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
+While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC` and `TOP` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
 
 ### `CACHE`
 
@@ -785,7 +847,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `NOAUTH Authentication required` | write or admin command on an unauthenticated connection |
 | `ERR invalid password` | `AUTH` with the wrong password |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` is publishing |
-| `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL`, `METASET` or `ITEMDEL` while a lock-mode `DUMP SAVE` holds the stores |
+| `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `CTXDEL` while a lock-mode `DUMP SAVE` holds the stores |
 | `READONLY Persistence failure; writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |
 | `AUTH requires 1 argument: <password>` | `AUTH` with nothing after the separator |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` arity |
@@ -799,7 +861,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Invalid timestamp value: <v>` | `timestamp=` that is not unsigned decimal digits fitting 64 bits |
 | `Invalid option: <t> (expected timestamp=<value>)` | the token after the score (or after the ID for `DEL`) is not `timestamp=` |
 | `Context cannot be empty` / `ID cannot be empty` | empty `EVENT` context or item ID |
-| `Context must not contain whitespace or control characters` | `EVENT` or `REC` context carrying a byte at or below `0x20`, or `0x7F` |
+| `Context must not contain whitespace or control characters` | `EVENT`, `CTXDEL` or `REC` context carrying a byte at or below `0x20`, or `0x7F` |
 | `ID must not contain whitespace or control characters` | the same rule for an `EVENT` item ID, for the ID of `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `SIM`, and for each `exclude=` entry |
 | `VECSET requires at least 2 arguments: <id> <floats>` | `VECSET` arity |
 | `Invalid float: <t>` | float token with trailing characters (a hex spelling included), a non-finite spelling such as `nan` or `inf`, or a magnitude beyond the float range |

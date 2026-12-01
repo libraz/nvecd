@@ -46,11 +46,11 @@ An in-memory search engine that keeps two signals about the same items: the vect
 # 2) widget (score: 0.6139)
 ```
 
-A co-occurrence score is the accumulated product of the paired event weights — `flange` scores 9500 because one context held it alongside `widget` at 95 and 100. It is a raw sum, not a similarity in `[0, 1]`. Fusion normalizes each side before blending, which is why the third query reorders the first one's answer: `gasket` gains a vector and overtakes the vectorless `flange`.
+A co-occurrence score is the sum, over contexts, of the product of the paired item scores — `flange` scores 9500 because one context held it alongside `widget` at 95 and 100. It is a raw sum, not a similarity in `[0, 1]`. Fusion normalizes each side before blending, which is why the third query reorders the first one's answer: `gasket` gains a vector and overtakes the vectorless `flange`.
 
 Co-occurrence works from the first event, with no embedding model and no training step. Vectors are optional and can be added later. When both are present, `using=fusion` blends them, and the blend can follow each item's data density instead of a fixed weight, so a new item is ranked mostly by its vector and a well-observed one mostly by its behaviour.
 
-Events carry a timestamp and decay, so associations age out on their own. Results can be narrowed by item metadata, capped per metadata value, and cut off below a score. `REC` recommends from a user's recent events, `TOP` ranks items by popularity, and `ITEMDEL` removes an item from every store for good.
+Events carry a timestamp and decay, so associations age out on their own. Results can be narrowed by item metadata, capped per metadata value, and cut off below a score. `REC` recommends from a user's recent events, `TOP` ranks items by popularity, `CTXDEL` forgets a context and takes its contribution back out, and `ITEMDEL` removes an item from every store for good.
 
 ## Use cases
 

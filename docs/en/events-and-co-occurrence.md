@@ -2,9 +2,9 @@
 
 nvecd derives item-to-item association from behaviour: items that appear in the
 same context are treated as related, and the strength of that relation is a
-score that accumulates over time. This page covers what a context is, what the
-three event verbs mean, how the pairwise score is computed, and what the
-retention bounds discard.
+score built from what each context currently holds. This page covers what a
+context is, what the three event verbs mean, how the pairwise score is computed
+and taken back, and what the retention bounds discard.
 
 ![Items that appear in the same context accumulate a symmetric pairwise score](../images/co-occurrence.svg)
 
@@ -14,15 +14,19 @@ here is described alongside its range in [configuration.md](./configuration.md).
 ## Contexts
 
 A context is the grouping key of an `EVENT` command — its first argument. Every
-event carries one, and two events count as co-occurring only when they are in
-the same context and both are present in that context's buffer at the moment the
-later one arrives.
+event carries one, and two items co-occur when the same context holds a state
+for both of them.
+
+A context holds at most one state per item: the item's current score and the
+timestamp of the newest event applied to it. The co-occurrence index is derived
+from those states, so a context's contribution to it is a function of what the
+context holds now rather than of the events that led there.
 
 A context is an opaque identifier. What it should be depends on what "related"
 means for the workload: a user ID groups items one person interacted with, a
 session ID groups items seen in one visit, an order ID groups items bought
 together. Narrower contexts produce sharper associations from fewer events;
-wider ones accumulate faster but blur unrelated interests together. Contexts do
+wider ones fill the index faster but blur unrelated interests together. Contexts do
 not nest and are not enumerated at query time — the co-occurrence index they feed
 is global, so `SIM` never takes a context argument.
 
@@ -41,139 +45,194 @@ EVENT user1 DEL item42
 Each returns `OK EVENT`. All three accept a trailing `timestamp=<unix_seconds>`;
 without it the server stamps the event with its own clock.
 
-`ADD` is the stream verb — a click, a view, a play. It is deduplicated by a time
-window: a repeat of the same `(context, item, score)` triple within
-`dedup_window_sec` is counted and dropped. Outside that window the same triple is
-a new event and contributes again, so `ADD` is idempotent only within the window.
+Every verb is a transition of the item's state in that context. `old` is the
+item's current score there, or 0 when the context holds no state for it:
 
-`SET` is the state verb — a rating, a like, a bookmark. It is deduplicated by
-last value: a repeat with a score the context already holds for that item is
-dropped, regardless of elapsed time. Re-sending the same `SET` is therefore a
-no-op, and changing the score is always a new event. The last values live in a
-bounded cache that a restart rebuilds from the events still in each context's
-buffer, so a `SET` whose event has already left the buffer is applied again
-after a restart.
+| Verb | New score | Use |
+|---|---|---|
+| `ADD n` | `min(100, old + n)` | a click, a view, a play; repeats build up and saturate at 100 |
+| `SET n` | `n` | a rating, a like, a bookmark; overwrites |
+| `DEL` | `0` | an unlike, a removed bookmark, a dismissed recommendation |
 
-`DEL` is the removal verb — an unlike, a removed bookmark, a dismissed
-recommendation. It carries no score: the server stores it with a score of exactly
-0, and the protocol has no score slot for it. It is deduplicated by a deletion
-flag: a second `DEL` for the same item in that context is dropped only when no
-`ADD` or `SET` for that item was accepted since the first one. An accepted `ADD`
-or `SET` makes the item present again, so the next `DEL` is a new removal.
-Because its stored score is 0, a `DEL` never adds a positive pairwise
-contribution. With `negative_signals` enabled it does the opposite — see
-[Negative signals](#negative-signals).
+`DEL` carries no score slot. It leaves a state with score 0 in the context
+rather than removing the state: the item still counts as seen, so `REC`
+with `exclude_seen` keeps it out of the results, but it no longer takes part in
+any pair and is not a seed. A state with score 0 is also what `SET <ctx> <item> 0`
+and `ADD <ctx> <item> 0` on a new item leave behind. Forgetting a whole context
+is `CTXDEL`.
 
-Scores on `ADD` and `SET` are integers in the inclusive range 0–100, checked both
-at parse time and in the event store. A score of 0 is accepted, but its pairwise
-contribution is 0 and no pair is created from it.
+The new timestamp is the later of the state's current timestamp and the event's,
+so an event that arrives late never makes a state look older. Scores on `ADD` and
+`SET` are integers in the inclusive range 0–100, checked both at parse time and in
+the event store.
+
+### Events that change nothing
+
+An event that leaves the item's state exactly as it is — the same score and a
+timestamp no later than the stored one — is not stored, not written to the
+write-ahead log and answered `OK EVENT`, like any other deduplicated event. It
+is counted in `deduped_events` rather than in the `event_count` that `INFO`
+reports. Re-sending a `SET` or a `DEL` with the same `timestamp=` is therefore
+idempotent whatever the time between the two, and replaying a seeding run that
+carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
+an item that has a state is the same no-op.
+
+An event that carries the same score and a newer timestamp is stored and
+logged, because it moves the state's recency, which decides its place in the
+context's list and its weight as a `REC` seed. It does not change the score, so it
+does not move the state's position in the decay schedule, and with
+`temporal_cooccurrence` disabled it changes no co-occurrence or popularity value.
+An event without `timestamp=` carries the server's clock and counts as newer, so a
+repeated `SET` without a timestamp is of this kind. To make an item count as
+freshly engaged again, send `DEL` and then `SET`.
 
 ## The path an event takes
 
-![An event is validated, deduplicated, appended to its context buffer, then scored against the buffer's prior contents](../images/event-path.svg)
+![An event is validated, deduplicated, applied to its context's state list, then scored against the other states](../images/event-path.svg)
 
-An accepted event is appended to its context's ring buffer, and only then scored:
-the new event is paired with each event that was already in the buffer, once per
-pair, and the resulting contribution is written into both directions of the
-symmetric matrix. The buffer contents are captured under the same lock that
-performs the append, so two events arriving concurrently in one context each see
-a distinct prior view and neither pair is lost or double-counted.
+An accepted event is applied to its context's state list, and the change is then
+scored: the new state is compared with the state it replaces, and each other state
+in the context contributes the difference to the pair it forms with the item. The
+state list and the resulting transition are captured under the same lock, so
+two events arriving concurrently in one context each see a distinct prior view
+and neither pair is lost or double-counted.
 
-Pairing is incremental, never a re-scan: an event that is already in the buffer
-is not re-paired with its neighbours when the next one arrives.
+Scoring is incremental: only the pairs of the changed item are touched, and
+states that did not change are not re-paired.
 
-### The ring buffer
+### The state list
 
-Each context owns a fixed-size ring buffer holding `ctx_buffer_size` events
-(default 50). When it is full, the oldest event is overwritten.
+Each context owns a list of item states, ordered by when each was last changed,
+oldest first. `ctx_buffer_size` (default 50) is the number of distinct items a
+context keeps. Memory is allocated as states arrive, so a context with three
+items holds three states regardless of the limit.
 
-An overwritten event stops participating: it is no longer paired against
-anything that arrives later. Contributions it already made stay in the matrix.
-The buffer size is therefore the co-occurrence window — with the default of 50,
-an item pairs only with the 50 most recent items in the same context. Raising it
-widens the association but makes each event cost more, because every new event
-is scored against the whole buffer.
+A changed state moves to the end of the list. When the list is full and an
+event arrives for a new item, the state at the front, the one changed longest ago,
+is dropped. A dropped state no longer takes part in later scoring, and the
+contribution it already made is not taken back; it fades with decay. An event
+for an item the context already holds never drops anything.
+
+`ctx_buffer_size` bounds how many items a pair can be drawn from within one
+context, so it also bounds the cost of one event: scoring compares the changed
+item with every other state in the list.
 
 ### Deduplication
 
-`ADD` uses a bounded LRU cache of `dedup_cache_size` entries (default 10000) keyed
-by `(context, item, score)`, holding the latest timestamp among the accepted events for that triple; a deduplicated repeat does not refresh it, so a burst of repeats cannot extend the window.
-`SET` and `DEL` use a separate state cache of the same size keyed by
-`(context, item)`, holding the last score or a deleted flag.
+`ADD` repeats inside a time window are dropped before the transition is
+computed. A bounded LRU cache of `dedup_cache_size` entries (default 10000), keyed
+by `(context, item, score)`, holds the latest timestamp among the accepted events for
+that triple; a repeat of the same triple within `dedup_window_sec` is counted and
+dropped, and a deduplicated repeat does not refresh the entry, so a burst of
+repeats cannot extend the window.
 
-Setting `dedup_cache_size` to 0 disables both caches. That removes the `ADD` time
-window and also removes `SET`/`DEL` idempotency, so a repeated `SET` starts
-contributing a second time. Setting `dedup_window_sec` to 0 disables only the
-`ADD` window and leaves the state cache in place.
+Idempotency of `SET` and `DEL` does not use the cache. It follows from the state
+list, as described above, and holds with `dedup_cache_size` at 0.
 
-A deduplicated event is still an accepted command: it is counted in the
-`event_count` that `INFO` reports, and it is not written to the write-ahead log.
-What it does not do is enter the buffer or change any score.
+Setting `dedup_cache_size` to 0 disables the `ADD` window. Setting
+`dedup_window_sec` to 0 disables it as well. Without the window, a repeated `ADD`
+is applied each time and raises the score until it saturates at 100.
+
+After a restart from a snapshot the cache starts empty, because a snapshot holds
+states and not the events that produced them, so an `ADD` re-sent shortly after
+a restart is not deduplicated by the window. Events replayed from the write-ahead
+log seed the cache as they are applied.
+
+A deduplicated event is still an accepted command, and it is not written to the
+write-ahead log. What it does not do is change a state or a score.
 
 ## How the pairwise score is computed
 
-For a newly stored event `e` and each prior event `p` in the same context buffer
-where `p.item != e.item`:
+A context contributes to the edge between items `i` and `j` when it holds a state
+for both, with scores `s_i` and `s_j`:
 
 ```text
-contribution = e.score * p.score
+contribution = s_i * s_j
 ```
 
-That value is added to `score[e.item][p.item]` and to `score[p.item][e.item]` —
-the matrix is symmetric, and both directions always carry the same number. With
-the 0–100 score bound, one pair contributes at most 10000. A contribution of
-exactly 0 is skipped rather than stored, so a zero-score event never creates an
-entry.
+The edge in the index is the sum of the contributions of every context, and it is
+stored in both directions, so the matrix is symmetric and both directions always
+carry the same number. With the 0–100 score bound, one context contributes at most
+10000 to a pair. A pair with a zero contribution creates no edge.
 
-With `temporal_cooccurrence` enabled, the contribution is additionally weighted
-by the age of each event relative to the newer of the two:
+An event changes a context's contributions by the difference between the new
+state and the one it replaces. Setting an item from 40 to 70 adds
+`(70 - 40) * s_j` to each of its pairs; setting it to the value it already has
+adds nothing. An item's popularity, which `TOP` ranks by, is built the same way:
+the sum of its current scores over every context.
+
+With `temporal_cooccurrence` enabled, a contribution is additionally weighted by
+the distance between the two states' timestamps:
 
 ```text
-t_max        = max(e.timestamp, p.timestamp)
-decay(t)     = max(2^(-(t_max - t) / temporal_half_life_sec), 1e-6)
-contribution = e.score * p.score * decay(e.timestamp) * decay(p.timestamp)
+contribution = s_i * s_j * max(2^(-|t_i - t_j| / temporal_half_life_sec), 1e-6)
 ```
-
-The newer event's factor is 1, so the product reduces to
-`2^(-|e.timestamp - p.timestamp| / temporal_half_life_sec)`.
 
 The quantity being decayed is the interval *within the pair*, not how old either
-event is. Two events a half-life apart contribute half as much as two
-simultaneous ones — but two events that are both a year old and were recorded
-seconds apart decay by nothing at all. `temporal_half_life_sec` therefore answers
-"how far apart may two actions be and still count as one behaviour", not "how
-long should an association last". The latter is the decay scheduler's job, below.
+state is. Two states a half-life apart contribute half as much as two simultaneous
+ones, but two states that are both a year old and were recorded seconds apart
+decay by nothing at all. `temporal_half_life_sec` therefore answers "how far apart
+may two actions be and still count as one behaviour", not "how long should an
+association last". The latter is the decay scheduler's job, below.
 
-The weighting is computed per pair from the two timestamps alone, so it does not
-depend on when the events arrived relative to each other, and the floor of `1e-6`
-keeps a widely separated pair from vanishing into exactly zero. The default
+The weighting is computed per pair from the two timestamps alone, and the floor of
+`1e-6` keeps a widely separated pair from vanishing into exactly zero. The default
 half-life is 86400 seconds.
 
 `SIM ... using=events` returns the neighbours of the queried item sorted by this
-accumulated score, descending, with non-positive scores excluded.
+score, descending, with non-positive scores excluded. An item the index does not
+know is not an error in this mode: the answer is an empty result.
 
 ## Decay
 
 Two mechanisms reduce old associations. They are independent, they measure
 different things, and conflating them is the natural mistake.
 
-`temporal_cooccurrence` weights each pair at write time by the gap between the
-two events, as above. It never touches a score already in the matrix, and it does
-not know or care how old the pair is in absolute terms. Absolute ageing is the
-other mechanism's job.
+`temporal_cooccurrence` weights each pair by the gap between the two states'
+timestamps, as above. It does not know or care how old the pair is in absolute
+terms. Absolute ageing is the other mechanism's job.
 
-The decay scheduler works on the matrix itself, and it is the one that ages
-associations out. Every `decay_interval_sec` seconds (default 3600) it multiplies
-every score by `decay_alpha` (default 0.99)
-and erases any entry whose absolute value falls below `min_support` — or below
-`1e-6` when `min_support` is 0. An item left with no neighbours is removed from
-the index. Every tenth cycle it also runs a full prune, applying
-`max_neighbors_per_item` across the whole index rather than only to items touched
-by a write.
+The decay scheduler ages the whole index. Every `decay_interval_sec` seconds
+(default 3600) it multiplies every score, co-occurrence and popularity alike, by
+`decay_alpha` (default 0.99). The multiplication is lazy: the index advances a
+single decay position in constant time, whatever its size, and a value is brought
+up to date when it is next read or written. Readers and writers are not held up
+by a decay pass, and the cost does not grow with the number of edges.
 
-Setting `decay_interval_sec` to 0 disables the scheduler. Scores then accumulate
-without bound, nothing ages out, and `min_support` is applied only to items
-touched by a write.
+A background sweep reclaims what decay leaves behind. It runs in short slices
+every 200 ms, removes every edge whose effective absolute value has fallen below
+`min_support`, or below `1e-6` when `min_support` is 0, removes the popularity
+entries that fell to `1e-6` or below, and drops items left with no neighbours.
+The sweep pauses while a background snapshot is being written and while writes are
+refused. Search results never include a value below the threshold,
+so the sweep affects memory use and not answers. `INFO` reports its progress as
+`sweep_passes` and `sweep_removed`.
+
+The size-based bound `max_neighbors_per_item` is applied to the rows a write
+touches, and once more after a snapshot is loaded. It is not part of the decay
+pass.
+
+The schedule survives restarts. The index records the time of the newest decay,
+and the snapshot and the write-ahead log carry it. On start the scheduler reads
+that time, and when `n` whole intervals have elapsed since then it applies
+`decay_alpha` to the power of `n` in one step and schedules the next decay one
+interval after the last one it accounts for. A server that was down for three and
+a half hours with `decay_interval_sec: 3600` therefore decays three intervals' worth
+immediately on start, and the next decay falls half an hour later. A restart
+changes nothing about how much an association has aged. When no decay has ever
+been applied, the scheduler records the current time without decaying anything, and
+the schedule counts from there. Every later tick applies the same rule, so a tick
+skipped while writes were refused is made up at the next one.
+
+The scheduler refuses to decay when the clock cannot be trusted: when the wall
+clock is earlier than the recorded time of the last decay, or more than 366 days
+ahead of it. It logs the error event `decay_clock_untrusted` with the two times
+and tries again at the next tick, so a corrected clock resumes decay without
+intervention. A catch-up long enough to bring the factor to zero clears the index,
+which is the correct limit of a long enough stop.
+
+Setting `decay_interval_sec` to 0 disables the scheduler. Scores then keep their
+value indefinitely and nothing ages out, but the background sweep still runs.
 
 `decay_alpha` must be finite and within 0–1 inclusive; any other value is
 rejected at config load, so the server does not start with it. A `decay_alpha`
@@ -181,37 +240,75 @@ of exactly 0 clears the entire index on the next cycle.
 
 ## Negative signals
 
-With `negative_signals` enabled, a `DEL` does more than stop contributing: for
-each event `p` still in the context buffer, `p.score * negative_weight`
-(default 0.5) is subtracted from both directions of the pair between the deleted
-item and `p`.
+With `negative_signals` enabled, a `DEL` that changes the state of an item whose
+score was positive, or that the context had not seen, does more than stop
+contributing: for each other state `p` in the context with a positive
+score, `p.score * negative_weight` (default 0.5) is subtracted from both directions
+of the pair between the deleted item and `p`. This subtraction is a penalty on top of
+taking back the item's own contribution, and it is not undone by anything later.
 
 A score driven to zero or below is kept in the matrix but excluded from search
 results, which return only positive scores. It stays subtractable, so repeated
 removals push it further down, and it survives a snapshot round trip — the
 baseline a negative signal established is not silently reset by a restart. Decay
-moves a negative score back toward zero along with everything else, and prunes it
-once its absolute value drops below the threshold.
+moves a negative score back toward zero along with everything else, and the sweep
+removes it once its absolute value drops below the threshold.
+
+## Retraction
+
+Because the index is defined by the states of the contexts, a state can be taken
+back. A `DEL` subtracts the contribution of the state it zeroes from every pair
+and from the popularity of the item, as of the moment that contribution was
+added, so the item is left with exactly what the other states give it. Setting an
+item to 0 and setting it back to its value in a loop leaves no trace in the index.
+
+`CTXDEL <ctx>` takes back an entire context: it subtracts the contribution of every
+state the context holds, then removes the context and its states. The HTTP form
+is `DELETE /context` with `{"ctx": "<ctx>"}`. Both are written to the write-ahead
+log and answer success, `OK CTXDEL` over TCP, whether or not the context
+existed, so a repeated `CTXDEL` does nothing. Cached search results that involve
+the context's items are invalidated.
+
+The cost of `CTXDEL` grows with the square of the number of states in the context,
+because every pair of states is retracted once: 100 states mean 4,950 pairs, and
+a context at the `ctx_buffer_size` limit of 10,000 means about 50 million. Other
+writes wait while it runs, reads continue between steps. Keep `ctx_buffer_size`
+modest on a deployment that deletes contexts.
+
+Retraction is exact for what the state table still holds, and approximate where
+the table no longer reaches:
+
+- A pair whose edge was removed by `max_neighbors_per_item` or `min_support` has
+  no value left to subtract. A retraction never drives an edge below zero, so
+  it takes back nothing on such a pair, and it can take away a part of what other
+  contexts added to the same edge after the trim.
+- A state dropped by `ctx_buffer_size` or by `max_contexts` keeps the contribution
+  it made. It is no longer in the table to be taken back, so it only fades with
+  decay.
+- A negative signal is a penalty rather than a contribution and is not taken back.
+- Edges and popularity loaded from a snapshot written by an older version are not
+  tracked. Changing or deleting a state loaded from such a snapshot does not
+  subtract the carried-over amount, and only the contributions added after the
+  load can be taken back.
 
 ## Retention bounds
 
 Three bounds cap what the index and the event store retain. All three default to
-unlimited, and all three discard data permanently when they bite.
+unlimited or to a fixed size, and all three discard data permanently when they bite.
 
 `max_neighbors_per_item` and `min_support` both judge an edge by its *absolute*
 score, so an edge pushed negative by a removal is trimmed on magnitude rather
 than sign. Both run inside the same write lock as the update that triggered them,
 once for each ID that update touched. Trimming is part of the write, not a later
-sweep — the only thing deferred to the decay scheduler is applying the bounds to
-items no write has touched.
+sweep.
 
 `max_neighbors_per_item` caps the neighbour list of a single item. When an item
 exceeds it, its neighbours are sorted by absolute score and everything past the
 cap is erased — from that item and from the reverse direction on each dropped
 neighbour. The dropped pairs are gone: they cannot be returned by a later query
-and will only reappear if the two items co-occur again. Because a write grows
-both endpoints of every new edge, both are checked, so a popular hub is trimmed
-even when the item that just arrived is small. This is the main lever on
+and will only reappear if the two items are scored together again. Because a write
+grows both endpoints of every new edge, both are checked, so a popular hub is
+trimmed even when the item that just arrived is small. This is the main lever on
 co-occurrence memory, which grows with the number of distinct pairs, not with the
 number of events.
 
@@ -223,19 +320,25 @@ the threshold is erased in the same write and cannot accumulate: a pair is
 retained only if one contribution clears `min_support` on its own, or lands on an
 existing edge that the sum lifts above it. A pair whose every contribution falls
 short, `5 × 5 = 25` against a `min_support` of 30 for example, never forms
-however often it co-occurs. Set it too high and legitimate long-tail
+however often it is scored. Set it too high and legitimate long-tail
 associations never appear at all; decay then lowers surviving edges until they
 too drop below it.
 
-`max_contexts` caps how many contexts keep a ring buffer. When a new context
-arrives and the cap is reached, the least recently written context's buffer is
-dropped. Only the buffer is lost: every co-occurrence score that context already
-contributed stays in the index. The cost is that the evicted context starts from
-an empty buffer, so its next event pairs with nothing and the association between
-its older and newer items is never formed.
+`max_contexts` caps how many contexts the event store keeps. When a new context
+arrives and the cap is reached, the context written least recently is evicted,
+which is the one whose newest state change is oldest; reads do not count. The
+limit accepts values up to 100,000,000, and 0 (the default) means unlimited. Only the
+context's states are lost: every co-occurrence score that context already contributed
+stays in the index and fades with decay. The cost is that the evicted context starts
+from an empty list, so its next event pairs with nothing and the association between
+its older and newer items is never formed. A deployment that mints a context
+per visitor should set a limit, because the number of contexts otherwise grows
+without bound.
 
 `INFO` reports `id_count`, the number of items holding at least one neighbour,
-and `ctx_count`, the number of contexts holding a buffer. Watching those two
-against the configured bounds is how a bound is observed to be biting. The
+and `ctx_count`, the number of contexts holding states, and its `# Maintenance`
+section reports `contexts_evicted` and `context_states_evicted`, the contexts
+evicted by `max_contexts` and the states dropped by `ctx_buffer_size`. Watching
+those against the configured bounds is how a bound is observed to be biting. The
 `used_memory_bytes` that `INFO` reports covers the vector matrix only, so it does
 not account for the co-occurrence matrix.
