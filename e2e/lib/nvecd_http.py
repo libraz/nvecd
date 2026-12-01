@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -15,14 +16,15 @@ class NvecdHttp:
         self.base = f"http://{host}:{port}"
         self.password = password
 
-    def request(
+    def request_with_headers(
         self,
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
         authenticated: bool = True,
         timeout: float = 30.0,
-    ) -> tuple[int, Any]:
+    ) -> tuple[int, dict[str, str], Any]:
+        """Like ``request`` but also returns the response headers, keyed in lowercase."""
         data = None if body is None else json.dumps(body).encode("utf-8")
         request = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
@@ -31,9 +33,18 @@ class NvecdHttp:
             request.add_header("Authorization", f"Bearer {self.password}")
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.status, json.loads(response.read().decode("utf-8"))
+                headers = {key.lower(): value for key, value in response.headers.items()}
+                return response.status, headers, json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
-            return error.code, json.loads(error.read().decode("utf-8"))
+            headers = {key.lower(): value for key, value in error.headers.items()}
+            return error.code, headers, json.loads(error.read().decode("utf-8"))
+
+    def request(self, method: str, path: str, *args: Any, **kwargs: Any) -> tuple[int, Any]:
+        status, _, payload = self.request_with_headers(method, path, *args, **kwargs)
+        return status, payload
+
+    def get(self, path: str, **kwargs: Any) -> tuple[int, Any]:
+        return self.request("GET", path, None, **kwargs)
 
     def post(self, path: str, body: dict[str, Any], **kwargs: Any) -> tuple[int, Any]:
         return self.request("POST", path, body, **kwargs)
@@ -43,3 +54,10 @@ class NvecdHttp:
 
     def ctxdel(self, ctx: str) -> tuple[int, Any]:
         return self.delete("/context", {"ctx": ctx})
+
+    def ctxget(self, ctx: str, **kwargs: Any) -> tuple[int, Any]:
+        return self.get("/context?ctx=" + urllib.parse.quote(ctx, safe=""), **kwargs)
+
+    def delete_by_query(self, path: str, query: str, **kwargs: Any) -> tuple[int, Any]:
+        """DELETE with the identifier in the query string and no body."""
+        return self.request("DELETE", f"{path}?{query}", None, **kwargs)

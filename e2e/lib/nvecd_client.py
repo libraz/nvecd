@@ -5,7 +5,7 @@ from __future__ import annotations
 import socket
 from typing import Any
 
-_END_TERMINATED = ("INFO", "CONFIG", "CACHE STATS", "DUMP INFO", "DUMP STATUS")
+_END_TERMINATED = ("INFO", "CONFIG", "CACHE STATS", "DUMP INFO", "DUMP STATUS", "CTXGET")
 
 
 def _line_end(data: bytes, start: int = 0) -> int | None:
@@ -329,6 +329,9 @@ class NvecdClient:
 
     def ctxdel(self, ctx: str) -> str | None:
         return self.tcp_command(f"CTXDEL {ctx}")
+
+    def ctxget(self, ctx: str) -> str | None:
+        return self.tcp_command(f"CTXGET {ctx}")
 
     def info(self) -> dict[str, Any]:
         resp = self.tcp_command("INFO")
