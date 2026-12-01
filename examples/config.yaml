@@ -12,6 +12,8 @@ events:
   ctx_buffer_size: 50
   # Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) [0-100000000]
   max_contexts: 0
+  # Retract the co-occurrence and popularity contribution of every state that ctx_buffer_size or max_contexts drops
+  retract_on_evict: false
   # Maximum retained co-occurrence neighbors per item (0 = unlimited) [0-1000000]
   max_neighbors_per_item: 0
   # Prune co-occurrence edges with absolute score below this threshold (0 = disabled) [>= 0.0]

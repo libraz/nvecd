@@ -74,6 +74,7 @@ constexpr int kHttpTimeoutSec = 5;
 struct EventsConfig {
   uint32_t ctx_buffer_size = defaults::kCtxBufferSize;  ///< Item states kept per context
   uint32_t max_contexts = 0;            ///< Contexts retained, least recently written evicted first (0 = unlimited)
+  bool retract_on_evict = false;        ///< Retract the contribution of states the two caps above drop
   uint32_t max_neighbors_per_item = 0;  ///< Co-occurrence neighbors per item (0 = unlimited)
   double min_support = 0.0;             ///< Prune co-occurrence edges below this score (0 = disabled)
   uint32_t decay_interval_sec = defaults::kDecayIntervalSec;  ///< Decay interval in seconds

@@ -16,6 +16,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace nvecd::events {
@@ -1040,6 +1041,7 @@ TEST(EventStoreTest, IncrementalLruMatchesFullScanReference) {
 
   // Deterministic mixed workload: new contexts, repeat writes to existing ones,
   // restores and removals, so every mutation kind that touches recency is exercised.
+  // A restore leaves the caps to EnforceLimits(), which has to pick the victim a live write would.
   uint32_t state = 12345;
   const auto next = [&state]() {
     state = (state * 1664525U) + 1013904223U;
@@ -1054,6 +1056,7 @@ TEST(EventStoreTest, IncrementalLruMatchesFullScanReference) {
       reference.Remove(ctx);
     } else if (i % 5 == 0) {
       ASSERT_TRUE(store.RestoreState(ctx, MakeState(item, 7, 2000 + static_cast<uint64_t>(i))).has_value());
+      EXPECT_TRUE(store.EnforceLimits().empty());
       reference.Write(ctx, config.max_contexts);
     } else {
       ASSERT_TRUE(Apply(store, ctx, item, 7).has_value());
@@ -1136,6 +1139,14 @@ TEST(EventStoreTest, SwapStateKeepsEvictionCountersCumulative) {
   ASSERT_TRUE(staged.RestoreState("staged1", MakeState("a", 7, 1000)).has_value());
   ASSERT_TRUE(staged.RestoreState("staged1", MakeState("b", 7, 1000)).has_value());
   ASSERT_TRUE(staged.RestoreState("staged2", MakeState("a", 7, 1000)).has_value());
+  ASSERT_TRUE(staged.RestoreState("staged2", MakeState("b", 7, 1000)).has_value());
+  // A restore drops nothing until the limits are enforced.
+  EXPECT_EQ(staged.GetStatistics().states_evicted, 0U);
+  EXPECT_EQ(staged.GetStatistics().contexts_evicted, 0U);
+  // "staged1" goes as one context, its two states uncounted; "staged2" loses its older state.
+  EXPECT_TRUE(staged.EnforceLimits().empty());
+  EXPECT_EQ(staged.GetStatistics().states_evicted, 1U);
+  EXPECT_EQ(staged.GetStatistics().contexts_evicted, 1U);
 
   store.SwapState(staged);
 
@@ -1143,6 +1154,211 @@ TEST(EventStoreTest, SwapStateKeepsEvictionCountersCumulative) {
   EXPECT_EQ(stats.states_evicted, 2U);
   EXPECT_EQ(stats.contexts_evicted, 2U);
   EXPECT_TRUE(store.HasContext("staged2"));
+  EXPECT_EQ(ItemIds(store.GetStates("staged2")), (std::vector<std::string>{"b"}));
+  // The staging store starts over; the live store keeps counting from the sum.
+  EXPECT_EQ(staged.GetStatistics().states_evicted, 0U);
+  EXPECT_EQ(staged.GetStatistics().contexts_evicted, 0U);
+}
+
+// ============================================================================
+// Eviction reports and limits enforced after a restore
+// ============================================================================
+
+// Store with room for two states per context and two contexts.
+config::EventsConfig MakeTightConfig(bool retract_on_evict) {
+  auto config = MakeStateConfig(2);
+  config.max_contexts = 2;
+  config.retract_on_evict = retract_on_evict;
+  return config;
+}
+
+// Contexts "a" (3 states), "b" (1) and "c" (4), restored in that order with distinct decay positions.
+void RestoreThreeContexts(EventStore& store) {
+  const std::vector<std::pair<std::string, int>> layout = {{"a", 3}, {"b", 1}, {"c", 4}};
+  for (const auto& [ctx, count] : layout) {
+    for (int i = 1; i <= count; ++i) {
+      const auto state = MakeState(ctx + std::to_string(i), i * 10, 1000 + static_cast<uint64_t>(i), 0.25 * i);
+      ASSERT_TRUE(store.RestoreState(ctx, state).has_value()) << ctx << i;
+    }
+  }
+}
+
+TEST(EventStoreTest, EvictionReportsNothingByDefault) {
+  ASSERT_FALSE(config::EventsConfig{}.retract_on_evict);
+  auto config = MakeStateConfig(2);
+  config.max_contexts = 2;
+  EventStore store(config);
+
+  ASSERT_TRUE(Apply(store, "first", "i1", 10, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "first", "i2", 20, EventType::SET, 1000).has_value());
+  const auto overflow = Apply(store, "first", "i3", 30, EventType::SET, 1000);
+  ASSERT_TRUE(overflow.has_value());
+  ASSERT_TRUE(overflow->transition.has_value());
+  EXPECT_FALSE(overflow->transition->evicted.has_value());
+  EXPECT_TRUE(overflow->evicted_context.empty());
+  EXPECT_EQ(ItemIds(overflow->transition->others), (std::vector<std::string>{"i2"}));
+  EXPECT_EQ(ItemIds(store.GetStates("first")), (std::vector<std::string>{"i2", "i3"}));
+
+  ASSERT_TRUE(Apply(store, "second", "j1", 10, EventType::SET, 1000).has_value());
+  const auto new_context = Apply(store, "third", "k1", 10, EventType::SET, 1000);
+  ASSERT_TRUE(new_context.has_value());
+  ASSERT_TRUE(new_context->transition.has_value());
+  EXPECT_FALSE(new_context->transition->evicted.has_value());
+  EXPECT_TRUE(new_context->evicted_context.empty());
+  EXPECT_FALSE(store.HasContext("first"));
+
+  // The drops happen and are counted either way.
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.states_evicted, 1U);
+  EXPECT_EQ(stats.contexts_evicted, 1U);
+
+  EventStore restored(config);
+  RestoreThreeContexts(restored);
+  EXPECT_TRUE(restored.EnforceLimits().empty());
+  EXPECT_EQ(restored.GetContextCount(), 2U);
+}
+
+TEST(EventStoreTest, EvictionReportsTheDroppedStatesWhenRetracting) {
+  EventStore store(MakeTightConfig(true));
+
+  ASSERT_TRUE(Apply(store, "first", "i1", 10, EventType::SET, 1001, 0.5).has_value());
+  ASSERT_TRUE(Apply(store, "first", "i2", 20, EventType::SET, 1002, 0.5).has_value());
+  // Changing a state the context holds drops nothing.
+  const auto overwrite = Apply(store, "first", "i1", 15, EventType::SET, 1003, 0.75);
+  ASSERT_TRUE(overwrite.has_value());
+  ASSERT_TRUE(overwrite->transition.has_value());
+  EXPECT_FALSE(overwrite->transition->evicted.has_value());
+
+  // A new item in a full context reports the oldest state, which is no longer among the others.
+  const auto overflow = Apply(store, "first", "i3", 30, EventType::SET, 1004, 1.0);
+  ASSERT_TRUE(overflow.has_value());
+  ASSERT_TRUE(overflow->transition.has_value());
+  ASSERT_TRUE(overflow->transition->evicted.has_value());
+  EXPECT_EQ(overflow->transition->evicted->item_id, "i2");
+  EXPECT_EQ(overflow->transition->evicted->score, 20);
+  EXPECT_EQ(overflow->transition->evicted->timestamp, 1002U);
+  EXPECT_EQ(overflow->transition->evicted->decay_log, 0.5);
+  EXPECT_FALSE(overflow->transition->before.has_value());
+  EXPECT_EQ(ItemIds(overflow->transition->others), (std::vector<std::string>{"i1"}));
+  EXPECT_TRUE(overflow->evicted_context.empty());
+
+  // A DEL of an item the full context does not hold stores a zero state and drops the oldest one too.
+  const auto absent_del = Apply(store, "first", "i4", 0, EventType::DEL, 1005, 1.0);
+  ASSERT_TRUE(absent_del.has_value());
+  ASSERT_TRUE(absent_del->transition.has_value());
+  ASSERT_TRUE(absent_del->transition->evicted.has_value());
+  EXPECT_EQ(absent_del->transition->evicted->item_id, "i1");
+  EXPECT_EQ(absent_del->transition->evicted->score, 15);
+  EXPECT_EQ(absent_del->transition->after.score, 0);
+  EXPECT_EQ(ItemIds(store.GetStates("first")), (std::vector<std::string>{"i3", "i4"}));
+
+  // A new context past the cap reports every state of the least recently written one.
+  ASSERT_TRUE(Apply(store, "second", "j1", 10, EventType::SET, 1006, 1.0).has_value());
+  const auto new_context = Apply(store, "third", "k1", 10, EventType::SET, 1007, 1.0);
+  ASSERT_TRUE(new_context.has_value());
+  ASSERT_TRUE(new_context->transition.has_value());
+  EXPECT_FALSE(new_context->transition->evicted.has_value());
+  EXPECT_TRUE(new_context->transition->others.empty());
+  ASSERT_EQ(ItemIds(new_context->evicted_context), (std::vector<std::string>{"i3", "i4"}));
+  EXPECT_EQ(new_context->evicted_context[0].score, 30);
+  EXPECT_EQ(new_context->evicted_context[0].timestamp, 1004U);
+  EXPECT_EQ(new_context->evicted_context[0].decay_log, 1.0);
+  EXPECT_EQ(new_context->evicted_context[1].score, 0);
+  EXPECT_FALSE(store.HasContext("first"));
+
+  // An event that stores nothing reports nothing.
+  const auto repeat = Apply(store, "third", "k1", 10, EventType::SET, 1007, 1.0);
+  ASSERT_TRUE(repeat.has_value());
+  EXPECT_TRUE(repeat->deduped);
+  EXPECT_TRUE(repeat->evicted_context.empty());
+
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.states_evicted, 2U);
+  EXPECT_EQ(stats.contexts_evicted, 1U);
+}
+
+TEST(EventStoreTest, EnforceLimitsDropsTheOldestContextsAndStates) {
+  EventStore store(MakeTightConfig(false));
+  RestoreThreeContexts(store);
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  // A restore holds everything it is given.
+  EXPECT_EQ(store.GetContextCount(), 3U);
+  EXPECT_EQ(store.GetStatistics().stored_states, 8U);
+
+  EXPECT_TRUE(store.EnforceLimits().empty());
+
+  // "a" was written longest ago; "c" keeps its two newest states.
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"b", "c"}));
+  EXPECT_EQ(ItemIds(store.GetStates("b")), (std::vector<std::string>{"b1"}));
+  EXPECT_EQ(ItemIds(store.GetStates("c")), (std::vector<std::string>{"c3", "c4"}));
+  auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.contexts_evicted, 1U);
+  EXPECT_EQ(stats.states_evicted, 2U);
+  EXPECT_EQ(stats.stored_states, 3U);
+
+  // Within the limits there is nothing left to drop.
+  EXPECT_TRUE(store.EnforceLimits().empty());
+  stats = store.GetStatistics();
+  EXPECT_EQ(stats.contexts_evicted, 1U);
+  EXPECT_EQ(stats.states_evicted, 2U);
+  EXPECT_EQ(stats.stored_states, 3U);
+
+  // The next new context evicts the context a live store would.
+  ASSERT_TRUE(Apply(store, "d", "d1", 10, EventType::SET, 2000).has_value());
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"c", "d"}));
+}
+
+TEST(EventStoreTest, EnforceLimitsKeepsEverythingWhenMaxContextsIsZero) {
+  auto config = MakeTightConfig(false);
+  config.max_contexts = 0;
+  EventStore store(config);
+  RestoreThreeContexts(store);
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+
+  EXPECT_TRUE(store.EnforceLimits().empty());
+
+  // No context cap: only the per-context cap applies.
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"a", "b", "c"}));
+  EXPECT_EQ(ItemIds(store.GetStates("a")), (std::vector<std::string>{"a2", "a3"}));
+  EXPECT_EQ(ItemIds(store.GetStates("b")), (std::vector<std::string>{"b1"}));
+  EXPECT_EQ(ItemIds(store.GetStates("c")), (std::vector<std::string>{"c3", "c4"}));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.contexts_evicted, 0U);
+  EXPECT_EQ(stats.states_evicted, 3U);
+  EXPECT_EQ(stats.stored_states, 5U);
+}
+
+TEST(EventStoreTest, EnforceLimitsReportsWhatItDropsWhenRetracting) {
+  EventStore store(MakeTightConfig(true));
+  RestoreThreeContexts(store);
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+
+  const auto evicted = store.EnforceLimits();
+
+  // The dropped context comes whole; the trimmed one comes as it was, dropped states first.
+  ASSERT_EQ(evicted.size(), 2U);
+  EXPECT_EQ(ItemIds(evicted[0].states), (std::vector<std::string>{"a1", "a2", "a3"}));
+  EXPECT_EQ(evicted[0].dropped, 3U);
+  EXPECT_EQ(ItemIds(evicted[1].states), (std::vector<std::string>{"c1", "c2", "c3", "c4"}));
+  EXPECT_EQ(evicted[1].dropped, 2U);
+  // States are reported verbatim.
+  EXPECT_EQ(evicted[1].states[1].score, 20);
+  EXPECT_EQ(evicted[1].states[1].timestamp, 1002U);
+  EXPECT_EQ(evicted[1].states[1].decay_log, 0.5);
+
+  // What stays is the same with and without the report.
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"b", "c"}));
+  EXPECT_EQ(ItemIds(store.GetStates("c")), (std::vector<std::string>{"c3", "c4"}));
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.contexts_evicted, 1U);
+  EXPECT_EQ(stats.states_evicted, 2U);
+  EXPECT_TRUE(store.EnforceLimits().empty());
 }
 
 // ============================================================================

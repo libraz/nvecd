@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -40,10 +41,19 @@ struct ItemState {
  * @brief The change one event made to a context
  */
 struct StateTransition {
-  std::optional<ItemState> before;  ///< State replaced; nullopt when the item was new to the context
-  ItemState after;                  ///< State now stored
-  std::vector<ItemState> others;    ///< Every other state in the context after the change
-  bool negative_signal{false};      ///< DEL that changed a positive or absent state
+  std::optional<ItemState> before;   ///< State replaced; nullopt when the item was new to the context
+  ItemState after;                   ///< State now stored
+  std::vector<ItemState> others;     ///< Every other state in the context after the change
+  bool negative_signal{false};       ///< DEL that changed a positive or absent state
+  std::optional<ItemState> evicted;  ///< State dropped to make room; set only when its contribution is retracted
+};
+
+/**
+ * @brief States a store dropped to respect its limits, ordered for retraction
+ */
+struct EvictedStates {
+  std::vector<ItemState> states;  ///< Dropped states first, then the states their context keeps
+  size_t dropped{0};              ///< Leading states that were dropped
 };
 
 /**

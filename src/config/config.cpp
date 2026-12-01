@@ -170,6 +170,9 @@ EventsConfig ParseEventsConfig(const YAML::Node& node) {
   if (node["max_contexts"]) {
     config.max_contexts = read.As<uint32_t>("max_contexts");
   }
+  if (node["retract_on_evict"]) {
+    config.retract_on_evict = read.As<bool>("retract_on_evict");
+  }
   if (node["max_neighbors_per_item"]) {
     config.max_neighbors_per_item = read.As<uint32_t>("max_neighbors_per_item");
   }

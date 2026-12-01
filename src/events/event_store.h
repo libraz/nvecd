@@ -160,6 +160,7 @@ class EventStore {
     bool deduped{false};                        ///< In-window ADD repeat, or the event changed nothing
     bool deleted_item{false};                   ///< True if the item is deleted; nothing was stored
     std::optional<StateTransition> transition;  ///< Set when the store changed
+    std::vector<ItemState> evicted_context;     ///< States of the context evicted to make room; empty unless retracted
   };
 
   struct PreparedEvent {
@@ -188,7 +189,9 @@ class EventStore {
    * An event that would change nothing is deduped; an ADD that would change the
    * state is then judged against the time window. A change replaces the item's
    * state with one at the end of the context's list; when the list is full and
-   * the item is new, the oldest state is dropped first. The new state takes
+   * the item is new, the oldest state is dropped first. With retract_on_evict
+   * the dropped state, or the states of a context evicted to make room for a
+   * new one, are reported so the index can retract them. The new state takes
    * @p decay_log when its score changed and
    * keeps the previous position when only the timestamp moved. Callers
    * serialize this with the index update that consumes the transition.
@@ -222,14 +225,31 @@ class EventStore {
    *
    * The state passes ValidateItemState and must not repeat an item the context
    * already holds. The context moves to most recently written, so restoring
-   * contexts oldest first reproduces the eviction order. The dedup window is
-   * not seeded: a state does not carry the score of the event that set it.
+   * contexts oldest first reproduces the eviction order. Neither cap is
+   * enforced here: a load calls EnforceLimits() once everything is restored.
+   * The dedup window is not seeded: a state does not carry the score of the
+   * event that set it.
    *
    * @param ctx Context identifier
    * @param state State to append verbatim
    * @return Expected<void, Error> Success or the rule the input breaks
    */
   utils::Expected<void, utils::Error> RestoreState(const std::string& ctx, const ItemState& state);
+
+  /**
+   * @brief Drop what exceeds max_contexts and ctx_buffer_size after a restore
+   *
+   * Drops the least recently written contexts beyond max_contexts (0 keeps
+   * all), then the oldest states of every context beyond ctx_buffer_size, and
+   * counts both as evictions.
+   *
+   * @return With retract_on_evict, one entry per context that lost states, for
+   *         CoOccurrenceIndex::RetractLeadingStates(); empty otherwise
+   */
+  std::vector<EvictedStates> EnforceLimits();
+
+  /// @brief Configuration the store was built with
+  const config::EventsConfig& GetConfig() const { return config_; }
 
   /**
    * @brief Fold an event read from an event-list snapshot into the context's states
@@ -391,16 +411,11 @@ class EventStore {
   IngestResult ApplyValidatedLocked(const ValidatedEvent& validated, double decay_log, DedupMode dedup);
 
   /**
-   * @brief Find or create the state list of @p ctx, evicting a context when the cap requires it
-   * @pre mutex_ is held exclusively
-   */
-  std::vector<ItemState>& ContextStatesLocked(const std::string& ctx);
-
-  /**
    * @brief Make room for a new context according to the configured cap.
+   * @return States of the evicted context when retract_on_evict is set; empty otherwise
    * @pre mutex_ is held exclusively and the new context is not already present.
    */
-  void EvictLeastRecentlyWrittenContextLocked();
+  std::vector<ItemState> EvictLeastRecentlyWrittenContextLocked();
 
   /// Drop @p ctx's recency entry, if any, while holding mutex_ exclusively.
   void DropLruEntryLocked(const std::string& ctx);

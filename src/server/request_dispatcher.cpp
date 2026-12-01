@@ -23,6 +23,7 @@
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "events/index_ingest.h"
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
 #include "server/handlers/admin_handler.h"
@@ -111,14 +112,8 @@ utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Comma
 
 /// Temporal and negative-signal options every index update of this server uses.
 events::CoOccurrenceIndex::IngestOptions IngestOptionsFor(const HandlerContext& ctx) {
-  events::CoOccurrenceIndex::IngestOptions options;
-  if (ctx.config != nullptr) {
-    options.temporal_enabled = ctx.config->events.temporal_cooccurrence;
-    options.half_life_sec = ctx.config->events.temporal_half_life_sec;
-    options.negative_signals = ctx.config->events.negative_signals;
-    options.negative_weight = ctx.config->events.negative_weight;
-  }
-  return options;
+  return ctx.config != nullptr ? events::MakeIngestOptions(ctx.config->events)
+                               : events::CoOccurrenceIndex::IngestOptions{};
 }
 
 /// Decay position a state whose score changes is stamped with; the write gate keeps it still.
@@ -139,11 +134,19 @@ void InvalidateItems(HandlerContext& ctx, const std::vector<std::string>& ids) {
 
 /// Index update and cache invalidation for an event the store accepted,
 /// shared by live ingestion and WAL replay.
-void IndexStoredEvent(HandlerContext& ctx, const Command& cmd, const events::EventStore::IngestResult& stored) {
-  if (ctx.co_index != nullptr && stored.transition.has_value()) {
-    ctx.co_index->ApplyTransition(*stored.transition, IngestOptionsFor(ctx));
+void IndexStoredEvent(HandlerContext& ctx, const Command& cmd, events::EventStore::IngestResult&& stored) {
+  // Collected first: applying the result consumes the evicted states.
+  std::vector<std::string> ids{cmd.id};
+  if (stored.transition.has_value() && stored.transition->evicted.has_value()) {
+    ids.push_back(stored.transition->evicted->item_id);
   }
-  InvalidateItems(ctx, {cmd.id});
+  for (const auto& state : stored.evicted_context) {
+    ids.push_back(state.item_id);
+  }
+  if (ctx.co_index != nullptr) {
+    events::ApplyIngestResult(*ctx.co_index, std::move(stored), IngestOptionsFor(ctx));
+  }
+  InvalidateItems(ctx, ids);
 }
 
 utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, const Command& cmd) {
@@ -202,7 +205,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
         utils::MakeError(utils::ErrorCode::kInternalError, "Event apply diverged after WAL acceptance"));
   }
 
-  IndexStoredEvent(ctx, cmd, *result);
+  IndexStoredEvent(ctx, cmd, std::move(*result));
   return WriteOutcome{CommandType::kEvent, /*dimension=*/0};
 }
 
@@ -221,7 +224,7 @@ utils::Expected<void, utils::Error> ReplayEventRecord(HandlerContext& ctx, const
   if (!result) {
     return utils::MakeUnexpected(result.error());
   }
-  IndexStoredEvent(ctx, cmd, *result);
+  IndexStoredEvent(ctx, cmd, std::move(*result));
   return {};
 }
 

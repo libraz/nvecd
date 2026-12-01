@@ -618,6 +618,31 @@ TEST(ConfigTest, TcpEnableIsABooleanThatDefaultsToTrue) {
 }
 
 /**
+ * @brief events.retract_on_evict is a boolean that defaults to false; no other type is accepted
+ */
+TEST(ConfigTest, RetractOnEvictIsABooleanThatDefaultsToFalse) {
+  EXPECT_FALSE(Config{}.events.retract_on_evict);
+
+  const auto load = [](const std::string& value) {
+    std::ofstream("retract_on_evict_test_config.yaml") << "events:\n  retract_on_evict: " << value << "\n";
+    return LoadConfig("retract_on_evict_test_config.yaml");
+  };
+  auto enabled = load("true");
+  ASSERT_TRUE(enabled) << enabled.error().message();
+  EXPECT_TRUE(enabled->events.retract_on_evict);
+  auto disabled = load("false");
+  ASSERT_TRUE(disabled) << disabled.error().message();
+  EXPECT_FALSE(disabled->events.retract_on_evict);
+
+  for (const char* value : {"\"yes\"", "1", "0", "1.5", "[true]"}) {
+    auto bad = load(value);
+    ASSERT_FALSE(bad) << value;
+    EXPECT_EQ(bad.error().code(), nvecd::utils::ErrorCode::kConfigValidationError) << value;
+  }
+  std::remove("retract_on_evict_test_config.yaml");
+}
+
+/**
  * @brief events.max_contexts accepts 0 through 100000000 and nothing else
  */
 TEST(ConfigTest, MaxContextsBoundary) {

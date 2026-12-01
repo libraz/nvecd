@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "events/id_validation.h"
+#include "events/index_ingest.h"
 #include "utils/path_utils.h"
 #include "utils/structured_log.h"
 
@@ -1964,6 +1966,32 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
 
 namespace {
 
+/// Drop what the store's limits no longer admit and retract what the store reports for it.
+void EnforceStoreLimits(events::EventStore& event_store, events::CoOccurrenceIndex& co_index) {
+  const auto before = event_store.GetStatistics();
+  const auto started = std::chrono::steady_clock::now();
+
+  auto evicted = event_store.EnforceLimits();
+  const auto options = events::MakeIngestOptions(event_store.GetConfig());
+  for (auto& group : evicted) {
+    co_index.RetractLeadingStates(std::move(group.states), group.dropped, options);
+  }
+
+  const auto after = event_store.GetStatistics();
+  const uint64_t contexts = after.contexts_evicted - before.contexts_evicted;
+  const uint64_t states = after.states_evicted - before.states_evicted;
+  if (contexts == 0 && states == 0) {
+    return;
+  }
+  const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
+  StructuredLog()
+      .Event("snapshot_limits_enforced")
+      .Field("contexts", contexts)
+      .Field("states", states)
+      .Field("elapsed_ms", elapsed.count())
+      .Info();
+}
+
 /// Parse every section of an opened snapshot, folding the bytes read into the file checksum.
 Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::string& filepath, config::Config& config,
                                            events::EventStore& event_store, events::CoOccurrenceIndex& co_index,
@@ -2198,6 +2226,8 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
     if (!crc_result) {
       return crc_result;
     }
+
+    EnforceStoreLimits(event_store, co_index);
 
     // Edges and popularity values that fell below the retention bounds are dropped, whatever the version.
     co_index.Prune();

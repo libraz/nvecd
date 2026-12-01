@@ -42,6 +42,7 @@ Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](.
 |--------|------|---------|-------------|
 | `ctx_buffer_size` | int | 50 | Maximum item states kept per context; when full, the state changed longest ago is dropped (10-10000) |
 | `max_contexts` | int | 0 | Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) (0-100000000) |
+| `retract_on_evict` | bool | false | Retract the co-occurrence and popularity contribution of every state that ctx_buffer_size or max_contexts drops |
 | `max_neighbors_per_item` | int | 0 | Maximum retained co-occurrence neighbors per item (0 = unlimited) (0-1000000) |
 | `min_support` | float | 0.0 | Prune co-occurrence edges with absolute score below this threshold (0 = disabled) (>= 0.0) |
 | `decay_interval_sec` | int | 3600 | Decay interval in seconds (0 = disabled) (0-86400) |

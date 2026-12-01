@@ -80,6 +80,7 @@ static const std::map<std::string, bool> kVariableMutability = {
     // Event store (all immutable - data structures)
     {"events.ctx_buffer_size", false},
     {"events.max_contexts", false},
+    {"events.retract_on_evict", false},
     {"events.max_neighbors_per_item", false},
     {"events.min_support", false},
     {"events.decay_alpha", false},
@@ -428,6 +429,9 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
   if (variable_name == "events.max_contexts") {
     return std::to_string(base_config_.events.max_contexts);
+  }
+  if (variable_name == "events.retract_on_evict") {
+    return base_config_.events.retract_on_evict ? "true" : "false";
   }
   if (variable_name == "events.max_neighbors_per_item") {
     return std::to_string(base_config_.events.max_neighbors_per_item);

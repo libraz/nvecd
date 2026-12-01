@@ -191,15 +191,46 @@ utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& 
     return utils::MakeUnexpected(error);
   }
 
-  auto& states = ContextStatesLocked(ctx);
+  // Both caps wait for EnforceLimits(), which sees the whole restored table.
+  auto& states = ctx_states_.try_emplace(ctx).first->second;
   TouchContextLocked(ctx);
-  if (!states.empty() && states.size() >= config_.ctx_buffer_size) {
-    states.erase(states.begin());
-    states_evicted_.fetch_add(1, std::memory_order_relaxed);
-  }
   states.push_back(state);
   total_events_.fetch_add(1, std::memory_order_relaxed);
   return {};
+}
+
+std::vector<EvictedStates> EventStore::EnforceLimits() {
+  std::unique_lock lock(mutex_);
+  std::vector<EvictedStates> evicted;
+
+  while (config_.max_contexts != 0 && ctx_states_.size() > config_.max_contexts && !ctx_lru_.empty()) {
+    const std::string victim = ctx_lru_.front();
+    if (const auto it = ctx_states_.find(victim); it != ctx_states_.end()) {
+      if (config_.retract_on_evict) {
+        const size_t dropped = it->second.size();
+        evicted.push_back(EvictedStates{std::move(it->second), dropped});
+      }
+      ctx_states_.erase(it);
+      contexts_evicted_.fetch_add(1, std::memory_order_relaxed);
+    }
+    DropLruEntryLocked(victim);
+  }
+
+  // Walked in write order, so the retraction order does not depend on the hash order.
+  for (const std::string& ctx : ctx_lru_) {
+    const auto it = ctx_states_.find(ctx);
+    if (it == ctx_states_.end() || it->second.size() <= config_.ctx_buffer_size) {
+      continue;
+    }
+    auto& states = it->second;
+    const size_t dropped = states.size() - config_.ctx_buffer_size;
+    if (config_.retract_on_evict) {
+      evicted.push_back(EvictedStates{states, dropped});
+    }
+    states.erase(states.begin(), states.begin() + static_cast<std::ptrdiff_t>(dropped));
+    states_evicted_.fetch_add(dropped, std::memory_order_relaxed);
+  }
+  return evicted;
 }
 
 utils::Expected<void, utils::Error> EventStore::RestoreLegacyEvent(const std::string& ctx, const Event& event) {
@@ -458,12 +489,18 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   transition.after = ItemState{event.item_id, next.score, next.timestamp, score_changed ? decay_log : old->decay_log};
   transition.negative_signal = event.type == EventType::DEL && (old == nullptr || old->score > 0);
 
-  auto& states = ContextStatesLocked(pair.ctx);
+  if (existing == ctx_states_.end()) {
+    result.evicted_context = EvictLeastRecentlyWrittenContextLocked();
+  }
+  auto& states = ctx_states_.try_emplace(pair.ctx).first->second;
   TouchContextLocked(pair.ctx);
   if (old != nullptr) {
     states.erase(states.begin() + (old - states.data()));
   } else if (!states.empty() && states.size() >= config_.ctx_buffer_size) {
-    // The dropped state's contribution stays in the index and fades with decay.
+    // Reported only when retracted; otherwise the contribution stays in the index and fades with decay.
+    if (config_.retract_on_evict) {
+      transition.evicted = std::move(states.front());
+    }
     states.erase(states.begin());
     states_evicted_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -474,27 +511,25 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   return result;
 }
 
-std::vector<ItemState>& EventStore::ContextStatesLocked(const std::string& ctx) {
-  auto it = ctx_states_.find(ctx);
-  if (it == ctx_states_.end()) {
-    EvictLeastRecentlyWrittenContextLocked();
-    it = ctx_states_.try_emplace(ctx).first;
-  }
-  return it->second;
-}
-
-void EventStore::EvictLeastRecentlyWrittenContextLocked() {
+std::vector<ItemState> EventStore::EvictLeastRecentlyWrittenContextLocked() {
   if (config_.max_contexts == 0 || ctx_states_.size() < config_.max_contexts) {
-    return;
+    return {};
   }
   if (ctx_lru_.empty()) {
-    return;
+    return {};
   }
 
   const std::string victim = ctx_lru_.front();
-  ctx_states_.erase(victim);
+  std::vector<ItemState> states;
+  if (const auto it = ctx_states_.find(victim); it != ctx_states_.end()) {
+    if (config_.retract_on_evict) {
+      states = std::move(it->second);
+    }
+    ctx_states_.erase(it);
+  }
   DropLruEntryLocked(victim);
   contexts_evicted_.fetch_add(1, std::memory_order_relaxed);
+  return states;
 }
 
 void EventStore::DropLruEntryLocked(const std::string& ctx) {

@@ -166,6 +166,21 @@ TEST(RuntimeVariableManagerTest, GetVariable_ImmutableApiTcpEnable) {
   EXPECT_EQ(*disabled, "false");
 }
 
+TEST(RuntimeVariableManagerTest, GetVariable_ImmutableEventsRetractOnEvict) {
+  Config config = MakeDefaultConfig();
+  auto val = (*RuntimeVariableManager::Create(config))->GetVariable("events.retract_on_evict");
+  ASSERT_TRUE(val) << val.error().message();
+  EXPECT_EQ(*val, "false");
+
+  config.events.retract_on_evict = true;
+  auto manager = *RuntimeVariableManager::Create(config);
+  auto enabled = manager->GetVariable("events.retract_on_evict");
+  ASSERT_TRUE(enabled) << enabled.error().message();
+  EXPECT_EQ(*enabled, "true");
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("events.retract_on_evict"));
+  EXPECT_FALSE(manager->SetVariable("events.retract_on_evict", "false"));
+}
+
 TEST(RuntimeVariableManagerTest, GetVariable_ImmutableVectorsDimension) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);

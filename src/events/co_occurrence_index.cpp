@@ -184,12 +184,29 @@ bool CoOccurrenceIndex::OffsetDirectedLocked(const std::string& from, const std:
 
 void CoOccurrenceIndex::ApplyTransition(const StateTransition& transition, const IngestOptions& options) {
   std::unique_lock lock(mutex_);
+  if (transition.evicted.has_value()) {
+    ItemState cleared = *transition.evicted;
+    cleared.score = 0;
+    // Retracted before the new state is added, so no reader sees one without the other.
+    ApplyStateChangeLocked(&*transition.evicted, cleared, transition.others.data(), transition.others.size(), options,
+                           false, false);
+  }
   ApplyStateChangeLocked(transition.before.has_value() ? &*transition.before : nullptr, transition.after,
                          transition.others.data(), transition.others.size(), options, transition.negative_signal, true);
+  if (transition.evicted.has_value() && PruneAffectedLocked({transition.evicted->item_id})) {
+    generation_.fetch_add(1, std::memory_order_release);
+  }
 }
 
 void CoOccurrenceIndex::RetractContext(std::vector<ItemState> states, const IngestOptions& options) {
-  for (size_t i = 0; i < states.size(); ++i) {
+  const size_t count = states.size();
+  RetractLeadingStates(std::move(states), count, options);
+}
+
+void CoOccurrenceIndex::RetractLeadingStates(std::vector<ItemState> states, size_t count,
+                                             const IngestOptions& options) {
+  count = std::min(count, states.size());
+  for (size_t i = 0; i < count; ++i) {
     ItemState cleared = states[i];
     cleared.score = 0;
     // One lock per state: readers get in between, and each pair is subtracted by its earlier state.

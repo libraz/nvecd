@@ -75,6 +75,7 @@ nlohmann::json ConfigToJson(const Config& config) {
   json["events"] = {
       {"ctx_buffer_size", config.events.ctx_buffer_size},
       {"max_contexts", config.events.max_contexts},
+      {"retract_on_evict", config.events.retract_on_evict},
       {"max_neighbors_per_item", config.events.max_neighbors_per_item},
       {"min_support", config.events.min_support},
       {"decay_interval_sec", config.events.decay_interval_sec},

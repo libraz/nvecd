@@ -28,6 +28,12 @@
           "minimum": 0,
           "maximum": 100000000
         },
+        "retract_on_evict": {
+          "type": "boolean",
+          "description": "Retract the co-occurrence and popularity contribution of every state that ctx_buffer_size or max_contexts drops",
+          "description_ja": "ctx_buffer_size または max_contexts によって捨てられる状態の、共起と人気への寄与を取り消す",
+          "default": false
+        },
         "max_neighbors_per_item": {
           "type": "integer",
           "description": "Maximum retained co-occurrence neighbors per item (0 = unlimited)",

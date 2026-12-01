@@ -7,8 +7,9 @@
  * - edge (i, j): sum over contexts of s_i * s_j * T(|t_i - t_j|) * D(max(L_i, L_j))
  * - popularity i: sum over contexts of s_i * D(L_i)
  *
- * It matches the index only while nothing untracked happens: no column or
- * context cap eviction, no neighbour cap, no min_support and no negative signal.
+ * It matches the index only while nothing untracked happens: no neighbour cap,
+ * no min_support, no negative signal, and no column or context cap eviction
+ * unless the store retracts what it evicts.
  */
 
 #include <gtest/gtest.h>
@@ -17,15 +18,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <iterator>
 #include <map>
 #include <random>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "../utils/item_store_probes.h"
+#include "../utils/state_oracle.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "events/item_state.h"
@@ -33,119 +33,13 @@
 namespace nvecd::events {
 namespace {
 
+using test::EdgeKey;
 using test::EventFeed;
-
-/// Directed edge: (from, to). A symmetric index holds both directions.
-using EdgeKey = std::pair<std::string, std::string>;
-
-/// Every edge and popularity score that counts as present, as effective values.
-struct Reference {
-  std::map<EdgeKey, double> edges;
-  std::map<std::string, double> popularity;
-};
-
-enum class Tolerance {
-  kAbsolute,  ///< 1e-9
-  kRelative,  ///< 1e-9 of the expected value, never tighter than 1e-9
-};
-
-/// D(P): what is left of a contribution stamped at @p position.
-double DecayFactor(double position, const CoOccurrenceIndex::DecayState& decay) {
-  return position <= decay.floor_log ? 0.0 : std::exp(position - decay.decay_log);
-}
-
-/// T(|t_i - t_j|): the temporal weight of a pair, 1 when the weighting is off.
-double TemporalWeight(uint64_t first, uint64_t second, const CoOccurrenceIndex::IngestOptions& options) {
-  if (!options.temporal_enabled || !(options.half_life_sec > 0.0) || first == second) {
-    return 1.0;
-  }
-  const auto gap = static_cast<double>(std::max(first, second) - std::min(first, second));
-  return std::max(std::exp2(-gap / options.half_life_sec), 1e-6);
-}
-
-/// Recompute the index contents from the states of every context.
-Reference RecomputeFromStates(const EventStore& store, const CoOccurrenceIndex::DecayState& decay,
-                              const CoOccurrenceIndex::IngestOptions& options) {
-  Reference reference;
-  for (const auto& ctx : store.GetContextsByWriteRecency()) {
-    const auto states = store.GetStates(ctx);
-    for (size_t i = 0; i < states.size(); ++i) {
-      const ItemState& first = states[i];
-      reference.popularity[first.item_id] += first.score * DecayFactor(first.decay_log, decay);
-      for (size_t j = i + 1; j < states.size(); ++j) {
-        const ItemState& second = states[j];
-        const double value = static_cast<double>(first.score) * second.score *
-                             TemporalWeight(first.timestamp, second.timestamp, options) *
-                             DecayFactor(std::max(first.decay_log, second.decay_log), decay);
-        reference.edges[{first.item_id, second.item_id}] += value;
-        reference.edges[{second.item_id, first.item_id}] += value;
-      }
-    }
-  }
-
-  // Values below the thresholds count as absent.
-  for (auto it = reference.edges.begin(); it != reference.edges.end();) {
-    it = std::abs(it->second) < kMinEdgeMagnitude ? reference.edges.erase(it) : std::next(it);
-  }
-  for (auto it = reference.popularity.begin(); it != reference.popularity.end();) {
-    it = it->second > kMinItemScore ? std::next(it) : reference.popularity.erase(it);
-  }
-  return reference;
-}
-
-/// Read every edge and popularity score back through the read APIs.
-Reference ReadIndex(const CoOccurrenceIndex& index) {
-  Reference actual;
-  for (const auto& item : index.GetRowItems()) {
-    // A lone seed of weight one yields the row's positive edges as doubles.
-    const auto sums = index.GetWeightedNeighborSums({SeedWeight{item, 1.0}}, false).sums;
-    for (const auto& [neighbor, value] : sums) {
-      actual.edges[{item, neighbor}] = value;
-    }
-    for (const auto& [neighbor, value] : index.GetAllNeighbors(item)) {
-      if (value < 0.0F) {
-        actual.edges[{item, neighbor}] = static_cast<double>(value);
-      }
-    }
-  }
-  for (const auto& [item, score] : index.GetAllItemScores()) {
-    actual.popularity[item] = score;
-  }
-  return actual;
-}
-
-std::string Describe(const EdgeKey& key) {
-  return key.first + " -> " + key.second;
-}
-
-std::string Describe(const std::string& key) {
-  return key;
-}
-
-template <typename Key>
-void ExpectValuesMatch(const std::map<Key, double>& expected, const std::map<Key, double>& actual, Tolerance tolerance,
-                       const char* what) {
-  std::set<Key> keys;
-  for (const auto& entry : expected) {
-    keys.insert(entry.first);
-  }
-  for (const auto& entry : actual) {
-    keys.insert(entry.first);
-  }
-  for (const auto& key : keys) {
-    const auto expected_it = expected.find(key);
-    const auto actual_it = actual.find(key);
-    const double expected_value = expected_it != expected.end() ? expected_it->second : 0.0;
-    const double actual_value = actual_it != actual.end() ? actual_it->second : 0.0;
-    const double scale = tolerance == Tolerance::kRelative ? std::max(1.0, std::abs(expected_value)) : 1.0;
-    EXPECT_NEAR(actual_value, expected_value, 1e-9 * scale) << what << " " << Describe(key);
-  }
-}
-
-void ExpectReferencesMatch(const Reference& expected, const Reference& actual, Tolerance tolerance) {
-  ExpectValuesMatch(expected.edges, actual.edges, tolerance, "edge");
-  ExpectValuesMatch(expected.popularity, actual.popularity, tolerance, "popularity");
-}
+using test::ExpectReferencesMatch;
+using test::ReadIndex;
+using test::RecomputeFromStates;
+using test::Reference;
+using test::Tolerance;
 
 /// Expect the index of @p feed to hold exactly what its states define.
 void ExpectIndexMatchesStates(const EventFeed& feed) {
@@ -353,6 +247,127 @@ TEST(StateOracleTest, DeletingEveryContextEmptiesTheIndex) {
     EventFeed feed({}, temporal ? TemporalOptions() : CoOccurrenceIndex::IngestOptions{});
     RunRandomWorkload(feed, 4242, 600, false);
     // Some context must still contribute, or the removals below prove nothing.
+    ASSERT_GT(feed.index.GetItemCount(), 0U);
+    ASSERT_FALSE(feed.index.GetAllItemScores().empty());
+
+    for (const auto& ctx : feed.store.GetContextsByWriteRecency()) {
+      ASSERT_TRUE(feed.RemoveContext(ctx)) << ctx;
+    }
+
+    EXPECT_EQ(feed.store.GetContextCount(), 0U);
+    EXPECT_TRUE(feed.index.GetRowItems().empty());
+    EXPECT_EQ(feed.index.GetStatistics().directed_pairs, 0U);
+    EXPECT_TRUE(feed.index.GetAllItemScores().empty());
+    EXPECT_TRUE(feed.index.GetTopItems(kItems).empty());
+    EXPECT_EQ(feed.index.GetItemScoreCount(), 0U);
+  }
+}
+
+/// Caps tight enough for RunRandomWorkload to overflow both: 12 items into 3 states, 6 contexts into 5.
+config::EventsConfig RetractingCapsConfig() {
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.ctx_buffer_size = 3;
+  config.max_contexts = 5;
+  config.retract_on_evict = true;
+  return config;
+}
+
+/// Fail unless both caps of @p feed dropped something, so a passing check is not vacuous.
+void ExpectBothCapsFired(const EventFeed& feed) {
+  const auto stats = feed.store.GetStatistics();
+  EXPECT_GT(stats.states_evicted, 0U);
+  EXPECT_GT(stats.contexts_evicted, 0U);
+}
+
+/// Entries of a ranked read keyed by item, so two reads compare regardless of the order of ties.
+template <typename Score>
+std::map<std::string, double> ScoresById(const std::vector<std::pair<std::string, Score>>& entries) {
+  std::map<std::string, double> by_id;
+  for (const auto& [item, score] : entries) {
+    by_id[item] = static_cast<double>(score);
+  }
+  return by_id;
+}
+
+TEST(StateOracleTest, IndexEqualsRecomputationWhenEvictionsRetract) {
+  for (const bool temporal : {false, true}) {
+    for (const uint32_t seed : {20240917U, 7U, 123456789U}) {
+      SCOPED_TRACE(std::string(temporal ? "temporal" : "plain") + ", seed " + std::to_string(seed));
+      EventFeed feed({}, temporal ? TemporalOptions() : CoOccurrenceIndex::IngestOptions{}, RetractingCapsConfig());
+      RunRandomWorkload(feed, seed, 600, true);
+      ExpectBothCapsFired(feed);
+      ExpectIndexMatchesStates(feed);
+      test::ExpectTopItems(feed.index.GetTopItems(kItems), test::SortedItemScores(feed.index), kItems);
+    }
+  }
+}
+
+TEST(StateOracleTest, ReplayPastTheBufferIsIdempotentWhenEvictionsRetract) {
+  constexpr int kStreamItems = 25;
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.ctx_buffer_size = 10;
+  config.retract_on_evict = true;
+
+  // Item k is set to 10 * (k % 9 + 1) at time 1000 + k; the context keeps the last ten, i15..i24.
+  const auto send_stream = [](EventFeed& feed) {
+    for (int k = 0; k < kStreamItems; ++k) {
+      const auto sent =
+          feed.Apply("c", "i" + std::to_string(k), 10 * (k % 9 + 1), EventType::SET, 1000 + static_cast<uint64_t>(k));
+      ASSERT_TRUE(sent.transition.has_value()) << k;
+    }
+  };
+
+  EventFeed once({}, {}, config);
+  EventFeed twice({}, {}, config);
+  for (EventFeed* feed : {&once, &twice}) {
+    // A second context shares one dropped and one kept item, and is never replayed.
+    feed->Apply("d", "i3", 50, EventType::SET, 900);
+    feed->Apply("d", "i20", 20, EventType::SET, 900);
+    send_stream(*feed);
+    if (::testing::Test::HasFatalFailure()) {
+      return;
+    }
+  }
+  send_stream(twice);
+  if (::testing::Test::HasFatalFailure()) {
+    return;
+  }
+  EXPECT_EQ(once.store.GetStatistics().states_evicted, 15U);
+  EXPECT_EQ(twice.store.GetStatistics().states_evicted, 40U);
+
+  for (int k = 0; k < kStreamItems; ++k) {
+    const std::string item_id = "i" + std::to_string(k);
+    test::ExpectValuesMatch(ScoresById(once.index.GetSimilar(item_id, 100)),
+                            ScoresById(twice.index.GetSimilar(item_id, 100)), Tolerance::kRelative, item_id.c_str());
+  }
+  test::ExpectValuesMatch(ScoresById(once.index.GetTopItems(100)), ScoresById(twice.index.GetTopItems(100)),
+                          Tolerance::kRelative, "top item");
+
+  // What the kept states define: i20 = 30, i23 = 60, i24 = 70 in "c"; i3 = 50, i20 = 20 in "d".
+  for (const EventFeed* feed : {&once, &twice}) {
+    EXPECT_FLOAT_EQ(feed->index.GetScore("i23", "i24"), 4200.0F);
+    EXPECT_FLOAT_EQ(feed->index.GetScore("i20", "i24"), 2100.0F);
+    EXPECT_FLOAT_EQ(feed->index.GetScore("i3", "i20"), 1000.0F);
+    EXPECT_EQ(feed->index.GetScore("i14", "i15"), 0.0F);
+    EXPECT_EQ(feed->index.GetScore("i3", "i24"), 0.0F);
+    const auto popularity = ScoresById(feed->index.GetAllItemScores());
+    EXPECT_EQ(popularity.size(), 11U);
+    EXPECT_EQ(popularity.count("i0"), 0U);
+    EXPECT_DOUBLE_EQ(popularity.at("i3"), 50.0);
+    EXPECT_DOUBLE_EQ(popularity.at("i20"), 50.0);
+    EXPECT_DOUBLE_EQ(popularity.at("i24"), 70.0);
+    ExpectIndexMatchesStates(*feed);
+  }
+}
+
+TEST(StateOracleTest, DeletingEveryContextEmptiesTheIndexAfterEvictions) {
+  for (const bool temporal : {false, true}) {
+    SCOPED_TRACE(temporal ? "temporal" : "plain");
+    EventFeed feed({}, temporal ? TemporalOptions() : CoOccurrenceIndex::IngestOptions{}, RetractingCapsConfig());
+    RunRandomWorkload(feed, 4242, 600, false);
+    ExpectBothCapsFired(feed);
+    // Some context must still contribute, or the removals below prove nothing.
+    ASSERT_GT(feed.store.GetContextCount(), 0U);
     ASSERT_GT(feed.index.GetItemCount(), 0U);
     ASSERT_FALSE(feed.index.GetAllItemScores().empty());
 

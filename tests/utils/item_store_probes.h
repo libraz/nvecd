@@ -18,6 +18,7 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "events/index_ingest.h"
 
 namespace nvecd::test {
 
@@ -67,8 +68,8 @@ inline config::EventsConfig FeedEventsConfig() {
 /**
  * @brief An event store and a co-occurrence index wired the way the server wires them
  *
- * Every event goes through the store and its transition into the index, with
- * the state stamped at the index's current decay position.
+ * Every event goes through the store and what the store reports into the
+ * index, with the state stamped at the index's current decay position.
  */
 struct EventFeed {
   explicit EventFeed(const events::CoOccurrenceIndex::Config& index_config = {},
@@ -84,10 +85,9 @@ struct EventFeed {
       ADD_FAILURE() << "event rejected: " << result.error().message();
       return {};
     }
-    if (result->transition.has_value()) {
-      index.ApplyTransition(*result->transition, options);
-    }
-    return *result;
+    events::EventStore::IngestResult reported = *result;
+    events::ApplyIngestResult(index, std::move(*result), options);
+    return reported;
   }
 
   /// @brief Remove a context and retract what it contributes; false when the context does not exist.

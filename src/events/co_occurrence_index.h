@@ -150,7 +150,7 @@ struct WeightedNeighborSums {
  *
  * Thread-safety:
  * - Multiple concurrent readers (GetSimilar, GetScore)
- * - Exclusive writer (ApplyTransition, RetractContext, ApplyDecay, SweepSlice)
+ * - Exclusive writer (ApplyTransition, RetractContext, RetractLeadingStates, ApplyDecay, SweepSlice)
  *
  * Example:
  * @code
@@ -202,7 +202,9 @@ class CoOccurrenceIndex {
    * the context, adds the new state's contribution, applies the negative
    * signal when the transition carries one and the option enables it, drops
    * touched edges that fell below the threshold and enforces the retention
-   * bounds on the rows it touched.
+   * bounds on the rows it touched. A transition that carries an evicted state
+   * retracts that state against the same other states first, under the same
+   * lock.
    *
    * @param transition Transition produced by the event store
    * @param options Temporal / negative-signal options
@@ -222,6 +224,19 @@ class CoOccurrenceIndex {
    * @param options Temporal options the contributions were added with
    */
   void RetractContext(std::vector<ItemState> states, const IngestOptions& options);
+
+  /**
+   * @brief Subtract what the first @p count states of a context still contribute
+   *
+   * RetractContext() limited to the leading states: each is retracted against
+   * every state after it, so a pair of two kept states is left alone. The
+   * retention bounds are enforced on the rows of all @p states.
+   *
+   * @param states States of the context before the drop, oldest first
+   * @param count Leading states to retract
+   * @param options Temporal options the contributions were added with
+   */
+  void RetractLeadingStates(std::vector<ItemState> states, size_t count, const IngestOptions& options);
 
   /**
    * @brief Get the number of co-occurring neighbors for an item
