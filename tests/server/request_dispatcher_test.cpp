@@ -235,14 +235,17 @@ constexpr std::array<CommandType, 10> kWriteCommands = {
     CommandType::kEvent,       CommandType::kVecset,      CommandType::kVecdel, CommandType::kMetaset,
     CommandType::kItemdel,     CommandType::kCtxdel,      CommandType::kSet,    CommandType::kCacheClear,
     CommandType::kCacheEnable, CommandType::kCacheDisable};
-constexpr std::array<CommandType, 6> kAdminCommands = {CommandType::kDumpSave,   CommandType::kDumpLoad,
-                                                       CommandType::kDumpVerify, CommandType::kDumpInfo,
-                                                       CommandType::kDumpStatus, CommandType::kConfigVerify};
-constexpr std::array<CommandType, 13> kReadCommands = {
-    CommandType::kSim,          CommandType::kSimv,     CommandType::kRec,        CommandType::kTop,
-    CommandType::kCtxget,       CommandType::kInfo,     CommandType::kConfigHelp, CommandType::kConfigShow,
-    CommandType::kDebugOn,      CommandType::kDebugOff, CommandType::kCacheStats, CommandType::kGet,
-    CommandType::kShowVariables};
+constexpr std::array<CommandType, 9> kAdminCommands = {
+    CommandType::kDumpSave,          CommandType::kDumpLoad,           CommandType::kDumpVerify,
+    CommandType::kDumpInfo,          CommandType::kDumpStatus,         CommandType::kConfigVerify,
+    CommandType::kReplicationFollow, CommandType::kReplicationPromote, CommandType::kReplicationHandover};
+constexpr std::array<CommandType, 14> kReadCommands = {CommandType::kSim,           CommandType::kSimv,
+                                                       CommandType::kRec,           CommandType::kTop,
+                                                       CommandType::kCtxget,        CommandType::kInfo,
+                                                       CommandType::kConfigHelp,    CommandType::kConfigShow,
+                                                       CommandType::kDebugOn,       CommandType::kDebugOff,
+                                                       CommandType::kCacheStats,    CommandType::kGet,
+                                                       CommandType::kShowVariables, CommandType::kReplicationStatus};
 /// Not reachable as a gated command: AUTH is answered before the gate, an
 /// unparsed request never reaches a handler, and kCount is the sentinel. They
 /// must nonetheless be classified fail-closed.
@@ -333,6 +336,45 @@ TEST_F(RequestDispatcherTest, WriteIsRejectedWhileLockSnapshotIsInProgress) {
   read_only_.store(true);
   auto response = Dispatch("VECSET item 1 0\r\n");
   EXPECT_NE(response.find("READONLY"), std::string::npos);
+}
+
+TEST_F(RequestDispatcherTest, ReplicaRefusesClientWritesAndClosesTheConnection) {
+  ctx_->replica_role.store(true);
+  ConnectionContext conn_ctx;
+  const std::string write = Dispatch("VECSET item 1 0\r\n", conn_ctx);
+  EXPECT_NE(write.find("READONLY Replica; writes go to the primary"), std::string::npos) << write;
+  EXPECT_TRUE(conn_ctx.close_after_reply);
+  EXPECT_FALSE(vector_store_->HasVector("item"));
+
+  ConnectionContext load_ctx;
+  const std::string load = Dispatch("DUMP LOAD snapshot.nvec\r\n", load_ctx);
+  EXPECT_NE(load.find("DUMP LOAD is not allowed on a replica"), std::string::npos) << load;
+  EXPECT_FALSE(load_ctx.close_after_reply);
+
+  ConnectionContext read_ctx;
+  EXPECT_EQ(Dispatch("INFO\r\n", read_ctx).find("READONLY"), std::string::npos);
+  EXPECT_FALSE(read_ctx.close_after_reply);
+}
+
+TEST_F(RequestDispatcherTest, RoleChangeRefusesWritesAndDumps) {
+  ctx_->role_change.store(true);
+  for (const char* request : {"VECSET item 1 0\r\n", "VECDEL item\r\n", "DUMP SAVE\r\n", "DUMP LOAD x.nvec\r\n"}) {
+    SCOPED_TRACE(request);
+    ConnectionContext conn_ctx;
+    const std::string reply = Dispatch(request, conn_ctx);
+    EXPECT_NE(reply.find("READONLY Role change in progress"), std::string::npos) << reply;
+    EXPECT_FALSE(conn_ctx.close_after_reply);
+  }
+}
+
+TEST_F(RequestDispatcherTest, ReplicationCommandsReportNotEnabledWithoutAControl) {
+  for (const char* request : {"REPLICATION STATUS\r\n", "REPLICATION FOLLOW db1 7000\r\n", "REPLICATION PROMOTE\r\n",
+                              "REPLICATION HANDOVER db1 7000 1000\r\n"}) {
+    SCOPED_TRACE(request);
+    const std::string reply = Dispatch(request);
+    EXPECT_EQ(reply.rfind("ERROR replication is not enabled", 0), 0U) << reply;
+  }
+  EXPECT_EQ(Dispatch("REPLICATION FOLLOW db1 0\r\n").rfind("ERROR invalid port", 0), 0U);
 }
 
 TEST_F(RequestDispatcherTest, ReadsAndWritesAreRejectedWhileSnapshotLoadIsInProgress) {

@@ -15,6 +15,8 @@
 #include "events/item_state.h"
 #include "server/command_parser.h"
 #include "server/server_types.h"
+#include "server/wal_codec.h"
+#include "server/write_admission.h"
 #include "similarity/similarity_result.h"
 #include "storage/wal.h"
 #include "utils/error.h"
@@ -47,8 +49,9 @@ struct WriteOutcome {
  *
  * WAL ordering: the mutation and its WAL append are serialised against other
  * writers through HandlerContext::write_serialization_gate, which is acquired
- * here. Snapshot admission (the loading/read-only flags and store access
- * through HandlerContext::snapshot_coordinator) stays with the caller, because a
+ * here before ApplyWriteLocked runs with WriteOrigin::kClient. Admission
+ * (EvaluateWriteAdmission, the loading flag and store access through
+ * HandlerContext::snapshot_coordinator) stays with the caller, because a
  * rejected write must be reported in that surface's own wire form.
  *
  * @param ctx Handler context owning the stores, WAL and cache
@@ -58,20 +61,47 @@ struct WriteOutcome {
 utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, const Command& cmd);
 
 /**
- * @brief Whether the read-only state refuses a command, on either surface
+ * @brief Apply a write command with the write serialization gate already held
  *
- * The one admission decision for both TCP and HTTP. Only store-mutating
- * commands (EVENT, VECSET, VECDEL, METASET, ITEMDEL, CTXDEL) are refused; reads and admin
- * commands reach their handlers, which report their own concurrency errors.
- * The refusal names the actual cause: a lock-mode snapshot holding the write
- * barrier, or the durability fail-stop latch.
+ * Only WriteOrigin::kClient appends to the WAL. kReplicated and kStartupReplay
+ * apply a record that is already in this node's WAL and behave identically; an
+ * EVENT from either is applied through ReplayEventRecordLocked, whose time
+ * window is seeded rather than judged.
  *
- * @param ctx Handler context holding both flags
- * @param type Command being admitted
- * @param message Receives the refusal text when the command is refused
- * @return true when the command must be refused
+ * @param ctx Handler context owning the stores, WAL and cache
+ * @param cmd Parsed command; must be a write command
+ * @param origin Where the write comes from
+ * @return Outcome of the write, or the error the caller must be told about
  */
-bool IsBlockedByReadOnly(const HandlerContext& ctx, CommandType type, std::string* message);
+utils::Expected<WriteOutcome, utils::Error> ApplyWriteLocked(HandlerContext& ctx, const Command& cmd,
+                                                             WriteOrigin origin);
+
+/**
+ * @brief Apply a logged EVENT record with the write serialization gate already held
+ *
+ * The live run already made the dedup decision when it logged the record, so
+ * the time window is seeded rather than judged. Never appends to the WAL.
+ *
+ * @param ctx Handler context owning the event store and index
+ * @param cmd Decoded EVENT command
+ * @param origin kReplicated or kStartupReplay
+ */
+utils::Expected<void, utils::Error> ReplayEventRecordLocked(HandlerContext& ctx, const Command& cmd,
+                                                            WriteOrigin origin);
+
+/**
+ * @brief Apply a co-occurrence maintenance record with the write serialization gate already held
+ *
+ * Applies the decay, then the prune the record asks for. Only
+ * WriteOrigin::kClient appends the record to the WAL first; a client-origin
+ * record never asks for a prune, which the live record format cannot carry.
+ *
+ * @param ctx Handler context owning the index and WAL
+ * @param maintenance Decay and prune to apply
+ * @param origin Where the maintenance comes from
+ */
+utils::Expected<void, utils::Error> ApplyMaintenanceLocked(HandlerContext& ctx, const MaintenanceRecord& maintenance,
+                                                           WriteOrigin origin);
 
 /**
  * @brief Result of a SIM, SIMV, REC or TOP search, before surface formatting
@@ -179,13 +209,13 @@ class RequestDispatcher {
   /**
    * @brief Re-apply a single WAL record during crash recovery
    *
-   * Decodes @p record into a Command and applies it through ApplyWrite so the
-   * in-memory state is reconstructed by the same code path live traffic uses.
-   * This must never re-append to the WAL: callers perform replay while
-   * HandlerContext::wal is still null, so the append inside ApplyWrite is
-   * skipped. An EVENT record is applied through EventStore::ReplayEvent
-   * instead, because the live run already made its dedup decision. A
-   * co-occurrence maintenance record is applied to the index directly.
+   * Decodes @p record into a Command and applies it through ApplyWriteLocked,
+   * under the write serialization gate, so the in-memory state is
+   * reconstructed by the same code path live traffic uses. The
+   * WriteOrigin::kStartupReplay origin never re-appends to the WAL. An EVENT
+   * record is applied through EventStore::ReplayEvent instead, because the
+   * live run already made its dedup decision. A co-occurrence maintenance
+   * record goes through ApplyMaintenanceLocked.
    *
    * Recovery is fail-closed. A decode failure, a CRC mismatch, a torn record
    * or any apply error other than the cases below is corruption: it is

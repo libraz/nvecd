@@ -290,6 +290,65 @@ utils::Expected<std::optional<std::string>, utils::Error> ParseAuth(const std::s
   return std::optional<std::string>(line.substr(word_end + 1));
 }
 
+utils::Error UnknownReplicationOption() {
+  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "unknown option");
+}
+
+/**
+ * @brief Parse REPLICATION STATUS|FOLLOW|PROMOTE|HANDOVER
+ *
+ * Only arity and keywords are checked here; host, port and timeout_ms are kept
+ * as text for the replication handler, which validates them for TCP and HTTP alike.
+ */
+utils::Expected<void, utils::Error> ParseReplication(const std::vector<std::string>& tokens, Command& cmd) {
+  if (tokens.size() < 2) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                                                  "REPLICATION requires subcommand: STATUS|FOLLOW|PROMOTE|HANDOVER"));
+  }
+  const std::string subcmd = ToUpper(tokens[1]);
+  if (subcmd == "STATUS") {
+    cmd.type = CommandType::kReplicationStatus;
+    if (tokens.size() > 2) {
+      return utils::MakeUnexpected(UnknownReplicationOption());
+    }
+  } else if (subcmd == "FOLLOW") {
+    cmd.type = CommandType::kReplicationFollow;
+    if (tokens.size() < 4) {
+      return utils::MakeUnexpected(utils::MakeError(
+          utils::ErrorCode::kCommandSyntaxError, "REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]"));
+    }
+    if (tokens.size() > 5 || (tokens.size() == 5 && ToUpper(tokens[4]) != "DISCARD")) {
+      return utils::MakeUnexpected(UnknownReplicationOption());
+    }
+    cmd.replication_host = tokens[2];
+    cmd.replication_port = tokens[3];
+    cmd.replication_discard = tokens.size() == 5;
+  } else if (subcmd == "PROMOTE") {
+    cmd.type = CommandType::kReplicationPromote;
+    if (tokens.size() > 3 || (tokens.size() == 3 && ToUpper(tokens[2]) != "FORCE")) {
+      return utils::MakeUnexpected(UnknownReplicationOption());
+    }
+    cmd.replication_force = tokens.size() == 3;
+  } else if (subcmd == "HANDOVER") {
+    cmd.type = CommandType::kReplicationHandover;
+    if (tokens.size() < 5) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                           "REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>"));
+    }
+    if (tokens.size() > 5) {
+      return utils::MakeUnexpected(UnknownReplicationOption());
+    }
+    cmd.replication_host = tokens[2];
+    cmd.replication_port = tokens[3];
+    cmd.replication_timeout_ms = tokens[4];
+  } else {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "Unknown REPLICATION subcommand: " + subcmd));
+  }
+  return {};
+}
+
 }  // namespace
 
 utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, uint32_t max_top_k) {
@@ -718,6 +777,12 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
           utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "CACHE " + subcommand + " takes no arguments"));
     }
 
+  } else if (cmd_name == "REPLICATION") {
+    auto parsed = ParseReplication(tokens, cmd);
+    if (!parsed) {
+      return utils::MakeUnexpected(parsed.error());
+    }
+
   } else if (cmd_name == "SET") {
     // SET <variable_name> <value>
     if (tokens.size() < 3) {
@@ -785,7 +850,7 @@ CommandType ClassifyRequest(const std::string& request) {
     CommandType type;
   };
   // Subcommand verbs map to one member of their family; only the group is used.
-  static constexpr std::array<VerbType, 20> kVerbs = {{
+  static constexpr std::array<VerbType, 21> kVerbs = {{
       {"EVENT", CommandType::kEvent},
       {"VECSET", CommandType::kVecset},
       {"VECDEL", CommandType::kVecdel},
@@ -802,6 +867,7 @@ CommandType ClassifyRequest(const std::string& request) {
       {"DUMP", CommandType::kDumpStatus},
       {"CACHE", CommandType::kCacheStats},
       {"DEBUG", CommandType::kDebugOn},
+      {"REPLICATION", CommandType::kReplicationStatus},
       {"SET", CommandType::kSet},
       {"GET", CommandType::kGet},
       {"SHOW", CommandType::kShowVariables},

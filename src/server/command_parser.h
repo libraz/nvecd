@@ -74,6 +74,13 @@ struct Command {
   std::string variable_name;   // Variable name (e.g., "logging.level")
   std::string variable_value;  // Variable value for SET
   std::string pattern;         // Pattern for SHOW VARIABLES LIKE
+
+  // REPLICATION fields, kept as sent; the replication handler validates them for both surfaces
+  std::string replication_host;        // FOLLOW, HANDOVER
+  std::string replication_port;        // FOLLOW, HANDOVER
+  std::string replication_timeout_ms;  // HANDOVER
+  bool replication_discard = false;    // FOLLOW ... DISCARD
+  bool replication_force = false;      // PROMOTE FORCE
 };
 
 /**
@@ -100,6 +107,10 @@ struct Command {
  * - CONFIG HELP|SHOW|VERIFY [path]
  * - DUMP SAVE|LOAD|VERIFY|INFO [filepath]
  * - DEBUG ON|OFF
+ * - REPLICATION STATUS
+ * - REPLICATION FOLLOW <host> <port> [DISCARD]
+ * - REPLICATION PROMOTE [FORCE]
+ * - REPLICATION HANDOVER <host> <port> <timeout_ms>
  *
  * @param request Raw single-line request string (an optional final CRLF is accepted)
  * @param max_top_k Maximum allowed top_k for SIM/SIMV/REC/TOP (0 = no upper-bound check)

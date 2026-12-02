@@ -52,6 +52,10 @@ namespace storage {
 class ForkSnapshotWriter;
 class WriteAheadLog;
 }  // namespace storage
+
+namespace server::replication {
+class Control;
+}  // namespace server::replication
 }  // namespace nvecd
 
 namespace nvecd::server {
@@ -86,6 +90,8 @@ struct ConnectionContext {
   bool debug_mode = false;     ///< Debug mode flag
   bool authenticated = false;  ///< Whether client has authenticated
   std::string client_ip;       ///< Client IP address (for rate limiting and logging)
+  /// Set by a handler whose reply must be the last one on this connection.
+  bool close_after_reply = false;
 };
 
 /**
@@ -109,6 +115,7 @@ enum class CommandGroup : uint8_t {
   kConfig,
   kDump,
   kCache,
+  kReplication,
   kOther,  ///< DEBUG, AUTH and requests that did not parse
   kCount
 };
@@ -151,6 +158,8 @@ constexpr std::string_view CommandGroupName(CommandGroup group) {
       return "dump";
     case CommandGroup::kCache:
       return "cache";
+    case CommandGroup::kReplication:
+      return "replication";
     case CommandGroup::kOther:
     case CommandGroup::kCount:
       return "other";
@@ -202,6 +211,11 @@ constexpr CommandGroup CommandGroupOf(CommandType type) {
     case CommandType::kCacheEnable:
     case CommandType::kCacheDisable:
       return CommandGroup::kCache;
+    case CommandType::kReplicationStatus:
+    case CommandType::kReplicationFollow:
+    case CommandType::kReplicationPromote:
+    case CommandType::kReplicationHandover:
+      return CommandGroup::kReplication;
     case CommandType::kDebugOn:
     case CommandType::kDebugOff:
     case CommandType::kAuth:
@@ -246,6 +260,9 @@ struct ServerStats {
   /// Reported by INFO so the size of a recovery gap is observable rather than
   /// only visible as individual log lines.
   std::atomic<uint64_t> wal_replay_records_skipped{0};
+
+  /// Replicated records skipped because their apply failed as an intended replay gap.
+  std::atomic<uint64_t> replication_records_skipped{0};
 
   /// Calls and failures of every group, in CommandGroup order.
   std::array<CommandGroupStat, kCommandGroupCount> CommandGroupStats() const {
@@ -436,6 +453,15 @@ struct HandlerContext {
   mutable std::atomic<uint64_t> snapshot_last_size_bytes{0};
   mutable std::atomic<uint64_t> snapshot_last_duration_ms{0};
   mutable std::atomic<uint64_t> snapshot_last_end_time{0};  ///< Unix seconds; orders concurrent observers
+
+  /// This node follows a primary; client writes are refused. Written by the replication manager.
+  std::atomic<bool> replica_role{false};
+  /// A role change is running; client writes and dumps are refused. Written by the replication manager.
+  std::atomic<bool> role_change{false};
+  /// Resident memory is at the configured limit; growing writes are refused. Written by the memory guard.
+  std::atomic<bool> memory_limited{false};
+  /// Replication control (non-owning); null when no replication manager is wired.
+  replication::Control* replication = nullptr;
 
   // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };

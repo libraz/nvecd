@@ -40,6 +40,7 @@
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
 #include "server/wal_codec.h"
+#include "server/write_admission.h"
 #include "similarity/similarity_result.h"
 #include "storage/snapshot_fork.h"
 #include "storage/wal.h"
@@ -237,21 +238,32 @@ int ErrorCodeToHttpStatus(utils::ErrorCode code) {
 }
 
 /**
- * @brief Admission for a store write on the HTTP surface
+ * @brief Admission for a write or dump on the HTTP surface
  *
- * Loading is checked here; the read-only decision is the one TCP uses.
+ * Loading is checked here for store writes; everything else is the decision TCP uses.
  *
- * @return true when the write must be refused, with the reason in @p message
+ * @return true when the command must be refused, with the refusal in @p refusal
  */
-bool WriteRefused(const HandlerContext* handler_context, CommandType type, std::string* message) {
+bool WriteRefused(const HandlerContext* handler_context, CommandClass command, WriteAdmission* refusal) {
   if (handler_context == nullptr) {
     return false;
   }
-  if (handler_context->loading.load(std::memory_order_acquire)) {
-    *message = kServerLoadingMessage;
+  const bool store_write = command == CommandClass::kGrowthWrite || command == CommandClass::kDeleteWrite;
+  if (store_write && handler_context->loading.load(std::memory_order_acquire)) {
+    refusal->admitted = false;
+    refusal->message = kServerLoadingMessage;
+    refusal->http_status = kHttpServiceUnavailable;
     return true;
   }
-  return IsBlockedByReadOnly(*handler_context, type, message);
+  *refusal = EvaluateWriteAdmission(command, WriteOrigin::kClient, ReadAdmissionState(*handler_context));
+  return !refusal->admitted;
+}
+
+/// Mark a refusal the client may retry shortly; the caller sends the error body.
+void SetRetryAfter(httplib::Response& res, const WriteAdmission& refusal) {
+  if (refusal.retry_after) {
+    res.set_header("Retry-After", "1");
+  }
 }
 
 bool LoadInProgress(const HandlerContext* handler_context) {
@@ -263,18 +275,18 @@ bool LoadInProgress(const HandlerContext* handler_context) {
  *
  * The refusal is re-checked once admitted, as on TCP.
  *
- * @return true when admitted with @p access held; false with the reason in @p message
+ * @return true when admitted with @p access held; false with the refusal in @p refusal
  */
-bool AdmitWrite(const HandlerContext* handler_context, CommandType type, SnapshotCoordinator::AccessGuard* access,
-                std::string* message) {
-  if (WriteRefused(handler_context, type, message)) {
+bool AdmitWrite(const HandlerContext* handler_context, CommandClass command, SnapshotCoordinator::AccessGuard* access,
+                WriteAdmission* refusal) {
+  if (WriteRefused(handler_context, command, refusal)) {
     return false;
   }
   if (handler_context == nullptr) {
     return true;
   }
   *access = handler_context->snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
-  return !WriteRefused(handler_context, type, message);
+  return !WriteRefused(handler_context, command, refusal);
 }
 
 /// Admit a search: loading is checked before and after the store access is taken.
@@ -1061,9 +1073,11 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
 //
 
 void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res) {
-  std::string refusal;
-  if (WriteRefused(handler_context_, CommandType::kEvent, &refusal)) {
-    SendError(res, kHttpServiceUnavailable, refusal);
+  // The event type is not known before parsing: refuse what refuses every event, then judge the parsed one.
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
     return;
   }
 
@@ -1083,8 +1097,9 @@ void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandType::kEvent, &snapshot_access, &refusal)) {
-      SendError(res, kHttpServiceUnavailable, refusal);
+    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
+      SetRetryAfter(res, refusal);
+      SendError(res, refusal.http_status, refusal.message);
       return;
     }
 
@@ -1110,9 +1125,12 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
     SendError(res, status, message);
   };
 
-  std::string refusal;
-  if (WriteRefused(handler_context_, CommandType::kEvent, &refusal)) {
-    refuse_whole(kHttpServiceUnavailable, refusal);
+  // The event types are not known before parsing: refuse what refuses every event.
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
+    CountWholeRequestFailure(CommandType::kEvent);
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
     return;
   }
 
@@ -1145,17 +1163,17 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
     // One item is exactly one POST /event: its own state check, snapshot access and WAL record.
     const auto apply_item = [&](const json& item) -> std::optional<std::string> {
       try {
-        std::string item_refusal;
-        if (WriteRefused(handler_context_, CommandType::kEvent, &item_refusal)) {
-          return item_refusal;
+        WriteAdmission item_refusal;
+        if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &item_refusal)) {
+          return item_refusal.message;
         }
         auto command = ParseEventObject(item);
         if (!command) {
           return command.error().message();
         }
         SnapshotCoordinator::AccessGuard snapshot_access;
-        if (!AdmitWrite(handler_context_, CommandType::kEvent, &snapshot_access, &item_refusal)) {
-          return item_refusal;
+        if (!AdmitWrite(handler_context_, CommandClassOf(*command), &snapshot_access, &item_refusal)) {
+          return item_refusal.message;
         }
         auto outcome = ApplyWrite(*handler_context_, *command);
         if (!outcome) {
@@ -1196,9 +1214,10 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
 }
 
 void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& res) {
-  std::string refusal;
-  if (WriteRefused(handler_context_, CommandType::kVecset, &refusal)) {
-    SendError(res, kHttpServiceUnavailable, refusal);
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
     return;
   }
 
@@ -1245,8 +1264,9 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandType::kVecset, &snapshot_access, &refusal)) {
-      SendError(res, kHttpServiceUnavailable, refusal);
+    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
+      SetRetryAfter(res, refusal);
+      SendError(res, refusal.http_status, refusal.message);
       return;
     }
 
@@ -1270,9 +1290,10 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
 void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
                                    const char* field, IdentifierCheck validate, std::string Command::*target,
                                    const char* handler_name) {
-  std::string refusal;
-  if (WriteRefused(handler_context_, type, &refusal)) {
-    SendError(res, kHttpServiceUnavailable, refusal);
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClassOf(type, events::EventType::ADD), &refusal)) {
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
     return;
   }
 
@@ -1320,8 +1341,9 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, type, &snapshot_access, &refusal)) {
-      SendError(res, kHttpServiceUnavailable, refusal);
+    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
+      SetRetryAfter(res, refusal);
+      SendError(res, refusal.http_status, refusal.message);
       return;
     }
 
@@ -1403,9 +1425,10 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
 }
 
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {
-  std::string refusal;
-  if (WriteRefused(handler_context_, CommandType::kMetaset, &refusal)) {
-    SendError(res, kHttpServiceUnavailable, refusal);
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
     return;
   }
 
@@ -1447,8 +1470,9 @@ void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& r
 
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandType::kMetaset, &snapshot_access, &refusal)) {
-      SendError(res, kHttpServiceUnavailable, refusal);
+    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
+      SetRetryAfter(res, refusal);
+      SendError(res, refusal.http_status, refusal.message);
       return;
     }
 
@@ -1879,6 +1903,13 @@ std::string ExtractDumpPath(const std::string& response, const std::string& fall
 }  // namespace
 
 void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& res) {
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClass::kDumpSave, &refusal)) {
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
+    return;
+  }
+
   // Safety net at httplib library boundary - catches unexpected exceptions only
   try {
     // The body and its filepath are optional.
@@ -1916,6 +1947,13 @@ void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& 
 }
 
 void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& res) {
+  WriteAdmission refusal;
+  if (WriteRefused(handler_context_, CommandClass::kDumpLoad, &refusal)) {
+    SetRetryAfter(res, refusal);
+    SendError(res, refusal.http_status, refusal.message);
+    return;
+  }
+
   // Safety net at httplib library boundary - catches unexpected exceptions only
   try {
     auto body = ParseObjectBody(req.body);

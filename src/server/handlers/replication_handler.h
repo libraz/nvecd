@@ -1,0 +1,90 @@
+/**
+ * @file replication_handler.h
+ * @brief REPLICATION STATUS|FOLLOW|PROMOTE|HANDOVER for the TCP and HTTP surfaces
+ *
+ * Both surfaces validate arguments, call replication::Control and turn its
+ * result into a reply here, so the wording and the HTTP status of every
+ * outcome cannot differ by surface. A null HandlerContext::replication answers
+ * every command with "replication is not enabled".
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <nlohmann/json.hpp>
+#include <string>
+
+#include "server/replication/control.h"
+#include "server/server_types.h"
+#include "utils/error.h"
+#include "utils/expected.h"
+
+namespace nvecd::server::handlers {
+
+/// Largest REPLICATION HANDOVER timeout_ms.
+inline constexpr uint64_t kMaxHandoverTimeoutMs = 600000;
+
+/// Longest REPLICATION host, in bytes.
+inline constexpr size_t kMaxReplicationHostBytes = 255;
+
+/// Status and JSON body of an HTTP replication route.
+struct ReplicationHttpReply {
+  int status = 0;
+  nlohmann::json body;
+};
+
+/// Accept a host of 1 to 255 printable ASCII bytes; otherwise `invalid host`.
+utils::Expected<void, utils::Error> ValidateReplicationHost(const std::string& host);
+
+/// Parse a decimal port as 64 bits, then accept 1..65535; otherwise `invalid port`.
+utils::Expected<uint16_t, utils::Error> ParseReplicationPort(const std::string& text);
+
+/// Parse a decimal timeout as 64 bits, then accept 1..600000; otherwise `invalid timeout_ms`.
+utils::Expected<uint32_t, utils::Error> ParseReplicationTimeout(const std::string& text);
+
+/**
+ * @brief The `# Replication` section as INFO and REPLICATION STATUS print it
+ *
+ * The header line, one `key: value` line per scalar field, then one
+ * `replica<N>:addr=...,state=...,acked_sequence=...,lag_records=...,lag_ms=...`
+ * line per replica, N from 0.
+ */
+std::string FormatReplicationSection(const replication::ReplicationStatus& status);
+
+/// The `# Replication` keys as a JSON object; numbers stay numbers and `replicas` is always an array.
+nlohmann::json ReplicationStatusJson(const replication::ReplicationStatus& status);
+
+/// Text of a failed ControlResult, without the "ERROR " prefix.
+std::string ControlErrorMessage(const replication::ControlResult& result);
+
+/// HTTP status of a ControlError: 409, 502, 400 or 504.
+int ControlErrorHttpStatus(replication::ControlError error);
+
+/// REPLICATION STATUS over TCP, framed like INFO.
+utils::Expected<std::string, utils::Error> HandleReplicationStatus(const HandlerContext& ctx);
+
+/// REPLICATION FOLLOW <host> <port> [DISCARD] over TCP; arguments as sent.
+utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContext& ctx, const std::string& host,
+                                                                   const std::string& port, bool discard);
+
+/// REPLICATION PROMOTE [FORCE] over TCP.
+utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerContext& ctx, bool force);
+
+/// REPLICATION HANDOVER <host> <port> <timeout_ms> over TCP; arguments as sent.
+utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerContext& ctx, const std::string& host,
+                                                                     const std::string& port,
+                                                                     const std::string& timeout_ms);
+
+/// GET /replication/status.
+ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx);
+
+/// POST /replication/follow with body {"host", "port", "discard"?}.
+ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std::string& body);
+
+/// POST /replication/promote with an optional body {"force"?}.
+ReplicationHttpReply HandleReplicationPromoteHttp(HandlerContext& ctx, const std::string& body);
+
+/// POST /replication/handover with body {"host", "port", "timeout_ms"}.
+ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const std::string& body);
+
+}  // namespace nvecd::server::handlers

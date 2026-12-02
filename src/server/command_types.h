@@ -32,6 +32,9 @@ namespace nvecd::server {
  * - CONFIG: Configuration management
  * - DUMP: Snapshot management
  * - DEBUG: Debug mode toggle
+ *
+ * Replication commands:
+ * - REPLICATION STATUS|FOLLOW|PROMOTE|HANDOVER
  */
 enum class CommandType : std::uint8_t {
   // Core commands
@@ -63,6 +66,12 @@ enum class CommandType : std::uint8_t {
   kCacheClear,
   kCacheEnable,
   kCacheDisable,
+
+  // Replication commands
+  kReplicationStatus,
+  kReplicationFollow,
+  kReplicationPromote,
+  kReplicationHandover,
 
   // Variable commands (SET/SHOW VARIABLES)
   kSet,
@@ -138,6 +147,14 @@ inline const char* CommandTypeToString(CommandType type) {
       return "CACHE_ENABLE";
     case CommandType::kCacheDisable:
       return "CACHE_DISABLE";
+    case CommandType::kReplicationStatus:
+      return "REPLICATION_STATUS";
+    case CommandType::kReplicationFollow:
+      return "REPLICATION_FOLLOW";
+    case CommandType::kReplicationPromote:
+      return "REPLICATION_PROMOTE";
+    case CommandType::kReplicationHandover:
+      return "REPLICATION_HANDOVER";
     case CommandType::kSet:
       return "SET";
     case CommandType::kGet:
@@ -192,6 +209,9 @@ inline CommandPrivilege GetCommandPrivilege(CommandType type) {
     case CommandType::kDumpInfo:
     case CommandType::kDumpStatus:
     case CommandType::kConfigVerify:
+    case CommandType::kReplicationFollow:
+    case CommandType::kReplicationPromote:
+    case CommandType::kReplicationHandover:
       return CommandPrivilege::kAdmin;
 
     case CommandType::kSim:
@@ -207,6 +227,7 @@ inline CommandPrivilege GetCommandPrivilege(CommandType type) {
     case CommandType::kCacheStats:
     case CommandType::kGet:
     case CommandType::kShowVariables:
+    case CommandType::kReplicationStatus:
       return CommandPrivilege::kRead;
 
     // AUTH is answered before the gate, an unparsed command never reaches a

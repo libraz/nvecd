@@ -304,7 +304,8 @@ void ReactorConnection::DrainRequests() {
     const bool enqueued = EnqueueResponse(response);
     // Idle time starts when a request completes, not when it was read.
     last_active_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
-    if (!enqueued) {
+    // A handler that ends the connection gets its reply flushed, and no later request answered.
+    if (!enqueued || context_.close_after_reply) {
       CloseAfterFlush();
       // The close is final: drop the backlog so the connection stops counting as busy.
       std::lock_guard<std::mutex> lock(read_mutex_);

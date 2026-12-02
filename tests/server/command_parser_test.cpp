@@ -873,3 +873,86 @@ TEST(CommandParserTest, RepeatedOptionLastWins) {
   EXPECT_EQ(sim->mode, "vectors");
   EXPECT_FALSE(*sim->adaptive);
 }
+
+TEST(CommandParserTest, ParseReplicationAcceptsEverySubcommand) {
+  auto status = ParseCommand("REPLICATION STATUS");
+  ASSERT_TRUE(status.has_value()) << status.error().message();
+  EXPECT_EQ(status->type, CommandType::kReplicationStatus);
+
+  auto follow = ParseCommand("replication follow db1.local 7000");
+  ASSERT_TRUE(follow.has_value()) << follow.error().message();
+  EXPECT_EQ(follow->type, CommandType::kReplicationFollow);
+  EXPECT_EQ(follow->replication_host, "db1.local");
+  EXPECT_EQ(follow->replication_port, "7000");
+  EXPECT_FALSE(follow->replication_discard);
+
+  auto discard = ParseCommand("REPLICATION FOLLOW db1.local 7000 discard");
+  ASSERT_TRUE(discard.has_value()) << discard.error().message();
+  EXPECT_TRUE(discard->replication_discard);
+
+  auto promote = ParseCommand("REPLICATION PROMOTE");
+  ASSERT_TRUE(promote.has_value()) << promote.error().message();
+  EXPECT_EQ(promote->type, CommandType::kReplicationPromote);
+  EXPECT_FALSE(promote->replication_force);
+
+  auto force = ParseCommand("REPLICATION PROMOTE Force");
+  ASSERT_TRUE(force.has_value()) << force.error().message();
+  EXPECT_TRUE(force->replication_force);
+
+  auto handover = ParseCommand("REPLICATION HANDOVER db2.local 7001 5000");
+  ASSERT_TRUE(handover.has_value()) << handover.error().message();
+  EXPECT_EQ(handover->type, CommandType::kReplicationHandover);
+  EXPECT_EQ(handover->replication_host, "db2.local");
+  EXPECT_EQ(handover->replication_port, "7001");
+  EXPECT_EQ(handover->replication_timeout_ms, "5000");
+}
+
+TEST(CommandParserTest, ParseReplicationLeavesValueCheckingToTheHandler) {
+  auto follow = ParseCommand("REPLICATION FOLLOW db1 0");
+  ASSERT_TRUE(follow.has_value()) << follow.error().message();
+  EXPECT_EQ(follow->replication_port, "0");
+
+  auto handover = ParseCommand("REPLICATION HANDOVER db1 99999 abc");
+  ASSERT_TRUE(handover.has_value()) << handover.error().message();
+  EXPECT_EQ(handover->replication_port, "99999");
+  EXPECT_EQ(handover->replication_timeout_ms, "abc");
+}
+
+TEST(CommandParserTest, ParseReplicationRejectsWrongArity) {
+  struct Case {
+    const char* request;
+    const char* message;
+  };
+  const Case cases[] = {
+      {"REPLICATION", "REPLICATION requires subcommand: STATUS|FOLLOW|PROMOTE|HANDOVER"},
+      {"REPLICATION FOLLOW", "REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]"},
+      {"REPLICATION FOLLOW db1", "REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]"},
+      {"REPLICATION HANDOVER", "REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>"},
+      {"REPLICATION HANDOVER db1 7000", "REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>"},
+      {"REPLICATION RESET", "Unknown REPLICATION subcommand: RESET"},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.request);
+    auto parsed = ParseCommand(test_case.request);
+    ASSERT_FALSE(parsed.has_value());
+    EXPECT_EQ(parsed.error().message(), test_case.message);
+  }
+}
+
+TEST(CommandParserTest, ParseReplicationRejectsUnknownOptions) {
+  const char* const requests[] = {
+      "REPLICATION STATUS now",  "REPLICATION FOLLOW db1 7000 KEEP", "REPLICATION FOLLOW db1 7000 DISCARD extra",
+      "REPLICATION PROMOTE NOW", "REPLICATION PROMOTE FORCE extra",  "REPLICATION HANDOVER db1 7000 5000 extra",
+  };
+  for (const char* request : requests) {
+    SCOPED_TRACE(request);
+    auto parsed = ParseCommand(request);
+    ASSERT_FALSE(parsed.has_value());
+    EXPECT_EQ(parsed.error().message(), "unknown option");
+  }
+}
+
+TEST(CommandParserTest, ClassifyRequestNamesReplicationAsItsStatusCommand) {
+  EXPECT_EQ(ClassifyRequest("REPLICATION FOLLOW db1 7000"), CommandType::kReplicationStatus);
+  EXPECT_EQ(ClassifyRequest("replication"), CommandType::kReplicationStatus);
+}

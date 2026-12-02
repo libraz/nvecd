@@ -31,6 +31,7 @@
 #include "server/handlers/debug_handler.h"
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_handler.h"
+#include "server/handlers/replication_handler.h"
 #include "server/handlers/variable_handler.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
@@ -67,17 +68,26 @@ void LatchDurabilityFailure(HandlerContext& ctx) {
   ctx.durability_failed.store(true, std::memory_order_release);
 }
 
+/// Hold the write serialization gate, when one is wired.
+std::unique_lock<std::mutex> LockWriteGate(HandlerContext& ctx) {
+  if (ctx.write_serialization_gate == nullptr) {
+    return {};
+  }
+  return std::unique_lock(*ctx.write_serialization_gate);
+}
+
 /**
  * @brief Append a write command to the WAL
  *
  * A failed append is propagated so no caller acknowledges a durable write the
  * log could not accept.
  *
- * @param ctx Handler context (ctx.wal is null during replay, which skips the append)
+ * @param ctx Handler context (a null ctx.wal skips the append)
  * @param cmd Effective write command to persist (timestamps already resolved)
+ * @param origin Only kClient appends; any other origin applies a record already logged
  */
-utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Command& cmd) {
-  if (ctx.wal == nullptr) {
+utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Command& cmd, WriteOrigin origin) {
+  if (ctx.wal == nullptr || origin != WriteOrigin::kClient) {
     return {};
   }
 
@@ -93,7 +103,7 @@ utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Comma
     metaset.type = CommandType::kMetaset;
     metaset.id = cmd.id;
     metaset.metadata = cmd.metadata;
-    return AppendToWal(ctx, metaset);
+    return AppendToWal(ctx, metaset, origin);
   }
 
   std::vector<uint8_t> payload = EncodeCommand(cmd);
@@ -190,7 +200,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
   wal_cmd.score = prepared->event.score;
   wal_cmd.event_type = prepared->event.type;
   wal_cmd.timestamp = prepared->event.timestamp;
-  auto wal_result = AppendToWal(ctx, wal_cmd);
+  auto wal_result = AppendToWal(ctx, wal_cmd, WriteOrigin::kClient);
   if (!wal_result) {
     return utils::MakeUnexpected(wal_result.error());
   }
@@ -209,25 +219,6 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
   return WriteOutcome{CommandType::kEvent, /*dimension=*/0};
 }
 
-/// Apply a WAL EVENT record: the time window is seeded rather than judged,
-/// since the live run already accepted the record when it was logged.
-utils::Expected<void, utils::Error> ReplayEventRecord(HandlerContext& ctx, const Command& cmd) {
-  if (ctx.event_store == nullptr) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
-  }
-  std::unique_lock<std::mutex> write_serialization_guard;
-  if (ctx.write_serialization_gate != nullptr) {
-    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
-  }
-  auto result = ctx.event_store->ReplayEvent(
-      cmd.ctx, events::Event(cmd.id, cmd.score, cmd.timestamp.value_or(0), cmd.event_type), CurrentDecayLog(ctx));
-  if (!result) {
-    return utils::MakeUnexpected(result.error());
-  }
-  IndexStoredEvent(ctx, cmd, std::move(*result));
-  return {};
-}
-
 utils::Expected<void, utils::Error> RefuseDeletedItem(const HandlerContext& ctx, const std::string& id) {
   if (ctx.event_store != nullptr && ctx.event_store->IsItemDeleted(id)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventItemDeleted, "Item is deleted: " + id));
@@ -235,7 +226,7 @@ utils::Expected<void, utils::Error> RefuseDeletedItem(const HandlerContext& ctx,
   return {};
 }
 
-utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, const Command& cmd) {
+utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, const Command& cmd, WriteOrigin origin) {
   if (ctx.vector_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
   }
@@ -250,7 +241,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
 
   // WAL-before-apply: a failed durability acceptance must leave every live
   // store, ANN generation, and cache unchanged.
-  auto wal_result = AppendToWal(ctx, cmd);
+  auto wal_result = AppendToWal(ctx, cmd, origin);
   if (!wal_result) {
     return utils::MakeUnexpected(wal_result.error());
   }
@@ -335,7 +326,7 @@ bool RemoveVector(HandlerContext& ctx, const std::string& id) {
   return true;
 }
 
-utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, const Command& cmd) {
+utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, const Command& cmd, WriteOrigin origin) {
   if (ctx.vector_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
   }
@@ -343,7 +334,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
   if (!ctx.vector_store->GetCompactIndex(cmd.id).has_value()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
   }
-  auto wal_result = AppendToWal(ctx, cmd);
+  auto wal_result = AppendToWal(ctx, cmd, origin);
   if (!wal_result) {
     return utils::MakeUnexpected(wal_result.error());
   }
@@ -360,7 +351,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
   return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
 }
 
-utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, const Command& cmd) {
+utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, const Command& cmd, WriteOrigin origin) {
   if (ctx.metadata_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "MetadataStore not initialized"));
   }
@@ -372,7 +363,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, co
   if (auto deleted = RefuseDeletedItem(ctx, cmd.id); !deleted) {
     return utils::MakeUnexpected(deleted.error());
   }
-  auto wal_result = AppendToWal(ctx, cmd);
+  auto wal_result = AppendToWal(ctx, cmd, origin);
   if (!wal_result) {
     return utils::MakeUnexpected(wal_result.error());
   }
@@ -395,7 +386,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, co
  * no-op that writes no WAL record. The cache is cleared only when some store
  * actually lost state.
  */
-utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, const Command& cmd) {
+utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, const Command& cmd, WriteOrigin origin) {
   if (ctx.event_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
   }
@@ -406,7 +397,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, co
     return WriteOutcome{CommandType::kItemdel, /*dimension=*/0};
   }
 
-  auto wal_result = AppendToWal(ctx, cmd);
+  auto wal_result = AppendToWal(ctx, cmd, origin);
   if (!wal_result) {
     return utils::MakeUnexpected(wal_result.error());
   }
@@ -442,7 +433,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, co
  * An unknown context succeeds and writes no WAL record. Contributions of
  * states the context no longer held are left to decay.
  */
-utils::Expected<WriteOutcome, utils::Error> ApplyCtxdel(HandlerContext& ctx, const Command& cmd) {
+utils::Expected<WriteOutcome, utils::Error> ApplyCtxdel(HandlerContext& ctx, const Command& cmd, WriteOrigin origin) {
   if (ctx.event_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
   }
@@ -453,7 +444,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyCtxdel(HandlerContext& ctx, con
     return WriteOutcome{CommandType::kCtxdel, /*dimension=*/0};
   }
 
-  auto wal_result = AppendToWal(ctx, cmd);
+  auto wal_result = AppendToWal(ctx, cmd, origin);
   if (!wal_result) {
     return utils::MakeUnexpected(wal_result.error());
   }
@@ -481,24 +472,65 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
   // append. The WAL is replayed in sequence order, so allowing another writer
   // to append a dependent METASET before this VECSET is durable corrupts
   // recovery.
-  std::unique_lock<std::mutex> write_serialization_guard;
-  if (ctx.write_serialization_gate != nullptr) {
-    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
-  }
+  const auto write_serialization_guard = LockWriteGate(ctx);
+  return ApplyWriteLocked(ctx, cmd, WriteOrigin::kClient);
+}
 
+utils::Expected<void, utils::Error> ReplayEventRecordLocked(HandlerContext& ctx, const Command& cmd,
+                                                            WriteOrigin origin) {
+  assert(origin != WriteOrigin::kClient);
+  (void)origin;
+  if (ctx.event_store == nullptr) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
+  }
+  auto result = ctx.event_store->ReplayEvent(
+      cmd.ctx, events::Event(cmd.id, cmd.score, cmd.timestamp.value_or(0), cmd.event_type), CurrentDecayLog(ctx));
+  if (!result) {
+    return utils::MakeUnexpected(result.error());
+  }
+  IndexStoredEvent(ctx, cmd, std::move(*result));
+  return {};
+}
+
+utils::Expected<void, utils::Error> ApplyMaintenanceLocked(HandlerContext& ctx, const MaintenanceRecord& maintenance,
+                                                           WriteOrigin origin) {
+  if (origin == WriteOrigin::kClient && ctx.wal != nullptr) {
+    assert(!maintenance.prune);
+    const auto payload = EncodeMaintenance(maintenance.alpha, maintenance.decay_time_sec);
+    auto appended = ctx.wal->Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size());
+    if (!appended) {
+      LatchDurabilityFailure(ctx);
+      return utils::MakeUnexpected(appended.error());
+    }
+  }
+  ctx.co_index->ApplyDecay(maintenance.alpha, maintenance.decay_time_sec);
+  if (maintenance.prune) {
+    ctx.co_index->Prune();
+  }
+  return {};
+}
+
+utils::Expected<WriteOutcome, utils::Error> ApplyWriteLocked(HandlerContext& ctx, const Command& cmd,
+                                                             WriteOrigin origin) {
   switch (cmd.type) {
     case CommandType::kEvent:
-      return ApplyEvent(ctx, cmd);
+      if (origin == WriteOrigin::kClient) {
+        return ApplyEvent(ctx, cmd);
+      }
+      if (auto replayed = ReplayEventRecordLocked(ctx, cmd, origin); !replayed) {
+        return utils::MakeUnexpected(replayed.error());
+      }
+      return WriteOutcome{CommandType::kEvent, /*dimension=*/0};
     case CommandType::kVecset:
-      return ApplyVecset(ctx, cmd);
+      return ApplyVecset(ctx, cmd, origin);
     case CommandType::kVecdel:
-      return ApplyVecdel(ctx, cmd);
+      return ApplyVecdel(ctx, cmd, origin);
     case CommandType::kMetaset:
-      return ApplyMetaset(ctx, cmd);
+      return ApplyMetaset(ctx, cmd, origin);
     case CommandType::kItemdel:
-      return ApplyItemdel(ctx, cmd);
+      return ApplyItemdel(ctx, cmd, origin);
     case CommandType::kCtxdel:
-      return ApplyCtxdel(ctx, cmd);
+      return ApplyCtxdel(ctx, cmd, origin);
 
     // Not writes: these never mutate a store and must not reach this function.
     case CommandType::kCtxget:
@@ -521,6 +553,10 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
     case CommandType::kCacheClear:
     case CommandType::kCacheEnable:
     case CommandType::kCacheDisable:
+    case CommandType::kReplicationStatus:
+    case CommandType::kReplicationFollow:
+    case CommandType::kReplicationPromote:
+    case CommandType::kReplicationHandover:
     case CommandType::kSet:
     case CommandType::kGet:
     case CommandType::kShowVariables:
@@ -531,21 +567,6 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
   }
   return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandUnknown,
                                                 "Not a write command: " + std::string(CommandTypeToString(cmd.type))));
-}
-
-bool IsBlockedByReadOnly(const HandlerContext& ctx, CommandType type, std::string* message) {
-  if (!IsSnapshotProtectedWrite(type)) {
-    return false;
-  }
-  if (ctx.durability_failed.load(std::memory_order_acquire)) {
-    *message = "READONLY Persistence failure; writes are refused until restart";
-    return true;
-  }
-  if (ctx.read_only.load(std::memory_order_acquire)) {
-    *message = "READONLY Snapshot in progress";
-    return true;
-  }
-  return false;
 }
 
 namespace {
@@ -792,9 +813,20 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   // Lock-mode snapshots set read_only before taking their store-lock barrier.
   // Reject a write before it can enter a store mutation path so the snapshot is
   // a true point-in-time image rather than a mix of pre/post-barrier updates.
-  std::string refusal;
-  if (IsBlockedByReadOnly(ctx_, cmd->type, &refusal)) {
-    return FormatError(refusal);
+  const CommandClass command_class = CommandClassOf(*cmd);
+  const auto refuse_if_not_admitted = [&]() -> std::optional<std::string> {
+    const WriteAdmission admission =
+        EvaluateWriteAdmission(command_class, WriteOrigin::kClient, ReadAdmissionState(ctx_));
+    if (admission.admitted) {
+      return std::nullopt;
+    }
+    if (admission.close_connection) {
+      conn_ctx.close_after_reply = true;
+    }
+    return FormatError(admission.message);
+  };
+  if (auto refused = refuse_if_not_admitted()) {
+    return *refused;
   }
 
   // Hold store access for the full store-mutation and WAL append sequence. A
@@ -808,8 +840,8 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     if (ctx_.loading.load(std::memory_order_acquire)) {
       return FormatError("LOADING Snapshot load in progress");
     }
-    if (IsBlockedByReadOnly(ctx_, cmd->type, &refusal)) {
-      return FormatError(refusal);
+    if (auto refused = refuse_if_not_admitted()) {
+      return *refused;
     }
   }
 
@@ -909,6 +941,24 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
 
     case CommandType::kCacheDisable:
       result = handlers::HandleCacheDisable(ctx_);
+      break;
+
+    case CommandType::kReplicationStatus:
+      result = handlers::HandleReplicationStatus(ctx_);
+      break;
+
+    case CommandType::kReplicationFollow:
+      result = handlers::HandleReplicationFollow(ctx_, cmd->replication_host, cmd->replication_port,
+                                                 cmd->replication_discard);
+      break;
+
+    case CommandType::kReplicationPromote:
+      result = handlers::HandleReplicationPromote(ctx_, cmd->replication_force);
+      break;
+
+    case CommandType::kReplicationHandover:
+      result = handlers::HandleReplicationHandover(ctx_, cmd->replication_host, cmd->replication_port,
+                                                   cmd->replication_timeout_ms);
       break;
 
     case CommandType::kAuth:
@@ -1168,15 +1218,8 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
     if (!maintenance) {
       return utils::MakeUnexpected(maintenance.error());
     }
-    std::unique_lock<std::mutex> write_serialization_guard;
-    if (ctx_.write_serialization_gate != nullptr) {
-      write_serialization_guard = std::unique_lock(*ctx_.write_serialization_gate);
-    }
-    ctx_.co_index->ApplyDecay(maintenance->alpha, maintenance->decay_time_sec);
-    if (maintenance->prune) {
-      ctx_.co_index->Prune();
-    }
-    return {};
+    const auto write_serialization_guard = LockWriteGate(ctx_);
+    return ApplyMaintenanceLocked(ctx_, *maintenance, WriteOrigin::kStartupReplay);
   }
 
   auto decoded = DecodeWalRecord(record);
@@ -1202,16 +1245,12 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
   }
 
   // Re-apply through the same write choke point live traffic uses, so recovery
-  // reconstructs exactly the state the original command produced. ctx_.wal is
-  // null during replay, so the record is not appended a second time. EVENT
-  // records skip the dedup decision the live run already made.
-  if (applied && decoded->type == CommandType::kEvent) {
-    auto replayed = ReplayEventRecord(ctx_, *decoded);
-    if (!replayed) {
-      applied = utils::MakeUnexpected(replayed.error());
-    }
-  } else if (applied) {
-    applied = ApplyWrite(ctx_, *decoded);
+  // reconstructs exactly the state the original command produced. The startup
+  // replay origin never appends the record a second time, and EVENT records
+  // skip the dedup decision the live run already made.
+  if (applied) {
+    const auto write_serialization_guard = LockWriteGate(ctx_);
+    applied = ApplyWriteLocked(ctx_, *decoded, WriteOrigin::kStartupReplay);
   }
 
   if (!applied) {

@@ -745,9 +745,10 @@ TEST_F(HandlerTest, DumpSave_LockModeDoesNotClearADurabilityLatchSetDuringTheSav
   ASSERT_TRUE(saved.has_value()) << saved.error().message();
   EXPECT_FALSE(read_only_.load(std::memory_order_acquire));
   EXPECT_TRUE(ctx_->durability_failed.load(std::memory_order_acquire));
-  std::string refusal;
-  EXPECT_TRUE(IsBlockedByReadOnly(*ctx_, CommandType::kVecset, &refusal));
-  EXPECT_THAT(refusal, HasSubstr("Persistence failure"));
+  const WriteAdmission refusal =
+      EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kClient, ReadAdmissionState(*ctx_));
+  EXPECT_FALSE(refusal.admitted);
+  EXPECT_THAT(refusal.message, HasSubstr("Persistence failure"));
 }
 
 TEST_F(HandlerTest, DumpSave_WithoutPath_UsesConfiguredDefaultFilename) {
