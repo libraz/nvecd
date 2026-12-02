@@ -140,7 +140,6 @@ enum class ErrorCode : std::uint16_t {
   kNetworkUnixSocketStale = 6015,        ///< Another server is listening on the unix socket
   kNetworkRateLimited = 6016,            ///< Request rate limited
   kNetworkAddressInUse = 6017,           ///< Another process is already bound to this address
-  kReplicationHandshakeRefused = 6018,   ///< Primary refused the replication handshake
   kReplicationLinkLost = 6019,           ///< Replication connection failed, timed out or closed
   kReplicationProtocolError = 6020,      ///< Malformed replication frame
   kReplicationRoleConflict = 6021,       ///< Operation conflicts with the node's replication role
@@ -370,8 +369,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Rate limited";
     case ErrorCode::kNetworkAddressInUse:
       return "Address already in use by another server";
-    case ErrorCode::kReplicationHandshakeRefused:
-      return "Replication handshake refused";
     case ErrorCode::kReplicationLinkLost:
       return "Replication link lost";
     case ErrorCode::kReplicationProtocolError:
