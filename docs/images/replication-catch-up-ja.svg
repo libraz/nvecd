@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 560" width="960" height="560" role="img" aria-labelledby="ttl dsc">
+  <title id="ttl">プライマリがレプリカを継続させるか全体同期を送るかの判断</title>
+  <desc id="dsc">レプリカは接続して自分の履歴と位置を伝える。最後の履歴をプライマリが知らないか、位置がその履歴の終わりを越えていれば拒否される。ただし DISCARD を付けていれば、拒否の代わりに全体同期になる。そうでなければ、次のレコードが WAL セグメントに残っていればそこから継続する。残っていなければプライマリがスナップショットを送り、レプリカはそれを検証して取り込んでから、チェックポイントの後ろから流し始める。継続できる期間は wal_retain_mb と max_lag_mb で決まる。</desc>
+
+  <style>
+    .bg    { fill:#f7f5f1 }
+    .grp   { fill:#edeae4 }
+    .chip  { fill:#ffffff; stroke:#d7d4cd }
+    .card  { fill:#ffffff; stroke:#3f6b8a }
+    .alt   { fill:#ffffff; stroke:#8a6a1f }
+    .rule  { fill:none; stroke:#b8b4ac; stroke-width:1 }
+    .ln    { fill:none; stroke:#3f6b8a; stroke-width:1.4 }
+    .ah    { fill:#3f6b8a }
+    .ln2   { fill:none; stroke:#8a6a1f; stroke-width:1.4 }
+    .ah2   { fill:#8a6a1f }
+    .warn  { fill:none; stroke:#a3401f; stroke-width:1.6 }
+    .warnf { fill:#a3401f; opacity:.18 }
+    .warnt { fill:#a3401f; font-size:10.5px }
+    .barp  { fill:#3f6b8a; opacity:.22 }
+    .bara  { fill:#8a6a1f; opacity:.22 }
+    text   { font-family:Inter,"Helvetica Neue","Hiragino Sans","Noto Sans JP",Arial,sans-serif; fill:#1f2328 }
+    .h     { font-size:12.5px }
+    .lbl   { font-size:11px; fill:#6e7781; letter-spacing:.06em }
+    .s     { font-size:10.5px; fill:#6e7781 }
+    .mono  { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#3f6b8a }
+    .mono2 { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#8a6a1f }
+    .monw  { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#a3401f }
+    @media (prefers-color-scheme: dark) {
+      .bg{fill:#0d1117} .grp{fill:#12171d}
+      .chip{fill:#161b22;stroke:#30363d} .card{fill:#161b22;stroke:#7fb3d5} .alt{fill:#161b22;stroke:#d9b45c}
+      .rule{stroke:#484f58}
+      .ln{stroke:#7fb3d5} .ah{fill:#7fb3d5} .ln2{stroke:#d9b45c} .ah2{fill:#d9b45c}
+      .warn{stroke:#e08a68} .warnf{fill:#e08a68} .warnt{fill:#e08a68} .monw{fill:#e08a68}
+      .barp{fill:#7fb3d5} .bara{fill:#d9b45c}
+      .mono{fill:#7fb3d5} .mono2{fill:#d9b45c}
+      text{fill:#e6edf3} .lbl{fill:#8b949e} .s{fill:#8b949e}
+    }
+  </style>
+
+  <defs>
+    <marker id="a" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path class="ah" d="M0,0 L9,4.5 L0,9 z"/>
+    </marker>
+    <marker id="b" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path class="ah2" d="M0,0 L9,4.5 L0,9 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="560" rx="12"/>
+
+  <rect class="chip" x="120" y="36" width="520" height="62" rx="6"/>
+  <text class="h" x="132" y="58">レプリカが接続し、持っているものを伝える</text>
+  <text class="s" x="132" y="78">履歴 ID、最後に適用したシーケンス、DISCARD の有無</text>
+  <path class="ln" d="M 380 98 V 126" marker-end="url(#a)"/>
+  <rect class="chip" x="120" y="126" width="520" height="62" rx="6"/>
+  <text class="h" x="132" y="148">最後の履歴を知っていて、位置がその中にあるか</text>
+  <text class="s" x="132" y="168">空のレプリカは履歴を持たず、そのまま全体同期になる</text>
+  <path class="ln2" d="M 640 157 H 680" marker-end="url(#b)"/>
+  <text class="s" x="646" y="150">いいえ</text>
+  <rect class="alt" x="680" y="116" width="250" height="102" rx="6"/>
+  <text class="h" x="692" y="138">拒否</text>
+  <text class="mono2" x="692" y="158">unknown-history</text>
+  <text class="mono2" x="692" y="174">diverged</text>
+  <text class="s" x="692" y="190">DISCARD 付きなら全体同期</text>
+  <path class="ln" d="M 380 188 V 216" marker-end="url(#a)"/>
+  <text class="s" x="388" y="207">はい</text>
+  <rect class="chip" x="120" y="216" width="520" height="62" rx="6"/>
+  <text class="h" x="132" y="238">次のレコードがプライマリの WAL セグメントに残っているか</text>
+  <text class="s" x="132" y="258">チェックポイント以降のセグメントを wal_retain_mb まで残す</text>
+  <path class="ln" d="M 230 278 V 320" marker-end="url(#a)"/>
+  <text class="s" x="238" y="304">はい</text>
+  <path class="ln" d="M 500 278 V 320" marker-end="url(#a)"/>
+  <text class="s" x="508" y="304">いいえ</text>
+  <rect class="card" x="120" y="320" width="220" height="110" rx="6"/>
+  <text class="lbl" x="132" y="342">CONTINUE</text>
+  <text class="h" x="132" y="360">そこから流す</text>
+  <text class="s" x="132" y="380">自分の位置の次のレコードから</text>
+  <text class="s" x="132" y="396">まとめて複製はしない</text>
+  <rect class="card" x="360" y="320" width="280" height="110" rx="6"/>
+  <text class="lbl" x="372" y="342">FULL SYNC</text>
+  <text class="h" x="372" y="360">スナップショットを送る</text>
+  <text class="s" x="372" y="380">最新のスナップショットか、新しく取ったもの</text>
+  <text class="s" x="372" y="396">レプリカは検証してから取り込む</text>
+  <text class="s" x="372" y="412">チェックポイントの後ろから再び流す</text>
+  <rect class="grp" x="120" y="456" width="810" height="58" rx="8"/>
+  <text class="mono" x="136" y="480">replication.wal_retain_mb</text>
+  <text class="s" x="330" y="480">戻ってきたレプリカが継続できるよう、チェックポイント以降に残す WAL</text>
+  <text class="mono" x="136" y="500">replication.max_lag_mb</text>
+  <text class="s" x="330" y="500">接続中の 1 台が引き止めてよい WAL。超えると切断</text>
+  <text class="s" x="120" y="540">全体同期はレプリカのデータセット全体を置き換えます。取り込みの間、レプリカは読み取りに応じません。</text>
+</svg>

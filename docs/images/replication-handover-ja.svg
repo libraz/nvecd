@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" width="960" height="500" role="img" aria-labelledby="ttl dsc">
+  <title id="ttl">プライマリからレプリカの 1 台への計画的なハンドオーバー</title>
+  <desc id="dsc">元のプライマリは書き込みの受け付けを止め、処理中の書き込みを終わらせ、WAL を永続化して最終シーケンスを記録する。移行先がそのシーケンスを確認応答するまで最長 timeout_ms 待ち、自分を移行先のレプリカとして記録してから PROMOTE を送る。移行先には残りの時間を期限として与え、元のプライマリはさらに 1 秒だけ答えを待つ。移行先は最終シーケンスの次から新しい履歴を始めて書き込みを受け、元のプライマリはそれをフォローする。元のプライマリへの書き込みは、最長で timeout_ms に 1 秒を足した間は役割の切り替え中として、その後はレプリカとして拒否される。</desc>
+
+  <style>
+    .bg    { fill:#f7f5f1 }
+    .grp   { fill:#edeae4 }
+    .chip  { fill:#ffffff; stroke:#d7d4cd }
+    .card  { fill:#ffffff; stroke:#3f6b8a }
+    .alt   { fill:#ffffff; stroke:#8a6a1f }
+    .rule  { fill:none; stroke:#b8b4ac; stroke-width:1 }
+    .ln    { fill:none; stroke:#3f6b8a; stroke-width:1.4 }
+    .ah    { fill:#3f6b8a }
+    .ln2   { fill:none; stroke:#8a6a1f; stroke-width:1.4 }
+    .ah2   { fill:#8a6a1f }
+    .warn  { fill:none; stroke:#a3401f; stroke-width:1.6 }
+    .warnf { fill:#a3401f; opacity:.18 }
+    .warnt { fill:#a3401f; font-size:10.5px }
+    .barp  { fill:#3f6b8a; opacity:.22 }
+    .bara  { fill:#8a6a1f; opacity:.22 }
+    text   { font-family:Inter,"Helvetica Neue","Hiragino Sans","Noto Sans JP",Arial,sans-serif; fill:#1f2328 }
+    .h     { font-size:12.5px }
+    .lbl   { font-size:11px; fill:#6e7781; letter-spacing:.06em }
+    .s     { font-size:10.5px; fill:#6e7781 }
+    .mono  { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#3f6b8a }
+    .mono2 { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#8a6a1f }
+    .monw  { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#a3401f }
+    @media (prefers-color-scheme: dark) {
+      .bg{fill:#0d1117} .grp{fill:#12171d}
+      .chip{fill:#161b22;stroke:#30363d} .card{fill:#161b22;stroke:#7fb3d5} .alt{fill:#161b22;stroke:#d9b45c}
+      .rule{stroke:#484f58}
+      .ln{stroke:#7fb3d5} .ah{fill:#7fb3d5} .ln2{stroke:#d9b45c} .ah2{fill:#d9b45c}
+      .warn{stroke:#e08a68} .warnf{fill:#e08a68} .warnt{fill:#e08a68} .monw{fill:#e08a68}
+      .barp{fill:#7fb3d5} .bara{fill:#d9b45c}
+      .mono{fill:#7fb3d5} .mono2{fill:#d9b45c}
+      text{fill:#e6edf3} .lbl{fill:#8b949e} .s{fill:#8b949e}
+    }
+  </style>
+
+  <defs>
+    <marker id="a" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path class="ah" d="M0,0 L9,4.5 L0,9 z"/>
+    </marker>
+    <marker id="b" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path class="ah2" d="M0,0 L9,4.5 L0,9 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="500" rx="12"/>
+
+  <path class="warn" d="M 140 66 V 58 H 690 V 66"/>
+  <text class="warnt" x="140" y="48">書き込みを拒否: READONLY Role change in progress（最長 timeout_ms + 1 秒）</text>
+  <path class="rule" d="M 710 66 V 58 H 900 V 66"/>
+  <text class="s" x="710" y="48">以降: READONLY Replica</text>
+  <rect class="grp" x="40" y="80" width="880" height="120" rx="8"/>
+  <text class="lbl" x="56" y="102">元のプライマリ</text>
+  <rect class="grp" x="40" y="270" width="880" height="120" rx="8"/>
+  <text class="lbl" x="56" y="292">移行先のレプリカ</text>
+  <rect class="card" x="140" y="112" width="170" height="74" rx="6"/>
+  <text class="h" x="152" y="134">書き込みを止める</text>
+  <text class="s" x="152" y="154">処理中の書き込みを終え</text>
+  <text class="s" x="152" y="170">fsync、final_seq を記録</text>
+  <rect class="card" x="330" y="112" width="170" height="74" rx="6"/>
+  <text class="h" x="342" y="134">移行先を待つ</text>
+  <text class="s" x="342" y="154">final_seq の確認応答を</text>
+  <text class="s" x="342" y="170">最長 timeout_ms 待つ</text>
+  <rect class="card" x="520" y="112" width="170" height="74" rx="6"/>
+  <text class="h" x="532" y="134">役割を渡す</text>
+  <text class="s" x="532" y="154">自分をレプリカとして</text>
+  <text class="s" x="532" y="170">記録し PROMOTE を送る</text>
+  <rect class="alt" x="710" y="112" width="170" height="74" rx="6"/>
+  <text class="h" x="722" y="134">移行先をフォロー</text>
+  <text class="s" x="722" y="154">答えを待つ</text>
+  <text class="s" x="722" y="170">最長で残り時間 + 1 秒</text>
+  <rect class="chip" x="140" y="302" width="360" height="74" rx="6"/>
+  <text class="h" x="152" y="324">流れている</text>
+  <text class="s" x="152" y="344">元のプライマリが永続化したレコードをすべて適用</text>
+  <text class="s" x="152" y="360">replication.timeout_ms / 4 ごとに ACK</text>
+  <rect class="card" x="520" y="302" width="170" height="74" rx="6"/>
+  <text class="h" x="532" y="324">プライマリになる</text>
+  <text class="s" x="532" y="344">新しい履歴の開始は</text>
+  <text class="mono" x="532" y="360">final_seq + 1</text>
+  <rect class="chip" x="710" y="302" width="170" height="74" rx="6"/>
+  <text class="h" x="722" y="324">書き込みを受ける</text>
+  <text class="s" x="722" y="344">元のプライマリを</text>
+  <text class="s" x="722" y="360">レプリカとして扱う</text>
+  <path class="ln" d="M 415 302 V 186" marker-end="url(#a)"/>
+  <text class="mono" x="423" y="244">ACK ≥ final_seq</text>
+  <path class="ln" d="M 605 186 V 302" marker-end="url(#a)"/>
+  <text class="mono" x="613" y="244">PROMOTE</text>
+  <path class="ln2" d="M 795 302 V 186" marker-end="url(#b)"/>
+  <text class="s" x="803" y="244">レコード</text>
+  <text class="s" x="40" y="428">確認応答済みの書き込みは失われません。役割が移る前に、移行先が final_seq を持っています。</text>
+  <text class="s" x="40" y="446">タイムアウトか拒否: 元のプライマリはプライマリのまま。PROMOTE に応答が無い: 移行先のレプリカのまま unresolved になります。</text>
+</svg>

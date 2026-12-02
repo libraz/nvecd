@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 450" width="960" height="450" role="img" aria-labelledby="ttl dsc">
+  <title id="ttl">A primary streaming its write-ahead log to two replicas</title>
+  <desc id="dsc">Clients send writes and reads to the primary and reads to either replica. The primary sends each durable WAL record to both replicas over its replication listener, and each replica acknowledges the position it has applied. Every node keeps its own WAL, snapshots and replication state file. A write is answered before any replica holds it.</desc>
+
+  <style>
+    .bg    { fill:#f7f5f1 }
+    .grp   { fill:#edeae4 }
+    .chip  { fill:#ffffff; stroke:#d7d4cd }
+    .card  { fill:#ffffff; stroke:#3f6b8a }
+    .alt   { fill:#ffffff; stroke:#8a6a1f }
+    .rule  { fill:none; stroke:#b8b4ac; stroke-width:1 }
+    .ln    { fill:none; stroke:#3f6b8a; stroke-width:1.4 }
+    .ah    { fill:#3f6b8a }
+    .ln2   { fill:none; stroke:#8a6a1f; stroke-width:1.4 }
+    .ah2   { fill:#8a6a1f }
+    .warn  { fill:none; stroke:#a3401f; stroke-width:1.6 }
+    .warnf { fill:#a3401f; opacity:.18 }
+    .warnt { fill:#a3401f; font-size:10.5px }
+    .barp  { fill:#3f6b8a; opacity:.22 }
+    .bara  { fill:#8a6a1f; opacity:.22 }
+    text   { font-family:Inter,"Helvetica Neue","Hiragino Sans","Noto Sans JP",Arial,sans-serif; fill:#1f2328 }
+    .h     { font-size:12.5px }
+    .lbl   { font-size:11px; fill:#6e7781; letter-spacing:.06em }
+    .s     { font-size:10.5px; fill:#6e7781 }
+    .mono  { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#3f6b8a }
+    .mono2 { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#8a6a1f }
+    .monw  { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px; fill:#a3401f }
+    @media (prefers-color-scheme: dark) {
+      .bg{fill:#0d1117} .grp{fill:#12171d}
+      .chip{fill:#161b22;stroke:#30363d} .card{fill:#161b22;stroke:#7fb3d5} .alt{fill:#161b22;stroke:#d9b45c}
+      .rule{stroke:#484f58}
+      .ln{stroke:#7fb3d5} .ah{fill:#7fb3d5} .ln2{stroke:#d9b45c} .ah2{fill:#d9b45c}
+      .warn{stroke:#e08a68} .warnf{fill:#e08a68} .warnt{fill:#e08a68} .monw{fill:#e08a68}
+      .barp{fill:#7fb3d5} .bara{fill:#d9b45c}
+      .mono{fill:#7fb3d5} .mono2{fill:#d9b45c}
+      text{fill:#e6edf3} .lbl{fill:#8b949e} .s{fill:#8b949e}
+    }
+  </style>
+
+  <defs>
+    <marker id="a" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path class="ah" d="M0,0 L9,4.5 L0,9 z"/>
+    </marker>
+    <marker id="b" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path class="ah2" d="M0,0 L9,4.5 L0,9 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="960" height="450" rx="12"/>
+
+  <rect class="grp" x="40" y="28" width="880" height="64" rx="8"/>
+  <text class="lbl" x="56" y="52">CLIENTS</text>
+  <text class="s" x="56" y="74">TCP, HTTP or a Unix socket on each node's own client ports</text>
+  <rect class="card" x="60" y="150" width="330" height="210" rx="6"/>
+  <text class="lbl" x="72" y="172">PRIMARY</text>
+  <text class="h" x="72" y="190">Takes every write</text>
+  <text class="s" x="72" y="210">applies it, logs it to the WAL, answers the client</text>
+  <text class="s" x="72" y="226">streams each record once it is durable</text>
+  <rect class="chip" x="72" y="290" width="92" height="26" rx="5"/>
+  <text class="mono" x="118" y="307" text-anchor="middle">WAL</text>
+  <rect class="chip" x="172" y="290" width="92" height="26" rx="5"/>
+  <text class="mono" x="218" y="307" text-anchor="middle">snapshots</text>
+  <rect class="chip" x="272" y="290" width="92" height="26" rx="5"/>
+  <text class="mono" x="318" y="307" text-anchor="middle">state file</text>
+  <text class="s" x="72" y="344">replication listener on its own port, 11019 by default</text>
+  <rect class="alt" x="570" y="130" width="330" height="110" rx="6"/>
+  <text class="lbl" x="582" y="152">REPLICA</text>
+  <text class="h" x="582" y="170">Replica A</text>
+  <text class="s" x="582" y="190">appends each record to its own WAL, applies it</text>
+  <text class="s" x="582" y="206">refuses writes; serves reads from its own copy</text>
+  <rect class="alt" x="570" y="270" width="330" height="110" rx="6"/>
+  <text class="lbl" x="582" y="292">REPLICA</text>
+  <text class="h" x="582" y="310">Replica B</text>
+  <text class="s" x="582" y="330">appends each record to its own WAL, applies it</text>
+  <text class="s" x="582" y="346">refuses writes; serves reads from its own copy</text>
+  <path class="ln" d="M 225 92 V 150" marker-end="url(#a)"/>
+  <text class="s" x="233" y="126">writes and reads</text>
+  <path class="ln2" d="M 735 92 V 130" marker-end="url(#b)"/>
+  <text class="s" x="743" y="116">reads</text>
+  <path class="ln2" d="M 912 92 V 325 H 900" marker-end="url(#b)"/>
+  <path class="ln" d="M 390 180 H 570" marker-end="url(#a)"/>
+  <path class="rule" d="M 570 204 H 390" marker-end="url(#a)"/>
+  <path class="ln" d="M 390 320 H 570" marker-end="url(#a)"/>
+  <path class="rule" d="M 570 344 H 390" marker-end="url(#a)"/>
+  <text class="s" x="480" y="172" text-anchor="middle">WAL records</text>
+  <text class="s" x="480" y="218" text-anchor="middle">applied position (ACK)</text>
+  <text class="s" x="480" y="312" text-anchor="middle">WAL records</text>
+  <text class="s" x="480" y="358" text-anchor="middle">applied position (ACK)</text>
+  <text class="s" x="60" y="420">Asynchronous: the primary answers a write before any replica holds it.</text>
+</svg>
