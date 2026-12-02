@@ -9,10 +9,13 @@
 #include "server/handlers/dump_handler.h"
 
 #include <array>
+#include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 #include "cache/similarity_cache.h"
@@ -21,12 +24,17 @@
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/handlers/info_handler.h"
+#include "server/replication/control.h"
+#include "server/snapshot_scheduler.h"
+#include "server/write_admission.h"
 #include "similarity/similarity_engine.h"
+#include "storage/fd_io.h"
 #include "storage/snapshot_fork.h"
 #include "storage/snapshot_format_v1.h"
 #include "storage/snapshot_lock.h"
 #include "storage/snapshot_session.h"
 #include "storage/wal.h"
+#include "storage/wal_checkpoint.h"
 #include "utils/path_utils.h"
 #include "utils/structured_log.h"
 #include "vectors/vector_store.h"
@@ -40,7 +48,64 @@ constexpr int kFilepathBufferSize = 256;
 utils::ErrorCode SnapshotFailureCode(const utils::Error& cause, utils::ErrorCode fallback) {
   return cause.code() == utils::ErrorCode::kStorageFileNotFound ? cause.code() : fallback;
 }
+
+/// Interval between attempts to take a load session while another session or a fork child runs.
+constexpr auto kLoadRetryInterval = std::chrono::seconds(1);
+
+/// Delete every checkpoint sidecar in @p dir and make the deletions durable.
+utils::Expected<void, utils::Error> RemoveCheckpointSidecars(const std::string& dir) {
+  const std::string suffix = storage::kWalCheckpointSuffix;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+    const std::string name = it->path().filename().string();
+    if (name.size() <= suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+      continue;
+    }
+    std::error_code removal;
+    std::filesystem::remove(it->path(), removal);
+    if (removal) {
+      return utils::MakeUnexpected(utils::MakeError(
+          utils::ErrorCode::kStorageWriteError, "Failed to remove " + it->path().string() + ": " + removal.message()));
+    }
+  }
+  if (error) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kStorageReadError,
+                                                  "Failed to list snapshot directory " + dir + ": " + error.message()));
+  }
+  if (!storage::fd_io::FsyncDirectory(dir)) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kStorageWriteError, "Failed to fsync snapshot directory " + dir));
+  }
+  return {};
+}
+
+/// Swap @p staged into the live stores with writes and searches drained.
+void PublishDrained(HandlerContext& ctx, SnapshotCoordinator::Load& load, StagedStores& staged) {
+  auto publication = load.Publish();
+  std::unique_lock<std::mutex> write_serialization_guard;
+  if (ctx.write_serialization_gate != nullptr) {
+    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
+  }
+  staged.Publish(ctx, /*rebuild_ann=*/true);
+}
 }  // namespace
+
+bool IsLocalDatasetEmpty(const HandlerContext& ctx) {
+  return (ctx.event_store == nullptr || ctx.event_store->GetContextCount() == 0) &&
+         (ctx.vector_store == nullptr || ctx.vector_store->GetVectorCount() == 0) &&
+         (ctx.co_index == nullptr || ctx.co_index->GetItemCount() == 0) &&
+         (ctx.metadata_store == nullptr || ctx.metadata_store->Size() == 0);
+}
+
+utils::Expected<SnapshotCoordinator::Load, utils::Error> BeginLoadWhenFree(HandlerContext& ctx) {
+  while (true) {
+    auto load = ctx.snapshot_coordinator.BeginLoad(ctx.fork_snapshot_writer);
+    if (load || load.error().code() != utils::ErrorCode::kSnapshotAlreadyInProgress) {
+      return load;
+    }
+    std::this_thread::sleep_for(kLoadRetryInterval);
+  }
+}
 
 events::CoOccurrenceIndex::Config MakeCoOccurrenceConfig(const config::EventsConfig& events) {
   events::CoOccurrenceIndex::Config config;
@@ -229,6 +294,14 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     return utils::MakeUnexpected(load.error());
   }
 
+  // A role change may have been admitted between the caller's check and
+  // BeginLoad. Judging again under the load session means whichever started
+  // second backs off.
+  const auto admission = EvaluateWriteAdmission(CommandClass::kDumpLoad, WriteOrigin::kClient, ReadAdmissionState(ctx));
+  if (!admission.admitted) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, admission.message));
+  }
+
   // Deserialize into isolated stores first. A corrupt or semantically invalid
   // snapshot can mutate only these staged instances, never the live state.
   StagedStores staged(*ctx.config, ctx.metadata_store != nullptr);
@@ -238,6 +311,16 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     utils::LogStorageError("dump_load", resolved_path, error_msg);
     return utils::MakeUnexpected(
         utils::MakeError(SnapshotFailureCode(result.error(), utils::ErrorCode::kSnapshotLoadFailed), error_msg));
+  }
+
+  // A loaded file starts a new history: replicas must stop following the old
+  // one before any of the new data becomes visible.
+  if (ctx.replication != nullptr) {
+    auto replaced = ctx.replication->OnDatasetReplaced();
+    if (!replaced) {
+      utils::LogStorageError("dump_load", resolved_path, replaced.error().message());
+      return utils::MakeUnexpected(replaced.error());
+    }
   }
 
   // Drain all mutations and similarity queries only for the short publication
@@ -280,6 +363,106 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     utils::LogStorageInfo("dump_load", "Successfully loaded snapshot from: " + resolved_path);
     return std::string("OK DUMP_LOADED " + resolved_path + "\r\n");
   }
+}
+
+utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
+    HandlerContext& ctx, const std::string& temp_path, uint64_t checkpoint_seq,
+    const std::vector<replication::LineageEntry>& primary_lineage, const replication::LinkCallbacks& callbacks,
+    std::optional<SnapshotCoordinator::Load>& load, const ReplicatedLoadHooks& hooks) {
+  if (ctx.config == nullptr || ctx.event_store == nullptr || ctx.co_index == nullptr || ctx.vector_store == nullptr ||
+      ctx.wal == nullptr) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kInternalError, "Cannot load a replicated snapshot: stores or WAL missing"));
+  }
+  const auto after = [&hooks](int step) {
+    if (hooks.after_step) {
+      hooks.after_step(step);
+    }
+  };
+  // A state file that cannot be written leaves the node unable to say which history its data belongs to.
+  const auto persist = [&](const std::function<void(replication::ReplicationState&)>& mutate) {
+    auto updated = callbacks.update_state(mutate);
+    if (!updated) {
+      ctx.durability_failed.store(true, std::memory_order_release);
+    }
+    return updated;
+  };
+  const auto fail = [&](const utils::Error& error) -> utils::Expected<void, utils::Error> {
+    utils::LogStorageError("replicated_load", temp_path, error.message());
+    return utils::MakeUnexpected(error);
+  };
+
+  if (!load.has_value()) {
+    auto taken = BeginLoadWhenFree(ctx);
+    if (!taken) {
+      return fail(taken.error());
+    }
+    load.emplace(std::move(*taken));
+  }
+  after(2);
+
+  if (auto marked = persist([](replication::ReplicationState& state) { state.sync_pending = true; }); !marked) {
+    return fail(marked.error());
+  }
+  after(3);
+
+  const std::string& snapshot_dir = ctx.config->snapshot.dir;
+  if (auto removed = RemoveCheckpointSidecars(snapshot_dir); !removed) {
+    return fail(removed.error());
+  }
+  after(4);
+
+  if (auto reset = ctx.wal->Reset(checkpoint_seq); !reset) {
+    return fail(reset.error());
+  }
+  after(5);
+
+  // Free the old dataset before reading the new one, so the peak holds only one of them.
+  {
+    StagedStores empty(*ctx.config, ctx.metadata_store != nullptr);
+    PublishDrained(ctx, *load, empty);
+  }
+  const std::string final_path =
+      (std::filesystem::path(snapshot_dir) / SnapshotScheduler::AutoSnapshotFileName(std::chrono::system_clock::now()))
+          .string();
+  std::error_code rename_error;
+  std::filesystem::rename(temp_path, final_path, rename_error);
+  if (rename_error) {
+    return fail(utils::MakeError(utils::ErrorCode::kStorageWriteError, "Failed to rename " + temp_path + " to " +
+                                                                           final_path + ": " + rename_error.message()));
+  }
+  if (!storage::fd_io::FsyncDirectory(snapshot_dir)) {
+    return fail(
+        utils::MakeError(utils::ErrorCode::kStorageWriteError, "Failed to fsync snapshot directory " + snapshot_dir));
+  }
+  StagedStores staged(*ctx.config, ctx.metadata_store != nullptr);
+  if (auto read = staged.Read(final_path); !read) {
+    return fail(
+        utils::MakeError(SnapshotFailureCode(read.error(), utils::ErrorCode::kSnapshotLoadFailed),
+                         "Failed to load replicated snapshot " + final_path + ": " + staged.Describe(read.error())));
+  }
+  PublishDrained(ctx, *load, staged);
+  after(6);
+
+  if (auto bound = storage::BindRecoveryBase(final_path, checkpoint_seq); !bound) {
+    return fail(bound.error());
+  }
+  after(7);
+
+  if (auto adopted = persist([&primary_lineage](replication::ReplicationState& state) {
+        state.lineage = primary_lineage;
+        state.sync_pending = false;
+        state.discard_pending = false;
+      });
+      !adopted) {
+    return fail(adopted.error());
+  }
+  after(8);
+
+  load.reset();
+  after(9);
+  utils::LogStorageInfo("replicated_load", "Installed replicated snapshot " + final_path);
+  return {};
 }
 
 utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& dump_dir, const std::string& filepath) {

@@ -43,6 +43,7 @@
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
+#include "server/replication/control.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
 #include "server/server_types.h"
@@ -3353,6 +3354,46 @@ TEST_F(HttpServerTest, SnapshotLoadWhileAnotherIsRunningReturns409) {
   EXPECT_EQ(load->status, 409) << load->body;
 
   loading_.store(false);
+  handler_ctx_.dump_dir = "";
+  fs::remove_all(dir);
+}
+
+namespace {
+/// Control whose manager refuses to replace the dataset, as during a role change.
+class RefusingDatasetControl : public server::replication::Control {
+ public:
+  server::replication::ReplicationStatus GetStatus() const override { return {}; }
+  server::replication::ControlResult Follow(const std::string& /*host*/, uint16_t /*port*/, bool /*discard*/) override {
+    return {};
+  }
+  server::replication::ControlResult Promote(bool /*force*/) override { return {}; }
+  server::replication::ControlResult Handover(const std::string& /*host*/, uint16_t /*port*/,
+                                              uint32_t /*timeout_ms*/) override {
+    return {};
+  }
+  utils::Expected<void, utils::Error> OnDatasetReplaced() override {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, "Role change in progress"));
+  }
+};
+}  // namespace
+
+TEST_F(HttpServerTest, SnapshotLoadRefusedForTheReplicationRoleReturns409) {
+  const fs::path dir = MakeHttpDumpDir("role");
+  handler_ctx_.dump_dir = dir.string();
+  config_->snapshot.mode = "lock";
+  vector_store_->SetVector("item", {1.0F, 0.0F, 0.0F, 0.0F});
+  json body = {{"filepath", "role.nvec"}};
+  ASSERT_EQ(client_->Post("/dump/save", body.dump(), "application/json")->status, 200);
+  RefusingDatasetControl control;
+  handler_ctx_.replication = &control;
+
+  auto load = client_->Post("/dump/load", body.dump(), "application/json");
+  handler_ctx_.replication = nullptr;
+  ASSERT_TRUE(load);
+  EXPECT_EQ(load->status, 409) << load->body;
+  EXPECT_EQ(json::parse(load->body)["error"], "Role change in progress");
+
   handler_ctx_.dump_dir = "";
   fs::remove_all(dir);
 }

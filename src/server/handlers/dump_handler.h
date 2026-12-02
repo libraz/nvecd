@@ -8,13 +8,19 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/replication/replica_link.h"
+#include "server/replication/state_file.h"
 #include "server/server_types.h"
+#include "server/snapshot_coordinator.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "vectors/metadata_store.h"
@@ -100,13 +106,70 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
  *
  * Loads a snapshot from the specified filepath into the stores as a snapshot
  * session, so loading is set for the whole operation and a concurrent save,
- * load or running fork child refuses it. Filepath is required.
+ * load or running fork child refuses it. Filepath is required. Write
+ * admission is judged again once the session is held, so a role change that
+ * started in between wins, and on a primary the replication manager is told
+ * before the new data is published.
  *
  * @param ctx Handler context (must have event_store, co_index, vector_store)
  * @param filepath Source file path (must not be empty)
  * @return OK response with loaded path, or error
  */
 utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, const std::string& filepath);
+
+/**
+ * @brief Whether the node holds no data at all
+ *
+ * True when there are no event contexts, vectors, co-occurrence items or
+ * metadata entries. The WAL position does not count.
+ */
+bool IsLocalDatasetEmpty(const HandlerContext& ctx);
+
+/**
+ * @brief Take a load session, retrying every second while another session or a fork child runs
+ *
+ * Any other refusal, such as shutdown, is returned.
+ */
+utils::Expected<SnapshotCoordinator::Load, utils::Error> BeginLoadWhenFree(HandlerContext& ctx);
+
+/// Test hooks for LoadReplicatedSnapshot; empty by default.
+struct ReplicatedLoadHooks {
+  /// Called right after each step 2..9 completes, with the step number.
+  std::function<void(int step)> after_step;
+};
+
+/**
+ * @brief Install a snapshot received from the primary as this replica's dataset
+ *
+ * Runs the receiver half of a full sync after the snapshot has been received
+ * into @p temp_path and its CRC verified, in this order:
+ * 2. take the load session into @p load unless it is already there, retrying
+ *    every second while another snapshot session or a fork child runs;
+ * 3. persist sync_pending;
+ * 4. delete every checkpoint sidecar in the snapshot directory and fsync it;
+ * 5. reset the WAL so the next sequence is @p checkpoint_seq + 1;
+ * 6. free the live stores, rename @p temp_path to an auto-snapshot name, read
+ *    it and publish it with an ANN rebuild;
+ * 7. bind the renamed snapshot to @p checkpoint_seq as the recovery base;
+ * 8. persist @p primary_lineage and clear sync_pending and discard_pending;
+ * 9. end the load session.
+ *
+ * Any failure returns with @p load still held, so reads stay refused, and
+ * with sync_pending still persisted once step 3 succeeded. A failed state
+ * update also latches durability_failed.
+ *
+ * @param ctx Handler context whose stores, WAL and snapshot directory are replaced
+ * @param temp_path Verified snapshot as received
+ * @param checkpoint_seq WAL sequence the snapshot contains
+ * @param primary_lineage The primary's lineage from the FULLSYNC frame
+ * @param callbacks Persistent-state access (state, update_state)
+ * @param load The manager's load-session slot
+ * @param hooks Test hooks
+ */
+utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
+    HandlerContext& ctx, const std::string& temp_path, uint64_t checkpoint_seq,
+    const std::vector<replication::LineageEntry>& primary_lineage, const replication::LinkCallbacks& callbacks,
+    std::optional<SnapshotCoordinator::Load>& load, const ReplicatedLoadHooks& hooks = {});
 
 /**
  * @brief Handle DUMP VERIFY command

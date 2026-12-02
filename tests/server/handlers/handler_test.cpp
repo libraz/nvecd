@@ -39,6 +39,7 @@
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_handler.h"
 #include "server/handlers/variable_handler.h"
+#include "server/replication/control.h"
 #include "server/request_dispatcher.h"
 #include "server/server_types.h"
 #include "similarity/similarity_engine.h"
@@ -833,6 +834,111 @@ TEST_F(HandlerTest, DumpLoad_IsSingleFlightAndTakesExclusiveSnapshotGate) {
   active_query.unlock();
   ASSERT_TRUE(first_load.get().has_value());
   EXPECT_FALSE(loading_.load(std::memory_order_acquire));
+}
+
+namespace {
+/// Control that records the live vector count when DUMP LOAD reports a replaced dataset.
+class DatasetReplacedProbe : public replication::Control {
+ public:
+  explicit DatasetReplacedProbe(const nvecd::vectors::VectorStore* store) : store_(store) {}
+
+  replication::ReplicationStatus GetStatus() const override { return {}; }
+  replication::ControlResult Follow(const std::string& /*host*/, uint16_t /*port*/, bool /*discard*/) override {
+    return {};
+  }
+  replication::ControlResult Promote(bool /*force*/) override { return {}; }
+  replication::ControlResult Handover(const std::string& /*host*/, uint16_t /*port*/,
+                                      uint32_t /*timeout_ms*/) override {
+    return {};
+  }
+  nvecd::utils::Expected<void, nvecd::utils::Error> OnDatasetReplaced() override {
+    vectors_at_call.push_back(store_->GetVectorCount());
+    if (refuse) {
+      return nvecd::utils::MakeUnexpected(
+          nvecd::utils::MakeError(nvecd::utils::ErrorCode::kReplicationRoleConflict, "refused by the manager"));
+    }
+    return {};
+  }
+
+  bool refuse = false;
+  std::vector<size_t> vectors_at_call;
+
+ private:
+  const nvecd::vectors::VectorStore* store_;
+};
+}  // namespace
+
+TEST_F(HandlerTest, DumpLoad_JudgesAdmissionAgainUnderTheLoadSession) {
+  vector_store_->SetVector("saved", {0.1f, 0.2f, 0.3f});
+  config_->snapshot.mode = "lock";
+  config_->snapshot.dir = dump_dir_.string();
+  const std::string dump_path = (dump_dir_ / "rejudged.dmp").string();
+  ASSERT_TRUE(HandleDumpSave(*ctx_, dump_path).has_value());
+  vector_store_->SetVector("unsaved", {0.4f, 0.5f, 0.6f});
+
+  // The dispatcher already admitted these; a role change has started since.
+  struct Case {
+    std::atomic<bool>* flag;
+    const char* message;
+  };
+  for (const Case& refusal : {Case{&ctx_->role_change, "READONLY Role change in progress"},
+                              Case{&ctx_->replica_role, "DUMP LOAD is not allowed on a replica"}}) {
+    refusal.flag->store(true);
+    auto result = HandleDumpLoad(*ctx_, dump_path);
+    refusal.flag->store(false);
+
+    ASSERT_FALSE(result.has_value()) << refusal.message;
+    EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kReplicationRoleConflict);
+    EXPECT_EQ(result.error().message(), refusal.message);
+    EXPECT_TRUE(vector_store_->HasVector("unsaved"));
+    EXPECT_FALSE(loading_.load());
+  }
+}
+
+TEST_F(HandlerTest, DumpLoad_TellsReplicationBeforePublishing) {
+  vector_store_->SetVector("saved", {0.1f, 0.2f, 0.3f});
+  config_->snapshot.mode = "lock";
+  config_->snapshot.dir = dump_dir_.string();
+  const std::string dump_path = (dump_dir_ / "replaced.dmp").string();
+  ASSERT_TRUE(HandleDumpSave(*ctx_, dump_path).has_value());
+  vector_store_->SetVector("unsaved", {0.4f, 0.5f, 0.6f});
+  DatasetReplacedProbe probe(vector_store_.get());
+  ctx_->replication = &probe;
+
+  ASSERT_TRUE(HandleDumpLoad(*ctx_, dump_path).has_value());
+  EXPECT_EQ(probe.vectors_at_call, std::vector<size_t>{2});
+  EXPECT_FALSE(vector_store_->HasVector("unsaved"));
+
+  vector_store_->SetVector("unsaved", {0.4f, 0.5f, 0.6f});
+  probe.refuse = true;
+  auto refused = HandleDumpLoad(*ctx_, dump_path);
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), nvecd::utils::ErrorCode::kReplicationRoleConflict);
+  EXPECT_TRUE(vector_store_->HasVector("unsaved"));
+  EXPECT_FALSE(loading_.load());
+  ctx_->replication = nullptr;
+}
+
+TEST_F(HandlerTest, IsLocalDatasetEmptyCountsEveryStore) {
+  EXPECT_TRUE(IsLocalDatasetEmpty(*ctx_));
+
+  ASSERT_TRUE(event_store_->ApplyEvent("ctx", "item", 1, nvecd::events::EventType::ADD, 1000, 0.0).has_value());
+  EXPECT_FALSE(IsLocalDatasetEmpty(*ctx_));
+  event_store_->Clear();
+  ASSERT_TRUE(IsLocalDatasetEmpty(*ctx_));
+
+  vector_store_->SetVector("item", {0.1f, 0.2f, 0.3f});
+  EXPECT_FALSE(IsLocalDatasetEmpty(*ctx_));
+  vector_store_->Clear();
+  ASSERT_TRUE(IsLocalDatasetEmpty(*ctx_));
+
+  co_index_->SetScore("a", "b", 1.0F);
+  EXPECT_FALSE(IsLocalDatasetEmpty(*ctx_));
+  co_index_->Clear();
+  ASSERT_TRUE(IsLocalDatasetEmpty(*ctx_));
+
+  metadata_store_->Set("item", {{"k", std::string("v")}});
+  EXPECT_FALSE(IsLocalDatasetEmpty(*ctx_));
 }
 
 TEST_F(HandlerTest, DumpLoad_InvalidatesCacheAndAdvancesVectorGeneration) {

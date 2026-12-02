@@ -214,6 +214,8 @@ int ErrorCodeToHttpStatus(utils::ErrorCode code) {
     case utils::ErrorCode::kPermissionDenied:
       return kHttpForbidden;
     case utils::ErrorCode::kSnapshotAlreadyInProgress:
+    // The node's replication role does not allow the operation.
+    case utils::ErrorCode::kReplicationRoleConflict:
       return kHttpConflict;
     // The id was permanently deleted; writes to it are refused for good.
     case utils::ErrorCode::kEventItemDeleted:
