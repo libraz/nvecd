@@ -1551,5 +1551,182 @@ TEST(CoOccurrenceSweepTest, CursorRestartsAfterARehash) {
   EXPECT_EQ(index.GetItemCount(), 0U);
 }
 
+// ============================================================================
+// Popularity normalization
+// ============================================================================
+
+/// A returned score within 1e-6 relative of the hand-computed double.
+void ExpectNormNear(float actual, double expected, const std::string& what) {
+  EXPECT_NEAR(static_cast<double>(actual), expected, 1e-6 * expected) << what;
+}
+
+/// Seed "s" with popularity 3, "niche" with C=1, P=1 and "hub" with C=3, P=9: 1/sqrt(3) exceeds 3/sqrt(27)
+/// by one ulp as doubles, both round to one float, and name order is the reverse of double order.
+void FeedFloatTiePair(EventFeed& feed) {
+  feed.Apply("ctx1", "s", 1);
+  feed.Apply("ctx1", "niche", 1);
+  feed.Apply("ctx2", "s", 1);
+  feed.Apply("ctx2", "hub", 3);
+  feed.Apply("ctx3", "s", 1);
+  feed.Apply("ctx4", "hub", 6);
+}
+
+TEST(CoOccurrenceNormTest, PopularityNormDividesByTheRootOfBothPopularities) {
+  EventFeed feed;
+  feed.Apply("ctx1", "s", 2);
+  feed.Apply("ctx1", "a", 3);
+  feed.Apply("ctx2", "s", 4);
+  feed.Apply("ctx2", "a", 5);
+  feed.Apply("ctx2", "b", 1);
+  feed.Apply("ctx3", "b", 10);
+  // Halves every edge and popularity: C_sa 13, C_sb 2, C_ab 2.5; P_s 3, P_a 4, P_b 5.5.
+  feed.index.ApplyDecay(0.5, 1);
+
+  const auto from_s = feed.index.GetSimilar("s", 10, EdgeNorm::kPopularity);
+  ASSERT_EQ(from_s.size(), 2U);
+  EXPECT_EQ(from_s[0].first, "a");
+  ExpectNormNear(from_s[0].second, 13.0 / std::sqrt(3.0 * 4.0), "s-a");
+  EXPECT_EQ(from_s[1].first, "b");
+  ExpectNormNear(from_s[1].second, 2.0 / std::sqrt(3.0 * 5.5), "s-b");
+
+  const auto from_b = feed.index.GetSimilar("b", 10, EdgeNorm::kPopularity);
+  ASSERT_EQ(from_b.size(), 2U);
+  EXPECT_EQ(from_b[0].first, "a");
+  ExpectNormNear(from_b[0].second, 2.5 / std::sqrt(5.5 * 4.0), "b-a");
+  EXPECT_EQ(from_b[1].first, "s");
+  ExpectNormNear(from_b[1].second, 2.0 / std::sqrt(5.5 * 3.0), "b-s");
+}
+
+TEST(CoOccurrenceNormTest, PopularityBelowTheFloorIsNotDividedBy) {
+  EventFeed feed;
+  feed.Apply("ctx1", "s", 1);
+  feed.Apply("ctx1", "x", 1);
+  feed.Apply("ctx2", "s", 1);
+  feed.Apply("ctx2", "y", 1);
+  feed.Apply("ctx3", "y", 7);
+  // A quarter of everything: C_sx 0.25, C_sy 0.25; P_s 0.5, P_x 0.25, P_y 2.
+  feed.index.ApplyDecay(0.25, 1);
+
+  const auto raw = feed.index.GetSimilar("s", 10);
+  ASSERT_EQ(raw.size(), 2U);
+  const auto normalized = feed.index.GetSimilar("s", 10, EdgeNorm::kPopularity);
+  ASSERT_EQ(normalized.size(), 2U);
+  // Both popularities are below the floor, so the edge comes back unchanged.
+  EXPECT_EQ(normalized[0].first, "x");
+  EXPECT_EQ(normalized[0].second, feed.index.GetScore("s", "x"));
+  EXPECT_EQ(normalized[1].first, "y");
+  ExpectNormNear(normalized[1].second, 0.25 / std::sqrt(1.0 * 2.0), "s-y");
+}
+
+TEST(CoOccurrenceNormTest, TiesOnTheReturnedFloatOrderByName) {
+  const double niche = 1.0 / std::sqrt(3.0 * 1.0);
+  const double hub = 3.0 / std::sqrt(3.0 * 9.0);
+  ASSERT_GT(niche, hub);
+  ASSERT_EQ(static_cast<float>(niche), static_cast<float>(hub));
+
+  EventFeed feed;
+  FeedFloatTiePair(feed);
+  ASSERT_EQ(feed.index.GetItemScores({"s", "niche", "hub"}), (std::vector<double>{3.0, 1.0, 9.0}));
+  ASSERT_EQ(feed.index.GetScore("s", "niche"), 1.0F);
+  ASSERT_EQ(feed.index.GetScore("s", "hub"), 3.0F);
+
+  const auto similar = feed.index.GetSimilar("s", 10, EdgeNorm::kPopularity);
+  ASSERT_EQ(similar.size(), 2U);
+  EXPECT_EQ(similar[0].first, "hub");
+  EXPECT_EQ(similar[1].first, "niche");
+  EXPECT_EQ(similar[0].second, similar[1].second);
+  EXPECT_EQ(similar[0].second, static_cast<float>(niche));
+
+  // The top-k cut falls on the same float order.
+  const auto first = feed.index.GetSimilar("s", 1, EdgeNorm::kPopularity);
+  ASSERT_EQ(first.size(), 1U);
+  EXPECT_EQ(first[0].first, "hub");
+}
+
+TEST(CoOccurrenceNormTest, SingleSeedWeightedSumIsBitEqualToGetSimilar) {
+  EventFeed feed;
+  FeedFloatTiePair(feed);
+  feed.Apply("ctx5", "s", 4);
+  feed.Apply("ctx5", "other", 2);
+  feed.index.ApplyDecay(0.7, 1);
+
+  const auto similar = feed.index.GetSimilar("s", 10, EdgeNorm::kPopularity);
+  const auto sums = feed.index.GetWeightedNeighborSums({SeedWeight{"s", 1.0}}, true, EdgeNorm::kPopularity);
+  ASSERT_EQ(similar.size(), 3U);
+  ASSERT_EQ(sums.sums.size(), similar.size());
+  for (const auto& [neighbor, score] : similar) {
+    ASSERT_EQ(sums.sums.count(neighbor), 1U) << neighbor;
+    EXPECT_EQ(static_cast<float>(sums.sums.at(neighbor)), score) << neighbor;
+    const auto& contributions = sums.contributions.at(neighbor);
+    ASSERT_EQ(contributions.size(), 1U) << neighbor;
+    EXPECT_EQ(contributions[0].seed_id, "s");
+    EXPECT_EQ(contributions[0].value, sums.sums.at(neighbor)) << neighbor;
+  }
+}
+
+TEST(CoOccurrenceNormTest, ItemScoresFollowTheInputOrderAndReadAbsentAsZero) {
+  CoOccurrenceIndex index;
+  index.RestoreItemScore("b", 5.0);
+  index.RestoreItemScore("a", 2.0);
+  index.RestoreItemScore("tiny", 1e-7);
+  ASSERT_EQ(index.GetItemScoreCount(), 3U);
+
+  EXPECT_EQ(index.GetItemScores({"b", "missing", "a", "tiny", "b"}), (std::vector<double>{5.0, 0.0, 2.0, 0.0, 5.0}));
+  EXPECT_TRUE(index.GetItemScores({}).empty());
+}
+
+TEST(CoOccurrenceNormTest, PopularityGenerationAdvancesOnlyWhenAReaderVisibleScoreChanges) {
+  EventFeed feed;
+  feed.Apply("ctx_faded", "faded", 1);
+  feed.Apply("ctx_gone", "gone", 1);
+  // Twenty-five halvings leave both entries stored but at or below the threshold.
+  for (uint64_t i = 0; i < 25; ++i) {
+    feed.index.ApplyDecay(0.5, i + 1);
+  }
+  ASSERT_EQ(feed.index.GetItemScores({"faded", "gone"}), (std::vector<double>{0.0, 0.0}));
+  ASSERT_EQ(feed.index.GetItemScoreCount(), 2U);
+  uint64_t generation = feed.index.GetPopularityGeneration();
+
+  // Writes that leave every value a reader sees as it was.
+  feed.Apply("ctx_faded", "faded", 0, EventType::DEL);
+  EXPECT_TRUE(feed.index.RemoveItem("gone"));
+  ASSERT_EQ(feed.index.GetItemScoreCount(), 0U);
+  feed.index.RestoreItemScore("restored", 5.0);
+  feed.index.ApplyDecay(0.5, 100);
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), generation);
+
+  feed.Apply("ctx1", "a", 5);
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), ++generation) << "new score";
+  feed.Apply("ctx1", "a", 8);
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), ++generation) << "changed score";
+  feed.Apply("ctx1", "a", 0, EventType::DEL);
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), ++generation) << "score dropped to zero";
+  feed.Apply("ctx2", "b", 3);
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), ++generation) << "new score";
+  EXPECT_TRUE(feed.index.RemoveItem("b"));
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), ++generation) << "removed above the threshold";
+}
+
+TEST(CoOccurrenceNormTest, SweepingSubThresholdScoresLeavesThePopularityGenerationAlone) {
+  EventFeed feed;
+  feed.Apply("ctx1", "faded", 1);
+  feed.Apply("ctx2", "kept", 100);
+  // 2^-25 takes 1 below the threshold and leaves 100 above it.
+  for (uint64_t i = 0; i < 25; ++i) {
+    feed.index.ApplyDecay(0.5, i + 1);
+  }
+  ASSERT_EQ(feed.index.GetItemScoreCount(), 2U);
+  const auto before = feed.index.GetItemScores({"faded", "kept"});
+  ASSERT_EQ(before[0], 0.0);
+  ASSERT_GT(before[1], 0.0);
+  const uint64_t generation = feed.index.GetPopularityGeneration();
+
+  feed.index.SweepSlice(std::chrono::seconds(1));
+
+  ASSERT_EQ(feed.index.GetItemScoreCount(), 1U);
+  EXPECT_EQ(feed.index.GetItemScores({"faded", "kept"}), before);
+  EXPECT_EQ(feed.index.GetPopularityGeneration(), generation);
+}
+
 }  // namespace
 }  // namespace nvecd::events

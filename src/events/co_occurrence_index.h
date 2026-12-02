@@ -72,6 +72,15 @@ inline constexpr double kMinItemScore = 1e-6;
 /// values are rescaled; exp() of it stays far inside the double range.
 inline constexpr double kPopularityRebaseLog = 600.0;
 
+/// How an edge read for ranking is scaled before it is returned.
+enum class EdgeNorm : uint8_t {
+  kNone,        ///< The effective edge value as stored
+  kPopularity,  ///< C_ij / sqrt(max(P_i, floor) * max(P_j, floor)) over effective popularity P
+};
+
+/// Popularity below which an item is not divided by: one state of the smallest positive score, undecayed.
+inline constexpr double kPopularityNormFloor = 1.0;
+
 class CoOccurrenceEdgeValidator;
 
 /**
@@ -266,16 +275,30 @@ class CoOccurrenceIndex {
   uint64_t GetGeneration() const { return generation_.load(std::memory_order_acquire); }
 
   /**
+   * @brief Popularity generation, advanced only when an effective popularity a reader sees changes
+   *
+   * Independent of GetGeneration(): a sweep that drops entries readers already
+   * treat as absent, a restore, a clear and a decay leave it alone.
+   *
+   * @return Current popularity generation
+   */
+  uint64_t GetPopularityGeneration() const { return popularity_generation_.load(std::memory_order_acquire); }
+
+  /**
    * @brief Get similar items based on co-occurrence scores
    *
    * Returns the top-k items with highest co-occurrence scores with the
-   * given item, sorted by score descending.
+   * given item, sorted by score descending, ties by ascending ID. Under
+   * EdgeNorm::kPopularity the rank and the top-k cut use the returned float,
+   * so rows equal as floats order by ID even when their doubles differ.
    *
    * @param item_id Item ID to find similar items for
    * @param top_k Maximum number of results
+   * @param norm How each edge is scaled
    * @return Vector of (item_id, score) pairs, sorted by score descending
    */
-  std::vector<std::pair<std::string, float>> GetSimilar(const std::string& item_id, int top_k) const;
+  std::vector<std::pair<std::string, float>> GetSimilar(const std::string& item_id, int top_k,
+                                                        EdgeNorm norm = EdgeNorm::kNone) const;
 
   /**
    * @brief Get co-occurrence score between two items
@@ -339,13 +362,17 @@ class CoOccurrenceIndex {
    * @brief Sum weight x co-occurrence score over every seed's full row
    *
    * Only positive scores contribute. A seed that is a neighbour of another seed
-   * appears in the sums like any other item.
+   * appears in the sums like any other item. The sums stay double and are
+   * narrowed to float once by the caller, which keeps a single seed of weight 1
+   * bit-equal to GetSimilar().
    *
    * @param seeds Seeds and their weights
    * @param with_contributions Also record each seed's contribution per neighbour
+   * @param norm How each edge is scaled before it is weighted
    * @return Sums keyed by neighbour ID
    */
-  WeightedNeighborSums GetWeightedNeighborSums(const std::vector<SeedWeight>& seeds, bool with_contributions) const;
+  WeightedNeighborSums GetWeightedNeighborSums(const std::vector<SeedWeight>& seeds, bool with_contributions,
+                                               EdgeNorm norm = EdgeNorm::kNone) const;
 
   /**
    * @brief Highest popularity scores
@@ -356,6 +383,9 @@ class CoOccurrenceIndex {
 
   /// @brief Every popularity score above the threshold, as effective values in ascending ID order
   std::vector<std::pair<std::string, double>> GetAllItemScores() const;
+
+  /// @brief Effective popularity of each of @p item_ids in input order; 0 when absent or at or below the threshold
+  std::vector<double> GetItemScores(const std::vector<std::string>& item_ids) const;
 
   /// @brief Set a popularity score given as an effective value (the caller validates it)
   void RestoreItemScore(const std::string& item_id, double score);
@@ -524,6 +554,8 @@ class CoOccurrenceIndex {
   std::set<TopItemEntry, Better> top_items_{Better{&ids_}};
   std::atomic<uint64_t> generation_{0};  ///< Generation counter for cache invalidation (edges only)
   Config config_;                        ///< Pruning configuration
+  /// Advanced when an effective popularity a reader sees changes; see GetPopularityGeneration()
+  std::atomic<uint64_t> popularity_generation_{0};
 
   double decay_log_{0.0};                                    ///< Sum of -ln(alpha) over every decay applied
   double floor_log_{std::numeric_limits<double>::lowest()};  ///< Contributions stamped at or below this are untracked
@@ -568,6 +600,15 @@ class CoOccurrenceIndex {
 
   /// @brief Effective value of a stored popularity entry; false when it counts as absent
   static bool EffectiveItemScore(double stored, double factor, double* effective);
+
+  /// @brief Effective popularity of @p id as readers see it: 0 when absent or at or below the threshold
+  double ReadItemScoreLocked(uint32_t id, double factor) const;
+
+  /// @brief Popularity @p id is divided by under EdgeNorm::kPopularity, never below kPopularityNormFloor
+  double NormPopularityLocked(uint32_t id) const;
+
+  /// @brief @p effective scaled by the root of the seed's and @p neighbor's norm popularities
+  double NormalizedEdgeLocked(double effective, double seed_popularity, uint32_t neighbor) const;
 
   /// @brief Decay factor D(P) for a contribution stamped at @p position; 0 at or below the floor
   double DecayFactorSinceLocked(double position) const;

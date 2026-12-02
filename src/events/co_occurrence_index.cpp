@@ -128,6 +128,23 @@ bool CoOccurrenceIndex::EffectiveItemScore(double stored, double factor, double*
   return *effective > kMinItemScore;
 }
 
+double CoOccurrenceIndex::ReadItemScoreLocked(uint32_t id, double factor) const {
+  const double* stored = item_scores_.Find(id);
+  double effective = 0.0;
+  if (stored == nullptr || !EffectiveItemScore(*stored, factor, &effective)) {
+    return 0.0;
+  }
+  return effective;
+}
+
+double CoOccurrenceIndex::NormPopularityLocked(uint32_t id) const {
+  return std::max(ReadItemScoreLocked(id, ItemScoreFactorLocked()), kPopularityNormFloor);
+}
+
+double CoOccurrenceIndex::NormalizedEdgeLocked(double effective, double seed_popularity, uint32_t neighbor) const {
+  return effective / std::sqrt(seed_popularity * NormPopularityLocked(neighbor));
+}
+
 double CoOccurrenceIndex::DecayFactorSinceLocked(double position) const {
   if (position <= floor_log_) {
     return 0.0;
@@ -435,12 +452,19 @@ void CoOccurrenceIndex::AdjustItemScoreLocked(uint32_t id, double sub, double ad
   // An entry at or below the threshold is one the sweeper may already have removed, so it counts as absent.
   double effective = 0.0;
   const bool present = stored != nullptr && EffectiveItemScore(*stored, to_effective, &effective);
+  const double visible_before = present ? effective : 0.0;
   const double updated = (present ? std::max(0.0, *stored - sub * to_stored) : 0.0) + add * to_stored;
 
   if (EffectiveItemScore(updated, to_effective, &effective)) {
     StoreItemScoreLocked(id, updated);
+    if (effective != visible_before) {
+      popularity_generation_.fetch_add(1, std::memory_order_release);
+    }
   } else if (stored != nullptr) {
     EraseItemScoreLocked(id);
+    if (visible_before != 0.0) {
+      popularity_generation_.fetch_add(1, std::memory_order_release);
+    }
   }
   MaybeRebuildTopItemsLocked();
 }
@@ -546,7 +570,8 @@ size_t CoOccurrenceIndex::GetPositiveNeighborCount(const std::string& item_id) c
   return count;
 }
 
-std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const std::string& item_id, int top_k) const {
+std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const std::string& item_id, int top_k,
+                                                                         EdgeNorm norm) const {
   if (top_k <= 0) {
     return {};
   }
@@ -556,6 +581,39 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const s
   const Row* row = FindRowLocked(item_id);
   if (row == nullptr) {
     return {};
+  }
+
+  // Score descending, ties by ascending name: the selected set at the top-k
+  // boundary must not depend on slot or id order.
+  const auto select_top = [this, top_k](auto& ranked) {
+    const size_t keep = std::min(ranked.size(), static_cast<size_t>(top_k));
+    std::partial_sort(ranked.begin(), ranked.begin() + static_cast<ptrdiff_t>(keep), ranked.end(),
+                      [this](const auto& lhs, const auto& rhs) {
+                        if (lhs.first != rhs.first) {
+                          return lhs.first > rhs.first;
+                        }
+                        return NameLess(lhs.second, rhs.second);
+                      });
+
+    std::vector<std::pair<std::string, float>> results;
+    results.reserve(keep);
+    for (size_t i = 0; i < keep; ++i) {
+      results.emplace_back(ids_.Name(ranked[i].second), static_cast<float>(ranked[i].first));
+    }
+    return results;
+  };
+
+  if (norm == EdgeNorm::kPopularity) {
+    // Ranked on the returned float: ratios equal in exact arithmetic can differ by an ulp as doubles.
+    const double seed_popularity = NormPopularityLocked(*ids_.Find(item_id));
+    std::vector<std::pair<float, uint32_t>> ranked;
+    ranked.reserve(row->neighbors.Size());
+    ForEachEffectiveEdgeLocked(*row, [&](uint32_t other_id, double effective) {
+      if (effective > 0.0) {
+        ranked.emplace_back(static_cast<float>(NormalizedEdgeLocked(effective, seed_popularity, other_id)), other_id);
+      }
+    });
+    return select_top(ranked);
   }
 
   // Rank by id so only the kept neighbours are copied. One factor covers the row, so the
@@ -569,23 +627,7 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const s
     }
   });
 
-  // Score descending, ties by ascending name: the selected set at the top-k
-  // boundary must not depend on slot or id order.
-  const size_t keep = std::min(ranked.size(), static_cast<size_t>(top_k));
-  std::partial_sort(ranked.begin(), ranked.begin() + static_cast<ptrdiff_t>(keep), ranked.end(),
-                    [this](const auto& lhs, const auto& rhs) {
-                      if (lhs.first != rhs.first) {
-                        return lhs.first > rhs.first;
-                      }
-                      return NameLess(lhs.second, rhs.second);
-                    });
-
-  std::vector<std::pair<std::string, float>> results;
-  results.reserve(keep);
-  for (size_t i = 0; i < keep; ++i) {
-    results.emplace_back(ids_.Name(ranked[i].second), static_cast<float>(ranked[i].first));
-  }
-  return results;
+  return select_top(ranked);
 }
 
 float CoOccurrenceIndex::GetScore(const std::string& item_id_1, const std::string& item_id_2) const {
@@ -725,7 +767,12 @@ bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
   }
   bool score_removed = false;
   if (item_scores_.Contains(*id)) {
+    // An entry at or below the threshold already reads as absent, so erasing it changes nothing visible.
+    const bool visible = ReadItemScoreLocked(*id, ItemScoreFactorLocked()) != 0.0;
     EraseItemScoreLocked(*id);
+    if (visible) {
+      popularity_generation_.fetch_add(1, std::memory_order_release);
+    }
     score_removed = true;
     MaybeRebuildTopItemsLocked();
   }
@@ -736,7 +783,7 @@ bool CoOccurrenceIndex::RemoveItem(const std::string& item_id) {
 }
 
 WeightedNeighborSums CoOccurrenceIndex::GetWeightedNeighborSums(const std::vector<SeedWeight>& seeds,
-                                                                bool with_contributions) const {
+                                                                bool with_contributions, EdgeNorm norm) const {
   WeightedNeighborSums result;
   std::shared_lock lock(mutex_);
   for (const auto& seed : seeds) {
@@ -744,12 +791,16 @@ WeightedNeighborSums CoOccurrenceIndex::GetWeightedNeighborSums(const std::vecto
     if (row == nullptr) {
       continue;
     }
+    const bool normalized = norm == EdgeNorm::kPopularity;
+    const double seed_popularity = normalized ? NormPopularityLocked(*ids_.Find(seed.item_id)) : 0.0;
     // Rows sit at different positions, so each seed's row brings its own factor.
     ForEachEffectiveEdgeLocked(*row, [&](uint32_t neighbor, double effective) {
       if (!(effective > 0.0)) {
         return;
       }
-      const double value = seed.weight * effective;
+      // Must stay a double sum the caller narrows once; a float sum breaks single-seed equality with GetSimilar.
+      const double value =
+          seed.weight * (normalized ? NormalizedEdgeLocked(effective, seed_popularity, neighbor) : effective);
       const std::string& neighbor_id = ids_.Name(neighbor);
       result.sums[neighbor_id] += value;
       if (with_contributions) {
@@ -874,6 +925,18 @@ std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetAllItemScores(
     }
   });
   std::sort(scores.begin(), scores.end(), [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+  return scores;
+}
+
+std::vector<double> CoOccurrenceIndex::GetItemScores(const std::vector<std::string>& item_ids) const {
+  std::shared_lock lock(mutex_);
+  const double factor = ItemScoreFactorLocked();
+  std::vector<double> scores;
+  scores.reserve(item_ids.size());
+  for (const auto& item_id : item_ids) {
+    const auto id = ids_.Find(item_id);
+    scores.push_back(id.has_value() ? ReadItemScoreLocked(*id, factor) : 0.0);
+  }
   return scores;
 }
 
@@ -1061,6 +1124,9 @@ void CoOccurrenceIndex::SwapState(CoOccurrenceIndex& other) {
   const uint64_t this_generation = generation_.load(std::memory_order_relaxed);
   generation_.store(other.generation_.load(std::memory_order_relaxed), std::memory_order_release);
   other.generation_.store(this_generation, std::memory_order_release);
+  const uint64_t this_popularity_generation = popularity_generation_.load(std::memory_order_relaxed);
+  popularity_generation_.store(other.popularity_generation_.load(std::memory_order_relaxed), std::memory_order_release);
+  other.popularity_generation_.store(this_popularity_generation, std::memory_order_release);
 }
 
 CoOccurrenceIndex::DecayState CoOccurrenceIndex::GetDecayState() const {
