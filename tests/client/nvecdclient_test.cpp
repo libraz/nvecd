@@ -256,12 +256,19 @@ TEST(NvecdClientFramingTest, EveryMultiLineCommandIsClassifiedByItsVerbTokens) {
   EXPECT_FALSE(FrameForCommand("DUMP SAVE /tmp/snap.dmp", false).end_terminated);
   EXPECT_FALSE(FrameForCommand("DUMP VERIFY /tmp/snap.dmp", false).end_terminated);
   EXPECT_FALSE(FrameForCommand("CACHE CLEAR", false).end_terminated);
+  EXPECT_TRUE(FrameForCommand("REPLICATION STATUS", false).end_terminated);
+  EXPECT_TRUE(FrameForCommand("replication status", false).end_terminated);
+  EXPECT_FALSE(FrameForCommand("REPLICATION PROMOTE", false).end_terminated);
 
   EXPECT_TRUE(FrameForCommand("DUMP SAVE", false).long_running);
   EXPECT_TRUE(FrameForCommand("DUMP LOAD /tmp/snap.dmp", false).long_running);
   EXPECT_TRUE(FrameForCommand("DUMP VERIFY /tmp/snap.dmp", false).long_running);
   EXPECT_FALSE(FrameForCommand("DUMP INFO /tmp/snap.dmp", false).long_running);
   EXPECT_FALSE(FrameForCommand("SIM item 1", false).long_running);
+  EXPECT_TRUE(FrameForCommand("REPLICATION FOLLOW db1 7000", false).long_running);
+  EXPECT_TRUE(FrameForCommand("REPLICATION PROMOTE FORCE", false).long_running);
+  EXPECT_TRUE(FrameForCommand("REPLICATION HANDOVER db2 7001 600000", false).long_running);
+  EXPECT_FALSE(FrameForCommand("REPLICATION STATUS", false).long_running);
 }
 
 TEST(NvecdClientFramingTest, LongRunningCommandsWaitAtLeastAnHourAndHonourALongerTimeout) {

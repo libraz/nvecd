@@ -117,9 +117,9 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
 #ifdef USE_READLINE
 // Command list for tab completion
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
-const char* command_list[] = {"EVENT", "VECSET", "VECDEL", "ITEMDEL", "CTXDEL", "CTXGET", "METASET",
-                              "SIM",   "SIMV",   "REC",    "TOP",     "INFO",   "CONFIG", "CACHE",
-                              "DUMP",  "DEBUG",  "AUTH",   "quit",    "exit",   "help",   nullptr};
+const char* command_list[] = {"EVENT", "VECSET",      "VECDEL", "ITEMDEL", "CTXDEL", "CTXGET", "METASET", "SIM",
+                              "SIMV",  "REC",         "TOP",    "INFO",    "CONFIG", "CACHE",  "DUMP",    "DEBUG",
+                              "AUTH",  "REPLICATION", "quit",   "exit",    "help",   nullptr};
 
 /**
  * @brief Command name generator for readline completion
@@ -374,6 +374,27 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
   if (command == "DEBUG") {
     if (token_count == 1) {
       current_keywords = {"ON", "OFF"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    return nullptr;
+  }
+
+  // REPLICATION STATUS | FOLLOW <host> <port> [DISCARD] | PROMOTE [FORCE] | HANDOVER <host> <port> <timeout_ms>
+  if (command == "REPLICATION") {
+    if (token_count == 1) {
+      current_keywords = {"STATUS", "FOLLOW", "PROMOTE", "HANDOVER"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    std::string subcommand = tokens[1];
+    for (char& character : subcommand) {
+      character = static_cast<char>(toupper(character));
+    }
+    if (subcommand == "FOLLOW" && token_count == 4) {
+      current_keywords = {"DISCARD"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    if (subcommand == "PROMOTE" && token_count == 2) {
+      current_keywords = {"FORCE"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
     return nullptr;
@@ -786,6 +807,10 @@ class NvecdClient {
     std::cout << "  DUMP VERIFY <filename>             - Verify snapshot integrity" << '\n';
     std::cout << "  DUMP INFO <filename>               - Show snapshot metadata" << '\n';
     std::cout << "  DUMP STATUS                        - Show snapshot save progress" << '\n';
+    std::cout << "  REPLICATION STATUS                 - Show role, lag and connected replicas" << '\n';
+    std::cout << "  REPLICATION FOLLOW <host> <port> [DISCARD] - Become a replica of a primary" << '\n';
+    std::cout << "  REPLICATION PROMOTE [FORCE]        - Become a primary" << '\n';
+    std::cout << "  REPLICATION HANDOVER <host> <port> <timeout_ms> - Hand the primary role to a replica" << '\n';
     std::cout << "  AUTH <password>                    - Authenticate (see --password-file/--password-env)" << '\n';
     std::cout << "  DEBUG ON                           - Enable debug mode" << '\n';
     std::cout << "  DEBUG OFF                          - Disable debug mode" << '\n';

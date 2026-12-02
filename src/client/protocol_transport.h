@@ -35,8 +35,9 @@ struct ResponseFrame {
   bool end_terminated = false;
   bool debug_similarity = false;
   bool similarity_search = false;
-  bool explain = false;       ///< The request's final explain= token asks for an EXPLAIN block
-  bool long_running = false;  ///< Snapshot save/load/verify: the server may take far longer than a query to reply
+  bool explain = false;  ///< The request's final explain= token asks for an EXPLAIN block
+  bool long_running =
+      false;  ///< Snapshot save/load/verify, role changes: the server may take far longer than a query to reply
 };
 
 /**
@@ -101,8 +102,8 @@ struct ParsedSearchResponse {
 // drift apart.
 constexpr size_t kMaxBufferedResponseBytes = 64U * 1024U * 1024U;
 
-// Receive deadline for snapshot save/load/verify, which can legitimately outlast
-// a query by far (ResponseFrame::long_running).
+// Receive deadline for snapshot save/load/verify and REPLICATION role changes,
+// which can legitimately outlast a query by far (ResponseFrame::long_running).
 constexpr uint32_t kAdminTimeoutMs = 3600U * 1000U;
 
 /// Receive deadline for a long-running command: never shorter than the configured timeout.
@@ -257,16 +258,19 @@ inline ResponseFrame FrameForCommand(std::string_view command, bool debug_mode) 
   const bool cache = EqualsAsciiIgnoreCase(verb, "CACHE");
   const bool dump = EqualsAsciiIgnoreCase(verb, "DUMP");
   const bool ctxget = EqualsAsciiIgnoreCase(verb, "CTXGET");
+  const bool replication = EqualsAsciiIgnoreCase(verb, "REPLICATION");
   frame.similarity_search = EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "SIMV") ||
                             EqualsAsciiIgnoreCase(verb, "REC") || EqualsAsciiIgnoreCase(verb, "TOP");
   frame.end_terminated =
       info || config || ctxget || (cache && EqualsAsciiIgnoreCase(subcommand, "STATS")) ||
-      (dump && (EqualsAsciiIgnoreCase(subcommand, "INFO") || EqualsAsciiIgnoreCase(subcommand, "STATUS")));
+      (dump && (EqualsAsciiIgnoreCase(subcommand, "INFO") || EqualsAsciiIgnoreCase(subcommand, "STATUS"))) ||
+      (replication && EqualsAsciiIgnoreCase(subcommand, "STATUS"));
   frame.debug_similarity = debug_mode && frame.similarity_search;
   frame.explain = CommandRequestsExplain(full_command, verb);
   frame.long_running =
-      dump && (EqualsAsciiIgnoreCase(subcommand, "SAVE") || EqualsAsciiIgnoreCase(subcommand, "LOAD") ||
-               EqualsAsciiIgnoreCase(subcommand, "VERIFY"));
+      (dump && (EqualsAsciiIgnoreCase(subcommand, "SAVE") || EqualsAsciiIgnoreCase(subcommand, "LOAD") ||
+                EqualsAsciiIgnoreCase(subcommand, "VERIFY"))) ||
+      (replication && !EqualsAsciiIgnoreCase(subcommand, "STATUS"));
   return frame;
 }
 
