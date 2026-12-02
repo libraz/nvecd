@@ -36,6 +36,7 @@
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_handler.h"
+#include "server/handlers/replication_handler.h"
 #include "server/http_body_parser.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
@@ -541,6 +542,16 @@ void HttpServer::SetupRoutes() {
   RegisterRoute(RouteMethod::kPost, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo);
   RegisterRoute(RouteMethod::kGet, "/dump/status", CommandType::kDumpStatus, &HttpServer::HandleDumpStatus);
 
+  // Replication
+  RegisterRoute(RouteMethod::kGet, "/replication/status", CommandType::kReplicationStatus,
+                &HttpServer::HandleReplicationStatus);
+  RegisterRoute(RouteMethod::kPost, "/replication/follow", CommandType::kReplicationFollow,
+                &HttpServer::HandleReplicationFollow);
+  RegisterRoute(RouteMethod::kPost, "/replication/promote", CommandType::kReplicationPromote,
+                &HttpServer::HandleReplicationPromote);
+  RegisterRoute(RouteMethod::kPost, "/replication/handover", CommandType::kReplicationHandover,
+                &HttpServer::HandleReplicationHandover);
+
   // Debug mode
   RegisterRoute(RouteMethod::kPost, "/debug/on", CommandType::kDebugOn, &HttpServer::HandleDebugOn);
   RegisterRoute(RouteMethod::kPost, "/debug/off", CommandType::kDebugOff, &HttpServer::HandleDebugOff);
@@ -552,6 +563,7 @@ void HttpServer::SetupRoutes() {
   RegisterMonitoringRoute("/health/live", &HttpServer::HandleHealthLive);
   RegisterMonitoringRoute("/health/ready", &HttpServer::HandleHealthReady);
   RegisterMonitoringRoute("/health/detail", &HttpServer::HandleHealthDetail);
+  RegisterMonitoringRoute("/health/primary", &HttpServer::HandleHealthPrimary);
   RegisterMonitoringRoute("/metrics", &HttpServer::HandleMetrics);
 }
 
@@ -806,6 +818,54 @@ void HttpServer::HandleHealthReady(const httplib::Request& /*req*/, httplib::Res
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     SendJson(res, kHttpServiceUnavailable, response);
   }
+}
+
+void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::Response& res) {
+  // A memory limit or a lock-mode save keeps the node primary: the VIP must not lose its only writer.
+  json response;
+  std::string reason;
+  if (handler_context_->replica_role.load(std::memory_order_acquire)) {
+    reason = "replica";
+  } else if (handler_context_->role_change.load(std::memory_order_acquire)) {
+    reason = "role change in progress";
+  } else if (handler_context_->durability_failed.load(std::memory_order_acquire)) {
+    reason = "durability failed";
+  }
+  response["status"] = reason.empty() ? "primary" : "not_primary";
+  if (!reason.empty()) {
+    response["reason"] = reason;
+  }
+  response["timestamp"] =
+      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  SendJson(res, reason.empty() ? kHttpOk : kHttpServiceUnavailable, response);
+}
+
+void HttpServer::SendReplicationReply(httplib::Response& res,
+                                      const std::function<handlers::ReplicationHttpReply()>& handle) {
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    const auto reply = handle();
+    SendJson(res, reply.status, reply.body);
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in a replication route: {}", e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
+}
+
+void HttpServer::HandleReplicationStatus(const httplib::Request& /*req*/, httplib::Response& res) {
+  SendReplicationReply(res, [this] { return handlers::HandleReplicationStatusHttp(*handler_context_); });
+}
+
+void HttpServer::HandleReplicationFollow(const httplib::Request& req, httplib::Response& res) {
+  SendReplicationReply(res, [&] { return handlers::HandleReplicationFollowHttp(*handler_context_, req.body); });
+}
+
+void HttpServer::HandleReplicationPromote(const httplib::Request& req, httplib::Response& res) {
+  SendReplicationReply(res, [&] { return handlers::HandleReplicationPromoteHttp(*handler_context_, req.body); });
+}
+
+void HttpServer::HandleReplicationHandover(const httplib::Request& req, httplib::Response& res) {
+  SendReplicationReply(res, [&] { return handlers::HandleReplicationHandoverHttp(*handler_context_, req.body); });
 }
 
 void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Response& res) {

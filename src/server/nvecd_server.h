@@ -21,7 +21,9 @@
 #include "server/decay_scheduler.h"
 #include "server/http_server.h"
 #include "server/io_reactor.h"
+#include "server/memory_guard.h"
 #include "server/rate_limiter.h"
+#include "server/replication/manager.h"
 #include "server/request_dispatcher.h"
 #include "server/server_types.h"
 #include "server/snapshot_scheduler.h"
@@ -35,6 +37,12 @@
 #include "vectors/vector_store.h"
 
 namespace nvecd::server {
+
+/// Start-up options that come from the command line rather than the configuration file.
+struct ServerOptions {
+  /// Start as a replica with no source, overwriting the replication state (`--standby`).
+  bool standby = false;
+};
 
 /**
  * @brief Main nvecd TCP server
@@ -70,8 +78,9 @@ class NvecdServer {
   /**
    * @brief Construct nvecd server
    * @param config Server configuration
+   * @param options Command-line start-up options
    */
-  explicit NvecdServer(config::Config config);
+  explicit NvecdServer(config::Config config, ServerOptions options = {});
 
   /**
    * @brief Destructor (calls Stop if running)
@@ -117,6 +126,11 @@ class NvecdServer {
   uint16_t GetHttpPort() const { return http_server_ ? static_cast<uint16_t>(http_server_->GetPort()) : 0; }
 
   /**
+   * @brief Port the replication listener is bound to (0 when it is disabled)
+   */
+  uint16_t GetReplicationPort() const { return replication_acceptor_ ? replication_acceptor_->GetPort() : 0; }
+
+  /**
    * @brief Get active connection count
    */
   size_t GetConnectionCount() const { return stats_.active_connections.load(); }
@@ -138,9 +152,18 @@ class NvecdServer {
    */
   utils::Expected<void, utils::Error> InitializeComponents();
 
+  /// Read the replication state before recovery (wal.enabled and wal.include_vectors only).
+  utils::Expected<void, utils::Error> OpenReplicationManager();
+
+  /// Bind the replication listener (when configured), start the manager and publish it.
+  utils::Expected<void, utils::Error> StartReplication();
+
+  /// Apply a runtime SET to the component that holds the value outside the configuration.
+  void OnVariableChanged(const std::string& name, const std::string& value);
+
   /**
-   * @brief Refuse new snapshot sessions, join the snapshot and decay
-   *        schedulers, and reap any snapshot child
+   * @brief Stop replication and the memory guard, refuse new snapshot sessions,
+   *        join the snapshot and decay schedulers, and reap any snapshot child
    */
   void StopBackgroundWork();
 
@@ -163,6 +186,7 @@ class NvecdServer {
 
   // Configuration
   config::Config config_;
+  ServerOptions options_;
 
   // Server state
   std::atomic<bool> running_{false};
@@ -211,12 +235,18 @@ class NvecdServer {
   std::unique_ptr<storage::ForkSnapshotWriter> fork_writer_;  ///< Fork-based snapshot writer
   std::unique_ptr<SnapshotScheduler> snapshot_scheduler_;     ///< Background auto-snapshot scheduler
   std::unique_ptr<DecayScheduler> decay_scheduler_;           ///< Background co-occurrence decay scheduler
+  std::unique_ptr<ConnectionAcceptor> replication_acceptor_;  ///< Replication listener (optional)
 
   /// Write-Ahead Log for durability (owned). Opened after stores are populated
   /// when config.wal.enabled; closed by Stop() or AbortStart() only after the
   /// schedulers that reference it are joined (flushes pending writes and joins
   /// its background sync thread).
   storage::WriteAheadLog wal_;
+
+  /// Replication role, source and link (null when replication is not configured). Declared after
+  /// the WAL and the handler context it uses, so it is destroyed first.
+  std::unique_ptr<replication::Manager> replication_manager_;
+  std::unique_ptr<MemoryGuard> memory_guard_;  ///< RSS watchdog behind memory.limit_mb
 };
 
 }  // namespace nvecd::server

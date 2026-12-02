@@ -8,7 +8,10 @@
 
 #include "server/nvecd_server.h"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <spdlog/spdlog.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <chrono>
@@ -30,6 +33,7 @@
 #include "utils/error.h"
 #include "utils/network_utils.h"
 #include "utils/structured_log.h"
+#include "version.h"
 
 namespace nvecd::server {
 
@@ -38,9 +42,24 @@ constexpr int kShutdownCheckIntervalMs = 10;
 constexpr size_t kBytesPerMegabyte = 1024 * 1024;  // Bytes in a megabyte
 /// Snapshot WAL-off decay maintenance writes inside snapshot.dir.
 constexpr const char* kMaintenanceSnapshotFilename = "maintenance.nvec";
+/// Connection slots of the replication listener, separate from the client budget.
+constexpr size_t kReplicationConnectionBudget = 16;
+
+/// Dotted IPv4 address of @p fd's peer, or empty when it cannot be read.
+std::string PeerIpv4(int fd) {
+  sockaddr_storage peer{};
+  socklen_t peer_len = sizeof(peer);
+  if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &peer_len) != 0 || peer.ss_family != AF_INET) {
+    return {};
+  }
+  char address[INET_ADDRSTRLEN]{};
+  const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(&peer);
+  return ::inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address)) != nullptr ? address : std::string();
+}
 }  // namespace
 
-NvecdServer::NvecdServer(config::Config config) : config_(std::move(config)) {}
+NvecdServer::NvecdServer(config::Config config, ServerOptions options)
+    : config_(std::move(config)), options_(options) {}
 
 NvecdServer::~NvecdServer() {
   if (running_.load()) {
@@ -263,6 +282,9 @@ void NvecdServer::Stop() {
   if (acceptor_) {
     acceptor_->Stop();
   }
+  if (replication_acceptor_) {
+    replication_acceptor_->Stop();
+  }
 
   // The acceptors have stopped admitting sockets. Requests already read from
   // live connections finish and their responses flush while the event loop is
@@ -301,6 +323,7 @@ void NvecdServer::Stop() {
   // Connection tasks capture their acceptor while removing/closing fds, so
   // keep the UDS acceptor alive until all worker tasks have stopped.
   unix_acceptor_.reset();
+  replication_acceptor_.reset();
 
   // Close the WAL last: all surfaces (TCP worker threads, HTTP server) are now
   // stopped, and the fork child has been reaped with no new one admitted since
@@ -316,6 +339,14 @@ void NvecdServer::Stop() {
 }
 
 void NvecdServer::StopBackgroundWork() {
+  // The link and the source sessions write through the WAL and the stores.
+  if (replication_manager_) {
+    replication_manager_->Stop();
+  }
+  if (memory_guard_) {
+    memory_guard_->Stop();
+  }
+
   // Stop snapshot scheduler before waiting for fork child
   if (snapshot_scheduler_) {
     snapshot_scheduler_->Stop();
@@ -347,6 +378,9 @@ void NvecdServer::AbortStart() {
     acceptor_->Stop();
     acceptor_.reset();
   }
+  if (replication_acceptor_) {
+    replication_acceptor_->Stop();
+  }
   if (reactor_) {
     reactor_->Stop();
     reactor_.reset();
@@ -357,6 +391,7 @@ void NvecdServer::AbortStart() {
   }
   // The schedulers reference the WAL, so they are joined before it closes.
   StopBackgroundWork();
+  replication_acceptor_.reset();
   if (wal_.IsOpen()) {
     wal_.Close();
   }
@@ -506,13 +541,34 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     return RecoverySnapshot{};
   };
 
+  // Replication streams WAL records, so it exists only where they carry the vectors.
+  const bool replication_enabled = config_.wal.enabled && config_.wal.include_vectors;
+  if (options_.standby && !replication_enabled) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                                                  "--standby requires wal.enabled and wal.include_vectors to be true"));
+  }
+  if (replication_enabled) {
+    auto opened = OpenReplicationManager();
+    if (!opened) {
+      return opened;
+    }
+  }
+  // An interrupted full sync left data of no known history; the manager discards it at Start().
+  const bool sync_pending = replication_manager_ && replication_manager_->SyncPending();
+  if (sync_pending) {
+    spdlog::warn("Full sync was interrupted; skipping recovery until the replica syncs again");
+  }
+
   if (config_.wal.enabled) {
     // 1. Load the latest checkpointed snapshot, if one exists.
-    auto loaded_snapshot = load_newest_valid_snapshot(/*require_checkpoint=*/true);
-    if (!loaded_snapshot) {
-      return utils::MakeUnexpected(loaded_snapshot.error());
+    RecoverySnapshot loaded_snapshot;
+    if (!sync_pending) {
+      auto loaded = load_newest_valid_snapshot(/*require_checkpoint=*/true);
+      if (!loaded) {
+        return utils::MakeUnexpected(loaded.error());
+      }
+      loaded_snapshot = *loaded;
     }
-    const std::string loaded_snapshot_path = loaded_snapshot->path;
 
     // 2. Open the WAL (recovers CurrentSequence from existing files).
     storage::WriteAheadLog::Config wal_config;
@@ -523,7 +579,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
     // The checkpoint floors the sequence so a WAL emptied by truncation never
     // reissues numbers the snapshot already covers.
-    const uint64_t checkpoint = loaded_snapshot->checkpoint;
+    const uint64_t checkpoint = loaded_snapshot.checkpoint;
     auto wal_open = wal_.Open(wal_config, checkpoint);
     if (!wal_open) {
       // Durability was requested but the WAL is unavailable: fail startup rather
@@ -539,18 +595,24 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
     // Replay BEFORE publishing handler_ctx_.wal so replayed records are not
     // re-appended.
-    auto replayed =
-        wal_.Replay(from, [this](const storage::WalRecord& record) { return dispatcher_->ReplayRecord(record); });
-    if (!replayed) {
-      spdlog::error("WAL replay failed from sequence {}: {}", from, replayed.error().message());
-      return utils::MakeUnexpected(replayed.error());
+    if (!sync_pending) {
+      auto replayed =
+          wal_.Replay(from, [this](const storage::WalRecord& record) { return dispatcher_->ReplayRecord(record); });
+      if (!replayed) {
+        spdlog::error("WAL replay failed from sequence {}: {}", from, replayed.error().message());
+        return utils::MakeUnexpected(replayed.error());
+      }
+      spdlog::info("WAL replay applied {} record(s) from sequence {}", *replayed, from);
     }
-    spdlog::info("WAL replay applied {} record(s) from sequence {}", *replayed, from);
 
     // 4. Publish the WAL so both surfaces append live writes, and wire it into
     // the fork writer for post-snapshot checkpoint + truncate.
     handler_ctx_.wal = &wal_;
     fork_writer_->SetWal(&wal_);
+    // Replicas that fall behind resume from the WAL kept past the checkpoint.
+    if (config_.replication.listen.enable) {
+      wal_.SetRetainBytes(config_.replication.wal_retain_mb * kBytesPerMegabyte);
+    }
     spdlog::info("WAL enabled (dir={}, current_sequence={})", config_.wal.dir, wal_.CurrentSequence());
   } else {
     // WAL-off is the default configuration. Its snapshots have no checkpoint
@@ -585,7 +647,9 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
           auto snapshot_access = handler_ctx_.snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
           std::lock_guard write_guard(write_serialization_gate_);
           if (read_only_.load(std::memory_order_acquire) ||
-              handler_ctx_.durability_failed.load(std::memory_order_acquire)) {
+              handler_ctx_.durability_failed.load(std::memory_order_acquire) ||
+              handler_ctx_.replica_role.load(std::memory_order_acquire) ||
+              handler_ctx_.role_change.load(std::memory_order_acquire)) {
             return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventDecayFailed,
                                                           "Server is read-only; decay maintenance skipped"));
           }
@@ -622,6 +686,20 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
         return fork_writer_->IsChildRunning() || read_only_.load(std::memory_order_acquire) ||
                handler_ctx_.durability_failed.load(std::memory_order_acquire);
       });
+
+  memory_guard_ = std::make_unique<MemoryGuard>(&handler_ctx_.memory_limited);
+  memory_guard_->SetLimitBytes(config_.memory.limit_mb * kBytesPerMegabyte);
+  memory_guard_->Start();
+  variable_manager_->SetChangeListener(
+      [this](const std::string& name, const std::string& value) { OnVariableChanged(name, value); });
+
+  // The manager takes a replica's decay off before the first tick can run.
+  if (replication_manager_) {
+    auto started = StartReplication();
+    if (!started) {
+      return started;
+    }
+  }
   decay_scheduler_->Start();
 
   // Create RateLimiter if enabled
@@ -637,6 +715,79 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   spdlog::info("All components initialized successfully");
 
   return {};
+}
+
+utils::Expected<void, utils::Error> NvecdServer::OpenReplicationManager() {
+  replication::ManagerOptions options;
+  options.standby = options_.standby;
+  options.listen_port = [this] { return GetReplicationPort(); };
+  options.set_decay_enabled = [this](bool enabled) {
+    if (decay_scheduler_) {
+      decay_scheduler_->SetDecayEnabled(enabled);
+    }
+  };
+  options.release_connection = [this](int client_fd) {
+    if (replication_acceptor_) {
+      replication_acceptor_->RemoveConnection(client_fd);
+    }
+  };
+  options.node_version = Version::String();
+  auto opened = replication::Manager::Open(&handler_ctx_, std::move(options));
+  if (!opened) {
+    spdlog::error("Failed to open replication state in {}: {}", config_.wal.dir, opened.error().message());
+    return utils::MakeUnexpected(opened.error());
+  }
+  replication_manager_ = std::move(*opened);
+  return {};
+}
+
+utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
+  const auto& replication = config_.replication;
+  // The listener is up before the manager starts so a replica's first HELLO carries the bound port.
+  if (replication.listen.enable) {
+    ServerConfig listen_config;
+    listen_config.host = replication.listen.bind;
+    listen_config.port = static_cast<uint16_t>(replication.listen.port);
+    listen_config.max_connections = static_cast<int>(kReplicationConnectionBudget);
+    listen_config.recv_buffer_size = config_.perf.recv_buffer_size;
+    listen_config.send_buffer_size = config_.perf.send_buffer_size;
+    listen_config.allow_cidrs = config_.network.allow_cidrs;
+    listen_config.parsed_allow_cidrs = utils::ParseCidrList(config_.network.allow_cidrs);
+
+    replication_acceptor_ = std::make_unique<ConnectionAcceptor>(listen_config, /*thread_pool=*/nullptr);
+    replication_acceptor_->SetConnectionBudget(std::make_shared<ConnectionBudget>(kReplicationConnectionBudget));
+    replication_acceptor_->SetReactorHandler(
+        [this](int client_fd) { return replication_manager_->AcceptReplica(client_fd, PeerIpv4(client_fd)); });
+    auto listening = replication_acceptor_->Start();
+    if (!listening) {
+      spdlog::error("Failed to start replication listener: {}", listening.error().message());
+      return listening;
+    }
+    spdlog::info("Replication listener started on {}:{}", replication.listen.bind, GetReplicationPort());
+  }
+
+  auto started = replication_manager_->Start();
+  if (!started) {
+    spdlog::error("Failed to start replication: {}", started.error().message());
+    return started;
+  }
+  handler_ctx_.replication = replication_manager_.get();
+  return {};
+}
+
+void NvecdServer::OnVariableChanged(const std::string& name, const std::string& value) {
+  if (name == "memory.limit_mb") {
+    memory_guard_->SetLimitBytes(std::stoull(value) * kBytesPerMegabyte);
+  } else if (name == "replication.max_lag_mb") {
+    if (replication_manager_) {
+      replication_manager_->SetMaxLagBytes(std::stoull(value) * kBytesPerMegabyte);
+    }
+  } else if (name == "replication.wal_retain_mb") {
+    // Retention is kept only for a node that serves replicas.
+    if (config_.replication.listen.enable && wal_.IsOpen()) {
+      wal_.SetRetainBytes(std::stoull(value) * kBytesPerMegabyte);
+    }
+  }
 }
 
 std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionContext& conn_ctx) {

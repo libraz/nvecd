@@ -18,6 +18,7 @@
 #include <httplib.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -32,6 +33,7 @@
 #include "config/config.h"
 #include "server/command_parser.h"
 #include "server/command_types.h"
+#include "server/handlers/replication_handler.h"
 #include "server/rate_limiter.h"
 #include "server/server_types.h"
 #include "utils/error.h"
@@ -366,6 +368,23 @@ class HttpServer {
   void HandleHealthDetail(const httplib::Request& req, httplib::Response& res);
 
   /**
+   * @brief Handle GET /health/primary: 200 only on a primary that accepts writes
+   */
+  void HandleHealthPrimary(const httplib::Request& req, httplib::Response& res);
+
+  /// @brief Handle GET /replication/status
+  void HandleReplicationStatus(const httplib::Request& req, httplib::Response& res);
+
+  /// @brief Handle POST /replication/follow
+  void HandleReplicationFollow(const httplib::Request& req, httplib::Response& res);
+
+  /// @brief Handle POST /replication/promote
+  void HandleReplicationPromote(const httplib::Request& req, httplib::Response& res);
+
+  /// @brief Handle POST /replication/handover
+  void HandleReplicationHandover(const httplib::Request& req, httplib::Response& res);
+
+  /**
    * @brief Handle GET /config
    */
   void HandleConfig(const httplib::Request& req, httplib::Response& res);
@@ -443,6 +462,10 @@ class HttpServer {
    * @brief Send error response
    */
   static void SendError(httplib::Response& res, int status_code, const std::string& message);
+
+  /// Send a replication handler's reply; an unexpected exception becomes a 500.
+  static void SendReplicationReply(httplib::Response& res,
+                                   const std::function<handlers::ReplicationHttpReply()>& handle);
 
   /**
    * @brief Check whether a request carries the configured credential
