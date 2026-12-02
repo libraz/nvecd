@@ -236,7 +236,10 @@ class ReplicationFixture : public ::testing::Test {
     if (reply.rfind("OK FOLLOW", 0) != 0) {
       return ::testing::AssertionFailure() << "REPLICATION FOLLOW failed: " << reply;
     }
-    return WaitForLinkState(replica, "streaming");
+    if (auto ok = WaitForLinkState(replica, "streaming"); !ok) {
+      return ok;
+    }
+    return WaitForPrimarySeesStreaming(primary);
   }
 
   // ---- Commands -------------------------------------------------------------
@@ -287,6 +290,17 @@ class ReplicationFixture : public ::testing::Test {
       return std::nullopt;
     }
     return std::stoull(text);
+  }
+
+  /// One INFO field of @p index; empty when absent.
+  std::string InfoField(size_t index, const std::string& key) {
+    const std::string reply = Send(index, "INFO");
+    if (reply.rfind("OK", 0) != 0) {
+      return {};
+    }
+    const auto fields = ParseKeyValueSection(reply);
+    const auto it = fields.find(key);
+    return it == fields.end() ? std::string() : it->second;
   }
 
   /// REPLICATION FOLLOW from @p replica to @p primary's replication listener.
@@ -372,6 +386,27 @@ class ReplicationFixture : public ::testing::Test {
     return WaitForAppliedSequence(replica, *target, deadline);
   }
 
+  /**
+   * @brief Wait until @p primary lists a replica in state "streaming"
+   *
+   * The primary marks a replica streaming only after its first ACK, later than
+   * the replica's own link state; HANDOVER is refused before that.
+   */
+  ::testing::AssertionResult WaitForPrimarySeesStreaming(
+      size_t primary, std::chrono::milliseconds deadline = kReplicationWaitDeadline) {
+    return WaitUntil(
+        [&] {
+          for (const auto& [key, value] : ReplicationStatus(primary)) {
+            if (key.rfind("replica", 0) == 0 && key.find_first_not_of("0123456789", 7) == std::string::npos &&
+                ParseReplicaLine(value)["state"] == "streaming") {
+              return true;
+            }
+          }
+          return false;
+        },
+        deadline, Node(primary).name + " lists a streaming replica");
+  }
+
   /// Wait until REPLICATION STATUS field @p key of @p index equals @p value.
   ::testing::AssertionResult WaitForStatusField(size_t index, const std::string& key, const std::string& value,
                                                 std::chrono::milliseconds deadline = kReplicationWaitDeadline) {
@@ -411,18 +446,16 @@ class ReplicationFixture : public ::testing::Test {
   std::vector<ReplicationNode> nodes_;
 
  private:
-  /// Config shared by every node, with the replication settings for @p role.
   /**
    * @brief Construct and start the node's server; the only place that knows how a standby start is requested
    *
-   * A standby start must go through the server's own startup path, not a
-   * state file written beforehand; the server has no such option, so it fails.
+   * A standby start goes through the server's own startup option, not a state
+   * file written beforehand.
    */
   static ::testing::AssertionResult LaunchServer(ReplicationNode& node, NodeStart start) {
-    if (start == NodeStart::kStandby) {
-      return ::testing::AssertionFailure() << node.name << ": the server has no standby start option";
-    }
-    node.server = std::make_unique<server::NvecdServer>(node.config);
+    server::ServerOptions options;
+    options.standby = start == NodeStart::kStandby;
+    node.server = std::make_unique<server::NvecdServer>(node.config, options);
     auto started = node.server->Start();
     if (!started) {
       return ::testing::AssertionFailure() << node.name << " failed to start: " << started.error().message();
@@ -431,12 +464,9 @@ class ReplicationFixture : public ::testing::Test {
   }
 
   /// Replication port the running server bound; the only place that asks the server for it. 0 = not reported.
-  static uint16_t ReadBackReplicationPort(const ReplicationNode& node) {
-    // The server does not report its replication listener port.
-    (void)node;
-    return 0;
-  }
+  static uint16_t ReadBackReplicationPort(const ReplicationNode& node) { return node.server->GetReplicationPort(); }
 
+  /// Config shared by every node, with the replication settings for @p role.
   static config::Config BaseConfig(const ReplicationNode& node, NodeRole role, int dimension) {
     config::Config config;
     config.api.tcp.bind = kLoopback;
