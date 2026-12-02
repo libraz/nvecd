@@ -113,7 +113,7 @@ class SimilarityEngine {
                    const config::VectorsConfig& vectors_config = config::VectorsConfig{},
                    vectors::MetadataStore* metadata_store = nullptr);
 
-  /// @brief Destructor joins background training thread if running
+  /// @brief Destructor removes the store's row-replace observer and joins background threads
   ~SimilarityEngine();
 
   // Non-copyable, non-movable (owns a thread)
@@ -304,6 +304,12 @@ class SimilarityEngine {
   /// @brief Number of full ANN rebuilds from the store since construction
   uint64_t GetAnnRebuildCount() const { return ann_rebuild_count_.load(std::memory_order_relaxed); }
 
+  /// @brief Bytes owned by the ANN index (0 for flat)
+  size_t AnnMemoryBytes() const;
+
+  /// @brief Bytes the HNSW index holds for replaced rows (0 for other index types)
+  size_t AnnStashBytes() const;
+
   /**
    * @brief Get the configured index type
    * @return "hnsw", "ivf", or "flat"
@@ -316,9 +322,9 @@ class SimilarityEngine {
    *
    * The ANN index is provisionally constructed for the configured
    * default_dimension, which need not match the dimension the VectorStore
-   * learns from the first stored vector. Because AnnIndex::Add() receives only
-   * a bare pointer and trusts the index dimension, a mismatch would read past
-   * the end of every inserted vector (heap-buffer-overflow). On the first real
+   * learns from the first stored vector. Because the index strides rows at its
+   * own bound dimension, a mismatch would read past the end of every inserted
+   * vector (heap-buffer-overflow). On the first real
    * vector this rebinds the still-empty index to the store's dimension.
    */
   void EnsureAnnDimension();
@@ -456,7 +462,9 @@ class SimilarityEngine {
   /// taught about it.
   vectors::AnnIndexType index_type_ = vectors::AnnIndexType::kFlat;
 
-  /// ANN index (HNSW or IVF adapter; null for flat/brute-force)
+  /// ANN index (HNSW or IVF adapter; null for flat/brute-force). Replaced only
+  /// under ann_publication_mutex_ held exclusively plus a store snapshot, so the
+  /// row-replace observer, which runs under the store's exclusive lock, may read it.
   std::unique_ptr<vectors::AnnIndex> ann_index_;
 
   /// Construction options, kept so a replacement index can be built aside.
@@ -477,12 +485,10 @@ class SimilarityEngine {
    *
    * Callers hold ann_publication_mutex_ exclusively.
    *
-   * @param matrix Contiguous [count x dimension] rows, or nullptr when empty
-   * @param count Number of rows
-   * @param dimension Dimension the index is bound to afterwards
+   * @param rows Source rows; rows.dim is the dimension the index is bound to afterwards
    * @param deleted Per-row tombstone flags, or nullptr when every row is live
    */
-  void ReplaceAnnContents(const float* matrix, uint32_t count, uint32_t dimension, const std::vector<bool>* deleted);
+  void ReplaceAnnContents(const vectors::RowView& rows, const std::vector<bool>* deleted);
 
   /**
    * @brief Rebuild an HNSW index from the store without blocking searches

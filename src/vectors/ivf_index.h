@@ -190,7 +190,7 @@ class IvfIndex {
    * @param query_vec Query vector pointer
    * @param query_norm Pre-computed L2 norm of query vector
    * @param matrix Pointer to compact storage matrix
-   * @param norms Pointer to pre-computed norms array
+   * @param norms Per-row L2 norms, or nullptr to take a candidate's norm from its row
    * @param total_count Total number of slots in compact storage
    * @param dimension Vector dimension
    * @param top_k Number of results to return
@@ -289,6 +289,9 @@ class IvfIndex {
 
   /** @brief Get entries currently in the searchable sealing tier. */
   size_t GetSealingSize() const;
+
+  /** @brief Bytes held by centroids, inverted lists and both write tiers. */
+  size_t MemoryUsage() const;
 
   /**
    * @brief Check if the write buffer has reached the seal threshold

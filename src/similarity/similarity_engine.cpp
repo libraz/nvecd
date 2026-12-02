@@ -70,13 +70,9 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
   ann_options.ivf.nprobe = config_.ivf_nprobe;
   ann_options.ivf.train_threshold = config_.ivf_train_threshold;
   ann_options.ivf.seal_threshold = config_.ivf_seal_threshold;
-  ann_options.vector_store = vector_store;
 
   // Every ANN implementation is built here, through the single construction
   // point, so a new one cannot reach production without being routed through it.
-  // The engine compacts HNSW aside (MaybeCompactHnsw) so a search never waits
-  // on an in-index compaction while the publication lock is held.
-  ann_options.hnsw.auto_compact = false;
   ann_options_ = ann_options;
   ann_index_ = vectors::MakeAnnIndex(index_type_, ann_options);
 
@@ -114,9 +110,19 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
   if (index_type_ == vectors::AnnIndexType::kIvf && ann_index_) {
     ivf_maintenance_thread_ = std::make_unique<std::thread>([this] { IvfMaintenanceLoop(); });
   }
+
+  if (ann_index_) {
+    // Runs under the store's exclusive lock, which excludes every replacement
+    // of ann_index_, so the publication lock is not taken.
+    vector_store_->SetRowReplaceObserver(
+        [this](size_t compact_index, const float* old_row) { ann_index_->OnRowReplace(compact_index, old_row); });
+  }
 }
 
 SimilarityEngine::~SimilarityEngine() {
+  if (ann_index_) {
+    vector_store_->SetRowReplaceObserver({});
+  }
   StopIvfMaintenance();
   JoinTrainThread();
 }
@@ -566,11 +572,11 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
   }
   const int fetch_k = static_cast<int>(std::min<int64_t>(initial_fetch, config_.max_top_k));
 
-  // ANN accelerated path (HNSW or IVF). Keep the ANN generation stable while
-  // searching, then compare it with the store snapshot used for label->ID
-  // mapping. Direct VectorStore mutations can still advance the store while
-  // this shared lock is held; a mismatch falls back to a fresh flat snapshot.
-  bool ann_mapping_stale = false;
+  // ANN accelerated path (HNSW or IVF). One store snapshot serves the search and
+  // the label->ID mapping. The index reads rows through it, so the index is used
+  // only when it mirrors exactly this generation; checked before searching, since
+  // a moved matrix may not even hold the rows the index refers to.
+  // Lock order: publication mutex, then store snapshot, then the index's own lock.
   std::shared_lock publication_lock(ann_publication_mutex_);
   // query.dim is the width the ANN kernels would read the query at, and
   // ann_dimension_ is published under this same lock, so the comparison holds
@@ -578,41 +584,28 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
   // path, which decides against the corpus it scans (the ANN index may simply
   // be stale relative to the store).
   if (ann_index_ && IsAnnIndexReady() && query.dim == ann_dimension_) {
-    // A filter or exclusion set can discard ANN candidates, so grow fetch_k
-    // until top_k admitted results are gathered or the index is exhausted.
-    // Otherwise a single fetch suffices and re-fetching would only multiply ANN
-    // cost.
-    //
-    // IMPORTANT: ann_index_->Search() acquires its own CompactSnapshot
-    // internally, so it must run with NO snapshot held here, otherwise the
-    // second shared_lock deadlocks against a waiting writer (e.g. IVF training).
-    // We therefore call Search without a lock, then take a short-lived snapshot
-    // purely to map result indices to IDs, releasing it before the next Search.
-    std::vector<SimilarityResult> results;
-    // An excluded item can occupy one of the fetched slots.
-    uint32_t current_fetch = static_cast<uint32_t>(fetch_k) + (query.excluded_id != nullptr ? 1U : 0U);
-    while (true) {
-      auto ann_results = ann_index_->Search(query.data, current_fetch);
-
-      bool grow = false;
-      {
-        auto map_snap = vector_store_->GetCompactSnapshot();
-        if (map_snap.Empty()) {
-          return std::vector<SimilarityResult>{};
-        }
-        if (map_snap.generation != ann_generation_.load(std::memory_order_acquire)) {
-          ann_mapping_stale = true;
-          break;
-        }
+    auto ann_snap = vector_store_->GetCompactSnapshot();
+    if (ann_snap.Empty()) {
+      return std::vector<SimilarityResult>{};
+    }
+    if (ann_snap.generation == ann_generation_.load(std::memory_order_acquire)) {
+      const vectors::RowView rows = ann_snap.Rows();
+      // A filter or exclusion set can discard ANN candidates, so grow fetch_k
+      // until top_k admitted results are gathered or the index is exhausted.
+      // Otherwise a single fetch suffices and re-fetching would only multiply
+      // ANN cost.
+      std::vector<SimilarityResult> results;
+      // An excluded item can occupy one of the fetched slots.
+      uint32_t current_fetch = static_cast<uint32_t>(fetch_k) + (query.excluded_id != nullptr ? 1U : 0U);
+      while (true) {
+        auto ann_results = ann_index_->Search(query.data, current_fetch, rows);
         results.clear();
         results.reserve(ann_results.size());
         for (const auto& [compact_idx, score] : ann_results) {
-          if (compact_idx >= map_snap.count || map_snap.IsDeleted(compact_idx)) {
+          if (compact_idx >= ann_snap.count || ann_snap.IsDeleted(compact_idx)) {
             continue;
           }
-          const std::string& cand_id = (*map_snap.idx_to_id)[compact_idx];
-          // A compact index captured before a concurrent compaction can be stale.
-          // Identity is stable, so exclude by ID rather than by index.
+          const std::string& cand_id = (*ann_snap.idx_to_id)[compact_idx];
           if (query.excluded_id != nullptr && cand_id == *query.excluded_id) {
             continue;
           }
@@ -624,15 +617,13 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
             break;
           }
         }
-        grow = filtering && static_cast<int>(results.size()) < top_k && current_fetch < map_snap.count &&
-               ann_results.size() >= current_fetch;
+        const bool grow = filtering && static_cast<int>(results.size()) < top_k && current_fetch < ann_snap.count &&
+                          ann_results.size() >= current_fetch;
+        if (!grow) {
+          break;
+        }
+        current_fetch *= 2;
       }
-      if (!grow) {
-        break;
-      }
-      current_fetch *= 2;
-    }
-    if (!ann_mapping_stale) {
       std::sort(results.begin(), results.end());
       return results;
     }

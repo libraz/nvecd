@@ -194,6 +194,52 @@ TEST_F(IvfIndexTest, SearchWithHighNprobeMatchesBruteForce) {
   }
 }
 
+// The per-row norms array is an optimisation: scoring a candidate with the
+// stored norm must be bit-identical to deriving the norm from its row, which is
+// what the index does when the owner keeps no norms.
+TEST_F(IvfIndexTest, CosineSearchWithNormsArrayMatchesSearchWithoutNorms) {
+  IvfIndex::Config config;
+  config.nlist = 8;
+  config.nprobe = 4;
+  config.metric = IvfMetric::kCosine;
+
+  // Unequal row lengths, so a norm taken from the wrong place changes the score.
+  std::vector<float> matrix = matrix_;
+  for (size_t i = 0; i < kNumVectors; ++i) {
+    const float scale = 0.5F + 0.3F * static_cast<float>(i % 7);
+    for (uint32_t d = 0; d < kDim; ++d) {
+      matrix[i * kDim + d] *= scale;
+    }
+  }
+  const auto& simd_impl = simd::GetOptimalImpl();
+  std::vector<float> norms(kNumVectors);
+  for (size_t i = 0; i < kNumVectors; ++i) {
+    norms[i] = simd_impl.l2_norm(matrix.data() + i * kDim, kDim);
+  }
+
+  IvfIndex index(kDim, config);
+  index.Train(matrix.data(), valid_indices_.data(), valid_indices_.size(), kDim);
+  ASSERT_TRUE(index.IsTrained());
+  ASSERT_EQ(index.GetIndexedCount(), kNumVectors);
+
+  std::mt19937 rng(17);
+  std::vector<std::vector<float>> queries = {RandomVector(kDim, rng), RandomVector(kDim, rng)};
+  queries.emplace_back(matrix.begin() + 3 * kDim, matrix.begin() + 4 * kDim);
+  for (const auto& query : queries) {
+    const float query_norm = simd_impl.l2_norm(query.data(), kDim);
+
+    const auto with_norms = index.Search(query.data(), query_norm, matrix.data(), norms.data(), kNumVectors, kDim, 10);
+    const auto without_norms = index.Search(query.data(), query_norm, matrix.data(), nullptr, kNumVectors, kDim, 10);
+
+    ASSERT_FALSE(with_norms.empty());
+    ASSERT_EQ(with_norms.size(), without_norms.size());
+    for (size_t i = 0; i < with_norms.size(); ++i) {
+      EXPECT_EQ(with_norms[i].second, without_norms[i].second) << "rank " << i;
+      EXPECT_EQ(with_norms[i].first, without_norms[i].first) << "rank " << i;
+    }
+  }
+}
+
 TEST_F(IvfIndexTest, AddVectorAfterTraining) {
   IvfIndex::Config config;
   config.nlist = 8;

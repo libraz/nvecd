@@ -21,7 +21,6 @@
 #include "vectors/hnsw_index.h"
 #include "vectors/ivf_ann_adapter.h"
 #include "vectors/ivf_index.h"
-#include "vectors/vector_store.h"
 
 namespace nvecd::vectors {
 
@@ -41,8 +40,6 @@ struct AnnIndexOptions {
   /// IVF tuning. The metric field is overwritten from @ref distance_metric so
   /// IVF ranking cannot drift from the metric flat and HNSW use.
   IvfIndex::Config ivf;
-  /// Store the IVF adapter reads candidate vectors from; required for kIvf.
-  VectorStore* vector_store = nullptr;
 };
 
 /**
@@ -88,7 +85,6 @@ inline std::string AnnIndexTypeName(AnnIndexType type) {
  * @param type Implementation to construct
  * @param options Construction inputs; only the fields of @p type are read
  * @return The index, or nullptr for kFlat (brute-force needs no index object)
- *         and for kIvf without a vector store
  */
 inline std::unique_ptr<AnnIndex> MakeAnnIndex(AnnIndexType type, const AnnIndexOptions& options) {
   static_assert(static_cast<int>(AnnIndexType::kCount) == 3,
@@ -101,13 +97,10 @@ inline std::unique_ptr<AnnIndex> MakeAnnIndex(AnnIndexType type, const AnnIndexO
     case AnnIndexType::kHnsw:
       return std::make_unique<HnswIndex>(options.dimension, GetDistanceFunc(options.distance_metric), options.hnsw);
     case AnnIndexType::kIvf: {
-      if (options.vector_store == nullptr) {
-        return nullptr;
-      }
       IvfIndex::Config ivf_config = options.ivf;
       ivf_config.metric = IvfMetricFromString(options.distance_metric);
       auto ivf = std::make_unique<IvfIndex>(options.dimension, ivf_config);
-      return std::make_unique<IvfAnnAdapter>(std::move(ivf), options.vector_store, options.dimension);
+      return std::make_unique<IvfAnnAdapter>(std::move(ivf), options.dimension);
     }
     case AnnIndexType::kCount:
       break;

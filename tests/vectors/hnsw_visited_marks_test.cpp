@@ -44,24 +44,30 @@ class HnswVisitedMarksTest : public ::testing::Test {
     config.ef_search = 40;
     index_ = std::make_unique<HnswIndex>(dim, CosineDistanceRaw, config);
     std::mt19937 rng(11);
+    matrix_.clear();
+    matrix_.reserve(count * dim);
     for (size_t i = 0; i < count; ++i) {
       vectors_.push_back(RandomUnitVector(rng, dim));
-      index_->Add(static_cast<uint32_t>(i), vectors_.back().data());
+      matrix_.insert(matrix_.end(), vectors_.back().begin(), vectors_.back().end());
+      index_->Add(static_cast<uint32_t>(i), View());
     }
   }
 
+  RowView View() const { return RowView{matrix_.data(), nullptr, dim_, matrix_.size() / dim_}; }
+
   uint32_t dim_ = 0;
   std::vector<std::vector<float>> vectors_;
+  std::vector<float> matrix_;
   std::unique_ptr<HnswIndex> index_;
 };
 
 TEST_F(HnswVisitedMarksTest, RepeatedSearchesReuseTheBuffer) {
   Build(500, 16);
-  ASSERT_FALSE(index_->Search(vectors_[0].data(), 5).empty());  // Warm this thread's buffer
+  ASSERT_FALSE(index_->Search(vectors_[0].data(), 5, View()).empty());  // Warm this thread's buffer
 
   const uint64_t allocations = HnswIndex::VisitedBufferAllocations();
   for (size_t i = 0; i < 300; ++i) {
-    ASSERT_FALSE(index_->Search(vectors_[i % vectors_.size()].data(), 5).empty());
+    ASSERT_FALSE(index_->Search(vectors_[i % vectors_.size()].data(), 5, View()).empty());
   }
   EXPECT_EQ(HnswIndex::VisitedBufferAllocations(), allocations);
 }
@@ -72,7 +78,7 @@ TEST_F(HnswVisitedMarksTest, EverySearchStartsWithCleanMarks) {
   // each stored vector must still find itself.
   for (size_t round = 0; round < 3; ++round) {
     for (size_t i = 0; i < vectors_.size(); ++i) {
-      const auto results = index_->Search(vectors_[i].data(), 1);
+      const auto results = index_->Search(vectors_[i].data(), 1, View());
       ASSERT_EQ(results.size(), 1U);
       EXPECT_EQ(results[0].first, i);
     }
@@ -87,7 +93,7 @@ TEST_F(HnswVisitedMarksTest, ConcurrentSearchesDoNotShareMarks) {
     threads.emplace_back([this, t, &misses] {
       for (size_t i = t; i < vectors_.size(); i += 4) {
         for (int repeat = 0; repeat < 5; ++repeat) {
-          const auto results = index_->Search(vectors_[i].data(), 1);
+          const auto results = index_->Search(vectors_[i].data(), 1, View());
           if (results.size() != 1 || results[0].first != i) {
             ++misses[t];
           }
@@ -117,7 +123,7 @@ TEST_F(HnswVisitedMarksTest, DISABLED_SearchLatency) {
   const auto start = std::chrono::steady_clock::now();
   size_t returned = 0;
   for (size_t i = 0; i < kSearches; ++i) {
-    returned += index_->Search(queries[i % queries.size()].data(), 10).size();
+    returned += index_->Search(queries[i % queries.size()].data(), 10, View()).size();
   }
   const auto elapsed = std::chrono::steady_clock::now() - start;
   const double per_search_us = std::chrono::duration<double, std::micro>(elapsed).count() / kSearches;

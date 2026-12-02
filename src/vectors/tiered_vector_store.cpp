@@ -254,7 +254,7 @@ std::vector<TieredSearchResult> TieredVectorStore::SearchMain(const float* query
 
     while (true) {
       results.clear();
-      auto ann_results = main_.index->Search(query, fetch_k);
+      auto ann_results = main_.index->Search(query, fetch_k, MainRows());
       for (const auto& [idx, score] : ann_results) {
         if (main_.deleted.count(idx) > 0) {
           continue;
@@ -414,15 +414,19 @@ void TieredVectorStore::RebuildMainIndex() {
   auto new_index = std::make_unique<HnswIndex>(dimension_, distance_func_, hnsw_cfg);
 
   // Add all non-deleted main vectors
+  const RowView rows = MainRows();
   for (uint32_t i = 0; i < main_.TotalSlots(); ++i) {
     if (main_.deleted.count(i) > 0) {
       continue;
     }
-    const float* vec = &main_.matrix[static_cast<size_t>(i) * dimension_];
-    new_index->Add(i, vec);
+    new_index->Add(i, rows);
   }
 
   main_.index = std::move(new_index);
+}
+
+RowView TieredVectorStore::MainRows() const {
+  return RowView{main_.matrix.data(), main_.norms.data(), dimension_, main_.ids.size()};
 }
 
 float TieredVectorStore::ComputeNorm(const float* vec, uint32_t dim) {

@@ -27,19 +27,18 @@ void SimilarityEngine::EnsureAnnDimension() {
   if (real_dim != ann_dimension_) {
     // Rebind the still-empty index to the real dimension: an empty replacement
     // resets the index and adopts the new dimension without inserting.
-    ReplaceAnnContents(nullptr, 0, real_dim, nullptr);
+    ReplaceAnnContents(vectors::RowView{nullptr, nullptr, real_dim, 0}, nullptr);
     ann_dimension_ = real_dim;
   }
   ann_dimension_bound_ = true;
 }
 
-void SimilarityEngine::ReplaceAnnContents(const float* matrix, uint32_t count, uint32_t dimension,
-                                          const std::vector<bool>* deleted) {
+void SimilarityEngine::ReplaceAnnContents(const vectors::RowView& rows, const std::vector<bool>* deleted) {
   // The one place ANN contents are replaced wholesale. The adapters hold no
   // train-threshold or tombstone policy of their own: rows flagged in @p deleted
   // are left out, and an IVF index comes back untrained for the background
   // trainer to gate on ivf_train_threshold.
-  ann_index_->Rebuild(matrix, count, dimension, deleted);
+  ann_index_->Rebuild(rows, deleted);
 }
 
 void SimilarityEngine::RebuildAnnFromStore() {
@@ -62,7 +61,11 @@ void SimilarityEngine::RebuildAnnFromStore() {
     auto snap = vector_store_->GetCompactSnapshot();
     const auto dim = static_cast<uint32_t>(snap.dim);
     const auto count = static_cast<uint32_t>(snap.count);
-    ReplaceAnnContents(snap.matrix, count, dim == 0 ? ann_dimension_ : dim, snap.deleted);
+    vectors::RowView rows = snap.Rows();
+    if (dim == 0) {
+      rows.dim = ann_dimension_;  // An empty store keeps the bound dimension.
+    }
+    ReplaceAnnContents(rows, snap.deleted);
     ann_rebuild_count_.fetch_add(1, std::memory_order_relaxed);
     ann_generation_.store(snap.generation, std::memory_order_release);
     if (dim == 0) {
@@ -109,7 +112,9 @@ bool SimilarityEngine::RebuildHnswAside() {
     }
 
     auto replacement = vectors::MakeAnnIndex(index_type_, ann_options_);
-    replacement->Rebuild(matrix.data(), count, dim, &deleted);
+    // The graph keeps no pointer to the copy, only compact indices, so it reads
+    // the store's rows once published: the generation check below makes them equal.
+    replacement->Rebuild(vectors::RowView{matrix.data(), nullptr, dim, count}, &deleted);
 
     std::unique_lock publication_lock(ann_publication_mutex_);
     auto snap = vector_store_->GetCompactSnapshot();
@@ -168,7 +173,7 @@ void SimilarityEngine::NotifyVectorAdded(size_t compact_index, const float* vect
     return;
   }
 
-  (void)vector;
+  (void)vector;  // The row is read from the store snapshot taken below.
   std::unique_lock publication_lock(ann_publication_mutex_);
   auto snap = vector_store_->GetCompactSnapshot();
   if (snap.Empty() || compact_index >= snap.count || snap.IsDeleted(compact_index)) {
@@ -188,7 +193,7 @@ void SimilarityEngine::NotifyVectorAdded(size_t compact_index, const float* vect
     return;
   }
 
-  const float* published_vector = snap.matrix + compact_index * snap.dim;
+  const vectors::RowView rows = snap.Rows();
   bool start_ivf_training = false;
   bool buffered_for_ivf = false;
   switch (index_type_) {
@@ -196,12 +201,12 @@ void SimilarityEngine::NotifyVectorAdded(size_t compact_index, const float* vect
       break;
     case vectors::AnnIndexType::kHnsw:
       // HNSW: direct incremental insertion
-      ann_index_->Add(static_cast<uint32_t>(compact_index), published_vector);
+      ann_index_->Add(static_cast<uint32_t>(compact_index), rows);
       break;
     case vectors::AnnIndexType::kIvf: {
       // IVF: append to write buffer (fast path)
       auto* adapter = static_cast<vectors::IvfAnnAdapter*>(ann_index_.get());
-      adapter->Add(static_cast<uint32_t>(compact_index), published_vector);
+      adapter->Add(static_cast<uint32_t>(compact_index), rows);
 
       start_ivf_training = !adapter->IsTrained();
       buffered_for_ivf = true;
@@ -278,6 +283,19 @@ uint64_t SimilarityEngine::GetIvfSealCount() const {
     return 0;
   }
   return ivf_seal_count_.load(std::memory_order_relaxed);
+}
+
+size_t SimilarityEngine::AnnMemoryBytes() const {
+  std::shared_lock publication_lock(ann_publication_mutex_);
+  return ann_index_ ? ann_index_->MemoryUsage() : 0;
+}
+
+size_t SimilarityEngine::AnnStashBytes() const {
+  std::shared_lock publication_lock(ann_publication_mutex_);
+  if (index_type_ != vectors::AnnIndexType::kHnsw || !ann_index_) {
+    return 0;
+  }
+  return static_cast<const vectors::HnswIndex*>(ann_index_.get())->StashBytes();
 }
 
 bool SimilarityEngine::IsAnnIndexReady() const {

@@ -428,7 +428,10 @@ std::vector<std::pair<float, size_t>> IvfIndex::Search(const float* query_vec, f
   {
     std::shared_lock lock(mutex_);
 
-    if (trained_ && query_vec != nullptr && matrix != nullptr && norms != nullptr && total_count > 0) {
+    if (trained_ && query_vec != nullptr && matrix != nullptr && total_count > 0) {
+      // Without the owner's norms a cosine candidate's norm comes from its row.
+      const bool row_norms = norms == nullptr && config_.metric == IvfMetric::kCosine;
+      const auto& simd_impl = simd::GetOptimalImpl();
       // Find nprobe nearest centroids
       uint32_t nprobe = std::min(config_.nprobe, config_.nlist);
       auto probe_clusters = FindNearestCentroids(query_vec, nprobe);
@@ -456,8 +459,14 @@ std::vector<std::pair<float, size_t>> IvfIndex::Search(const float* query_vec, f
             continue;  // Stale index after defragmentation
           }
 
-          float cand_norm = norms[idx];
-          float score = ScoreCandidate(query_vec, query_norm, matrix + idx * dimension, cand_norm, dimension);
+          const float* row = matrix + idx * dimension;
+          float cand_norm = 0.0F;
+          if (norms != nullptr) {
+            cand_norm = norms[idx];
+          } else if (row_norms) {
+            cand_norm = simd_impl.l2_norm(row, dimension);
+          }
+          float score = ScoreCandidate(query_vec, query_norm, row, cand_norm, dimension);
 
           if (min_heap.size() < top_k) {
             min_heap.push({score, idx});
@@ -645,6 +654,26 @@ size_t IvfIndex::GetBufferSize() const {
 size_t IvfIndex::GetSealingSize() const {
   std::shared_lock lock(buffer_mutex_);
   return sealing_indices_.size();
+}
+
+size_t IvfIndex::MemoryUsage() const {
+  size_t bytes = sizeof(*this);
+  {
+    std::shared_lock lock(mutex_);
+    bytes += (centroids_.capacity() + centroid_norms_.capacity()) * sizeof(float) +
+             inverted_lists_.capacity() * sizeof(std::vector<size_t>) + cluster_of_.capacity() * sizeof(uint32_t);
+    for (const auto& list : inverted_lists_) {
+      bytes += list.capacity() * sizeof(size_t);
+    }
+  }
+  std::shared_lock lock(buffer_mutex_);
+  bytes += (buffer_vectors_.capacity() + sealing_vectors_.capacity() + buffer_norms_.capacity() +
+            sealing_norms_.capacity()) *
+               sizeof(float) +
+           (buffer_indices_.capacity() + sealing_indices_.capacity()) * sizeof(size_t) +
+           (buffer_slots_.size() + sealing_slots_.size()) * (sizeof(size_t) * 2 + sizeof(void*)) +
+           (buffer_slots_.bucket_count() + sealing_slots_.bucket_count()) * sizeof(void*);
+  return bytes;
 }
 
 bool IvfIndex::NeedsSeal() const {

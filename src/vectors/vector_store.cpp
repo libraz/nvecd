@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "events/id_validation.h"
 #include "utils/container_memory.h"
@@ -122,6 +123,9 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
     if (it != id_to_idx_.end()) {
       // Existing vector: overwrite in-place
       size_t idx = it->second;
+      if (row_replace_observer_) {
+        row_replace_observer_(idx, matrix_.data() + idx * current_dim);
+      }
       std::copy(data.begin(), data.end(), matrix_.begin() + static_cast<ptrdiff_t>(idx * current_dim));
       norms_[idx] = data_norm;
       normalized_[idx] = normalize;
@@ -137,6 +141,9 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
         deleted_[idx] = false;
         --tombstone_count_;
 
+        if (row_replace_observer_) {
+          row_replace_observer_(idx, matrix_.data() + idx * current_dim);
+        }
         std::copy(data.begin(), data.end(), matrix_.begin() + static_cast<ptrdiff_t>(idx * current_dim));
         norms_[idx] = data_norm;
         normalized_[idx] = normalize;
@@ -280,6 +287,11 @@ void VectorStore::Clear() {
   tombstone_count_ = 0;
   dimension_.store(0, std::memory_order_release);
   generation_.fetch_add(1, std::memory_order_release);
+}
+
+void VectorStore::SetRowReplaceObserver(RowReplaceObserver observer) {
+  std::unique_lock lock(mutex_);
+  row_replace_observer_ = std::move(observer);
 }
 
 void VectorStore::SwapState(VectorStore& other) {

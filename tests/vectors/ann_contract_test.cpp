@@ -65,9 +65,10 @@ class AnnImplName {
  * @brief Drives an implementation the way the server does
  *
  * Vectors are written to a VectorStore and published to the index by compact
- * index, because the IVF adapter reads candidate rows back out of the store.
- * Searching through this fixture therefore exercises the same pairing of store
- * and index that a query hits in production.
+ * index, and every index call is handed the store's rows, because the indices
+ * read candidate rows in place instead of keeping copies. Searching through this
+ * fixture therefore exercises the same pairing of store and index that a query
+ * hits in production.
  */
 template <typename ImplTag>
 class AnnContractTest : public ::testing::Test {
@@ -87,7 +88,6 @@ class AnnContractTest : public ::testing::Test {
     options.hnsw.ef_search = 64;
     options.ivf.nlist = 4;
     options.ivf.nprobe = 4;
-    options.vector_store = &store_;
     index_ = MakeAnnIndex(kType, options);
     ASSERT_NE(index_, nullptr);
   }
@@ -102,10 +102,26 @@ class AnnContractTest : public ::testing::Test {
 
   /// Publish a stored row to the index, as the engine's write path does.
   void Publish(uint32_t compact_index) {
-    // The published row is read under the store's snapshot lock, which is
-    // released before any Search: the IVF adapter takes its own snapshot.
+    // The rows are read under the store's snapshot lock, held for the call.
     auto snap = store_.GetCompactSnapshot();
-    index_->Add(compact_index, snap.matrix + compact_index * snap.dim);
+    index_->Add(compact_index, snap.Rows());
+  }
+
+  /// Search the index over the store's current rows.
+  std::vector<std::pair<uint32_t, float>> SearchIndex(const float* query, uint32_t top_k) const {
+    auto snap = store_.GetCompactSnapshot();
+    return index_->Search(query, top_k, snap.Rows());
+  }
+
+  /// Overwrite a stored row, reporting the old contents to the index first.
+  void Overwrite(const std::string& id, const std::vector<float>& vec) {
+    auto compact = store_.GetCompactIndex(id);
+    ASSERT_TRUE(compact.has_value());
+    {
+      auto snap = store_.GetCompactSnapshot();
+      index_->OnRowReplace(*compact, snap.matrix + *compact * snap.dim);
+    }
+    ASSERT_TRUE(store_.SetVector(id, vec).has_value());
   }
 
   /// Write to the store and publish to the index, as the engine does.
@@ -118,8 +134,11 @@ class AnnContractTest : public ::testing::Test {
   /// Rebuild the index from everything currently in the store.
   void RebuildFromStore() {
     auto snap = store_.GetCompactSnapshot();
-    index_->Rebuild(snap.matrix, static_cast<uint32_t>(snap.count),
-                    static_cast<uint32_t>(snap.dim == 0 ? kDim : snap.dim), snap.deleted);
+    RowView rows = snap.Rows();
+    if (rows.dim == 0) {
+      rows.dim = kDim;
+    }
+    index_->Rebuild(rows, snap.deleted);
   }
 
   /// Unit vector pointing along @p axis.
@@ -169,13 +188,13 @@ TYPED_TEST(AnnContractTest, EmptyRebuildAdoptsRequestedDimensionBeforeFirstInser
   ASSERT_EQ(this->index_->Dimension(), kOtherDim);
 
   const uint32_t first = this->InsertStoreOnly("a", TestFixture::AxisVector(0));
-  this->index_->Rebuild(nullptr, 0, static_cast<uint32_t>(this->store_.GetDimension()), nullptr);
+  this->index_->Rebuild(RowView{nullptr, nullptr, this->store_.GetDimension(), 0}, nullptr);
   ASSERT_EQ(this->index_->Dimension(), TestFixture::kDim);
 
   this->Publish(first);
 
   auto query = TestFixture::AxisVector(0);
-  auto results = this->index_->Search(query.data(), 2);
+  auto results = this->SearchIndex(query.data(), 2);
   ASSERT_FALSE(results.empty());
   EXPECT_EQ(results[0].first, first);
   EXPECT_NEAR(results[0].second, 1.0F, 0.01F);
@@ -194,7 +213,7 @@ TYPED_TEST(AnnContractTest, RebuildFromStoreAdoptsStoreDimension) {
   EXPECT_EQ(this->index_->Dimension(), static_cast<uint32_t>(this->store_.GetDimension()));
 
   auto query = TestFixture::AxisVector(0);
-  auto results = this->index_->Search(query.data(), 2);
+  auto results = this->SearchIndex(query.data(), 2);
   ASSERT_FALSE(results.empty());
   EXPECT_EQ(results[0].first, first);
 }
@@ -205,11 +224,11 @@ TYPED_TEST(AnnContractTest, RebuildReplacesPreviousContents) {
   this->Insert("a", TestFixture::AxisVector(0));
   this->Insert("b", TestFixture::AxisVector(1));
 
-  this->index_->Rebuild(nullptr, 0, TestFixture::kDim, nullptr);
+  this->index_->Rebuild(RowView{nullptr, nullptr, TestFixture::kDim, 0}, nullptr);
 
   EXPECT_EQ(this->index_->Size(), 0U);
   auto query = TestFixture::AxisVector(0);
-  EXPECT_TRUE(this->index_->Search(query.data(), 4).empty());
+  EXPECT_TRUE(this->SearchIndex(query.data(), 4).empty());
 }
 
 // ============================================================================
@@ -222,13 +241,13 @@ TYPED_TEST(AnnContractTest, SearchWithZeroTopKReturnsEmpty) {
   }
 
   auto query = TestFixture::AxisVector(0);
-  EXPECT_TRUE(this->index_->Search(query.data(), 0).empty());
+  EXPECT_TRUE(this->SearchIndex(query.data(), 0).empty());
 }
 
 TYPED_TEST(AnnContractTest, SearchOnEmptyIndexReturnsEmpty) {
   auto query = TestFixture::AxisVector(0);
-  EXPECT_TRUE(this->index_->Search(query.data(), 4).empty());
-  EXPECT_TRUE(this->index_->Search(query.data(), 0).empty());
+  EXPECT_TRUE(this->SearchIndex(query.data(), 4).empty());
+  EXPECT_TRUE(this->SearchIndex(query.data(), 0).empty());
 }
 
 // ============================================================================
@@ -246,7 +265,7 @@ TYPED_TEST(AnnContractTest, SearchNeverReturnsDeletedIndices) {
   this->index_->MarkDeleted(indices[3]);
 
   auto query = TestFixture::AxisVector(1);
-  auto results = this->index_->Search(query.data(), kCount);
+  auto results = this->SearchIndex(query.data(), kCount);
   EXPECT_FALSE(TestFixture::Contains(results, indices[1]));
   EXPECT_FALSE(TestFixture::Contains(results, indices[3]));
   EXPECT_TRUE(TestFixture::Contains(results, indices[0]));
@@ -288,7 +307,7 @@ TYPED_TEST(AnnContractTest, DeletedIndexBecomesVisibleAgainAfterRebuild) {
   this->RebuildFromStore();
 
   auto query = TestFixture::AxisVector(0);
-  auto results = this->index_->Search(query.data(), 2);
+  auto results = this->SearchIndex(query.data(), 2);
   EXPECT_TRUE(TestFixture::Contains(results, first));
 }
 
@@ -305,7 +324,7 @@ TYPED_TEST(AnnContractTest, RebuildLeavesTombstonedRowsOut) {
 
   EXPECT_EQ(this->index_->Size(), kCount - 1);
   auto query = TestFixture::AxisVector(2);
-  auto results = this->index_->Search(query.data(), kCount);
+  auto results = this->SearchIndex(query.data(), kCount);
   EXPECT_EQ(results.size(), kCount - 1);
   EXPECT_FALSE(TestFixture::Contains(results, indices[2]));
 }
@@ -317,13 +336,13 @@ TYPED_TEST(AnnContractTest, AddOnLiveIndexReplacesItsEntry) {
   this->Insert("b", TestFixture::AxisVector(1));
 
   for (uint32_t round = 0; round < 5; ++round) {
-    ASSERT_TRUE(this->store_.SetVector("a", TestFixture::AxisVector(2 + round)).has_value());
+    this->Overwrite("a", TestFixture::AxisVector(2 + round));
     this->Publish(first);
   }
 
   EXPECT_EQ(this->index_->Size(), 2U);
   auto query = TestFixture::AxisVector(6);
-  auto results = this->index_->Search(query.data(), 4);
+  auto results = this->SearchIndex(query.data(), 4);
   ASSERT_EQ(results.size(), 2U);
   EXPECT_EQ(results[0].first, first);
   EXPECT_NEAR(results[0].second, 1.0F, 0.01F);
@@ -343,7 +362,7 @@ TYPED_TEST(AnnContractTest, ZeroNormCandidateScoresZeroAndStillRanks) {
   const uint32_t zero = this->Insert("zero", std::vector<float>(TestFixture::kDim, 0.0F));
 
   auto query = TestFixture::AxisVector(0);
-  auto results = this->index_->Search(query.data(), 3);
+  auto results = this->SearchIndex(query.data(), 3);
 
   ASSERT_EQ(results.size(), 3U);
   EXPECT_TRUE(TestFixture::Contains(results, aligned));
@@ -364,7 +383,7 @@ TYPED_TEST(AnnContractTest, ZeroNormQueryScoresEveryCandidateZero) {
   }
 
   std::vector<float> query(TestFixture::kDim, 0.0F);
-  auto results = this->index_->Search(query.data(), 3);
+  auto results = this->SearchIndex(query.data(), 3);
 
   ASSERT_EQ(results.size(), 3U);
   for (const auto& [index, score] : results) {
@@ -379,7 +398,7 @@ TYPED_TEST(AnnContractTest, ResultsAreSortedByScoreDescending) {
   }
 
   auto query = TestFixture::RandomVector(rng);
-  auto results = this->index_->Search(query.data(), 8);
+  auto results = this->SearchIndex(query.data(), 8);
   ASSERT_FALSE(results.empty());
   EXPECT_LE(results.size(), 8U);
   for (size_t i = 1; i < results.size(); ++i) {
@@ -413,7 +432,7 @@ TYPED_TEST(AnnContractTest, SearchStaysConsistentDuringConcurrentMutation) {
       std::mt19937 local_rng(static_cast<uint32_t>(seed) + 100U);
       while (!stop.load(std::memory_order_relaxed)) {
         auto query = TestFixture::RandomVector(local_rng);
-        auto results = this->index_->Search(query.data(), 5);
+        auto results = this->SearchIndex(query.data(), 5);
         EXPECT_LE(results.size(), 5U);
         for (size_t i = 1; i < results.size(); ++i) {
           EXPECT_GE(results[i - 1].second, results[i].second);
@@ -466,13 +485,13 @@ TEST(IvfAnnAdapterTest, SearchReturnsEmptyWhenStoreDimensionDiffersFromBoundDime
   options.distance_metric = "cosine";
   options.ivf.nlist = 4;
   options.ivf.nprobe = 4;
-  options.vector_store = &store;
   auto index = MakeAnnIndex(AnnIndexType::kIvf, options);
   ASSERT_NE(index, nullptr);
   ASSERT_EQ(index->Dimension(), kBoundDim);
 
   const std::vector<float> query(kBoundDim, 1.0F);
-  EXPECT_TRUE(index->Search(query.data(), 4).empty());
+  auto snap = store.GetCompactSnapshot();
+  EXPECT_TRUE(index->Search(query.data(), 4, snap.Rows()).empty());
 }
 
 }  // namespace

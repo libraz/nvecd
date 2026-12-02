@@ -373,9 +373,10 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
       config.max_elements = kVectorCount;
       vectors::HnswIndex index(dim, vectors::CosineDistanceRaw, config);
 
+      const vectors::RowView rows{matrix.data(), norms.data(), dim, kVectorCount};
       const auto build_start = std::chrono::steady_clock::now();
       for (uint32_t i = 0; i < kVectorCount; ++i) {
-        index.Add(i, matrix.data() + static_cast<size_t>(i) * dim);
+        index.Add(i, rows);
       }
       const auto build_end = std::chrono::steady_clock::now();
       const double build_ms = std::chrono::duration<double, std::milli>(build_end - build_start).count();
@@ -395,7 +396,7 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
         times.reserve(kQueryCount);
         for (uint32_t q = 0; q < kQueryCount; ++q) {
           const auto start = std::chrono::steady_clock::now();
-          const auto results = index.Search(queries[q].data(), kTopK);
+          const auto results = index.Search(queries[q].data(), kTopK, rows);
           const auto end = std::chrono::steady_clock::now();
           times.push_back(std::chrono::duration<double, std::micro>(end - start).count());
 

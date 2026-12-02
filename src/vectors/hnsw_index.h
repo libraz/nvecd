@@ -12,10 +12,15 @@
  *   50k clustered vectors; see tests/benchmark/ann_recall_benchmark.cpp
  * - Supports incremental insertion and logical deletion
  *
+ * The index holds no copy of the vectors: a node reads its row of the RowView
+ * each call is handed. Before a row is overwritten its owner calls
+ * OnRowReplace, which copies the old row into the stash and tombstones the
+ * node, so the graph keeps routing through it unchanged. Rebuild empties the
+ * stash.
+ *
  * Thread-safety:
  * - Search: concurrent reads allowed (shared_mutex)
- * - Add/MarkDeleted: exclusive lock required
- * - Rebuild: exclusive lock required
+ * - Add/MarkDeleted/Rebuild/OnRowReplace: exclusive lock taken internally
  *
  * Reference: "Efficient and robust approximate nearest neighbor search using
  * Hierarchical Navigable Small World graphs" (Malkov & Yashunin, 2018)
@@ -23,15 +28,13 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <iostream>
-#include <memory>
 #include <random>
 #include <shared_mutex>
+#include <utility>
 #include <vector>
 
-#include "utils/error.h"
-#include "utils/expected.h"
 #include "vectors/ann_index.h"
 
 namespace nvecd::vectors {
@@ -49,11 +52,8 @@ class HnswIndex : public AnnIndex {
     uint32_t ef_construction = 200;         ///< Search width during construction
     uint32_t ef_search = 50;                ///< Search width during query (higher = better recall)
     uint32_t max_elements = 0;              ///< Pre-allocate capacity (0 = grow dynamically)
-    float rebuild_tombstone_ratio = 0.25F;  ///< Churn ratio that triggers compaction
-    uint32_t rebuild_min_nodes = 64;        ///< Minimum graph size before auto-compaction
-    /// Compact inside Add/MarkDeleted. A caller that must not stall readers while
-    /// the graph is rebuilt clears this and compacts aside on NeedsCompaction().
-    bool auto_compact = true;
+    float rebuild_tombstone_ratio = 0.25F;  ///< Tombstone ratio at which NeedsCompaction() turns true
+    uint32_t rebuild_min_nodes = 64;        ///< Minimum graph size before NeedsCompaction() can turn true
   };
 
   /**
@@ -86,14 +86,20 @@ class HnswIndex : public AnnIndex {
   // AnnIndex interface
   // =========================================================================
 
-  void Add(uint32_t compact_index, const float* vector) override;
+  /// Over a live @p compact_index, the replaced row must have been reported
+  /// through OnRowReplace first, or the retired node reads the new row.
+  void Add(uint32_t compact_index, const RowView& rows) override;
+  /// Tombstones only; the graph changes only where rows are handed in.
   void MarkDeleted(uint32_t compact_index) override;
-  std::vector<std::pair<uint32_t, float>> Search(const float* query, uint32_t top_k) const override;
-  void Rebuild(const float* all_vectors, uint32_t count, uint32_t dimension, const std::vector<bool>* deleted) override;
+  std::vector<std::pair<uint32_t, float>> Search(const float* query, uint32_t top_k,
+                                                 const RowView& rows) const override;
+  void Rebuild(const RowView& rows, const std::vector<bool>* deleted) override;
   uint32_t Dimension() const override;
   uint32_t Size() const override;
-  utils::Expected<void, utils::Error> Serialize(std::ostream& out) const override;
-  utils::Expected<void, utils::Error> Deserialize(std::istream& in) override;
+  /** @brief Bytes owned by nodes, adjacency lists, norms and the stash. */
+  size_t MemoryUsage() const override;
+  /// Moves @p old_row into the stash for the node reading that row and tombstones the node.
+  void OnRowReplace(size_t compact_index, const float* old_row) override;
 
   // =========================================================================
   // HNSW-specific methods
@@ -123,18 +129,25 @@ class HnswIndex : public AnnIndex {
   /** @brief Get the number of retired nodes. */
   uint32_t GetTombstoneCount() const;
 
-  /** @brief Whether the tombstone ratio has reached the compaction threshold. */
+  /**
+   * @brief Whether the tombstone ratio has reached the compaction threshold
+   *
+   * The owner compacts by calling Rebuild over its rows.
+   */
   bool NeedsCompaction() const;
 
-  /** @brief Estimate all memory owned by vectors, nodes, and adjacency lists. */
-  size_t MemoryUsage() const;
+  /** @brief Bytes held by vectors of replaced rows; zero after Rebuild. */
+  size_t StashBytes() const;
 
  private:
+  static constexpr uint32_t kNotStashed = UINT32_MAX;
+
   /// Node in the HNSW graph
   struct Node {
-    uint32_t compact_index = 0;  ///< VectorStore compact index
-    uint32_t level = 0;          ///< Maximum layer this node exists in
-    bool deleted = false;        ///< Logical deletion flag
+    uint32_t compact_index = 0;         ///< Row the node reads while not stashed
+    uint32_t stash_slot = kNotStashed;  ///< Row of stash_ holding the vector of a replaced row
+    uint32_t level = 0;                 ///< Maximum layer this node exists in
+    bool deleted = false;               ///< Logical deletion flag
     /// Neighbors per level: neighbors[l] = list of internal node IDs
     std::vector<std::vector<uint32_t>> neighbors;
   };
@@ -147,14 +160,8 @@ class HnswIndex : public AnnIndex {
    */
   uint32_t RandomLevel();
 
-  /// Insert one vector while mutex_ is already held exclusively.
-  void AddLocked(uint32_t compact_index, const float* vector);
-
-  /// Rebuild from the latest live node per compact index when churn is high.
-  void MaybeCompactLocked();
-
-  /// Tombstone-ratio test shared by MaybeCompactLocked and NeedsCompaction.
-  bool NeedsCompactionLocked() const;
+  /// Insert row @p compact_index of @p rows while mutex_ is already held exclusively.
+  void AddLocked(uint32_t compact_index, const RowView& rows);
 
   /**
    * @brief Greedy search from entry point at a single layer
@@ -167,8 +174,8 @@ class HnswIndex : public AnnIndex {
    * @param ef Number of candidates to track
    * @return Vector of (distance, internal_node_id) pairs, sorted ascending by distance
    */
-  std::vector<std::pair<float, uint32_t>> SearchLayer(const float* query, float query_norm, uint32_t entry_node,
-                                                      uint32_t layer, uint32_t ef) const;
+  std::vector<std::pair<float, uint32_t>> SearchLayer(const RowView& rows, const float* query, float query_norm,
+                                                      uint32_t entry_node, uint32_t layer, uint32_t ef) const;
 
   /**
    * @brief Greedily walk the upper layers toward the query
@@ -181,7 +188,7 @@ class HnswIndex : public AnnIndex {
    * @param stop_level Layer to stop above (not searched)
    * @return Internal ID of the closest node found
    */
-  uint32_t GreedyDescend(const float* query, float query_norm, uint32_t entry_node, int top_level,
+  uint32_t GreedyDescend(const RowView& rows, const float* query, float query_norm, uint32_t entry_node, int top_level,
                          int stop_level) const;
 
   /**
@@ -196,23 +203,23 @@ class HnswIndex : public AnnIndex {
    * @param max_count Maximum number of neighbors to select
    * @return Selected neighbor node IDs
    */
-  std::vector<uint32_t> SelectNeighbors(const std::vector<std::pair<float, uint32_t>>& candidates,
+  std::vector<uint32_t> SelectNeighbors(const RowView& rows, const std::vector<std::pair<float, uint32_t>>& candidates,
                                         uint32_t max_count) const;
 
   /**
    * @brief Similarity between two indexed nodes
    */
-  float NodeToNodeSimilarity(uint32_t lhs, uint32_t rhs) const;
+  float NodeToNodeSimilarity(const RowView& rows, uint32_t lhs, uint32_t rhs) const;
 
   /**
-   * @brief Get the vector data for an internal node
+   * @brief Get the vector data for an internal node: its stash slot, else its row
    */
-  const float* GetNodeVector(uint32_t internal_id) const;
+  const float* GetNodeVector(const RowView& rows, uint32_t internal_id) const;
 
   /**
    * @brief Compute distance between query and an internal node
    */
-  float ComputeDistance(const float* query, float query_norm, uint32_t internal_id) const;
+  float ComputeDistance(const RowView& rows, const float* query, float query_norm, uint32_t internal_id) const;
 
   /**
    * @brief Maximum number of neighbors at a given level
@@ -226,10 +233,10 @@ class HnswIndex : public AnnIndex {
   /// All nodes in the graph (indexed by internal ID)
   std::vector<Node> nodes_;
 
-  /// Vector data storage: [node_count x dimension] contiguous
-  std::vector<float> vectors_;
+  /// Vectors of replaced rows, [slot x dimension]; only tombstoned nodes read them.
+  std::vector<float> stash_;
 
-  /// L2 norms aligned with vectors_; used to avoid repeated cosine norms.
+  /// L2 norms aligned with nodes_; used to avoid repeated cosine norms.
   std::vector<float> vector_norms_;
 
   /// True only for the cosine raw-pointer metric.

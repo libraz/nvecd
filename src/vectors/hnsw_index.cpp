@@ -8,11 +8,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <queue>
 
-#include "utils/error.h"
 #include "utils/structured_log.h"
 #include "vectors/distance.h"
 
@@ -29,26 +27,6 @@ namespace {
 /// of 64 comfortably exceeds the height any realistic index reaches, since the
 /// number of nodes required to populate level L grows as M^L.
 constexpr uint32_t kMaxNodeLevel = 64;
-constexpr uint32_t kMaxVectorDimension = 4096;
-constexpr uint32_t kMaxDeserializedNodes = 10'000'000;
-
-/// Return whether a seekable stream contains at least @p required bytes from
-/// its current position. Non-seekable streams retain the structural limits
-/// below; snapshot files and string streams used by the server are seekable.
-bool HasRemainingBytes(std::istream& in, size_t required) {
-  const auto current = in.tellg();
-  if (current == std::istream::pos_type(-1)) {
-    in.clear(in.rdstate() & ~std::ios::failbit);
-    return true;
-  }
-  in.seekg(0, std::ios::end);
-  const auto end = in.tellg();
-  in.seekg(current);
-  if (end == std::istream::pos_type(-1) || end < current) {
-    return false;
-  }
-  return static_cast<uint64_t>(end - current) >= required;
-}
 
 std::atomic<uint64_t> g_visited_allocations{0};
 
@@ -105,7 +83,6 @@ HnswIndex::HnswIndex(uint32_t dimension, DistanceFunc distance_func, const Confi
 
   if (config_.max_elements > 0) {
     nodes_.reserve(config_.max_elements);
-    vectors_.reserve(static_cast<size_t>(config_.max_elements) * dimension_);
     vector_norms_.reserve(config_.max_elements);
     compact_to_internal_.reserve(config_.max_elements);
   }
@@ -116,7 +93,7 @@ HnswIndex::HnswIndex(HnswIndex&& other) noexcept
       dimension_(other.dimension_),
       distance_func_(other.distance_func_),
       nodes_(std::move(other.nodes_)),
-      vectors_(std::move(other.vectors_)),
+      stash_(std::move(other.stash_)),
       vector_norms_(std::move(other.vector_norms_)),
       use_cosine_prenorm_(other.use_cosine_prenorm_),
       compact_to_internal_(std::move(other.compact_to_internal_)),
@@ -136,7 +113,7 @@ HnswIndex& HnswIndex::operator=(HnswIndex&& other) noexcept {
     dimension_ = other.dimension_;
     distance_func_ = other.distance_func_;
     nodes_ = std::move(other.nodes_);
-    vectors_ = std::move(other.vectors_);
+    stash_ = std::move(other.stash_);
     vector_norms_ = std::move(other.vector_norms_);
     compact_to_internal_ = std::move(other.compact_to_internal_);
     entry_point_ = other.entry_point_;
@@ -180,23 +157,29 @@ uint32_t HnswIndex::MaxNeighbors(uint32_t level) const {
   return (level == 0) ? config_.m * 2 : config_.m;
 }
 
-const float* HnswIndex::GetNodeVector(uint32_t internal_id) const {
-  return vectors_.data() + static_cast<size_t>(internal_id) * dimension_;
+const float* HnswIndex::GetNodeVector(const RowView& rows, uint32_t internal_id) const {
+  const Node& node = nodes_[internal_id];
+  if (node.stash_slot != kNotStashed) {
+    return stash_.data() + static_cast<size_t>(node.stash_slot) * dimension_;
+  }
+  return rows.base + static_cast<size_t>(node.compact_index) * dimension_;
 }
 
-float HnswIndex::ComputeDistance(const float* query, float query_norm, uint32_t internal_id) const {
+float HnswIndex::ComputeDistance(const RowView& rows, const float* query, float query_norm,
+                                 uint32_t internal_id) const {
   if (use_cosine_prenorm_) {
-    return CosineSimilarityPreNorm(query, GetNodeVector(internal_id), dimension_, query_norm,
+    return CosineSimilarityPreNorm(query, GetNodeVector(rows, internal_id), dimension_, query_norm,
                                    vector_norms_[internal_id]);
   }
-  return distance_func_(query, GetNodeVector(internal_id), dimension_);
+  return distance_func_(query, GetNodeVector(rows, internal_id), dimension_);
 }
 
-std::vector<std::pair<float, uint32_t>> HnswIndex::SearchLayer(const float* query, float query_norm,
-                                                               uint32_t entry_node, uint32_t layer, uint32_t ef) const {
+std::vector<std::pair<float, uint32_t>> HnswIndex::SearchLayer(const RowView& rows, const float* query,
+                                                               float query_norm, uint32_t entry_node, uint32_t layer,
+                                                               uint32_t ef) const {
   // Max-heap for candidates (worst candidate on top for easy eviction)
   // Min-heap for visited-but-not-yet-expanded (best candidate on top)
-  float entry_dist = ComputeDistance(query, query_norm, entry_node);
+  float entry_dist = ComputeDistance(rows, query, query_norm, entry_node);
 
   // candidates: max-heap (worst first) — the result set W
   auto cmp_max = [](const std::pair<float, uint32_t>& a, const std::pair<float, uint32_t>& b) {
@@ -242,7 +225,7 @@ std::vector<std::pair<float, uint32_t>> HnswIndex::SearchLayer(const float* quer
         continue;
       }
 
-      float dist = ComputeDistance(query, query_norm, neighbor_id);
+      float dist = ComputeDistance(rows, query, query_norm, neighbor_id);
 
       if (candidates.size() < ef || dist > candidates.top().first) {
         candidates.push({dist, neighbor_id});
@@ -267,26 +250,26 @@ std::vector<std::pair<float, uint32_t>> HnswIndex::SearchLayer(const float* quer
   return result;
 }
 
-float HnswIndex::NodeToNodeSimilarity(uint32_t lhs, uint32_t rhs) const {
-  const float* lhs_vec = GetNodeVector(lhs);
-  const float* rhs_vec = GetNodeVector(rhs);
+float HnswIndex::NodeToNodeSimilarity(const RowView& rows, uint32_t lhs, uint32_t rhs) const {
+  const float* lhs_vec = GetNodeVector(rows, lhs);
+  const float* rhs_vec = GetNodeVector(rows, rhs);
   if (use_cosine_prenorm_) {
     return CosineSimilarityPreNorm(lhs_vec, rhs_vec, dimension_, vector_norms_[lhs], vector_norms_[rhs]);
   }
   return distance_func_(lhs_vec, rhs_vec, dimension_);
 }
 
-uint32_t HnswIndex::GreedyDescend(const float* query, float query_norm, uint32_t entry_node, int top_level,
-                                  int stop_level) const {
+uint32_t HnswIndex::GreedyDescend(const RowView& rows, const float* query, float query_norm, uint32_t entry_node,
+                                  int top_level, int stop_level) const {
   uint32_t cur_node = entry_node;
   for (int l = top_level; l > stop_level; --l) {
-    float cur_dist = ComputeDistance(query, query_norm, cur_node);
+    float cur_dist = ComputeDistance(rows, query, query_norm, cur_node);
     bool changed = true;
     while (changed) {
       changed = false;
       if (static_cast<uint32_t>(l) < nodes_[cur_node].neighbors.size()) {
         for (uint32_t neighbor : nodes_[cur_node].neighbors[l]) {
-          float d = ComputeDistance(query, query_norm, neighbor);
+          float d = ComputeDistance(rows, query, query_norm, neighbor);
           if (d > cur_dist) {
             cur_node = neighbor;
             cur_dist = d;
@@ -299,7 +282,8 @@ uint32_t HnswIndex::GreedyDescend(const float* query, float query_norm, uint32_t
   return cur_node;
 }
 
-std::vector<uint32_t> HnswIndex::SelectNeighbors(const std::vector<std::pair<float, uint32_t>>& candidates,
+std::vector<uint32_t> HnswIndex::SelectNeighbors(const RowView& rows,
+                                                 const std::vector<std::pair<float, uint32_t>>& candidates,
                                                  uint32_t max_count) const {
   // Neighbour selection heuristic from Malkov & Yashunin, Algorithm 4.
   //
@@ -325,7 +309,7 @@ std::vector<uint32_t> HnswIndex::SelectNeighbors(const std::vector<std::pair<flo
     }
     bool keep = true;
     for (uint32_t sel_id : selected) {
-      if (NodeToNodeSimilarity(cand_id, sel_id) > sim_to_query) {
+      if (NodeToNodeSimilarity(rows, cand_id, sel_id) > sim_to_query) {
         keep = false;
         break;
       }
@@ -355,15 +339,13 @@ std::vector<uint32_t> HnswIndex::SelectNeighbors(const std::vector<std::pair<flo
 // AnnIndex Interface
 // ============================================================================
 
-void HnswIndex::Add(uint32_t compact_index, const float* vector) {
+void HnswIndex::Add(uint32_t compact_index, const RowView& rows) {
   std::unique_lock lock(mutex_);
-  AddLocked(compact_index, vector);
-  if (config_.auto_compact) {
-    MaybeCompactLocked();
-  }
+  AddLocked(compact_index, rows);
 }
 
-bool HnswIndex::NeedsCompactionLocked() const {
+bool HnswIndex::NeedsCompaction() const {
+  std::shared_lock lock(mutex_);
   if (nodes_.size() < config_.rebuild_min_nodes || nodes_.empty()) {
     return false;
   }
@@ -372,41 +354,9 @@ bool HnswIndex::NeedsCompactionLocked() const {
          static_cast<double>(config_.rebuild_tombstone_ratio);
 }
 
-bool HnswIndex::NeedsCompaction() const {
-  std::shared_lock lock(mutex_);
-  return NeedsCompactionLocked();
-}
-
-void HnswIndex::MaybeCompactLocked() {
-  if (!NeedsCompactionLocked()) {
-    return;
-  }
-
-  std::vector<std::pair<uint32_t, std::vector<float>>> live_vectors;
-  live_vectors.reserve(active_count_);
-  for (uint32_t compact_index = 0; compact_index < compact_to_internal_.size(); ++compact_index) {
-    const uint32_t internal_id = compact_to_internal_[compact_index];
-    if (internal_id == UINT32_MAX || internal_id >= nodes_.size() || nodes_[internal_id].deleted) {
-      continue;
-    }
-    const float* source = GetNodeVector(internal_id);
-    live_vectors.emplace_back(compact_index, std::vector<float>(source, source + dimension_));
-  }
-
-  nodes_.clear();
-  vectors_.clear();
-  vector_norms_.clear();
-  compact_to_internal_.clear();
-  entry_point_ = UINT32_MAX;
-  max_level_ = 0;
-  active_count_ = 0;
-  for (const auto& [compact_index, vector] : live_vectors) {
-    AddLocked(compact_index, vector.data());
-  }
-}
-
-void HnswIndex::AddLocked(uint32_t compact_index, const float* vector) {
+void HnswIndex::AddLocked(uint32_t compact_index, const RowView& rows) {
   uint32_t internal_id = static_cast<uint32_t>(nodes_.size());
+  const float* vector = rows.base + static_cast<size_t>(compact_index) * dimension_;
   const float vector_norm = use_cosine_prenorm_ ? simd::GetOptimalImpl().l2_norm(vector, dimension_) : 0.0F;
 
   // Grow compact_to_internal_ if needed
@@ -428,11 +378,6 @@ void HnswIndex::AddLocked(uint32_t compact_index, const float* vector) {
   }
 
   compact_to_internal_[compact_index] = internal_id;
-
-  // Store vector data
-  size_t offset = vectors_.size();
-  vectors_.resize(offset + dimension_);
-  std::memcpy(vectors_.data() + offset, vector, static_cast<size_t>(dimension_) * sizeof(float));
   vector_norms_.push_back(vector_norm);
 
   // Create node with random level
@@ -455,18 +400,18 @@ void HnswIndex::AddLocked(uint32_t compact_index, const float* vector) {
 
   // Navigate from top to the node's level, finding the closest entry at each layer
   uint32_t cur_node =
-      GreedyDescend(vector, vector_norm, entry_point_, static_cast<int>(max_level_), static_cast<int>(level));
+      GreedyDescend(rows, vector, vector_norm, entry_point_, static_cast<int>(max_level_), static_cast<int>(level));
 
   // Insert into layers from level down to 0
   for (int l = static_cast<int>(std::min(level, max_level_)); l >= 0; --l) {
     uint32_t layer = static_cast<uint32_t>(l);
     uint32_t ef = config_.ef_construction;
 
-    auto candidates = SearchLayer(vector, vector_norm, cur_node, layer, ef);
+    auto candidates = SearchLayer(rows, vector, vector_norm, cur_node, layer, ef);
 
     // Select neighbors for this layer
     uint32_t max_conn = MaxNeighbors(layer);
-    auto selected = SelectNeighbors(candidates, max_conn);
+    auto selected = SelectNeighbors(rows, candidates, max_conn);
 
     // Set forward links (new node -> selected neighbors)
     nodes_[internal_id].neighbors[layer] = selected;
@@ -485,11 +430,11 @@ void HnswIndex::AddLocked(uint32_t compact_index, const float* vector) {
         std::vector<std::pair<float, uint32_t>> neighbor_candidates;
         neighbor_candidates.reserve(neighbor_links[layer].size());
         for (uint32_t nid : neighbor_links[layer]) {
-          neighbor_candidates.push_back({NodeToNodeSimilarity(neighbor_id, nid), nid});
+          neighbor_candidates.push_back({NodeToNodeSimilarity(rows, neighbor_id, nid), nid});
         }
         std::sort(neighbor_candidates.begin(), neighbor_candidates.end(),
                   [](const auto& a, const auto& b) { return a.first > b.first; });
-        auto pruned = SelectNeighbors(neighbor_candidates, max_conn);
+        auto pruned = SelectNeighbors(rows, neighbor_candidates, max_conn);
         neighbor_links[layer] = std::move(pruned);
       }
     }
@@ -522,20 +467,50 @@ void HnswIndex::MarkDeleted(uint32_t compact_index) {
   if (!nodes_[internal_id].deleted) {
     nodes_[internal_id].deleted = true;
     // active_count_ is unsigned: decrementing it at zero wraps to UINT32_MAX and
-    // turns the tombstone ratio in MaybeCompactLocked into a size_t underflow.
+    // turns the tombstone ratio in NeedsCompaction into a size_t underflow.
     if (active_count_ > 0) {
       --active_count_;
-    }
-    if (config_.auto_compact) {
-      MaybeCompactLocked();
     }
   }
 }
 
-std::vector<std::pair<uint32_t, float>> HnswIndex::Search(const float* query, uint32_t top_k) const {
+void HnswIndex::OnRowReplace(size_t compact_index, const float* old_row) {
+  std::unique_lock lock(mutex_);
+
+  if (compact_index >= compact_to_internal_.size()) {
+    return;
+  }
+  // Only the latest node for a compact index reads the row; earlier ones were
+  // stashed when the row was last replaced.
+  const uint32_t internal_id = compact_to_internal_[compact_index];
+  if (internal_id == UINT32_MAX || internal_id >= nodes_.size()) {
+    return;
+  }
+  Node& node = nodes_[internal_id];
+  if (node.stash_slot != kNotStashed) {
+    return;
+  }
+  const size_t offset = stash_.size();
+  stash_.insert(stash_.end(), old_row, old_row + dimension_);
+  node.stash_slot = static_cast<uint32_t>(offset / dimension_);
+  if (!node.deleted) {
+    node.deleted = true;
+    if (active_count_ > 0) {
+      --active_count_;
+    }
+  }
+}
+
+std::vector<std::pair<uint32_t, float>> HnswIndex::Search(const float* query, uint32_t top_k,
+                                                          const RowView& rows) const {
   std::shared_lock lock(mutex_);
 
   if (top_k == 0 || query == nullptr || entry_point_ == UINT32_MAX || active_count_ == 0) {
+    return {};
+  }
+  // Nodes stride the rows at the bound dimension; rows of another width are not
+  // the rows this graph was built over.
+  if (rows.base == nullptr || rows.dim != dimension_) {
     return {};
   }
 
@@ -544,11 +519,11 @@ std::vector<std::pair<uint32_t, float>> HnswIndex::Search(const float* query, ui
   const float query_norm = use_cosine_prenorm_ ? simd::GetOptimalImpl().l2_norm(query, dimension_) : 0.0F;
 
   // Navigate from top layers to layer 1, finding closest entry
-  const uint32_t cur_node = GreedyDescend(query, query_norm, entry_point_, static_cast<int>(max_level_), 0);
+  const uint32_t cur_node = GreedyDescend(rows, query, query_norm, entry_point_, static_cast<int>(max_level_), 0);
 
   std::vector<std::pair<uint32_t, float>> results;
   while (true) {
-    auto candidates = SearchLayer(query, query_norm, cur_node, 0, ef);
+    auto candidates = SearchLayer(rows, query, query_norm, cur_node, 0, ef);
     results.clear();
     results.reserve(std::min(static_cast<uint32_t>(candidates.size()), top_k));
     for (const auto& [score, internal_id] : candidates) {
@@ -571,30 +546,29 @@ std::vector<std::pair<uint32_t, float>> HnswIndex::Search(const float* query, ui
   return results;
 }
 
-void HnswIndex::Rebuild(const float* all_vectors, uint32_t count, uint32_t dimension,
-                        const std::vector<bool>* deleted) {
+void HnswIndex::Rebuild(const RowView& rows, const std::vector<bool>* deleted) {
   std::unique_lock lock(mutex_);
 
   // Clear existing state
   nodes_.clear();
-  vectors_.clear();
+  std::vector<float>().swap(stash_);
   vector_norms_.clear();
   compact_to_internal_.clear();
   entry_point_ = UINT32_MAX;
   max_level_ = 0;
   active_count_ = 0;
-  dimension_ = dimension;
+  dimension_ = static_cast<uint32_t>(rows.dim);
 
-  if (count == 0) {
+  if (rows.count == 0 || rows.base == nullptr) {
     return;
   }
+  const auto count = static_cast<uint32_t>(rows.count);
 
   // Reserve space. compact_to_internal_ must be seeded with the empty sentinel
   // (UINT32_MAX), not zero-filled: Add() reads compact_to_internal_[compact_index]
   // to detect an overwrite, and a stray 0 would be misread as "live node 0" and
   // wrongly retire it.
   nodes_.reserve(count);
-  vectors_.reserve(static_cast<size_t>(count) * dimension);
   vector_norms_.reserve(count);
   compact_to_internal_.assign(count, UINT32_MAX);
 
@@ -605,7 +579,7 @@ void HnswIndex::Rebuild(const float* all_vectors, uint32_t count, uint32_t dimen
     if (deleted != nullptr && i < deleted->size() && (*deleted)[i]) {
       continue;
     }
-    AddLocked(i, all_vectors + static_cast<size_t>(i) * dimension);
+    AddLocked(i, rows);
   }
 }
 
@@ -617,193 +591,6 @@ uint32_t HnswIndex::Dimension() const {
 uint32_t HnswIndex::Size() const {
   std::shared_lock lock(mutex_);
   return active_count_;
-}
-
-// ============================================================================
-// Serialization
-// ============================================================================
-
-utils::Expected<void, utils::Error> HnswIndex::Serialize(std::ostream& out) const {
-  std::shared_lock lock(mutex_);
-
-  // Header
-  uint32_t magic = 0x48534E57;  // "HSNW"
-  uint32_t version = 1;
-  out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
-  out.write(reinterpret_cast<const char*>(&version), sizeof(version));
-
-  // Config
-  out.write(reinterpret_cast<const char*>(&config_.m), sizeof(config_.m));
-  out.write(reinterpret_cast<const char*>(&config_.ef_construction), sizeof(config_.ef_construction));
-  out.write(reinterpret_cast<const char*>(&config_.ef_search), sizeof(config_.ef_search));
-
-  // Dimensions and counts
-  out.write(reinterpret_cast<const char*>(&dimension_), sizeof(dimension_));
-  auto node_count = static_cast<uint32_t>(nodes_.size());
-  out.write(reinterpret_cast<const char*>(&node_count), sizeof(node_count));
-  out.write(reinterpret_cast<const char*>(&entry_point_), sizeof(entry_point_));
-  out.write(reinterpret_cast<const char*>(&max_level_), sizeof(max_level_));
-  out.write(reinterpret_cast<const char*>(&active_count_), sizeof(active_count_));
-
-  // Vector data
-  out.write(reinterpret_cast<const char*>(vectors_.data()),
-            static_cast<std::streamsize>(vectors_.size() * sizeof(float)));
-
-  // Nodes
-  for (const auto& node : nodes_) {
-    out.write(reinterpret_cast<const char*>(&node.compact_index), sizeof(node.compact_index));
-    out.write(reinterpret_cast<const char*>(&node.level), sizeof(node.level));
-    auto deleted_byte = static_cast<uint8_t>(node.deleted ? 1 : 0);
-    out.write(reinterpret_cast<const char*>(&deleted_byte), sizeof(deleted_byte));
-
-    // Neighbors per level
-    for (uint32_t l = 0; l <= node.level; ++l) {
-      auto neighbor_count = static_cast<uint32_t>(node.neighbors[l].size());
-      out.write(reinterpret_cast<const char*>(&neighbor_count), sizeof(neighbor_count));
-      if (neighbor_count > 0) {
-        out.write(reinterpret_cast<const char*>(node.neighbors[l].data()),
-                  static_cast<std::streamsize>(neighbor_count * sizeof(uint32_t)));
-      }
-    }
-  }
-
-  // compact_to_internal mapping
-  auto map_size = static_cast<uint32_t>(compact_to_internal_.size());
-  out.write(reinterpret_cast<const char*>(&map_size), sizeof(map_size));
-  if (map_size > 0) {
-    out.write(reinterpret_cast<const char*>(compact_to_internal_.data()),
-              static_cast<std::streamsize>(map_size * sizeof(uint32_t)));
-  }
-
-  if (!out.good()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotSaveFailed, "Failed to write HNSW index"));
-  }
-
-  return {};
-}
-
-utils::Expected<void, utils::Error> HnswIndex::Deserialize(std::istream& in) {
-  std::unique_lock lock(mutex_);
-
-  // Header
-  uint32_t magic = 0;
-  uint32_t version = 0;
-  in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
-  in.read(reinterpret_cast<char*>(&version), sizeof(version));
-
-  if (magic != 0x48534E57 || version != 1) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotLoadFailed, "Invalid HNSW index format"));
-  }
-
-  // Config
-  in.read(reinterpret_cast<char*>(&config_.m), sizeof(config_.m));
-  in.read(reinterpret_cast<char*>(&config_.ef_construction), sizeof(config_.ef_construction));
-  in.read(reinterpret_cast<char*>(&config_.ef_search), sizeof(config_.ef_search));
-
-  // Dimensions and counts
-  in.read(reinterpret_cast<char*>(&dimension_), sizeof(dimension_));
-  uint32_t node_count = 0;
-  in.read(reinterpret_cast<char*>(&node_count), sizeof(node_count));
-  in.read(reinterpret_cast<char*>(&entry_point_), sizeof(entry_point_));
-  in.read(reinterpret_cast<char*>(&max_level_), sizeof(max_level_));
-  in.read(reinterpret_cast<char*>(&active_count_), sizeof(active_count_));
-
-  const auto invalid_format = [](const std::string& message) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotLoadFailed, message));
-  };
-  if (!in.good()) {
-    return invalid_format("Truncated HNSW index header");
-  }
-  if (config_.m < 2 || dimension_ == 0 || dimension_ > kMaxVectorDimension || node_count > kMaxDeserializedNodes ||
-      active_count_ > node_count || max_level_ > kMaxNodeLevel ||
-      (entry_point_ != UINT32_MAX && entry_point_ >= node_count)) {
-    return invalid_format("Invalid HNSW index header values");
-  }
-  if (node_count > 0 && static_cast<size_t>(node_count) > std::numeric_limits<size_t>::max() / dimension_) {
-    return invalid_format("HNSW vector payload size overflows size_t");
-  }
-  const size_t vector_count = static_cast<size_t>(node_count) * dimension_;
-  if (vector_count > std::numeric_limits<size_t>::max() / sizeof(float) ||
-      !HasRemainingBytes(in, vector_count * sizeof(float))) {
-    return invalid_format("Truncated or oversized HNSW vector payload");
-  }
-
-  // Recalculate level multiplier
-  level_mult_ = 1.0 / std::log(static_cast<double>(std::max(config_.m, 2U)));
-
-  // Vector data
-  vectors_.resize(vector_count);
-  in.read(reinterpret_cast<char*>(vectors_.data()), static_cast<std::streamsize>(vectors_.size() * sizeof(float)));
-  vector_norms_.resize(node_count);
-  if (use_cosine_prenorm_) {
-    for (uint32_t i = 0; i < node_count; ++i) {
-      vector_norms_[i] = simd::GetOptimalImpl().l2_norm(GetNodeVector(i), dimension_);
-    }
-  }
-
-  // Nodes
-  nodes_.resize(node_count);
-  for (uint32_t i = 0; i < node_count; ++i) {
-    auto& node = nodes_[i];
-    in.read(reinterpret_cast<char*>(&node.compact_index), sizeof(node.compact_index));
-    in.read(reinterpret_cast<char*>(&node.level), sizeof(node.level));
-    uint8_t deleted_byte = 0;
-    in.read(reinterpret_cast<char*>(&deleted_byte), sizeof(deleted_byte));
-    if (!in.good() || node.level > kMaxNodeLevel || deleted_byte > 1) {
-      return invalid_format("Invalid HNSW node header");
-    }
-    node.deleted = (deleted_byte != 0);
-
-    node.neighbors.resize(node.level + 1);
-    for (uint32_t l = 0; l <= node.level; ++l) {
-      uint32_t neighbor_count = 0;
-      in.read(reinterpret_cast<char*>(&neighbor_count), sizeof(neighbor_count));
-      if (!in.good() || neighbor_count > node_count ||
-          !HasRemainingBytes(in, static_cast<size_t>(neighbor_count) * sizeof(uint32_t))) {
-        return invalid_format("Invalid HNSW neighbor list");
-      }
-      node.neighbors[l].resize(neighbor_count);
-      if (neighbor_count > 0) {
-        in.read(reinterpret_cast<char*>(node.neighbors[l].data()),
-                static_cast<std::streamsize>(neighbor_count * sizeof(uint32_t)));
-        if (!in.good() || std::any_of(node.neighbors[l].begin(), node.neighbors[l].end(),
-                                      [node_count](uint32_t neighbor) { return neighbor >= node_count; })) {
-          return invalid_format("Invalid HNSW neighbor reference");
-        }
-      }
-    }
-  }
-
-  // The persisted active count is untrusted input. Derive it from the deleted
-  // flags that Search actually consults, so a header that disagrees with them
-  // cannot leave MarkDeleted decrementing a counter that is already at zero.
-  active_count_ = static_cast<uint32_t>(
-      std::count_if(nodes_.begin(), nodes_.end(), [](const Node& node) { return !node.deleted; }));
-
-  // compact_to_internal mapping
-  uint32_t map_size = 0;
-  in.read(reinterpret_cast<char*>(&map_size), sizeof(map_size));
-  if (!in.good() || map_size > kMaxDeserializedNodes ||
-      !HasRemainingBytes(in, static_cast<size_t>(map_size) * sizeof(uint32_t))) {
-    return invalid_format("Invalid HNSW compact index map");
-  }
-  compact_to_internal_.resize(map_size);
-  if (map_size > 0) {
-    in.read(reinterpret_cast<char*>(compact_to_internal_.data()),
-            static_cast<std::streamsize>(map_size * sizeof(uint32_t)));
-    if (!in.good() ||
-        std::any_of(compact_to_internal_.begin(), compact_to_internal_.end(),
-                    [node_count](uint32_t internal) { return internal != UINT32_MAX && internal >= node_count; })) {
-      return invalid_format("Invalid HNSW compact index reference");
-    }
-  }
-
-  if (!in.good()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kSnapshotLoadFailed, "Failed to read HNSW index data"));
-  }
-
-  return {};
 }
 
 // ============================================================================
@@ -837,7 +624,7 @@ uint32_t HnswIndex::GetTombstoneCount() const {
 
 size_t HnswIndex::MemoryUsage() const {
   std::shared_lock lock(mutex_);
-  size_t bytes = sizeof(*this) + nodes_.capacity() * sizeof(Node) + vectors_.capacity() * sizeof(float) +
+  size_t bytes = sizeof(*this) + nodes_.capacity() * sizeof(Node) + stash_.capacity() * sizeof(float) +
                  vector_norms_.capacity() * sizeof(float) + compact_to_internal_.capacity() * sizeof(uint32_t);
   for (const auto& node : nodes_) {
     bytes += node.neighbors.capacity() * sizeof(std::vector<uint32_t>);
@@ -846,6 +633,11 @@ size_t HnswIndex::MemoryUsage() const {
     }
   }
   return bytes;
+}
+
+size_t HnswIndex::StashBytes() const {
+  std::shared_lock lock(mutex_);
+  return stash_.capacity() * sizeof(float);
 }
 
 }  // namespace nvecd::vectors

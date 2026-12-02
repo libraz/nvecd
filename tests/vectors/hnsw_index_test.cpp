@@ -9,17 +9,45 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <random>
-#include <sstream>
-#include <string>
 #include <unordered_set>
 #include <vector>
 
+#include "vectors/ann_index.h"
 #include "vectors/distance.h"
 
 namespace nvecd::vectors {
 namespace {
+
+/// Row-major matrix the index under test reads its vectors from.
+struct RowMatrix {
+  explicit RowMatrix(uint32_t d) : dim(d) {}
+
+  uint32_t dim;
+  std::vector<float> data;
+
+  size_t Count() const { return data.size() / dim; }
+  const float* Row(size_t i) const { return data.data() + i * dim; }
+  RowView View() const { return RowView{data.data(), nullptr, dim, Count()}; }
+  void Set(size_t i, const std::vector<float>& vec) {
+    if (data.size() < (i + 1) * dim) {
+      data.resize((i + 1) * dim, 0.0F);
+    }
+    std::copy(vec.begin(), vec.end(), data.begin() + static_cast<std::ptrdiff_t>(i * dim));
+  }
+};
+
+/// Write row @p i and index it; an existing row is reported through OnRowReplace first.
+void AddRow(HnswIndex& index, RowMatrix& rows, uint32_t i, const std::vector<float>& vec) {
+  if (i < rows.Count()) {
+    index.OnRowReplace(i, rows.Row(i));
+  }
+  rows.Set(i, vec);
+  index.Add(i, rows.View());
+}
 
 class HnswIndexTest : public ::testing::Test {
  protected:
@@ -50,6 +78,7 @@ class HnswIndexTest : public ::testing::Test {
   }
 
   std::unique_ptr<HnswIndex> index_;
+  RowMatrix rows_{kDim};
 };
 
 // ============================================================================
@@ -58,18 +87,18 @@ class HnswIndexTest : public ::testing::Test {
 
 TEST_F(HnswIndexTest, EmptyIndex) {
   EXPECT_EQ(index_->Size(), 0U);
-  auto results = index_->Search(std::vector<float>(kDim, 1.0F).data(), 10);
+  auto results = index_->Search(std::vector<float>(kDim, 1.0F).data(), 10, rows_.View());
   EXPECT_TRUE(results.empty());
 }
 
 TEST_F(HnswIndexTest, SingleVector) {
   std::vector<float> vec(kDim, 0.0F);
   vec[0] = 1.0F;
-  index_->Add(0, vec.data());
+  AddRow(*index_, rows_, 0, vec);
 
   EXPECT_EQ(index_->Size(), 1U);
 
-  auto results = index_->Search(vec.data(), 5);
+  auto results = index_->Search(vec.data(), 5, rows_.View());
   ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(results[0].first, 0U);
   EXPECT_NEAR(results[0].second, 1.0F, 0.01F);
@@ -80,8 +109,7 @@ TEST_F(HnswIndexTest, AddMultipleVectors) {
   constexpr uint32_t kCount = 100;
 
   for (uint32_t i = 0; i < kCount; ++i) {
-    auto vec = RandomVector(rng);
-    index_->Add(i, vec.data());
+    AddRow(*index_, rows_, i, RandomVector(rng));
   }
 
   EXPECT_EQ(index_->Size(), kCount);
@@ -95,46 +123,49 @@ TEST_F(HnswIndexTest, AddSameCompactIndexReplacesOldEmbeddingWithoutDuplicates) 
   std::vector<float> replacement(kDim, 0.0F);
   replacement[1] = 1.0F;
 
-  index_->Add(0, original.data());
-  index_->Add(0, replacement.data());
+  AddRow(*index_, rows_, 0, original);
+  AddRow(*index_, rows_, 0, replacement);
 
   EXPECT_EQ(index_->Size(), 1U);
-  auto results = index_->Search(replacement.data(), 10);
+  auto results = index_->Search(replacement.data(), 10, rows_.View());
   ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(results[0].first, 0U);
   EXPECT_NEAR(results[0].second, 1.0F, 0.01F);
 }
 
-TEST_F(HnswIndexTest, RepeatedUpdatesAutoCompactAndBoundMemory) {
+TEST_F(HnswIndexTest, RepeatedUpdatesCompactThroughRebuildAndBoundMemory) {
   std::vector<float> vector(kDim, 0.0F);
   for (uint32_t update = 0; update < 5000; ++update) {
     std::fill(vector.begin(), vector.end(), 0.0F);
     vector[update % kDim] = 1.0F;
-    index_->Add(0, vector.data());
+    AddRow(*index_, rows_, 0, vector);
+    if (index_->NeedsCompaction()) {
+      index_->Rebuild(rows_.View(), nullptr);
+    }
   }
 
   EXPECT_EQ(index_->Size(), 1U);
   EXPECT_LT(index_->GetNodeCount(), 64U);
   EXPECT_LT(index_->GetTombstoneCount(), 64U);
   EXPECT_LT(index_->MemoryUsage(), 1024U * 1024U);
-  auto results = index_->Search(vector.data(), 10);
+  auto results = index_->Search(vector.data(), 10, rows_.View());
   ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(results.front().first, 0U);
 }
 
-TEST(HnswIndexCompactionTest, DisabledAutoCompactReportsNeedWithoutRebuilding) {
+TEST(HnswIndexCompactionTest, ReplacementsOnlyTombstoneAndNeedsCompactionReportsTheNeed) {
   constexpr uint32_t kDim = 8;
   HnswIndex::Config config;
   config.m = 8;
   config.ef_construction = 50;
-  config.auto_compact = false;
   HnswIndex index(kDim, CosineDistanceRaw, config);
+  RowMatrix rows(kDim);
 
   std::vector<float> vector(kDim, 0.0F);
   for (uint32_t update = 0; update < 500; ++update) {
     std::fill(vector.begin(), vector.end(), 0.0F);
     vector[update % kDim] = 1.0F;
-    index.Add(0, vector.data());
+    AddRow(index, rows, 0, vector);
   }
 
   EXPECT_EQ(index.Size(), 1U);
@@ -151,16 +182,15 @@ TEST_F(HnswIndexTest, DeletedCandidatesDoNotUnderfillRequestedLiveTopK) {
   HnswIndex index(kDim, CosineDistanceRaw, config);
 
   std::mt19937 rng(7);
-  std::vector<std::vector<float>> vectors;
+  RowMatrix rows(kDim);
   for (uint32_t item = 0; item < 100; ++item) {
-    vectors.push_back(RandomVector(rng));
-    index.Add(item, vectors.back().data());
+    AddRow(index, rows, item, RandomVector(rng));
   }
   for (uint32_t item = 0; item < 95; ++item) {
     index.MarkDeleted(item);
   }
 
-  auto results = index.Search(vectors.back().data(), 5);
+  auto results = index.Search(rows.Row(99), 5, rows.View());
   ASSERT_EQ(results.size(), 5U);
   for (const auto& [compact_index, score] : results) {
     (void)score;
@@ -172,14 +202,11 @@ TEST_F(HnswIndexTest, SearchReturnsTopK) {
   std::mt19937 rng(42);
   constexpr uint32_t kCount = 50;
 
-  std::vector<std::vector<float>> vecs;
   for (uint32_t i = 0; i < kCount; ++i) {
-    auto vec = RandomVector(rng);
-    vecs.push_back(vec);
-    index_->Add(i, vec.data());
+    AddRow(*index_, rows_, i, RandomVector(rng));
   }
 
-  auto results = index_->Search(vecs[0].data(), 5);
+  auto results = index_->Search(rows_.Row(0), 5, rows_.View());
   ASSERT_LE(results.size(), 5U);
   ASSERT_GE(results.size(), 1U);
 
@@ -199,21 +226,21 @@ TEST_F(HnswIndexTest, SearchExcludesDeleted) {
   v2[0] = 0.99F;
   v2[1] = 0.14F;
 
-  index_->Add(0, v1.data());
-  index_->Add(1, v2.data());
+  AddRow(*index_, rows_, 0, v1);
+  AddRow(*index_, rows_, 1, v2);
 
   // Delete the closest match
   index_->MarkDeleted(0);
   EXPECT_EQ(index_->Size(), 1U);
 
-  auto results = index_->Search(v1.data(), 5);
+  auto results = index_->Search(v1.data(), 5, rows_.View());
   ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(results[0].first, 1U);
 }
 
 TEST_F(HnswIndexTest, MarkDeletedTwiceIsHarmless) {
   std::vector<float> vec(kDim, 1.0F);
-  index_->Add(0, vec.data());
+  AddRow(*index_, rows_, 0, vec);
   EXPECT_EQ(index_->Size(), 1U);
 
   index_->MarkDeleted(0);
@@ -229,61 +256,6 @@ TEST_F(HnswIndexTest, MarkDeletedNonExistent) {
   EXPECT_EQ(index_->Size(), 0U);
 }
 
-TEST_F(HnswIndexTest, DeserializeRejectsOversizedDimensionBeforeAllocation) {
-  std::stringstream serialized;
-  const uint32_t magic = 0x48534E57;
-  const uint32_t version = 1;
-  const uint32_t m = 8;
-  const uint32_t ef_construction = 50;
-  const uint32_t ef_search = 20;
-  const uint32_t dimension = 4097;
-  const uint32_t node_count = 1;
-  const uint32_t entry_point = 0;
-  const uint32_t max_level = 0;
-  const uint32_t active_count = 1;
-  for (const uint32_t value :
-       {magic, version, m, ef_construction, ef_search, dimension, node_count, entry_point, max_level, active_count}) {
-    serialized.write(reinterpret_cast<const char*>(&value), sizeof(value));
-  }
-
-  auto result = index_->Deserialize(serialized);
-  EXPECT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kSnapshotLoadFailed);
-}
-
-// A persisted active count that disagrees with the per-node deleted flags used
-// to be adopted verbatim, and the next MarkDeleted then wrapped the unsigned
-// counter, which turns the tombstone ratio into a size_t underflow. The count
-// is derived from the flags the search path actually consults instead.
-TEST_F(HnswIndexTest, DeserializeRecomputesActiveCountFromDeletedFlags) {
-  constexpr uint32_t kCount = 4;
-  for (uint32_t i = 0; i < kCount; ++i) {
-    std::vector<float> vec(kDim, 0.0F);
-    vec[i % kDim] = 1.0F;
-    index_->Add(i, vec.data());
-  }
-
-  std::stringstream serialized;
-  ASSERT_TRUE(index_->Serialize(serialized).has_value());
-
-  // Header layout: magic, version, m, ef_construction, ef_search, dimension,
-  // node_count, entry_point, max_level, active_count.
-  std::string bytes = serialized.str();
-  constexpr size_t kActiveCountOffset = 9 * sizeof(uint32_t);
-  ASSERT_GT(bytes.size(), kActiveCountOffset + sizeof(uint32_t));
-  const uint32_t tampered_active_count = 0;
-  std::memcpy(bytes.data() + kActiveCountOffset, &tampered_active_count, sizeof(tampered_active_count));
-
-  HnswIndex restored(kDim, CosineDistanceRaw, HnswIndex::Config{});
-  std::stringstream input(bytes);
-  ASSERT_TRUE(restored.Deserialize(input).has_value());
-
-  EXPECT_EQ(restored.Size(), kCount);
-  restored.MarkDeleted(0);
-  EXPECT_EQ(restored.Size(), kCount - 1);
-  EXPECT_EQ(restored.GetTombstoneCount(), 1U);
-}
-
 // ============================================================================
 // Recall quality
 // ============================================================================
@@ -294,11 +266,8 @@ TEST_F(HnswIndexTest, RecallAtK10) {
   constexpr uint32_t kTopK = 10;
   constexpr uint32_t kQueries = 20;
 
-  std::vector<std::vector<float>> vecs;
   for (uint32_t i = 0; i < kCount; ++i) {
-    auto vec = RandomVector(rng);
-    vecs.push_back(vec);
-    index_->Add(i, vec.data());
+    AddRow(*index_, rows_, i, RandomVector(rng));
   }
 
   // Compute recall against brute-force
@@ -309,7 +278,7 @@ TEST_F(HnswIndexTest, RecallAtK10) {
     // Brute-force ground truth
     std::vector<std::pair<float, uint32_t>> bf_results;
     for (uint32_t i = 0; i < kCount; ++i) {
-      float score = CosineDistanceRaw(query.data(), vecs[i].data(), kDim);
+      float score = CosineDistanceRaw(query.data(), rows_.Row(i), kDim);
       bf_results.push_back({score, i});
     }
     std::sort(bf_results.begin(), bf_results.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -320,7 +289,7 @@ TEST_F(HnswIndexTest, RecallAtK10) {
     }
 
     // HNSW search
-    auto hnsw_results = index_->Search(query.data(), kTopK);
+    auto hnsw_results = index_->Search(query.data(), kTopK, rows_.View());
 
     uint32_t hits = 0;
     for (const auto& [idx, score] : hnsw_results) {
@@ -398,22 +367,21 @@ TEST(HnswIndexClusteredRecallTest, RecallOnClusteredDataDoesNotPlateau) {
   HnswIndex index(kDim, CosineDistanceRaw, config);
 
   std::uniform_int_distribution<uint32_t> pick_cluster(0, kClusters - 1);
-  std::vector<std::vector<float>> vecs;
-  vecs.reserve(kCount);
+  RowMatrix rows(kDim);
   for (uint32_t i = 0; i < kCount; ++i) {
-    vecs.push_back(perturb(centroids[pick_cluster(rng)]));
-    index.Add(i, vecs[i].data());
+    AddRow(index, rows, i, perturb(centroids[pick_cluster(rng)]));
   }
 
   std::uniform_int_distribution<uint32_t> pick_vector(0, kCount - 1);
   float total_recall = 0.0F;
   for (uint32_t q = 0; q < kQueries; ++q) {
-    const std::vector<float> query = perturb(vecs[pick_vector(rng)]);
+    const float* source = rows.Row(pick_vector(rng));
+    const std::vector<float> query = perturb(std::vector<float>(source, source + kDim));
 
     std::vector<std::pair<float, uint32_t>> exact;
     exact.reserve(kCount);
     for (uint32_t i = 0; i < kCount; ++i) {
-      exact.push_back({CosineDistanceRaw(query.data(), vecs[i].data(), kDim), i});
+      exact.push_back({CosineDistanceRaw(query.data(), rows.Row(i), kDim), i});
     }
     std::partial_sort(exact.begin(), exact.begin() + kTopK, exact.end(),
                       [](const auto& lhs, const auto& rhs) { return lhs.first > rhs.first; });
@@ -424,7 +392,7 @@ TEST(HnswIndexClusteredRecallTest, RecallOnClusteredDataDoesNotPlateau) {
     }
 
     uint32_t hits = 0;
-    for (const auto& [idx, score] : index.Search(query.data(), kTopK)) {
+    for (const auto& [idx, score] : index.Search(query.data(), kTopK, rows.View())) {
       if (truth.count(idx) > 0) {
         ++hits;
       }
@@ -451,75 +419,15 @@ TEST_F(HnswIndexTest, RebuildFromMatrix) {
     v = std::uniform_real_distribution<float>(-1.0F, 1.0F)(rng);
   }
 
-  index_->Rebuild(matrix.data(), kCount, kDim, nullptr);
+  const RowView view{matrix.data(), nullptr, kDim, kCount};
+  index_->Rebuild(view, nullptr);
   EXPECT_EQ(index_->Size(), kCount);
 
   // Search should work
-  auto results = index_->Search(matrix.data(), 5);
+  auto results = index_->Search(matrix.data(), 5, view);
   ASSERT_FALSE(results.empty());
   // First result should be compact_index 0 (the query vector)
   EXPECT_EQ(results[0].first, 0U);
-}
-
-// ============================================================================
-// Serialization
-// ============================================================================
-
-TEST_F(HnswIndexTest, SerializeDeserializeRoundTrip) {
-  std::mt19937 rng(99);
-  constexpr uint32_t kCount = 30;
-
-  std::vector<std::vector<float>> vecs;
-  for (uint32_t i = 0; i < kCount; ++i) {
-    auto vec = RandomVector(rng);
-    vecs.push_back(vec);
-    index_->Add(i, vec.data());
-  }
-
-  // Delete a few
-  index_->MarkDeleted(5);
-  index_->MarkDeleted(15);
-
-  // Serialize
-  std::stringstream ss;
-  auto ser_result = index_->Serialize(ss);
-  ASSERT_TRUE(ser_result.has_value());
-
-  // Deserialize into a new index
-  HnswIndex::Config config;
-  config.m = 8;
-  config.ef_construction = 50;
-  config.ef_search = 20;
-  HnswIndex restored(kDim, CosineDistanceRaw, config);
-  auto deser_result = restored.Deserialize(ss);
-  ASSERT_TRUE(deser_result.has_value());
-
-  EXPECT_EQ(restored.Size(), kCount - 2);
-  EXPECT_EQ(restored.GetNodeCount(), kCount);
-
-  // Search should return same results
-  auto query = RandomVector(rng);
-  auto orig_results = index_->Search(query.data(), 10);
-  auto rest_results = restored.Search(query.data(), 10);
-
-  ASSERT_EQ(orig_results.size(), rest_results.size());
-  for (size_t i = 0; i < orig_results.size(); ++i) {
-    EXPECT_EQ(orig_results[i].first, rest_results[i].first);
-    EXPECT_NEAR(orig_results[i].second, rest_results[i].second, 1e-5F);
-  }
-}
-
-TEST_F(HnswIndexTest, DeserializeInvalidMagic) {
-  std::stringstream ss;
-  uint32_t bad_magic = 0x12345678;
-  ss.write(reinterpret_cast<const char*>(&bad_magic), sizeof(bad_magic));
-  uint32_t version = 1;
-  ss.write(reinterpret_cast<const char*>(&version), sizeof(version));
-
-  HnswIndex::Config config;
-  HnswIndex restored(kDim, CosineDistanceRaw, config);
-  auto result = restored.Deserialize(ss);
-  EXPECT_FALSE(result.has_value());
 }
 
 // ============================================================================
@@ -531,8 +439,7 @@ TEST_F(HnswIndexTest, MaxLevelGrowsWithInsertions) {
 
   // With enough insertions, max_level should be > 0
   for (uint32_t i = 0; i < 200; ++i) {
-    auto vec = RandomVector(rng);
-    index_->Add(i, vec.data());
+    AddRow(*index_, rows_, i, RandomVector(rng));
   }
 
   EXPECT_GT(index_->GetMaxLevel(), 0U);
@@ -547,8 +454,7 @@ TEST_F(HnswIndexTest, RandomLevelStressStaysBounded) {
 
   constexpr uint32_t kInserts = 5000;
   for (uint32_t i = 0; i < kInserts; ++i) {
-    auto vec = RandomVector(rng);
-    index_->Add(i, vec.data());
+    AddRow(*index_, rows_, i, RandomVector(rng));
   }
 
   EXPECT_EQ(index_->Size(), kInserts);
@@ -558,16 +464,16 @@ TEST_F(HnswIndexTest, RandomLevelStressStaysBounded) {
 
   // The index must still answer queries correctly after the stress.
   auto query = RandomVector(rng);
-  auto results = index_->Search(query.data(), 10);
+  auto results = index_->Search(query.data(), 10, rows_.View());
   EXPECT_FALSE(results.empty());
 }
 
 TEST_F(HnswIndexTest, TopKExceedsCount) {
   std::vector<float> vec(kDim, 1.0F);
-  index_->Add(0, vec.data());
-  index_->Add(1, vec.data());
+  AddRow(*index_, rows_, 0, vec);
+  AddRow(*index_, rows_, 1, vec);
 
-  auto results = index_->Search(vec.data(), 100);
+  auto results = index_->Search(vec.data(), 100, rows_.View());
   EXPECT_EQ(results.size(), 2U);
 }
 
@@ -588,10 +494,11 @@ TEST_F(HnswIndexTest, DotProductMetric) {
   v2[0] = 0.5F;
   v2[1] = 0.5F;
 
-  dot_index.Add(0, v1.data());
-  dot_index.Add(1, v2.data());
+  RowMatrix rows(kDim);
+  AddRow(dot_index, rows, 0, v1);
+  AddRow(dot_index, rows, 1, v2);
 
-  auto results = dot_index.Search(v1.data(), 2);
+  auto results = dot_index.Search(v1.data(), 2, rows.View());
   ASSERT_EQ(results.size(), 2U);
   EXPECT_EQ(results[0].first, 0U);  // Self is most similar
 }
@@ -610,11 +517,12 @@ TEST_F(HnswIndexTest, L2SimilarityMetric) {
   std::vector<float> v3(kDim, 0.0F);
   v3[0] = -1.0F;
 
-  l2_index.Add(0, v1.data());
-  l2_index.Add(1, v2.data());
-  l2_index.Add(2, v3.data());
+  RowMatrix rows(kDim);
+  AddRow(l2_index, rows, 0, v1);
+  AddRow(l2_index, rows, 1, v2);
+  AddRow(l2_index, rows, 2, v3);
 
-  auto results = l2_index.Search(v1.data(), 3);
+  auto results = l2_index.Search(v1.data(), 3, rows.View());
   ASSERT_EQ(results.size(), 3U);
   EXPECT_EQ(results[0].first, 0U);  // Self
   EXPECT_EQ(results[1].first, 1U);  // Closest

@@ -181,6 +181,10 @@ class TieredVectorStore {
   /// Rebuild the HNSW index on main_.matrix
   void RebuildMainIndex();
 
+  /// main_.matrix as the index reads it. Main rows change only in Merge and
+  /// RebuildMain, which rebuild the index, so no row is replaced under it.
+  RowView MainRows() const;
+
   /// Compute L2 norm of a vector
   static float ComputeNorm(const float* vec, uint32_t dim);
 

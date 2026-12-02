@@ -2,9 +2,8 @@
  * @file ivf_ann_adapter.h
  * @brief Adapter that wraps IvfIndex behind the AnnIndex interface
  *
- * IvfIndex has a different API shape (requires external matrix/norms
- * for Search), so this adapter bridges the gap by holding a reference
- * to VectorStore for the data it needs.
+ * IvfIndex has a different API shape (it takes the matrix and norms as
+ * separate arguments), so this adapter unpacks the RowView each call is handed.
  *
  * This allows SimilarityEngine to use IvfIndex through the same
  * AnnIndex interface as HnswIndex.
@@ -12,17 +11,15 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
-#include <iostream>
 #include <memory>
+#include <utility>
 #include <vector>
 
-#include "utils/error.h"
-#include "utils/expected.h"
 #include "vectors/ann_index.h"
 #include "vectors/distance_simd.h"
 #include "vectors/ivf_index.h"
-#include "vectors/vector_store.h"
 
 namespace nvecd::vectors {
 
@@ -30,53 +27,46 @@ namespace nvecd::vectors {
  * @brief AnnIndex adapter for IvfIndex
  *
  * Wraps IvfIndex to conform to the AnnIndex interface.
- * Requires a non-owning reference to VectorStore for Search operations
- * (IvfIndex needs external matrix/norms data).
  */
 class IvfAnnAdapter : public AnnIndex {
  public:
   /**
    * @brief Construct adapter
    * @param ivf The underlying IvfIndex (takes ownership)
-   * @param vector_store Non-owning reference to VectorStore (must outlive this object)
    * @param dimension Vector dimension
    */
-  IvfAnnAdapter(std::unique_ptr<IvfIndex> ivf, VectorStore* vector_store, uint32_t dimension)
-      : ivf_(std::move(ivf)), vector_store_(vector_store) {
-    ivf_->Reset(dimension);
-  }
+  IvfAnnAdapter(std::unique_ptr<IvfIndex> ivf, uint32_t dimension) : ivf_(std::move(ivf)) { ivf_->Reset(dimension); }
 
-  void Add(uint32_t compact_index, const float* vector) override {
+  void Add(uint32_t compact_index, const RowView& rows) override {
     // An overwrite keeps its compact index, so the previous embedding is
     // retired from every tier before the new one is buffered.
     ivf_->RemoveVector(static_cast<size_t>(compact_index));
-    ivf_->AppendToBuffer(static_cast<size_t>(compact_index), vector);
+    ivf_->AppendToBuffer(static_cast<size_t>(compact_index), rows.base + static_cast<size_t>(compact_index) * rows.dim);
   }
 
   void MarkDeleted(uint32_t compact_index) override { ivf_->RemoveVector(static_cast<size_t>(compact_index)); }
 
-  std::vector<std::pair<uint32_t, float>> Search(const float* query, uint32_t top_k) const override {
+  std::vector<std::pair<uint32_t, float>> Search(const float* query, uint32_t top_k,
+                                                 const RowView& rows) const override {
     if (top_k == 0 || query == nullptr) {
       return {};
     }
-    auto snap = vector_store_->GetCompactSnapshot();
-    if (snap.count == 0 || snap.matrix == nullptr) {
+    if (rows.count == 0 || rows.base == nullptr) {
       return {};
     }
 
     // Read the query at the dimension the index is bound to, never at the
-    // store's current one: the caller validated the query against the bound
-    // dimension, while a concurrent Clear/SetVector can move the store's. When
-    // the two disagree the index is not bound to this corpus, so there is no
+    // rows' width: the caller validated the query against the bound dimension.
+    // When the two disagree the index is not bound to these rows, so there is no
     // correct result and neither buffer may be strided.
     const uint32_t dimension = ivf_->GetDimension();
-    if (dimension == 0 || static_cast<size_t>(dimension) != snap.dim) {
+    if (dimension == 0 || static_cast<size_t>(dimension) != rows.dim) {
       return {};
     }
     float query_norm = simd::GetOptimalImpl().l2_norm(query, dimension);
 
     auto ivf_results =
-        ivf_->Search(query, query_norm, snap.matrix, snap.norms, snap.count, dimension, static_cast<size_t>(top_k));
+        ivf_->Search(query, query_norm, rows.base, rows.norms, rows.count, dimension, static_cast<size_t>(top_k));
 
     std::vector<std::pair<uint32_t, float>> results;
     results.reserve(ivf_results.size());
@@ -86,8 +76,8 @@ class IvfAnnAdapter : public AnnIndex {
     return results;
   }
 
-  void Rebuild(const float* all_vectors, uint32_t count, uint32_t dimension,
-               const std::vector<bool>* deleted) override {
+  void Rebuild(const RowView& rows, const std::vector<bool>* deleted) override {
+    const auto dimension = static_cast<uint32_t>(rows.dim);
     // Adopt the caller's dimension so Search (query_norm / stride) matches the
     // real data dimension even when the index was provisionally constructed for
     // a different configured default_dimension. This has to happen before the
@@ -95,17 +85,17 @@ class IvfAnnAdapter : public AnnIndex {
     // rebound ahead of the first insert, and leaving the constructed dimension
     // in place there makes AppendToBuffer read past the caller's vector.
     ivf_->Reset(dimension);
-    if (count == 0 || all_vectors == nullptr) {
+    if (rows.count == 0 || rows.base == nullptr) {
       return;  // Dimension-only rebind: nothing to buffer yet.
     }
     // Live rows go to the write buffer, where they are searchable at once.
     // Training is left to the engine's trainer, which applies the train
     // threshold off the request path.
-    for (uint32_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < rows.count; ++i) {
       if (deleted != nullptr && i < deleted->size() && (*deleted)[i]) {
         continue;
       }
-      ivf_->AppendToBuffer(static_cast<size_t>(i), all_vectors + static_cast<size_t>(i) * dimension);
+      ivf_->AppendToBuffer(i, rows.base + i * rows.dim);
     }
   }
 
@@ -129,17 +119,7 @@ class IvfAnnAdapter : public AnnIndex {
 
   uint32_t Dimension() const override { return ivf_->GetDimension(); }
 
-  utils::Expected<void, utils::Error> Serialize(std::ostream& /*out*/) const override {
-    // The IVF layout is not persisted: it is retrained from the restored vector
-    // store on startup, so there is nothing to serialize here.
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kNotImplemented, "IVF serialization via AnnIndex not supported"));
-  }
-
-  utils::Expected<void, utils::Error> Deserialize(std::istream& /*in*/) override {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kNotImplemented, "IVF deserialization via AnnIndex not supported"));
-  }
+  size_t MemoryUsage() const override { return sizeof(*this) + ivf_->MemoryUsage(); }
 
   /// @brief Access the underlying IvfIndex directly
   IvfIndex* GetIvfIndex() { return ivf_.get(); }
@@ -157,7 +137,6 @@ class IvfAnnAdapter : public AnnIndex {
 
  private:
   std::unique_ptr<IvfIndex> ivf_;
-  VectorStore* vector_store_;
 };
 
 }  // namespace nvecd::vectors

@@ -12,6 +12,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -22,6 +24,7 @@
 #include "config/config.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "vectors/ann_index.h"
 
 namespace nvecd::vectors {
 
@@ -175,8 +178,17 @@ class VectorStore {
    */
   void Clear();
 
-  /** Exchange snapshot-managed state with a staged vector store. */
+  /** Exchange snapshot-managed state with a staged vector store. The row-replace observer stays. */
   void SwapState(VectorStore& other);
+
+  /// Called under the exclusive lock just before a row is overwritten in place:
+  /// an update of an existing id, or a freed slot taken by a new id. Not called
+  /// when every row moves (compaction, Clear, SwapState); those advance the
+  /// generation instead. Must not call back into the store.
+  using RowReplaceObserver = std::function<void(size_t compact_index, const float* old_row)>;
+
+  /// Install the single observer; an empty function removes it.
+  void SetRowReplaceObserver(RowReplaceObserver observer);
 
   /**
    * @brief Get vector store statistics
@@ -275,6 +287,9 @@ class VectorStore {
      * @return True if the slot is deleted
      */
     bool IsDeleted(size_t idx) const { return deleted != nullptr && idx < deleted->size() && (*deleted)[idx]; }
+
+    /// The rows and norms as an ANN index reads them; valid while the snapshot lives.
+    RowView Rows() const { return RowView{matrix, norms, dim, count}; }
   };
 
   /**
@@ -337,6 +352,8 @@ class VectorStore {
   std::vector<size_t> free_slots_;  ///< Reusable tombstone slots (LIFO)
   size_t active_count_ = 0;         ///< Number of non-deleted vectors
   size_t tombstone_count_ = 0;      ///< Number of deleted slots
+
+  RowReplaceObserver row_replace_observer_;  ///< Guarded by mutex_
 };
 
 }  // namespace nvecd::vectors
