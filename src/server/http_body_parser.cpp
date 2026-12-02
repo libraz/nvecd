@@ -119,6 +119,14 @@ utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const j
   return std::optional<std::string>(it->get<std::string>());
 }
 
+utils::Expected<const json*, utils::Error> RequiredField(const json& body, const char* field) {
+  const auto it = body.find(field);
+  if (it == body.end()) {
+    return utils::MakeUnexpected(FieldError("Missing required field: " + std::string(field)));
+  }
+  return &*it;
+}
+
 utils::Expected<std::string, utils::Error> RequiredString(const json& body, const char* field) {
   auto value = OptionalString(body, field);
   if (!value) {
@@ -237,11 +245,11 @@ utils::Expected<void, utils::Error> DiversifyField(const json& body, Command& co
   if (!field) {
     return utils::MakeUnexpected(field.error());
   }
-  const auto limit_field = it->find("limit");
-  if (limit_field == it->end()) {
-    return utils::MakeUnexpected(FieldError("Missing required field: limit"));
+  const auto limit_field = RequiredField(*it, "limit");
+  if (!limit_field) {
+    return utils::MakeUnexpected(limit_field.error());
   }
-  const auto limit = JsonInteger(*limit_field);
+  const auto limit = JsonInteger(**limit_field);
   if (!limit) {
     return utils::MakeUnexpected(FieldError("Field 'limit' must be an integer"));
   }
@@ -350,14 +358,14 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
     return utils::MakeUnexpected(FieldError("Request body must be a JSON object"));
   }
   if (auto fields = CheckFields(body, {"ctx", "id", "type", "score", "timestamp"}); !fields) {
-    return utils::MakeUnexpected(FieldError(fields.error().message()));
+    return utils::MakeUnexpected(fields.error());
   }
   auto ctx = RequiredString(body, "ctx");
   auto id = RequiredString(body, "id");
   auto type_str = RequiredString(body, "type");
   for (const auto* field : {&ctx, &id, &type_str}) {
     if (!*field) {
-      return utils::MakeUnexpected(FieldError(field->error().message()));
+      return utils::MakeUnexpected(field->error());
     }
   }
 

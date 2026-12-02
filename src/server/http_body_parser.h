@@ -41,6 +41,9 @@ utils::Expected<void, utils::Error> CheckFields(const nlohmann::json& body,
 /// Read an optional string field; absent yields nullopt, any other type is an error.
 utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const nlohmann::json& body, const char* field);
 
+/// Locate a required field of any type; the pointer stays valid as long as @p body does.
+utils::Expected<const nlohmann::json*, utils::Error> RequiredField(const nlohmann::json& body, const char* field);
+
 /// Read a required string field.
 utils::Expected<std::string, utils::Error> RequiredString(const nlohmann::json& body, const char* field);
 

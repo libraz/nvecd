@@ -272,6 +272,10 @@ void SetRefusalHeaders(httplib::Response& res, const WriteAdmission& refusal) {
   }
 }
 
+int64_t NowUnixSeconds() {
+  return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
 bool LoadInProgress(const HandlerContext* handler_context) {
   return handler_context != nullptr && handler_context->loading.load(std::memory_order_acquire);
 }
@@ -451,9 +455,25 @@ std::optional<CommandType> HttpServer::RouteCommand(const httplib::Request& req)
   return found->second;
 }
 
-void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler) {
+void HttpServer::InvokeHandler(RouteHandler handler, const char* guard_name, const httplib::Request& req,
+                               httplib::Response& res) {
+  if (guard_name == nullptr) {
+    (this->*handler)(req, res);
+    return;
+  }
+  // Safety net at httplib library boundary - catches unexpected exceptions only
+  try {
+    (this->*handler)(req, res);
+  } catch (const std::exception& e) {
+    spdlog::error("Unexpected exception in {}: {}", guard_name, e.what());
+    SendError(res, kHttpInternalServerError, "Internal server error");
+  }
+}
+
+void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
+                               const char* guard_name) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
-  auto invoke = [this, command, handler](const httplib::Request& req, httplib::Response& res) {
+  auto invoke = [this, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
     // Accounted on every exit path, including the rejection below.
     CommandStatsScope stats_scope(EffectiveStats(), command);
 
@@ -466,7 +486,7 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
       return;
     }
 
-    (this->*handler)(req, res);
+    InvokeHandler(handler, guard_name, req, res);
 
     if (res.status >= kHttpOk && res.status < kHttpBadRequest) {
       stats_scope.MarkSucceeded();
@@ -476,15 +496,15 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
 }
 
 void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command,
-                                    RouteHandler handler) {
+                                    RouteHandler handler, const char* guard_name) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
-  auto invoke = [this, command, handler](const httplib::Request& req, httplib::Response& res) {
+  auto invoke = [this, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
     if (GetCommandPrivilege(command) != CommandPrivilege::kRead && !IsAuthorized(req)) {
       CountWholeRequestFailure(command);
       SendError(res, kHttpUnauthorized, "Authentication required");
       return;
     }
-    (this->*handler)(req, res);
+    InvokeHandler(handler, guard_name, req, res);
   };
   RegisterHandler(method, path, std::move(invoke));
 }
@@ -515,45 +535,54 @@ void HttpServer::SetupRoutes() {
   // cannot drift apart on either.
 
   // nvecd-specific operations
-  RegisterRoute(RouteMethod::kPost, "/event", CommandType::kEvent, &HttpServer::HandleEvent);
-  RegisterBatchRoute(RouteMethod::kPost, "/events", CommandType::kEvent, &HttpServer::HandleEvents);
-  RegisterRoute(RouteMethod::kPost, "/vecset", CommandType::kVecset, &HttpServer::HandleVecset);
-  RegisterRoute(RouteMethod::kDelete, "/vecset", CommandType::kVecdel, &HttpServer::HandleVecdel);
-  RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset);
-  RegisterRoute(RouteMethod::kDelete, "/item", CommandType::kItemdel, &HttpServer::HandleItemdel);
-  RegisterRoute(RouteMethod::kDelete, "/context", CommandType::kCtxdel, &HttpServer::HandleCtxdel);
-  RegisterRoute(RouteMethod::kGet, "/context", CommandType::kCtxget, &HttpServer::HandleCtxget);
-  RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim);
-  RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv);
-  RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec);
-  RegisterRoute(RouteMethod::kPost, "/top", CommandType::kTop, &HttpServer::HandleTop);
+  RegisterRoute(RouteMethod::kPost, "/event", CommandType::kEvent, &HttpServer::HandleEvent, "HandleEvent");
+  RegisterBatchRoute(RouteMethod::kPost, "/events", CommandType::kEvent, &HttpServer::HandleEvents, "HandleEvents");
+  RegisterRoute(RouteMethod::kPost, "/vecset", CommandType::kVecset, &HttpServer::HandleVecset, "HandleVecset");
+  RegisterRoute(RouteMethod::kDelete, "/vecset", CommandType::kVecdel, &HttpServer::HandleVecdel, "HandleVecdel");
+  RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset, "HandleMetaset");
+  RegisterRoute(RouteMethod::kDelete, "/item", CommandType::kItemdel, &HttpServer::HandleItemdel, "HandleItemdel");
+  RegisterRoute(RouteMethod::kDelete, "/context", CommandType::kCtxdel, &HttpServer::HandleCtxdel, "HandleCtxdel");
+  RegisterRoute(RouteMethod::kGet, "/context", CommandType::kCtxget, &HttpServer::HandleCtxget, "HandleCtxget");
+  RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim, "HandleSim");
+  RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv, "HandleSimv");
+  RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec, "HandleRec");
+  RegisterRoute(RouteMethod::kPost, "/top", CommandType::kTop, &HttpServer::HandleTop, "HandleTop");
 
   // MygramDB-compatible operations
-  RegisterRoute(RouteMethod::kGet, "/info", CommandType::kInfo, &HttpServer::HandleInfo);
-  RegisterRoute(RouteMethod::kGet, "/config", CommandType::kConfigShow, &HttpServer::HandleConfig);
+  RegisterRoute(RouteMethod::kGet, "/info", CommandType::kInfo, &HttpServer::HandleInfo, "HandleInfo");
+  RegisterRoute(RouteMethod::kGet, "/config", CommandType::kConfigShow, &HttpServer::HandleConfig, "HandleConfig");
 
   // Cache management
-  RegisterRoute(RouteMethod::kGet, "/cache/stats", CommandType::kCacheStats, &HttpServer::HandleCacheStats);
-  RegisterRoute(RouteMethod::kPost, "/cache/clear", CommandType::kCacheClear, &HttpServer::HandleCacheClear);
-  RegisterRoute(RouteMethod::kPost, "/cache/enable", CommandType::kCacheEnable, &HttpServer::HandleCacheEnable);
-  RegisterRoute(RouteMethod::kPost, "/cache/disable", CommandType::kCacheDisable, &HttpServer::HandleCacheDisable);
+  RegisterRoute(RouteMethod::kGet, "/cache/stats", CommandType::kCacheStats, &HttpServer::HandleCacheStats,
+                "HandleCacheStats");
+  RegisterRoute(RouteMethod::kPost, "/cache/clear", CommandType::kCacheClear, &HttpServer::HandleCacheClear,
+                "HandleCacheClear");
+  RegisterRoute(RouteMethod::kPost, "/cache/enable", CommandType::kCacheEnable, &HttpServer::HandleCacheEnable,
+                "HandleCacheEnable");
+  RegisterRoute(RouteMethod::kPost, "/cache/disable", CommandType::kCacheDisable, &HttpServer::HandleCacheDisable,
+                "HandleCacheDisable");
 
   // Snapshot management
-  RegisterRoute(RouteMethod::kPost, "/dump/save", CommandType::kDumpSave, &HttpServer::HandleDumpSave);
-  RegisterRoute(RouteMethod::kPost, "/dump/load", CommandType::kDumpLoad, &HttpServer::HandleDumpLoad);
-  RegisterRoute(RouteMethod::kPost, "/dump/verify", CommandType::kDumpVerify, &HttpServer::HandleDumpVerify);
-  RegisterRoute(RouteMethod::kPost, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo);
-  RegisterRoute(RouteMethod::kGet, "/dump/status", CommandType::kDumpStatus, &HttpServer::HandleDumpStatus);
+  RegisterRoute(RouteMethod::kPost, "/dump/save", CommandType::kDumpSave, &HttpServer::HandleDumpSave,
+                "HandleDumpSave");
+  RegisterRoute(RouteMethod::kPost, "/dump/load", CommandType::kDumpLoad, &HttpServer::HandleDumpLoad,
+                "HandleDumpLoad");
+  RegisterRoute(RouteMethod::kPost, "/dump/verify", CommandType::kDumpVerify, &HttpServer::HandleDumpVerify,
+                "HandleDumpVerify");
+  RegisterRoute(RouteMethod::kPost, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo,
+                "HandleDumpInfo");
+  RegisterRoute(RouteMethod::kGet, "/dump/status", CommandType::kDumpStatus, &HttpServer::HandleDumpStatus,
+                "HandleDumpStatus");
 
   // Replication
   RegisterRoute(RouteMethod::kGet, "/replication/status", CommandType::kReplicationStatus,
-                &HttpServer::HandleReplicationStatus);
+                &HttpServer::HandleReplicationStatus, "a replication route");
   RegisterRoute(RouteMethod::kPost, "/replication/follow", CommandType::kReplicationFollow,
-                &HttpServer::HandleReplicationFollow);
+                &HttpServer::HandleReplicationFollow, "a replication route");
   RegisterRoute(RouteMethod::kPost, "/replication/promote", CommandType::kReplicationPromote,
-                &HttpServer::HandleReplicationPromote);
+                &HttpServer::HandleReplicationPromote, "a replication route");
   RegisterRoute(RouteMethod::kPost, "/replication/handover", CommandType::kReplicationHandover,
-                &HttpServer::HandleReplicationHandover);
+                &HttpServer::HandleReplicationHandover, "a replication route");
 
   // Debug mode
   RegisterRoute(RouteMethod::kPost, "/debug/on", CommandType::kDebugOn, &HttpServer::HandleDebugOn);
@@ -743,6 +772,15 @@ void HttpServer::SendError(httplib::Response& res, int status_code, const std::s
   SendJson(res, status_code, error_obj);
 }
 
+void HttpServer::SendFailure(httplib::Response& res, const utils::Error& error) {
+  SendError(res, ErrorCodeToHttpStatus(error.code()), error.message());
+}
+
+void HttpServer::SendRefusal(httplib::Response& res, const WriteAdmission& refusal) {
+  SetRefusalHeaders(res, refusal);
+  SendError(res, refusal.http_status, refusal.message);
+}
+
 bool HttpServer::IsAuthorized(const httplib::Request& req) const {
   // No password configured: every request is authorized (matches TCP behavior).
   if (config_.requirepass.empty()) {
@@ -785,8 +823,7 @@ bool HttpServer::IsAuthorized(const httplib::Request& req) const {
 void HttpServer::HandleHealth(const httplib::Request& /*req*/, httplib::Response& res) {
   json response;
   response["status"] = "ok";
-  response["timestamp"] =
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  response["timestamp"] = NowUnixSeconds();
 
   SendJson(res, kHttpOk, response);
 }
@@ -796,8 +833,7 @@ void HttpServer::HandleHealthLive(const httplib::Request& /*req*/, httplib::Resp
   // This is used by orchestrators (Kubernetes, Docker) to detect deadlocks
   json response;
   response["status"] = "alive";
-  response["timestamp"] =
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  response["timestamp"] = NowUnixSeconds();
 
   SendJson(res, kHttpOk, response);
 }
@@ -810,17 +846,13 @@ void HttpServer::HandleHealthReady(const httplib::Request& /*req*/, httplib::Res
   if (is_ready) {
     response["status"] = "ready";
     response["loading"] = false;
-    response["timestamp"] =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    SendJson(res, kHttpOk, response);
   } else {
     response["status"] = "not_ready";
     response["loading"] = true;
     response["reason"] = "Server is loading";
-    response["timestamp"] =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    SendJson(res, kHttpServiceUnavailable, response);
   }
+  response["timestamp"] = NowUnixSeconds();
+  SendJson(res, is_ready ? kHttpOk : kHttpServiceUnavailable, response);
 }
 
 void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -840,21 +872,14 @@ void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::R
   if (!reason.empty()) {
     response["reason"] = reason;
   }
-  response["timestamp"] =
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  response["timestamp"] = NowUnixSeconds();
   SendJson(res, reason.empty() ? kHttpOk : kHttpServiceUnavailable, response);
 }
 
 void HttpServer::SendReplicationReply(httplib::Response& res,
                                       const std::function<handlers::ReplicationHttpReply()>& handle) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    const auto reply = handle();
-    SendJson(res, reply.status, reply.body);
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in a replication route: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
-  }
+  const auto reply = handle();
+  SendJson(res, reply.status, reply.body);
 }
 
 void HttpServer::HandleReplicationStatus(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -880,8 +905,7 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
   // Overall status
   bool is_loading = (loading_ != nullptr && loading_->load());
   response["status"] = is_loading ? "degraded" : "healthy";
-  response["timestamp"] =
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  response["timestamp"] = NowUnixSeconds();
 
   const ServerStats& effective_stats = EffectiveStats();
   response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
@@ -936,160 +960,153 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
 //
 
 void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    json response;
+  json response;
 
-    // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
-    const ServerStats& effective_stats = EffectiveStats();
+  // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
+  const ServerStats& effective_stats = EffectiveStats();
 
-    // Server info
-    response["server"] = "nvecd";
-    response["version"] = nvecd::Version::String();
-    response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
+  // Server info
+  response["server"] = "nvecd";
+  response["version"] = nvecd::Version::String();
+  response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
 
-    // Statistics (direct field access from simple ServerStats)
-    response["total_requests"] = effective_stats.total_commands.load();
-    response["total_commands_processed"] = effective_stats.total_commands.load();
-    response["failed_commands"] = effective_stats.failed_commands.load();
-    response["wal_replay_records_skipped"] = effective_stats.wal_replay_records_skipped.load();
+  // Statistics (direct field access from simple ServerStats)
+  response["total_requests"] = effective_stats.total_commands.load();
+  response["total_commands_processed"] = effective_stats.total_commands.load();
+  response["failed_commands"] = effective_stats.failed_commands.load();
+  response["wal_replay_records_skipped"] = effective_stats.wal_replay_records_skipped.load();
 
-    // Same per-group figures as the TCP INFO Commandstats section.
-    json commandstats = json::object();
-    for (const auto& stat : effective_stats.CommandGroupStats()) {
-      commandstats[std::string(CommandGroupName(stat.group))] = {{"calls", stat.calls}, {"failed", stat.failed}};
+  // Same per-group figures as the TCP INFO Commandstats section.
+  json commandstats = json::object();
+  for (const auto& stat : effective_stats.CommandGroupStats()) {
+    commandstats[std::string(CommandGroupName(stat.group))] = {{"calls", stat.calls}, {"failed", stat.failed}};
+  }
+  response["commandstats"] = commandstats;
+
+  // Memory statistics, computed by the same routine TCP INFO uses.
+  const auto memory_figures =
+      handler_context_ != nullptr ? handlers::GatherMemoryFigures(*handler_context_) : handlers::MemoryFigures{};
+  const size_t event_memory = memory_figures.events_bytes;
+  const size_t vector_memory = memory_figures.vectors_bytes;
+  const size_t co_memory = memory_figures.co_index_bytes;
+
+  // Process memory information (retrieved early for peak memory fields)
+  auto proc_info = utils::GetProcessMemoryInfo();
+
+  json memory_obj;
+  // Vector matrix only, as TCP INFO reports it; store totals follow separately.
+  memory_obj["used_memory_bytes"] = memory_figures.vector_matrix_bytes;
+  memory_obj["used_memory_human"] = utils::FormatBytes(memory_figures.vector_matrix_bytes);
+  memory_obj["used_memory_stores_bytes"] = memory_figures.StoresTotal();
+  memory_obj["peak_memory_bytes"] = proc_info ? proc_info->peak_rss_bytes : 0;
+  memory_obj["peak_memory_human"] = utils::FormatBytes(proc_info ? proc_info->peak_rss_bytes : 0);
+  memory_obj["used_memory_events"] = utils::FormatBytes(event_memory);
+  memory_obj["used_memory_vectors"] = utils::FormatBytes(vector_memory);
+  memory_obj["used_memory_co_occurrence"] = utils::FormatBytes(co_memory);
+  memory_obj["ann_index_bytes"] = memory_figures.ann_index_bytes;
+  memory_obj["ann_stash_bytes"] = memory_figures.ann_stash_bytes;
+  memory_obj["memory_limit_bytes"] = memory_figures.memory_limit_bytes;
+  memory_obj["memory_limited"] = memory_figures.memory_limited ? 1 : 0;
+
+  // System memory information
+  auto sys_info = utils::GetSystemMemoryInfo();
+  if (sys_info) {
+    memory_obj["total_system_memory"] = sys_info->total_physical_bytes;
+    memory_obj["total_system_memory_human"] = utils::FormatBytes(sys_info->total_physical_bytes);
+    memory_obj["available_system_memory"] = sys_info->available_physical_bytes;
+    memory_obj["available_system_memory_human"] = utils::FormatBytes(sys_info->available_physical_bytes);
+    if (sys_info->total_physical_bytes > 0) {
+      double usage_ratio = 1.0 - static_cast<double>(sys_info->available_physical_bytes) /
+                                     static_cast<double>(sys_info->total_physical_bytes);
+      memory_obj["system_memory_usage_ratio"] = usage_ratio;
     }
-    response["commandstats"] = commandstats;
+  }
 
-    // Memory statistics, computed by the same routine TCP INFO uses.
-    const auto memory_figures =
-        handler_context_ != nullptr ? handlers::GatherMemoryFigures(*handler_context_) : handlers::MemoryFigures{};
-    const size_t event_memory = memory_figures.events_bytes;
-    const size_t vector_memory = memory_figures.vectors_bytes;
-    const size_t co_memory = memory_figures.co_index_bytes;
+  // Process memory details
+  if (proc_info) {
+    memory_obj["process_rss"] = proc_info->rss_bytes;
+    memory_obj["process_rss_human"] = utils::FormatBytes(proc_info->rss_bytes);
+    memory_obj["process_rss_peak"] = proc_info->peak_rss_bytes;
+    memory_obj["process_rss_peak_human"] = utils::FormatBytes(proc_info->peak_rss_bytes);
+  }
 
-    // Process memory information (retrieved early for peak memory fields)
-    auto proc_info = utils::GetProcessMemoryInfo();
+  // Memory health status
+  auto health = sys_info ? utils::GetMemoryHealthStatus(*sys_info) : utils::MemoryHealthStatus::UNKNOWN;
+  memory_obj["memory_health"] = utils::MemoryHealthStatusToString(health);
 
-    json memory_obj;
-    // Vector matrix only, as TCP INFO reports it; store totals follow separately.
-    memory_obj["used_memory_bytes"] = memory_figures.vector_matrix_bytes;
-    memory_obj["used_memory_human"] = utils::FormatBytes(memory_figures.vector_matrix_bytes);
-    memory_obj["used_memory_stores_bytes"] = memory_figures.StoresTotal();
-    memory_obj["peak_memory_bytes"] = proc_info ? proc_info->peak_rss_bytes : 0;
-    memory_obj["peak_memory_human"] = utils::FormatBytes(proc_info ? proc_info->peak_rss_bytes : 0);
-    memory_obj["used_memory_events"] = utils::FormatBytes(event_memory);
-    memory_obj["used_memory_vectors"] = utils::FormatBytes(vector_memory);
-    memory_obj["used_memory_co_occurrence"] = utils::FormatBytes(co_memory);
-    memory_obj["ann_index_bytes"] = memory_figures.ann_index_bytes;
-    memory_obj["ann_stash_bytes"] = memory_figures.ann_stash_bytes;
-    memory_obj["memory_limit_bytes"] = memory_figures.memory_limit_bytes;
-    memory_obj["memory_limited"] = memory_figures.memory_limited ? 1 : 0;
+  response["memory"] = memory_obj;
 
-    // System memory information
-    auto sys_info = utils::GetSystemMemoryInfo();
-    if (sys_info) {
-      memory_obj["total_system_memory"] = sys_info->total_physical_bytes;
-      memory_obj["total_system_memory_human"] = utils::FormatBytes(sys_info->total_physical_bytes);
-      memory_obj["available_system_memory"] = sys_info->available_physical_bytes;
-      memory_obj["available_system_memory_human"] = utils::FormatBytes(sys_info->available_physical_bytes);
-      if (sys_info->total_physical_bytes > 0) {
-        double usage_ratio = 1.0 - static_cast<double>(sys_info->available_physical_bytes) /
-                                       static_cast<double>(sys_info->total_physical_bytes);
-        memory_obj["system_memory_usage_ratio"] = usage_ratio;
-      }
-    }
+  // Store statistics
+  json stores_obj;
 
-    // Process memory details
-    if (proc_info) {
-      memory_obj["process_rss"] = proc_info->rss_bytes;
-      memory_obj["process_rss_human"] = utils::FormatBytes(proc_info->rss_bytes);
-      memory_obj["process_rss_peak"] = proc_info->peak_rss_bytes;
-      memory_obj["process_rss_peak_human"] = utils::FormatBytes(proc_info->peak_rss_bytes);
-    }
+  if (handler_context_ != nullptr && handler_context_->event_store) {
+    auto event_stats = handler_context_->event_store->GetStatistics();
+    json event_obj;
+    event_obj["contexts"] = event_stats.active_contexts;
+    event_obj["total_events"] = event_stats.total_events;
+    event_obj["deleted_items"] = event_stats.deleted_items;
+    event_obj["deleted_item_events_dropped"] = event_stats.deleted_item_events_dropped;
+    stores_obj["event_store"] = event_obj;
+  }
 
-    // Memory health status
-    auto health = sys_info ? utils::GetMemoryHealthStatus(*sys_info) : utils::MemoryHealthStatus::UNKNOWN;
-    memory_obj["memory_health"] = utils::MemoryHealthStatusToString(health);
+  if (handler_context_ != nullptr && handler_context_->vector_store) {
+    auto vector_stats = handler_context_->vector_store->GetStatistics();
+    json vector_obj;
+    vector_obj["vectors"] = vector_stats.vector_count;
+    vector_obj["dimension"] = vector_stats.dimension;
+    stores_obj["vector_store"] = vector_obj;
+  }
 
-    response["memory"] = memory_obj;
+  if (handler_context_ != nullptr && handler_context_->co_index) {
+    auto co_stats = handler_context_->co_index->GetStatistics();
+    json co_obj;
+    co_obj["tracked_ids"] = co_stats.tracked_ids;
+    stores_obj["co_index"] = co_obj;
+  }
 
-    // Store statistics
-    json stores_obj;
+  response["stores"] = stores_obj;
 
-    if (handler_context_ != nullptr && handler_context_->event_store) {
-      auto event_stats = handler_context_->event_store->GetStatistics();
-      json event_obj;
-      event_obj["contexts"] = event_stats.active_contexts;
-      event_obj["total_events"] = event_stats.total_events;
-      event_obj["deleted_items"] = event_stats.deleted_items;
-      event_obj["deleted_item_events_dropped"] = event_stats.deleted_item_events_dropped;
-      stores_obj["event_store"] = event_obj;
-    }
+  // Same figures and names as the TCP INFO Maintenance section.
+  const auto maintenance = handler_context_ != nullptr ? handlers::GatherMaintenanceFigures(*handler_context_)
+                                                       : handlers::MaintenanceFigures{};
+  json maintenance_obj;
+  maintenance_obj["decay_runs"] = maintenance.decay_runs;
+  maintenance_obj["decay_last_duration_ms"] = handlers::DecayLastDurationMs(maintenance);
+  maintenance_obj["decay_last_time"] = maintenance.decay_last_time;
+  maintenance_obj["co_pairs"] = maintenance.co_pairs;
+  maintenance_obj["sweep_passes"] = maintenance.sweep_passes;
+  maintenance_obj["sweep_removed"] = maintenance.sweep_removed;
+  maintenance_obj["contexts_evicted"] = maintenance.contexts_evicted;
+  maintenance_obj["context_states_evicted"] = maintenance.context_states_evicted;
+  maintenance_obj["snapshot_last_size_bytes"] = maintenance.snapshot_last_size_bytes;
+  maintenance_obj["snapshot_last_duration_ms"] = maintenance.snapshot_last_duration_ms;
+  response["maintenance"] = maintenance_obj;
 
-    if (handler_context_ != nullptr && handler_context_->vector_store) {
-      auto vector_stats = handler_context_->vector_store->GetStatistics();
-      json vector_obj;
-      vector_obj["vectors"] = vector_stats.vector_count;
-      vector_obj["dimension"] = vector_stats.dimension;
-      stores_obj["vector_store"] = vector_obj;
-    }
+  // Cache statistics (matches the field names used by /cache/stats).
+  const auto* info_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;
+  json cache_obj;
+  if (info_cache != nullptr) {
+    auto cache_stats = info_cache->GetStatistics();
+    cache_obj["enabled"] = info_cache->IsEnabled();
+    cache_obj["total_queries"] = cache_stats.total_queries;
+    cache_obj["cache_hits"] = cache_stats.cache_hits;
+    cache_obj["cache_misses"] = cache_stats.cache_misses;
+    cache_obj["hit_rate"] = cache_stats.HitRate();
+    cache_obj["current_entries"] = cache_stats.current_entries;
+    cache_obj["current_memory_bytes"] = cache_stats.current_memory_bytes;
+    cache_obj["evictions"] = cache_stats.evictions;
+    cache_obj["time_saved_ms"] = cache_stats.TotalTimeSaved();
+  } else {
+    cache_obj["enabled"] = false;
+  }
+  response["cache"] = cache_obj;
 
-    if (handler_context_ != nullptr && handler_context_->co_index) {
-      auto co_stats = handler_context_->co_index->GetStatistics();
-      json co_obj;
-      co_obj["tracked_ids"] = co_stats.tracked_ids;
-      stores_obj["co_index"] = co_obj;
-    }
-
-    response["stores"] = stores_obj;
-
-    // Same figures and names as the TCP INFO Maintenance section.
-    const auto maintenance = handler_context_ != nullptr ? handlers::GatherMaintenanceFigures(*handler_context_)
-                                                         : handlers::MaintenanceFigures{};
-    json maintenance_obj;
-    maintenance_obj["decay_runs"] = maintenance.decay_runs;
-    maintenance_obj["decay_last_duration_ms"] = handlers::DecayLastDurationMs(maintenance);
-    maintenance_obj["decay_last_time"] = maintenance.decay_last_time;
-    maintenance_obj["co_pairs"] = maintenance.co_pairs;
-    maintenance_obj["sweep_passes"] = maintenance.sweep_passes;
-    maintenance_obj["sweep_removed"] = maintenance.sweep_removed;
-    maintenance_obj["contexts_evicted"] = maintenance.contexts_evicted;
-    maintenance_obj["context_states_evicted"] = maintenance.context_states_evicted;
-    maintenance_obj["snapshot_last_size_bytes"] = maintenance.snapshot_last_size_bytes;
-    maintenance_obj["snapshot_last_duration_ms"] = maintenance.snapshot_last_duration_ms;
-    response["maintenance"] = maintenance_obj;
-
-    // Cache statistics (matches the field names used by /cache/stats).
-    const auto* info_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;
-    json cache_obj;
-    if (info_cache != nullptr) {
-      auto cache_stats = info_cache->GetStatistics();
-      cache_obj["enabled"] = info_cache->IsEnabled();
-      cache_obj["total_queries"] = cache_stats.total_queries;
-      cache_obj["cache_hits"] = cache_stats.cache_hits;
-      cache_obj["cache_misses"] = cache_stats.cache_misses;
-      cache_obj["hit_rate"] = cache_stats.HitRate();
-      cache_obj["current_entries"] = cache_stats.current_entries;
-      cache_obj["current_memory_bytes"] = cache_stats.current_memory_bytes;
-      cache_obj["evictions"] = cache_stats.evictions;
-      cache_obj["time_saved_ms"] = cache_stats.TotalTimeSaved();
-    } else {
-      cache_obj["enabled"] = false;
-    }
-    response["cache"] = cache_obj;
-
-    // Same keys and values as the TCP INFO Replication section and GET /replication/status.
-    response["replication"] = handlers::ReplicationStatusJson(handler_context_ != nullptr
-                                                                  ? handlers::GatherReplicationStatus(*handler_context_)
+  // Same keys and values as the TCP INFO Replication section and GET /replication/status.
+  response["replication"] =
+      handlers::ReplicationStatusJson(handler_context_ != nullptr ? handlers::GatherReplicationStatus(*handler_context_)
                                                                   : replication::ReplicationStatus{});
 
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleInfo: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
-  }
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -1098,48 +1115,41 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    json response;
+  json response;
 
-    // Network config summary (no bind/port exposure for security)
-    json net_obj;
-    net_obj["tcp_enabled"] = full_config_->api.tcp.enable;
-    net_obj["http_enabled"] = full_config_->api.http.enable;
-    net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
-    net_obj["monitoring_allow_cidrs_configured"] = !full_config_->network.monitoring_allow_cidrs.empty();
-    response["network"] = net_obj;
+  // Network config summary (no bind/port exposure for security)
+  json net_obj;
+  net_obj["tcp_enabled"] = full_config_->api.tcp.enable;
+  net_obj["http_enabled"] = full_config_->api.http.enable;
+  net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
+  net_obj["monitoring_allow_cidrs_configured"] = !full_config_->network.monitoring_allow_cidrs.empty();
+  response["network"] = net_obj;
 
-    // Event store config
-    json events_obj;
-    events_obj["ctx_buffer_size"] = full_config_->events.ctx_buffer_size;
-    events_obj["max_contexts"] = full_config_->events.max_contexts;
-    events_obj["max_neighbors_per_item"] = full_config_->events.max_neighbors_per_item;
-    events_obj["min_support"] = full_config_->events.min_support;
-    events_obj["decay_interval_sec"] = full_config_->events.decay_interval_sec;
-    events_obj["retract_on_evict"] = full_config_->events.retract_on_evict;
-    events_obj["seed_recency_floor"] = full_config_->events.seed_recency_floor;
-    response["events"] = events_obj;
+  // Event store config
+  json events_obj;
+  events_obj["ctx_buffer_size"] = full_config_->events.ctx_buffer_size;
+  events_obj["max_contexts"] = full_config_->events.max_contexts;
+  events_obj["max_neighbors_per_item"] = full_config_->events.max_neighbors_per_item;
+  events_obj["min_support"] = full_config_->events.min_support;
+  events_obj["decay_interval_sec"] = full_config_->events.decay_interval_sec;
+  events_obj["retract_on_evict"] = full_config_->events.retract_on_evict;
+  events_obj["seed_recency_floor"] = full_config_->events.seed_recency_floor;
+  response["events"] = events_obj;
 
-    // Vector store config
-    json vectors_obj;
-    vectors_obj["default_dimension"] = full_config_->vectors.default_dimension;
-    response["vectors"] = vectors_obj;
+  // Vector store config
+  json vectors_obj;
+  vectors_obj["default_dimension"] = full_config_->vectors.default_dimension;
+  response["vectors"] = vectors_obj;
 
-    // Similarity config
-    json similarity_obj;
-    similarity_obj["default_top_k"] = full_config_->similarity.default_top_k;
-    similarity_obj["fusion_alpha"] = full_config_->similarity.fusion_alpha;
-    response["similarity"] = similarity_obj;
+  // Similarity config
+  json similarity_obj;
+  similarity_obj["default_top_k"] = full_config_->similarity.default_top_k;
+  similarity_obj["fusion_alpha"] = full_config_->similarity.fusion_alpha;
+  response["similarity"] = similarity_obj;
 
-    response["notes"] = "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details.";
+  response["notes"] = "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details.";
 
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleConfig: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
-  }
+  SendJson(res, kHttpOk, response);
 }
 
 //
@@ -1148,51 +1158,50 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
 // TCP path so behavior stays consistent across surfaces.
 //
 
+void HttpServer::ApplyStoreWrite(httplib::Response& res, const Command& command, bool report_dimension) {
+  SnapshotCoordinator::AccessGuard snapshot_access;
+  WriteAdmission refusal;
+  if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
+    SendRefusal(res, refusal);
+    return;
+  }
+
+  auto outcome = ApplyWrite(*handler_context_, command);
+  if (!outcome) {
+    SendFailure(res, outcome.error());
+    return;
+  }
+
+  json response;
+  response["status"] = "ok";
+  if (report_dimension) {
+    response["dimension"] = outcome->dimension;
+  }
+  SendJson(res, kHttpOk, response);
+}
+
 void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res) {
   // The event type is not known before parsing: refuse what refuses every event, then judge the parsed one.
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    auto parsed_command = ParseEventObject(*body);
-    if (!parsed_command) {
-      SendError(res, kHttpBadRequest, parsed_command.error().message());
-      return;
-    }
-    Command command = std::move(*parsed_command);
-
-    // Taken after parsing so a slow or malformed body never holds up a snapshot.
-    SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRefusalHeaders(res, refusal);
-      SendError(res, refusal.http_status, refusal.message);
-      return;
-    }
-
-    auto outcome = ApplyWrite(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleEvent: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  auto parsed_command = ParseEventObject(*body);
+  if (!parsed_command) {
+    SendFailure(res, parsed_command.error());
+    return;
+  }
+  Command command = std::move(*parsed_command);
+
+  // Taken after parsing so a slow or malformed body never holds up a snapshot.
+  ApplyStoreWrite(res, command);
 }
 
 void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& res) {
@@ -1205,249 +1214,195 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
     CountWholeRequestFailure(CommandType::kEvent);
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      refuse_whole(kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"events"}); !fields) {
-      refuse_whole(kHttpBadRequest, fields.error().message());
-      return;
-    }
-    const auto events_field = body->find("events");
-    if (events_field == body->end()) {
-      refuse_whole(kHttpBadRequest, "Missing required field: events");
-      return;
-    }
-    if (!events_field->is_array()) {
-      refuse_whole(kHttpBadRequest, "Field 'events' must be an array");
-      return;
-    }
-    if (events_field->size() > utils::kMaxEventBatch) {
-      refuse_whole(kHttpBadRequest, "events accepts at most " + std::to_string(utils::kMaxEventBatch) + " items, got " +
-                                        std::to_string(events_field->size()));
-      return;
-    }
-
-    // One item is exactly one POST /event: its own state check, snapshot access and WAL record.
-    const auto apply_item = [&](const json& item) -> std::optional<std::string> {
-      try {
-        WriteAdmission item_refusal;
-        if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &item_refusal)) {
-          return item_refusal.message;
-        }
-        auto command = ParseEventObject(item);
-        if (!command) {
-          return command.error().message();
-        }
-        SnapshotCoordinator::AccessGuard snapshot_access;
-        if (!AdmitWrite(handler_context_, CommandClassOf(*command), &snapshot_access, &item_refusal)) {
-          return item_refusal.message;
-        }
-        auto outcome = ApplyWrite(*handler_context_, *command);
-        if (!outcome) {
-          return outcome.error().message();
-        }
-        return std::nullopt;
-      } catch (const std::exception& e) {
-        spdlog::error("Unexpected exception in HandleEvents item: {}", e.what());
-        return std::string("Internal server error");
-      }
-    };
-
-    json results = json::array();
-    size_t accepted = 0;
-    for (const auto& item : *events_field) {
-      CommandStatsScope item_scope(EffectiveStats(), CommandType::kEvent);
-      const auto failure = apply_item(item);
-      if (failure) {
-        results.push_back(json::object({{"status", "error"}, {"error", *failure}}));
-        continue;
-      }
-      item_scope.MarkSucceeded();
-      ++accepted;
-      results.push_back(json::object({{"status", "ok"}}));
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["accepted"] = accepted;
-    response["rejected"] = events_field->size() - accepted;
-    response["results"] = std::move(results);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleEvents: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    refuse_whole(kHttpBadRequest, body.error().message());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"events"}); !fields) {
+    refuse_whole(kHttpBadRequest, fields.error().message());
+    return;
+  }
+  const auto events_required = RequiredField(*body, "events");
+  if (!events_required) {
+    refuse_whole(kHttpBadRequest, events_required.error().message());
+    return;
+  }
+  const json* const events_field = *events_required;
+  if (!events_field->is_array()) {
+    refuse_whole(kHttpBadRequest, "Field 'events' must be an array");
+    return;
+  }
+  if (events_field->size() > utils::kMaxEventBatch) {
+    refuse_whole(kHttpBadRequest, "events accepts at most " + std::to_string(utils::kMaxEventBatch) + " items, got " +
+                                      std::to_string(events_field->size()));
+    return;
+  }
+
+  // One item is exactly one POST /event: its own state check, snapshot access and WAL record.
+  const auto apply_item = [&](const json& item) -> std::optional<std::string> {
+    try {
+      WriteAdmission item_refusal;
+      if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &item_refusal)) {
+        return item_refusal.message;
+      }
+      auto command = ParseEventObject(item);
+      if (!command) {
+        return command.error().message();
+      }
+      SnapshotCoordinator::AccessGuard snapshot_access;
+      if (!AdmitWrite(handler_context_, CommandClassOf(*command), &snapshot_access, &item_refusal)) {
+        return item_refusal.message;
+      }
+      auto outcome = ApplyWrite(*handler_context_, *command);
+      if (!outcome) {
+        return outcome.error().message();
+      }
+      return std::nullopt;
+    } catch (const std::exception& e) {
+      spdlog::error("Unexpected exception in HandleEvents item: {}", e.what());
+      return std::string("Internal server error");
+    }
+  };
+
+  json results = json::array();
+  size_t accepted = 0;
+  for (const auto& item : *events_field) {
+    CommandStatsScope item_scope(EffectiveStats(), CommandType::kEvent);
+    const auto failure = apply_item(item);
+    if (failure) {
+      results.push_back(json::object({{"status", "error"}, {"error", *failure}}));
+      continue;
+    }
+    item_scope.MarkSucceeded();
+    ++accepted;
+    results.push_back(json::object({{"status", "ok"}}));
+  }
+
+  json response;
+  response["status"] = "ok";
+  response["accepted"] = accepted;
+  response["rejected"] = events_field->size() - accepted;
+  response["results"] = std::move(results);
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"id", "vector", "metadata"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto id = RequiredString(*body, "id");
-    if (!id) {
-      SendError(res, kHttpBadRequest, id.error().message());
-      return;
-    }
-    const auto vector_field = body->find("vector");
-    if (vector_field == body->end()) {
-      SendError(res, kHttpBadRequest, "Missing required field: vector");
-      return;
-    }
-    auto vector_result = ParseFiniteFloatVector(*vector_field);
-    if (!vector_result) {
-      SendError(res, kHttpBadRequest, vector_result.error().message());
-      return;
-    }
-    Command command;
-    command.type = CommandType::kVecset;
-    command.id = std::move(*id);
-    command.vector = std::move(vector_result.value());
-    command.dimension = static_cast<int>(command.vector.size());
-
-    if (const auto metadata_field = body->find("metadata"); metadata_field != body->end()) {
-      auto metadata_result = ParseMetadataJson(*metadata_field);
-      if (!metadata_result) {
-        SendError(res, kHttpBadRequest, metadata_result.error().message());
-        return;
-      }
-      command.metadata = std::move(*metadata_result);
-    }
-
-    // Taken after parsing so a slow or malformed body never holds up a snapshot.
-    SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRefusalHeaders(res, refusal);
-      SendError(res, refusal.http_status, refusal.message);
-      return;
-    }
-
-    auto outcome = ApplyWrite(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["dimension"] = outcome->dimension;
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleVecset: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"id", "vector", "metadata"}); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+  auto id = RequiredString(*body, "id");
+  if (!id) {
+    SendFailure(res, id.error());
+    return;
+  }
+  const auto vector_field = RequiredField(*body, "vector");
+  if (!vector_field) {
+    SendFailure(res, vector_field.error());
+    return;
+  }
+  auto vector_result = ParseFiniteFloatVector(**vector_field);
+  if (!vector_result) {
+    SendFailure(res, vector_result.error());
+    return;
+  }
+  Command command;
+  command.type = CommandType::kVecset;
+  command.id = std::move(*id);
+  command.vector = std::move(vector_result.value());
+  command.dimension = static_cast<int>(command.vector.size());
+
+  if (const auto metadata_field = body->find("metadata"); metadata_field != body->end()) {
+    auto metadata_result = ParseMetadataJson(*metadata_field);
+    if (!metadata_result) {
+      SendFailure(res, metadata_result.error());
+      return;
+    }
+    command.metadata = std::move(*metadata_result);
+  }
+
+  // Taken after parsing so a slow or malformed body never holds up a snapshot.
+  ApplyStoreWrite(res, command, /*report_dimension=*/true);
 }
 
 void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
-                                   const char* field, IdentifierCheck validate, std::string Command::*target,
-                                   const char* handler_name) {
+                                   const char* field, IdentifierCheck validate, std::string Command::*target) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClassOf(type, events::EventType::ADD), &refusal)) {
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto from_query = QueryIdentifier(req.target, field, /*field_required=*/false);
-    if (!from_query) {
-      SendError(res, kHttpBadRequest, from_query.error().message());
-      return;
-    }
-
-    std::string identifier;
-    if (from_query->has_value()) {
-      if (!req.body.empty()) {
-        SendError(res, kHttpBadRequest, std::string("Give ") + field + " in the query string or in the body, not both");
-        return;
-      }
-      identifier = std::move(**from_query);
-    } else {
-      auto body = ParseObjectBody(req.body);
-      if (!body) {
-        SendError(res, kHttpBadRequest, body.error().message());
-        return;
-      }
-      if (auto fields = CheckFields(*body, {field}); !fields) {
-        SendError(res, kHttpBadRequest, fields.error().message());
-        return;
-      }
-      auto from_body = RequiredString(*body, field);
-      if (!from_body) {
-        SendError(res, kHttpBadRequest, from_body.error().message());
-        return;
-      }
-      identifier = std::move(*from_body);
-    }
-
-    if (auto identifier_check = validate(identifier); !identifier_check) {
-      SendError(res, kHttpBadRequest, identifier_check.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = type;
-    command.*target = std::move(identifier);
-
-    // Taken after parsing so a slow or malformed body never holds up a snapshot.
-    SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRefusalHeaders(res, refusal);
-      SendError(res, refusal.http_status, refusal.message);
-      return;
-    }
-
-    auto outcome = ApplyWrite(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    SendJson(res, kHttpOk, response);
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in {}: {}", handler_name, e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto from_query = QueryIdentifier(req.target, field, /*field_required=*/false);
+  if (!from_query) {
+    SendFailure(res, from_query.error());
+    return;
   }
+
+  std::string identifier;
+  if (from_query->has_value()) {
+    if (!req.body.empty()) {
+      SendError(res, kHttpBadRequest, std::string("Give ") + field + " in the query string or in the body, not both");
+      return;
+    }
+    identifier = std::move(**from_query);
+  } else {
+    auto body = ParseObjectBody(req.body);
+    if (!body) {
+      SendFailure(res, body.error());
+      return;
+    }
+    if (auto fields = CheckFields(*body, {field}); !fields) {
+      SendFailure(res, fields.error());
+      return;
+    }
+    auto from_body = RequiredString(*body, field);
+    if (!from_body) {
+      SendFailure(res, from_body.error());
+      return;
+    }
+    identifier = std::move(*from_body);
+  }
+
+  if (auto identifier_check = validate(identifier); !identifier_check) {
+    SendFailure(res, identifier_check.error());
+    return;
+  }
+
+  Command command;
+  command.type = type;
+  command.*target = std::move(identifier);
+
+  // Taken after parsing so a slow or malformed body never holds up a snapshot.
+  ApplyStoreWrite(res, command);
 }
 
 void HttpServer::HandleVecdel(const httplib::Request& req, httplib::Response& res) {
-  HandleIdOnlyWrite(req, res, CommandType::kVecdel, "id", &ValidateItemId, &Command::id, "HandleVecdel");
+  HandleIdOnlyWrite(req, res, CommandType::kVecdel, "id", &ValidateItemId, &Command::id);
 }
 
 void HttpServer::HandleItemdel(const httplib::Request& req, httplib::Response& res) {
-  HandleIdOnlyWrite(req, res, CommandType::kItemdel, "id", &ValidateItemId, &Command::id, "HandleItemdel");
+  HandleIdOnlyWrite(req, res, CommandType::kItemdel, "id", &ValidateItemId, &Command::id);
 }
 
 void HttpServer::HandleCtxdel(const httplib::Request& req, httplib::Response& res) {
-  HandleIdOnlyWrite(req, res, CommandType::kCtxdel, "ctx", &ValidateContextId, &Command::ctx, "HandleCtxdel");
+  HandleIdOnlyWrite(req, res, CommandType::kCtxdel, "ctx", &ValidateContextId, &Command::ctx);
 }
 
 void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& res) {
@@ -1460,112 +1415,82 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto ctx = QueryIdentifier(req.target, "ctx", /*field_required=*/true);
-    if (!ctx) {
-      SendError(res, kHttpBadRequest, ctx.error().message());
-      return;
-    }
-    const std::string& context_id = **ctx;
-    if (auto ctx_check = ValidateContextId(context_id); !ctx_check) {
-      SendError(res, kHttpBadRequest, ctx_check.error().message());
-      return;
-    }
-
-    auto states = ReadContextStates(*handler_context_, context_id);
-    if (!states) {
-      SendError(res, ErrorCodeToHttpStatus(states.error().code()), states.error().message());
-      return;
-    }
-
-    json rows = json::array();
-    for (const auto& state : *states) {
-      json row;
-      row["id"] = state.item_id;
-      row["score"] = state.score;
-      row["timestamp"] = state.timestamp;
-      rows.push_back(std::move(row));
-    }
-    json response;
-    response["status"] = "ok";
-    response["ctx"] = context_id;
-    response["count"] = states->size();
-    response["states"] = std::move(rows);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleCtxget: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto ctx = QueryIdentifier(req.target, "ctx", /*field_required=*/true);
+  if (!ctx) {
+    SendFailure(res, ctx.error());
+    return;
   }
+  const std::string& context_id = **ctx;
+  if (auto ctx_check = ValidateContextId(context_id); !ctx_check) {
+    SendFailure(res, ctx_check.error());
+    return;
+  }
+
+  auto states = ReadContextStates(*handler_context_, context_id);
+  if (!states) {
+    SendFailure(res, states.error());
+    return;
+  }
+
+  json rows = json::array();
+  for (const auto& state : *states) {
+    json row;
+    row["id"] = state.item_id;
+    row["score"] = state.score;
+    row["timestamp"] = state.timestamp;
+    rows.push_back(std::move(row));
+  }
+  json response;
+  response["status"] = "ok";
+  response["ctx"] = context_id;
+  response["count"] = states->size();
+  response["states"] = std::move(rows);
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"id", "metadata"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto id = RequiredString(*body, "id");
-    if (!id) {
-      SendError(res, kHttpBadRequest, id.error().message());
-      return;
-    }
-    if (auto id_check = ValidateItemId(*id); !id_check) {
-      SendError(res, kHttpBadRequest, id_check.error().message());
-      return;
-    }
-    const auto metadata_field = body->find("metadata");
-    if (metadata_field == body->end()) {
-      SendError(res, kHttpBadRequest, "Missing required field: metadata");
-      return;
-    }
-    auto metadata_result = ParseMetadataJson(*metadata_field);
-    if (!metadata_result) {
-      SendError(res, kHttpBadRequest, metadata_result.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = CommandType::kMetaset;
-    command.id = std::move(*id);
-    command.metadata = std::move(*metadata_result);
-
-    // Taken after parsing so a slow or malformed body never holds up a snapshot.
-    SnapshotCoordinator::AccessGuard snapshot_access;
-    if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRefusalHeaders(res, refusal);
-      SendError(res, refusal.http_status, refusal.message);
-      return;
-    }
-
-    auto outcome = ApplyWrite(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleMetaset: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"id", "metadata"}); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+  auto id = RequiredString(*body, "id");
+  if (!id) {
+    SendFailure(res, id.error());
+    return;
+  }
+  if (auto id_check = ValidateItemId(*id); !id_check) {
+    SendFailure(res, id_check.error());
+    return;
+  }
+  const auto metadata_field = RequiredField(*body, "metadata");
+  if (!metadata_field) {
+    SendFailure(res, metadata_field.error());
+    return;
+  }
+  auto metadata_result = ParseMetadataJson(**metadata_field);
+  if (!metadata_result) {
+    SendFailure(res, metadata_result.error());
+    return;
+  }
+
+  Command command;
+  command.type = CommandType::kMetaset;
+  command.id = std::move(*id);
+  command.metadata = std::move(*metadata_result);
+
+  // Taken after parsing so a slow or malformed body never holds up a snapshot.
+  ApplyStoreWrite(res, command);
 }
 
 namespace {
@@ -1615,85 +1540,77 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(
-            *body, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain"},
-            "SIM");
-        !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = CommandType::kSim;
-    auto id = RequiredString(*body, "id");
-    if (!id) {
-      SendError(res, kHttpBadRequest, id.error().message());
-      return;
-    }
-    if (auto id_check = ValidateItemId(*id); !id_check) {
-      SendError(res, kHttpBadRequest, id_check.error().message());
-      return;
-    }
-    command.id = std::move(*id);
-
-    const auto& similarity_config = handler_context_->config->similarity;
-    auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
-    if (!top_k) {
-      SendError(res, ErrorCodeToHttpStatus(top_k.error().code()), top_k.error().message());
-      return;
-    }
-    command.top_k = *top_k;
-
-    if (auto mode = ModeField(*body, command); !mode) {
-      SendError(res, kHttpBadRequest, mode.error().message());
-      return;
-    }
-
-    auto min_score = MinScoreField(*body);
-    if (!min_score) {
-      SendError(res, kHttpBadRequest, min_score.error().message());
-      return;
-    }
-    command.min_score = *min_score;
-
-    auto filter = FilterField(*body, command);
-    if (!filter) {
-      SendError(res, kHttpBadRequest, filter.error().message());
-      return;
-    }
-
-    auto adaptive = OptionalBool(*body, "adaptive");
-    if (!adaptive) {
-      SendError(res, kHttpBadRequest, adaptive.error().message());
-      return;
-    }
-    command.adaptive = *adaptive;
-
-    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
-      SendError(res, kHttpBadRequest, shared.error().message());
-      return;
-    }
-
-    auto outcome = ExecuteSearch(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response = ModeSearchResponse(*outcome, command.mode);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleSim: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(
+          *body, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain"}, "SIM");
+      !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+
+  Command command;
+  command.type = CommandType::kSim;
+  auto id = RequiredString(*body, "id");
+  if (!id) {
+    SendFailure(res, id.error());
+    return;
+  }
+  if (auto id_check = ValidateItemId(*id); !id_check) {
+    SendFailure(res, id_check.error());
+    return;
+  }
+  command.id = std::move(*id);
+
+  const auto& similarity_config = handler_context_->config->similarity;
+  auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
+  if (!top_k) {
+    SendFailure(res, top_k.error());
+    return;
+  }
+  command.top_k = *top_k;
+
+  if (auto mode = ModeField(*body, command); !mode) {
+    SendFailure(res, mode.error());
+    return;
+  }
+
+  auto min_score = MinScoreField(*body);
+  if (!min_score) {
+    SendFailure(res, min_score.error());
+    return;
+  }
+  command.min_score = *min_score;
+
+  auto filter = FilterField(*body, command);
+  if (!filter) {
+    SendFailure(res, filter.error());
+    return;
+  }
+
+  auto adaptive = OptionalBool(*body, "adaptive");
+  if (!adaptive) {
+    SendFailure(res, adaptive.error());
+    return;
+  }
+  command.adaptive = *adaptive;
+
+  if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+    SendFailure(res, shared.error());
+    return;
+  }
+
+  auto outcome = ExecuteSearch(*handler_context_, command);
+  if (!outcome) {
+    SendFailure(res, outcome.error());
+    return;
+  }
+
+  json response = ModeSearchResponse(*outcome, command.mode);
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res) {
@@ -1703,78 +1620,71 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"}, "SIMV");
-        !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = CommandType::kSimv;
-    const auto vector_field = body->find("vector");
-    if (vector_field == body->end()) {
-      SendError(res, kHttpBadRequest, "Missing required field: vector");
-      return;
-    }
-
-    const auto& similarity_config = handler_context_->config->similarity;
-    auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
-    if (!top_k) {
-      SendError(res, ErrorCodeToHttpStatus(top_k.error().code()), top_k.error().message());
-      return;
-    }
-    command.top_k = *top_k;
-
-    auto min_score = MinScoreField(*body);
-    if (!min_score) {
-      SendError(res, kHttpBadRequest, min_score.error().message());
-      return;
-    }
-    command.min_score = *min_score;
-
-    auto vector_result = ParseFiniteFloatVector(*vector_field);
-    if (!vector_result) {
-      SendError(res, kHttpBadRequest, vector_result.error().message());
-      return;
-    }
-    command.vector = std::move(vector_result.value());
-    command.dimension = static_cast<int>(command.vector.size());
-
-    auto filter = FilterField(*body, command);
-    if (!filter) {
-      SendError(res, kHttpBadRequest, filter.error().message());
-      return;
-    }
-
-    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
-      SendError(res, kHttpBadRequest, shared.error().message());
-      return;
-    }
-
-    auto outcome = ExecuteSearch(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["count"] = outcome->results.size();
-    response["dimension"] = command.vector.size();
-    response["results"] = SearchResultsJson(outcome->results, {});
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleSimv: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"}, "SIMV");
+      !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+
+  Command command;
+  command.type = CommandType::kSimv;
+  const auto vector_field = RequiredField(*body, "vector");
+  if (!vector_field) {
+    SendFailure(res, vector_field.error());
+    return;
+  }
+
+  const auto& similarity_config = handler_context_->config->similarity;
+  auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
+  if (!top_k) {
+    SendFailure(res, top_k.error());
+    return;
+  }
+  command.top_k = *top_k;
+
+  auto min_score = MinScoreField(*body);
+  if (!min_score) {
+    SendFailure(res, min_score.error());
+    return;
+  }
+  command.min_score = *min_score;
+
+  auto vector_result = ParseFiniteFloatVector(**vector_field);
+  if (!vector_result) {
+    SendFailure(res, vector_result.error());
+    return;
+  }
+  command.vector = std::move(vector_result.value());
+  command.dimension = static_cast<int>(command.vector.size());
+
+  auto filter = FilterField(*body, command);
+  if (!filter) {
+    SendFailure(res, filter.error());
+    return;
+  }
+
+  if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+    SendFailure(res, shared.error());
+    return;
+  }
+
+  auto outcome = ExecuteSearch(*handler_context_, command);
+  if (!outcome) {
+    SendFailure(res, outcome.error());
+    return;
+  }
+
+  json response;
+  response["status"] = "ok";
+  response["count"] = outcome->results.size();
+  response["dimension"] = command.vector.size();
+  response["results"] = SearchResultsJson(outcome->results, {});
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) {
@@ -1784,97 +1694,90 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body,
-                                  {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen",
-                                   "exclude", "diversify", "explain"},
-                                  "REC");
-        !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = CommandType::kRec;
-    auto ctx = RequiredString(*body, "ctx");
-    if (!ctx) {
-      SendError(res, kHttpBadRequest, ctx.error().message());
-      return;
-    }
-    if (auto ctx_check = ValidateContextId(*ctx); !ctx_check) {
-      SendError(res, kHttpBadRequest, ctx_check.error().message());
-      return;
-    }
-    command.ctx = std::move(*ctx);
-
-    const auto& similarity_config = handler_context_->config->similarity;
-    auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
-    if (!top_k) {
-      SendError(res, ErrorCodeToHttpStatus(top_k.error().code()), top_k.error().message());
-      return;
-    }
-    command.top_k = *top_k;
-
-    if (auto mode = ModeField(*body, command); !mode) {
-      SendError(res, kHttpBadRequest, mode.error().message());
-      return;
-    }
-
-    auto min_score = MinScoreField(*body);
-    if (!min_score) {
-      SendError(res, kHttpBadRequest, min_score.error().message());
-      return;
-    }
-    command.min_score = *min_score;
-
-    if (auto filter = FilterField(*body, command); !filter) {
-      SendError(res, kHttpBadRequest, filter.error().message());
-      return;
-    }
-
-    auto adaptive = OptionalBool(*body, "adaptive");
-    if (!adaptive) {
-      SendError(res, kHttpBadRequest, adaptive.error().message());
-      return;
-    }
-    command.adaptive = *adaptive;
-
-    if (auto seeds = SeedsField(*body, command); !seeds) {
-      SendError(res, kHttpBadRequest, seeds.error().message());
-      return;
-    }
-
-    auto exclude_seen = OptionalBool(*body, "exclude_seen");
-    if (!exclude_seen) {
-      SendError(res, kHttpBadRequest, exclude_seen.error().message());
-      return;
-    }
-    command.exclude_seen = exclude_seen->value_or(true);
-
-    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
-      SendError(res, kHttpBadRequest, shared.error().message());
-      return;
-    }
-
-    auto outcome = ExecuteSearch(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response = ModeSearchResponse(*outcome, command.mode);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleRec: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body,
+                                {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen",
+                                 "exclude", "diversify", "explain"},
+                                "REC");
+      !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+
+  Command command;
+  command.type = CommandType::kRec;
+  auto ctx = RequiredString(*body, "ctx");
+  if (!ctx) {
+    SendFailure(res, ctx.error());
+    return;
+  }
+  if (auto ctx_check = ValidateContextId(*ctx); !ctx_check) {
+    SendFailure(res, ctx_check.error());
+    return;
+  }
+  command.ctx = std::move(*ctx);
+
+  const auto& similarity_config = handler_context_->config->similarity;
+  auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
+  if (!top_k) {
+    SendFailure(res, top_k.error());
+    return;
+  }
+  command.top_k = *top_k;
+
+  if (auto mode = ModeField(*body, command); !mode) {
+    SendFailure(res, mode.error());
+    return;
+  }
+
+  auto min_score = MinScoreField(*body);
+  if (!min_score) {
+    SendFailure(res, min_score.error());
+    return;
+  }
+  command.min_score = *min_score;
+
+  if (auto filter = FilterField(*body, command); !filter) {
+    SendFailure(res, filter.error());
+    return;
+  }
+
+  auto adaptive = OptionalBool(*body, "adaptive");
+  if (!adaptive) {
+    SendFailure(res, adaptive.error());
+    return;
+  }
+  command.adaptive = *adaptive;
+
+  if (auto seeds = SeedsField(*body, command); !seeds) {
+    SendFailure(res, seeds.error());
+    return;
+  }
+
+  auto exclude_seen = OptionalBool(*body, "exclude_seen");
+  if (!exclude_seen) {
+    SendFailure(res, exclude_seen.error());
+    return;
+  }
+  command.exclude_seen = exclude_seen->value_or(true);
+
+  if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+    SendFailure(res, shared.error());
+    return;
+  }
+
+  auto outcome = ExecuteSearch(*handler_context_, command);
+  if (!outcome) {
+    SendFailure(res, outcome.error());
+    return;
+  }
+
+  json response = ModeSearchResponse(*outcome, command.mode);
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) {
@@ -1884,51 +1787,44 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"top_k", "filter", "exclude", "diversify"}, "TOP"); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-
-    Command command;
-    command.type = CommandType::kTop;
-    const auto& similarity_config = handler_context_->config->similarity;
-    auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
-    if (!top_k) {
-      SendError(res, ErrorCodeToHttpStatus(top_k.error().code()), top_k.error().message());
-      return;
-    }
-    command.top_k = *top_k;
-
-    if (auto filter = FilterField(*body, command); !filter) {
-      SendError(res, kHttpBadRequest, filter.error().message());
-      return;
-    }
-
-    if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
-      SendError(res, kHttpBadRequest, shared.error().message());
-      return;
-    }
-
-    auto outcome = ExecuteSearch(*handler_context_, command);
-    if (!outcome) {
-      SendError(res, ErrorCodeToHttpStatus(outcome.error().code()), outcome.error().message());
-      return;
-    }
-
-    json response = ModeSearchResponse(*outcome, kSearchModePopularity);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleTop: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"top_k", "filter", "exclude", "diversify"}, "TOP"); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+
+  Command command;
+  command.type = CommandType::kTop;
+  const auto& similarity_config = handler_context_->config->similarity;
+  auto top_k = TopKField(*body, similarity_config.default_top_k, similarity_config.max_top_k);
+  if (!top_k) {
+    SendFailure(res, top_k.error());
+    return;
+  }
+  command.top_k = *top_k;
+
+  if (auto filter = FilterField(*body, command); !filter) {
+    SendFailure(res, filter.error());
+    return;
+  }
+
+  if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
+    SendFailure(res, shared.error());
+    return;
+  }
+
+  auto outcome = ExecuteSearch(*handler_context_, command);
+  if (!outcome) {
+    SendFailure(res, outcome.error());
+    return;
+  }
+
+  json response = ModeSearchResponse(*outcome, kSearchModePopularity);
+  SendJson(res, kHttpOk, response);
 }
 
 //
@@ -1981,169 +1877,139 @@ std::string ExtractDumpPath(const std::string& response, const std::string& fall
 void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDumpSave, &refusal)) {
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    // The body and its filepath are optional.
-    auto body = ParseObjectBody(req.body, /*allow_empty=*/true);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto filepath = OptionalString(*body, "filepath");
-    if (!filepath) {
-      SendError(res, kHttpBadRequest, filepath.error().message());
-      return;
-    }
-    const std::string requested = filepath->value_or("");
-
-    auto result = handlers::HandleDumpSave(*handler_context_, requested);
-    if (!result) {
-      SendError(res, ErrorCodeToHttpStatus(result.error().code()), result.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["filepath"] = ExtractDumpPath(*result, requested);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleDumpSave: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  // The body and its filepath are optional.
+  auto body = ParseObjectBody(req.body, /*allow_empty=*/true);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+  auto filepath = OptionalString(*body, "filepath");
+  if (!filepath) {
+    SendFailure(res, filepath.error());
+    return;
+  }
+  const std::string requested = filepath->value_or("");
+
+  auto result = handlers::HandleDumpSave(*handler_context_, requested);
+  if (!result) {
+    SendFailure(res, result.error());
+    return;
+  }
+
+  json response;
+  response["status"] = "ok";
+  response["filepath"] = ExtractDumpPath(*result, requested);
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDumpLoad, &refusal)) {
-    SetRefusalHeaders(res, refusal);
-    SendError(res, refusal.http_status, refusal.message);
+    SendRefusal(res, refusal);
     return;
   }
 
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto filepath = RequiredString(*body, "filepath");
-    if (!filepath) {
-      SendError(res, kHttpBadRequest, filepath.error().message());
-      return;
-    }
-
-    auto result = handlers::HandleDumpLoad(*handler_context_, *filepath);
-    if (!result) {
-      SendError(res, ErrorCodeToHttpStatus(result.error().code()), result.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["filepath"] = ExtractDumpPath(*result, *filepath);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleDumpLoad: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+  auto filepath = RequiredString(*body, "filepath");
+  if (!filepath) {
+    SendFailure(res, filepath.error());
+    return;
+  }
+
+  auto result = handlers::HandleDumpLoad(*handler_context_, *filepath);
+  if (!result) {
+    SendFailure(res, result.error());
+    return;
+  }
+
+  json response;
+  response["status"] = "ok";
+  response["filepath"] = ExtractDumpPath(*result, *filepath);
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleDumpVerify(const httplib::Request& req, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto filepath = RequiredString(*body, "filepath");
-    if (!filepath) {
-      SendError(res, kHttpBadRequest, filepath.error().message());
-      return;
-    }
-
-    auto result = handlers::HandleDumpVerify(handler_context_->dump_dir, *filepath);
-    if (!result) {
-      // Verification failed: report a concrete, non-success response.
-      json response;
-      response["status"] = "error";
-      response["filepath"] = *filepath;
-      response["valid"] = false;
-      response["error"] = result.error().message();
-      SendJson(res, ErrorCodeToHttpStatus(result.error().code()), response);
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["filepath"] = ExtractDumpPath(*result, *filepath);
-    response["valid"] = true;
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleDumpVerify: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+  auto filepath = RequiredString(*body, "filepath");
+  if (!filepath) {
+    SendFailure(res, filepath.error());
+    return;
+  }
+
+  auto result = handlers::HandleDumpVerify(handler_context_->dump_dir, *filepath);
+  if (!result) {
+    // Verification failed: report a concrete, non-success response.
+    json response;
+    response["status"] = "error";
+    response["filepath"] = *filepath;
+    response["valid"] = false;
+    response["error"] = result.error().message();
+    SendJson(res, ErrorCodeToHttpStatus(result.error().code()), response);
+    return;
+  }
+
+  json response;
+  response["status"] = "ok";
+  response["filepath"] = ExtractDumpPath(*result, *filepath);
+  response["valid"] = true;
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleDumpInfo(const httplib::Request& req, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto body = ParseObjectBody(req.body);
-    if (!body) {
-      SendError(res, kHttpBadRequest, body.error().message());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-      SendError(res, kHttpBadRequest, fields.error().message());
-      return;
-    }
-    auto filepath = RequiredString(*body, "filepath");
-    if (!filepath) {
-      SendError(res, kHttpBadRequest, filepath.error().message());
-      return;
-    }
-
-    auto result = handlers::HandleDumpInfo(handler_context_->dump_dir, *filepath);
-    if (!result) {
-      SendError(res, ErrorCodeToHttpStatus(result.error().code()), result.error().message());
-      return;
-    }
-
-    // The structured handler returns a "key: value" block; surface the parsed
-    // fields as JSON so callers get a typed shape rather than a raw text blob.
-    const json info = KeyValueBlockToJson(*result);
-
-    json response;
-    response["status"] = "ok";
-    response["filepath"] = ExtractDumpPath(*result, *filepath);
-    response["info"] = info;
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleDumpInfo: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto body = ParseObjectBody(req.body);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
   }
+  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
+    SendFailure(res, fields.error());
+    return;
+  }
+  auto filepath = RequiredString(*body, "filepath");
+  if (!filepath) {
+    SendFailure(res, filepath.error());
+    return;
+  }
+
+  auto result = handlers::HandleDumpInfo(handler_context_->dump_dir, *filepath);
+  if (!result) {
+    SendFailure(res, result.error());
+    return;
+  }
+
+  // The structured handler returns a "key: value" block; surface the parsed
+  // fields as JSON so callers get a typed shape rather than a raw text blob.
+  const json info = KeyValueBlockToJson(*result);
+
+  json response;
+  response["status"] = "ok";
+  response["filepath"] = ExtractDumpPath(*result, *filepath);
+  response["info"] = info;
+  SendJson(res, kHttpOk, response);
 }
 
 //
@@ -2393,158 +2259,123 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
 //
 
 void HttpServer::HandleCacheStats(const httplib::Request& /*req*/, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
-    if (controller == nullptr) {
-      SendError(res, kHttpInternalServerError, "Cache controller not initialized");
-      return;
-    }
-
-    auto stats = controller->Cache().GetStatistics();
-
-    json response;
-    response["enabled"] = controller->IsEnabled();
-    response["total_queries"] = stats.total_queries;
-    response["cache_hits"] = stats.cache_hits;
-    response["cache_misses"] = stats.cache_misses;
-    response["cache_misses_invalidated"] = stats.cache_misses_invalidated;
-    response["cache_misses_not_found"] = stats.cache_misses_not_found;
-    response["hit_rate"] = stats.HitRate();
-    response["current_entries"] = stats.current_entries;
-    response["current_memory_bytes"] = stats.current_memory_bytes;
-    response["current_memory_mb"] = static_cast<double>(stats.current_memory_bytes) / (1024.0 * 1024.0);
-    response["min_query_cost_ms"] = controller->Cache().GetMinQueryCost();
-    response["ttl_seconds"] = controller->Cache().GetTtl();
-    response["compression_enabled"] = controller->Cache().CompressionEnabled();
-    response["eviction_batch_size"] = controller->Cache().EvictionBatchSize();
-    response["evictions"] = stats.evictions;
-    response["ttl_expirations"] = stats.ttl_expirations;
-    response["avg_hit_latency_ms"] = stats.AverageCacheHitLatency();
-    response["avg_miss_latency_ms"] = stats.AverageCacheMissLatency();
-    response["time_saved_ms"] = stats.TotalTimeSaved();
-
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleCacheStats: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
+  if (controller == nullptr) {
+    SendError(res, kHttpInternalServerError, "Cache controller not initialized");
+    return;
   }
+
+  auto stats = controller->Cache().GetStatistics();
+
+  json response;
+  response["enabled"] = controller->IsEnabled();
+  response["total_queries"] = stats.total_queries;
+  response["cache_hits"] = stats.cache_hits;
+  response["cache_misses"] = stats.cache_misses;
+  response["cache_misses_invalidated"] = stats.cache_misses_invalidated;
+  response["cache_misses_not_found"] = stats.cache_misses_not_found;
+  response["hit_rate"] = stats.HitRate();
+  response["current_entries"] = stats.current_entries;
+  response["current_memory_bytes"] = stats.current_memory_bytes;
+  response["current_memory_mb"] = static_cast<double>(stats.current_memory_bytes) / (1024.0 * 1024.0);
+  response["min_query_cost_ms"] = controller->Cache().GetMinQueryCost();
+  response["ttl_seconds"] = controller->Cache().GetTtl();
+  response["compression_enabled"] = controller->Cache().CompressionEnabled();
+  response["eviction_batch_size"] = controller->Cache().EvictionBatchSize();
+  response["evictions"] = stats.evictions;
+  response["ttl_expirations"] = stats.ttl_expirations;
+  response["avg_hit_latency_ms"] = stats.AverageCacheHitLatency();
+  response["avg_miss_latency_ms"] = stats.AverageCacheMissLatency();
+  response["time_saved_ms"] = stats.TotalTimeSaved();
+
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleCacheClear(const httplib::Request& req, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
-    if (controller == nullptr) {
-      SendError(res, kHttpInternalServerError, "Cache controller not initialized");
+  auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
+  if (controller == nullptr) {
+    SendError(res, kHttpInternalServerError, "Cache controller not initialized");
+    return;
+  }
+
+  // Parse optional scope parameter (non-throwing)
+  std::string scope = "all";
+  if (!req.body.empty()) {
+    auto body = json::parse(req.body, nullptr, false);
+    if (body.is_discarded() || !body.is_object()) {
+      SendError(res, kHttpBadRequest, "Request body must be a valid JSON object");
       return;
     }
-
-    // Parse optional scope parameter (non-throwing)
-    std::string scope = "all";
-    if (!req.body.empty()) {
-      auto body = json::parse(req.body, nullptr, false);
-      if (body.is_discarded() || !body.is_object()) {
-        SendError(res, kHttpBadRequest, "Request body must be a valid JSON object");
+    if (body.contains("scope")) {
+      if (!body["scope"].is_string()) {
+        SendError(res, kHttpBadRequest, "scope must be a string");
         return;
       }
-      if (body.contains("scope")) {
-        if (!body["scope"].is_string()) {
-          SendError(res, kHttpBadRequest, "scope must be a string");
-          return;
-        }
-        scope = body["scope"].get<std::string>();
-      }
+      scope = body["scope"].get<std::string>();
     }
-
-    // Get stats before clearing
-    auto stats_before = controller->Cache().GetStatistics();
-    uint64_t entries_before = stats_before.current_entries;
-
-    // Clear cache (currently only supports clearing all)
-    if (scope != "all") {
-      SendError(res, kHttpBadRequest, "Invalid scope. Only 'all' is supported currently.");
-      return;
-    }
-    auto clear_result = handlers::HandleCacheClear(*handler_context_);
-    if (!clear_result) {
-      SendError(res, ErrorCodeToHttpStatus(clear_result.error().code()), clear_result.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["scope"] = scope;
-    response["entries_removed"] = entries_before;
-
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleCacheClear: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
   }
+
+  // Get stats before clearing
+  auto stats_before = controller->Cache().GetStatistics();
+  uint64_t entries_before = stats_before.current_entries;
+
+  // Clear cache (currently only supports clearing all)
+  if (scope != "all") {
+    SendError(res, kHttpBadRequest, "Invalid scope. Only 'all' is supported currently.");
+    return;
+  }
+  auto clear_result = handlers::HandleCacheClear(*handler_context_);
+  if (!clear_result) {
+    SendFailure(res, clear_result.error());
+    return;
+  }
+
+  json response;
+  response["status"] = "ok";
+  response["scope"] = scope;
+  response["entries_removed"] = entries_before;
+
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleCacheEnable(const httplib::Request& /*req*/, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto enable_result = handlers::HandleCacheEnable(*handler_context_);
-    if (!enable_result) {
-      SendError(res, ErrorCodeToHttpStatus(enable_result.error().code()), enable_result.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["message"] = "Cache enabled";
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleCacheEnable: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto enable_result = handlers::HandleCacheEnable(*handler_context_);
+  if (!enable_result) {
+    SendFailure(res, enable_result.error());
+    return;
   }
+
+  json response;
+  response["status"] = "ok";
+  response["message"] = "Cache enabled";
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleCacheDisable(const httplib::Request& /*req*/, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto disable_result = handlers::HandleCacheDisable(*handler_context_);
-    if (!disable_result) {
-      SendError(res, ErrorCodeToHttpStatus(disable_result.error().code()), disable_result.error().message());
-      return;
-    }
-
-    json response;
-    response["status"] = "ok";
-    response["message"] = "Cache disabled";
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleCacheDisable: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto disable_result = handlers::HandleCacheDisable(*handler_context_);
+  if (!disable_result) {
+    SendFailure(res, disable_result.error());
+    return;
   }
+
+  json response;
+  response["status"] = "ok";
+  response["message"] = "Cache disabled";
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleDumpStatus(const httplib::Request& /*req*/, httplib::Response& res) {
-  // Safety net at httplib library boundary - catches unexpected exceptions only
-  try {
-    auto result = handlers::HandleDumpStatus(*handler_context_);
-    if (!result) {
-      SendError(res, ErrorCodeToHttpStatus(result.error().code()), result.error().message());
-      return;
-    }
-
-    // Same fields and spelling as the TCP DUMP STATUS block.
-    json response;
-    response["status"] = "ok";
-    response["snapshot"] = KeyValueBlockToJson(*result);
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleDumpStatus: {}", e.what());
-    SendError(res, kHttpInternalServerError, "Internal server error");
+  auto result = handlers::HandleDumpStatus(*handler_context_);
+  if (!result) {
+    SendFailure(res, result.error());
+    return;
   }
+
+  // Same fields and spelling as the TCP DUMP STATUS block.
+  json response;
+  response["status"] = "ok";
+  response["snapshot"] = KeyValueBlockToJson(*result);
+  SendJson(res, kHttpOk, response);
 }
 
 }  // namespace nvecd::server

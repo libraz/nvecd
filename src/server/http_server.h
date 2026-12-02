@@ -42,6 +42,8 @@
 
 namespace nvecd::server {
 
+struct WriteAdmission;
+
 /**
  * @brief HTTP server configuration
  */
@@ -199,8 +201,10 @@ class HttpServer {
    * @param path Route path
    * @param command TCP command this route is the HTTP form of
    * @param handler Member handler to invoke once admitted
+   * @param guard_name Label for the exception log; when set, an exception escaping the handler becomes a 500
    */
-  void RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler);
+  void RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
+                     const char* guard_name = nullptr);
 
   /**
    * @brief Register a route whose handler accounts its own statistics
@@ -208,8 +212,13 @@ class HttpServer {
    * Same route table entry and authorization gate as RegisterRoute(), but no
    * CommandStatsScope is opened: the handler counts the command once per item it
    * applies, and once for a request it refuses as a whole, via CountWholeRequestFailure().
+   * @p guard_name is as for RegisterRoute().
    */
-  void RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler);
+  void RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
+                          const char* guard_name = nullptr);
+
+  /// Run @p handler; with a @p guard_name, an exception it throws is logged and answered with a 500.
+  void InvokeHandler(RouteHandler handler, const char* guard_name, const httplib::Request& req, httplib::Response& res);
 
   /// Count one failed @p command, for a request refused before any item was applied.
   void CountWholeRequestFailure(CommandType command);
@@ -308,10 +317,9 @@ class HttpServer {
    * @param field Query key and JSON field holding the identifier
    * @param validate Rule the identifier must pass
    * @param target Command member the identifier is stored in
-   * @param handler_name Label for the exception log
    */
   void HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type, const char* field,
-                         IdentifierCheck validate, std::string Command::*target, const char* handler_name);
+                         IdentifierCheck validate, std::string Command::*target);
 
   /**
    * @brief Handle POST /metaset
@@ -463,7 +471,22 @@ class HttpServer {
    */
   static void SendError(httplib::Response& res, int status_code, const std::string& message);
 
-  /// Send a replication handler's reply; an unexpected exception becomes a 500.
+  /// Send @p error with the HTTP status its error code maps to.
+  static void SendFailure(httplib::Response& res, const utils::Error& error);
+
+  /// Send a write refusal: the headers it asks for and its status and message as the error body.
+  static void SendRefusal(httplib::Response& res, const WriteAdmission& refusal);
+
+  /**
+   * @brief Admit and apply a parsed store write, then answer {"status": "ok"}
+   *
+   * The snapshot access is taken here, after parsing, and held until the reply is sent.
+   *
+   * @param report_dimension Add the stored vector's dimension to the reply (VECSET)
+   */
+  void ApplyStoreWrite(httplib::Response& res, const Command& command, bool report_dimension = false);
+
+  /// Send a replication handler's reply.
   static void SendReplicationReply(httplib::Response& res,
                                    const std::function<handlers::ReplicationHttpReply()>& handle);
 
