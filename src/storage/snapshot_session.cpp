@@ -296,7 +296,6 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::RunDurabilityHan
     utils::LogStorageError("snapshot_session", filepath_, error.message());
     return utils::MakeUnexpected(error);
   }
-  outcome.wal_checkpoint_written = true;
 
   auto truncated = wal_->Truncate(wal_sequence_);
   if (!truncated) {
@@ -305,7 +304,6 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::RunDurabilityHan
     utils::LogStorageError("snapshot_session", filepath_, error.message());
     return utils::MakeUnexpected(error);
   }
-  outcome.wal_truncated = true;
 
   utils::LogStorageInfo("snapshot_session", "Snapshot completed and WAL truncated: " + filepath_);
   return outcome;

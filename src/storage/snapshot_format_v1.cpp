@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <unordered_set>
 #include <variant>
@@ -283,6 +284,106 @@ Expected<uint32_t, Error> CheckedSizeToU32(size_t size, uint32_t limit, const st
   return static_cast<uint32_t>(size);
 }
 
+/// Write a collection size as a uint32 count, rejecting sizes that do not fit.
+Expected<void, Error> WriteCount(std::ostream& output_stream, size_t size, const std::string& label,
+                                 const char* write_failure) {
+  auto count = CheckedSizeToU32(size, std::numeric_limits<uint32_t>::max(), label);
+  if (!count) {
+    return MakeUnexpected(count.error());
+  }
+  if (!WriteBinary(output_stream, *count)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, write_failure));
+  }
+  return {};
+}
+
+/// Read a uint32 count and reject one that cannot fit in the bytes left at @p min_record_size each.
+Expected<uint32_t, Error> ReadCount(std::istream& input_stream, uint64_t min_record_size, const char* read_failure,
+                                    const char* remaining_failure) {
+  uint32_t count = 0;
+  if (!ReadBinary(input_stream, count)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, read_failure));
+  }
+  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(count) * min_record_size)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, remaining_failure));
+  }
+  return count;
+}
+
+/// Writes fields in call order; after the first failure the rest are skipped and that failure is kept.
+class FieldWriter {
+ public:
+  explicit FieldWriter(std::ostream& output_stream) : output_stream_(output_stream) {}
+
+  template <typename T>
+  FieldWriter& operator()(const T& value, const char* failure) {
+    if (!error_ && !WriteBinary(output_stream_, value)) {
+      error_ = MakeError(ErrorCode::kStorageDumpWriteError, failure);
+    }
+    return *this;
+  }
+
+  FieldWriter& operator()(const std::string& value, const char* failure) {
+    if (!error_ && !WriteString(output_stream_, value)) {
+      error_ = MakeError(ErrorCode::kStorageDumpWriteError, failure);
+    }
+    return *this;
+  }
+
+  Expected<void, Error> Result() const {
+    if (error_) {
+      return MakeUnexpected(*error_);
+    }
+    return {};
+  }
+
+ private:
+  std::ostream& output_stream_;
+  std::optional<Error> error_;
+};
+
+/// Reads fields in call order; after the first failure the rest are skipped and that failure is kept.
+class FieldReader {
+ public:
+  explicit FieldReader(std::istream& input_stream) : input_stream_(input_stream) {}
+
+  template <typename T>
+  FieldReader& operator()(T& value, const char* failure) {
+    if (!error_ && !ReadBinary(input_stream_, value)) {
+      error_ = MakeError(ErrorCode::kStorageDumpReadError, failure);
+    }
+    return *this;
+  }
+
+  FieldReader& operator()(std::string& value, const char* failure) {
+    if (!error_ && !ReadString(input_stream_, value)) {
+      error_ = MakeError(ErrorCode::kStorageDumpReadError, failure);
+    }
+    return *this;
+  }
+
+  Expected<void, Error> Result() const {
+    if (error_) {
+      return MakeUnexpected(*error_);
+    }
+    return {};
+  }
+
+ private:
+  std::istream& input_stream_;
+  std::optional<Error> error_;
+};
+
+/// Write the magic number and version; false when the magic number did not reach the stream.
+bool WriteFixedHeader(std::ostream& output_stream, uint32_t version) {
+  output_stream.write(snapshot_format::kMagicNumber.data(), snapshot_format::kMagicNumber.size());
+  if (!output_stream.good()) {
+    return false;
+  }
+  WriteBinary(output_stream, version);
+  return true;
+}
+
 Expected<void, Error> WriteSizedPayload(std::ostream& output_stream, const std::string& data, uint32_t limit,
                                         const std::string& label) {
   if (data.size() > limit) {
@@ -525,47 +626,25 @@ Expected<void, Error> VerifyFileLevelIntegrity(std::istream& input_stream, const
 // ============================================================================
 
 Expected<void, Error> WriteHeaderV1(std::ostream& output_stream, const HeaderV1& header) {
-  if (!WriteBinary(output_stream, header.header_size)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write header size"));
-  }
-  if (!WriteBinary(output_stream, header.flags)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write header flags"));
-  }
-  if (!WriteBinary(output_stream, header.snapshot_timestamp)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write snapshot timestamp"));
-  }
-  if (!WriteBinary(output_stream, header.total_file_size)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total file size"));
-  }
-  if (!WriteBinary(output_stream, header.file_crc32)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write file CRC32"));
-  }
-  if (!WriteString(output_stream, header.reserved)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write reserved field"));
-  }
-  return {};
+  FieldWriter fields(output_stream);
+  fields(header.header_size, "Failed to write header size");
+  fields(header.flags, "Failed to write header flags");
+  fields(header.snapshot_timestamp, "Failed to write snapshot timestamp");
+  fields(header.total_file_size, "Failed to write total file size");
+  fields(header.file_crc32, "Failed to write file CRC32");
+  fields(header.reserved, "Failed to write reserved field");
+  return fields.Result();
 }
 
 Expected<void, Error> ReadHeaderV1(std::istream& input_stream, HeaderV1& header) {
-  if (!ReadBinary(input_stream, header.header_size)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read header size"));
-  }
-  if (!ReadBinary(input_stream, header.flags)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read header flags"));
-  }
-  if (!ReadBinary(input_stream, header.snapshot_timestamp)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read snapshot timestamp"));
-  }
-  if (!ReadBinary(input_stream, header.total_file_size)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read total file size"));
-  }
-  if (!ReadBinary(input_stream, header.file_crc32)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read file CRC32"));
-  }
-  if (!ReadString(input_stream, header.reserved)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read reserved field"));
-  }
-  return {};
+  FieldReader fields(input_stream);
+  fields(header.header_size, "Failed to read header size");
+  fields(header.flags, "Failed to read header flags");
+  fields(header.snapshot_timestamp, "Failed to read snapshot timestamp");
+  fields(header.total_file_size, "Failed to read total file size");
+  fields(header.file_crc32, "Failed to read file CRC32");
+  fields(header.reserved, "Failed to read reserved field");
+  return fields.Result();
 }
 
 // ============================================================================
@@ -573,73 +652,41 @@ Expected<void, Error> ReadHeaderV1(std::istream& input_stream, HeaderV1& header)
 // ============================================================================
 
 Expected<void, Error> SerializeStatistics(std::ostream& output_stream, const SnapshotStatistics& stats) {
-  if (!WriteBinary(output_stream, stats.total_contexts)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total_contexts"));
-  }
-  if (!WriteBinary(output_stream, stats.total_events)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total_events"));
-  }
-  if (!WriteBinary(output_stream, stats.total_co_occurrences)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total_co_occurrences"));
-  }
-  if (!WriteBinary(output_stream, stats.total_vectors)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total_vectors"));
-  }
-  if (!WriteBinary(output_stream, stats.total_bytes)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total_bytes"));
-  }
-  if (!WriteBinary(output_stream, stats.snapshot_time_ms)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write snapshot_time_ms"));
-  }
-  return {};
+  FieldWriter fields(output_stream);
+  fields(stats.total_contexts, "Failed to write total_contexts");
+  fields(stats.total_events, "Failed to write total_events");
+  fields(stats.total_co_occurrences, "Failed to write total_co_occurrences");
+  fields(stats.total_vectors, "Failed to write total_vectors");
+  fields(stats.total_bytes, "Failed to write total_bytes");
+  fields(stats.snapshot_time_ms, "Failed to write snapshot_time_ms");
+  return fields.Result();
 }
 
 Expected<void, Error> DeserializeStatistics(std::istream& input_stream, SnapshotStatistics& stats) {
-  if (!ReadBinary(input_stream, stats.total_contexts)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read total_contexts"));
-  }
-  if (!ReadBinary(input_stream, stats.total_events)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read total_events"));
-  }
-  if (!ReadBinary(input_stream, stats.total_co_occurrences)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read total_co_occurrences"));
-  }
-  if (!ReadBinary(input_stream, stats.total_vectors)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read total_vectors"));
-  }
-  if (!ReadBinary(input_stream, stats.total_bytes)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read total_bytes"));
-  }
-  if (!ReadBinary(input_stream, stats.snapshot_time_ms)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read snapshot_time_ms"));
-  }
-  return {};
+  FieldReader fields(input_stream);
+  fields(stats.total_contexts, "Failed to read total_contexts");
+  fields(stats.total_events, "Failed to read total_events");
+  fields(stats.total_co_occurrences, "Failed to read total_co_occurrences");
+  fields(stats.total_vectors, "Failed to read total_vectors");
+  fields(stats.total_bytes, "Failed to read total_bytes");
+  fields(stats.snapshot_time_ms, "Failed to read snapshot_time_ms");
+  return fields.Result();
 }
 
 Expected<void, Error> SerializeStoreStatistics(std::ostream& output_stream, const StoreStatistics& stats) {
-  if (!WriteBinary(output_stream, stats.item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write item_count"));
-  }
-  if (!WriteBinary(output_stream, stats.memory_bytes)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write memory_bytes"));
-  }
-  if (!WriteBinary(output_stream, stats.last_update_time)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write last_update_time"));
-  }
-  return {};
+  FieldWriter fields(output_stream);
+  fields(stats.item_count, "Failed to write item_count");
+  fields(stats.memory_bytes, "Failed to write memory_bytes");
+  fields(stats.last_update_time, "Failed to write last_update_time");
+  return fields.Result();
 }
 
 Expected<void, Error> DeserializeStoreStatistics(std::istream& input_stream, StoreStatistics& stats) {
-  if (!ReadBinary(input_stream, stats.item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item_count"));
-  }
-  if (!ReadBinary(input_stream, stats.memory_bytes)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read memory_bytes"));
-  }
-  if (!ReadBinary(input_stream, stats.last_update_time)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read last_update_time"));
-  }
-  return {};
+  FieldReader fields(input_stream);
+  fields(stats.item_count, "Failed to read item_count");
+  fields(stats.memory_bytes, "Failed to read memory_bytes");
+  fields(stats.last_update_time, "Failed to read last_update_time");
+  return fields.Result();
 }
 
 // ============================================================================
@@ -647,80 +694,42 @@ Expected<void, Error> DeserializeStoreStatistics(std::istream& input_stream, Sto
 // ============================================================================
 
 Expected<void, Error> SerializeConfig(std::ostream& output_stream, const config::Config& config) {
+  FieldWriter fields(output_stream);
   // Events config
-  if (!WriteBinary(output_stream, config.events.ctx_buffer_size)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write ctx_buffer_size"));
-  }
-  if (!WriteBinary(output_stream, config.events.decay_interval_sec)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write decay_interval_sec"));
-  }
-  if (!WriteBinary(output_stream, config.events.decay_alpha)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write decay_alpha"));
-  }
-
+  fields(config.events.ctx_buffer_size, "Failed to write ctx_buffer_size");
+  fields(config.events.decay_interval_sec, "Failed to write decay_interval_sec");
+  fields(config.events.decay_alpha, "Failed to write decay_alpha");
   // Vectors config
-  if (!WriteBinary(output_stream, config.vectors.default_dimension)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write default_dimension"));
-  }
-  if (!WriteString(output_stream, config.vectors.distance_metric)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write distance_metric"));
-  }
-
+  fields(config.vectors.default_dimension, "Failed to write default_dimension");
+  fields(config.vectors.distance_metric, "Failed to write distance_metric");
   // Similarity config
-  if (!WriteBinary(output_stream, config.similarity.default_top_k)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write default_top_k"));
-  }
-  if (!WriteBinary(output_stream, config.similarity.max_top_k)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write max_top_k"));
-  }
-  if (!WriteBinary(output_stream, config.similarity.fusion_alpha)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write fusion_alpha"));
-  }
-  if (!WriteBinary(output_stream, config.similarity.fusion_beta)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write fusion_beta"));
-  }
+  fields(config.similarity.default_top_k, "Failed to write default_top_k");
+  fields(config.similarity.max_top_k, "Failed to write max_top_k");
+  fields(config.similarity.fusion_alpha, "Failed to write fusion_alpha");
+  fields(config.similarity.fusion_beta, "Failed to write fusion_beta");
 
   // Note: We only serialize the core configs (events, vectors, similarity)
   // Other configs (network, logging, etc.) are not persisted in snapshots
 
-  return {};
+  return fields.Result();
 }
 
 Expected<void, Error> DeserializeConfig(std::istream& input_stream, config::Config& config) {
+  FieldReader fields(input_stream);
   // Events config
-  if (!ReadBinary(input_stream, config.events.ctx_buffer_size)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read ctx_buffer_size"));
-  }
-  if (!ReadBinary(input_stream, config.events.decay_interval_sec)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read decay_interval_sec"));
-  }
-  if (!ReadBinary(input_stream, config.events.decay_alpha)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read decay_alpha"));
-  }
-
+  fields(config.events.ctx_buffer_size, "Failed to read ctx_buffer_size");
+  fields(config.events.decay_interval_sec, "Failed to read decay_interval_sec");
+  fields(config.events.decay_alpha, "Failed to read decay_alpha");
   // Vectors config
-  if (!ReadBinary(input_stream, config.vectors.default_dimension)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read default_dimension"));
-  }
-  if (!ReadString(input_stream, config.vectors.distance_metric)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read distance_metric"));
-  }
-
+  fields(config.vectors.default_dimension, "Failed to read default_dimension");
+  fields(config.vectors.distance_metric, "Failed to read distance_metric");
   // Similarity config
-  if (!ReadBinary(input_stream, config.similarity.default_top_k)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read default_top_k"));
-  }
-  if (!ReadBinary(input_stream, config.similarity.max_top_k)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read max_top_k"));
-  }
-  if (!ReadBinary(input_stream, config.similarity.fusion_alpha)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read fusion_alpha"));
-  }
-  if (!ReadBinary(input_stream, config.similarity.fusion_beta)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read fusion_beta"));
-  }
+  fields(config.similarity.default_top_k, "Failed to read default_top_k");
+  fields(config.similarity.max_top_k, "Failed to read max_top_k");
+  fields(config.similarity.fusion_alpha, "Failed to read fusion_alpha");
+  fields(config.similarity.fusion_beta, "Failed to read fusion_beta");
 
-  return {};
+  return fields.Result();
 }
 
 // ============================================================================
@@ -740,6 +749,10 @@ constexpr uint64_t kMinSerializedLegacyRowSize = sizeof(uint32_t) + sizeof(uint3
 constexpr uint64_t kMinSerializedLegacyNeighborSize = sizeof(uint32_t) + sizeof(float);
 constexpr uint64_t kMinSerializedRowSize = sizeof(uint32_t) + sizeof(double) + sizeof(uint32_t);
 constexpr uint64_t kMinSerializedNeighborSize = sizeof(uint32_t) + sizeof(double);
+constexpr uint64_t kMinSerializedMetadataItemSize = sizeof(uint32_t) * 2;
+constexpr uint64_t kMinSerializedMetadataFieldSize = sizeof(uint32_t) + sizeof(uint8_t) + sizeof(bool);
+constexpr uint64_t kMinSerializedDeletedItemSize = sizeof(uint32_t);
+constexpr uint64_t kMinSerializedItemScoreSize = sizeof(uint32_t) + sizeof(double);
 
 /**
  * @brief Decay state a version 1 or 2 snapshot loads with
@@ -835,13 +848,12 @@ Expected<void, Error> DeserializeRawRows(std::istream& input_stream, events::CoO
         MakeError(ErrorCode::kStorageDumpReadError, "Invalid decay state: " + decay_restored.error().message()));
   }
 
-  uint32_t item_count = 0;
-  if (!ReadBinary(input_stream, item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item count"));
+  auto counted_items = ReadCount(input_stream, kMinSerializedRowSize, "Failed to read item count",
+                                 "Item count exceeds remaining store data");
+  if (!counted_items) {
+    return MakeUnexpected(counted_items.error());
   }
-  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * kMinSerializedRowSize)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Item count exceeds remaining store data"));
-  }
+  const uint32_t item_count = *counted_items;
 
   for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
     std::string item;
@@ -882,13 +894,12 @@ Expected<void, Error> DeserializeLegacyEdges(std::istream& input_stream, events:
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, decay_restored.error().message()));
   }
 
-  uint32_t item_count = 0;
-  if (!ReadBinary(input_stream, item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item count"));
+  auto counted_items = ReadCount(input_stream, kMinSerializedLegacyRowSize, "Failed to read item count",
+                                 "Item count exceeds remaining store data");
+  if (!counted_items) {
+    return MakeUnexpected(counted_items.error());
   }
-  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * kMinSerializedLegacyRowSize)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Item count exceeds remaining store data"));
-  }
+  const uint32_t item_count = *counted_items;
 
   for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
     std::string item1;
@@ -934,12 +945,9 @@ Expected<void, Error> SerializeEventStore(std::ostream& output_stream, const eve
   // Least recently written first, so restoring in file order reproduces the eviction order.
   const std::vector<std::string> contexts = event_store.GetContextsByWriteRecency();
 
-  auto context_count = CheckedSizeToU32(contexts.size(), std::numeric_limits<uint32_t>::max(), "event context count");
-  if (!context_count) {
-    return MakeUnexpected(context_count.error());
-  }
-  if (!WriteBinary(output_stream, *context_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write context count"));
+  if (auto written = WriteCount(output_stream, contexts.size(), "event context count", "Failed to write context count");
+      !written) {
+    return written;
   }
 
   for (const auto& ctx : contexts) {
@@ -973,13 +981,12 @@ Expected<void, Error> DeserializeEventStore(std::istream& input_stream, events::
                                             uint32_t version) {
   event_store.Clear();
 
-  uint32_t context_count = 0;
-  if (!ReadBinary(input_stream, context_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read context count"));
+  auto counted_contexts = ReadCount(input_stream, kMinSerializedContextSize, "Failed to read context count",
+                                    "Context count exceeds remaining store data");
+  if (!counted_contexts) {
+    return MakeUnexpected(counted_contexts.error());
   }
-  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(context_count) * kMinSerializedContextSize)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Context count exceeds remaining store data"));
-  }
+  const uint32_t context_count = *counted_contexts;
 
   for (uint32_t ctx_idx = 0; ctx_idx < context_count; ++ctx_idx) {
     std::string ctx;
@@ -1011,12 +1018,9 @@ Expected<void, Error> SerializeCoOccurrenceIndex(std::ostream& output_stream,
   }
 
   const std::vector<std::string> items = co_index.GetRowItems();
-  auto item_count = CheckedSizeToU32(items.size(), std::numeric_limits<uint32_t>::max(), "co-occurrence item count");
-  if (!item_count) {
-    return MakeUnexpected(item_count.error());
-  }
-  if (!WriteBinary(output_stream, *item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write item count"));
+  if (auto written = WriteCount(output_stream, items.size(), "co-occurrence item count", "Failed to write item count");
+      !written) {
+    return written;
   }
 
   for (const auto& item : items) {
@@ -1073,12 +1077,8 @@ Expected<void, Error> SerializeVectorStore(std::ostream& output_stream, const ve
   const size_t live_count = snap.Empty() ? 0 : snap.id_to_idx->size();
 
   // Write vector count
-  auto vector_count = CheckedSizeToU32(live_count, std::numeric_limits<uint32_t>::max(), "vector count");
-  if (!vector_count) {
-    return MakeUnexpected(vector_count.error());
-  }
-  if (!WriteBinary(output_stream, *vector_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write vector count"));
+  if (auto written = WriteCount(output_stream, live_count, "vector count", "Failed to write vector count"); !written) {
+    return written;
   }
 
   // Write each live row, skipping tombstones
@@ -1188,12 +1188,10 @@ Expected<void, Error> SerializeMetadataStore(std::ostream& output_stream,
     }
   }
 
-  auto item_count = CheckedSizeToU32(nonempty_count, std::numeric_limits<uint32_t>::max(), "metadata item count");
-  if (!item_count) {
-    return MakeUnexpected(item_count.error());
-  }
-  if (!WriteBinary(output_stream, *item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write metadata item count"));
+  if (auto written =
+          WriteCount(output_stream, nonempty_count, "metadata item count", "Failed to write metadata item count");
+      !written) {
+    return written;
   }
 
   for (const auto& [id, metadata] : all) {
@@ -1204,12 +1202,10 @@ Expected<void, Error> SerializeMetadataStore(std::ostream& output_stream,
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write metadata item ID: " + id));
     }
 
-    auto field_count = CheckedSizeToU32(metadata.size(), std::numeric_limits<uint32_t>::max(), "metadata field count");
-    if (!field_count) {
-      return MakeUnexpected(field_count.error());
-    }
-    if (!WriteBinary(output_stream, *field_count)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write metadata field count"));
+    if (auto written =
+            WriteCount(output_stream, metadata.size(), "metadata field count", "Failed to write metadata field count");
+        !written) {
+      return written;
     }
 
     for (const auto& [key, value] : metadata) {
@@ -1250,13 +1246,12 @@ Expected<void, Error> SerializeMetadataStore(std::ostream& output_stream,
 Expected<void, Error> DeserializeMetadataStore(std::istream& input_stream, vectors::MetadataStore& metadata_store) {
   metadata_store.Clear();
 
-  uint32_t item_count = 0;
-  if (!ReadBinary(input_stream, item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read metadata item count"));
+  auto counted_items = ReadCount(input_stream, kMinSerializedMetadataItemSize, "Failed to read metadata item count",
+                                 "Metadata item count exceeds remaining data");
+  if (!counted_items) {
+    return MakeUnexpected(counted_items.error());
   }
-  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * (sizeof(uint32_t) * 2))) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Metadata item count exceeds remaining data"));
-  }
+  const uint32_t item_count = *counted_items;
 
   for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
     std::string id;
@@ -1268,7 +1263,6 @@ Expected<void, Error> DeserializeMetadataStore(std::istream& input_stream, vecto
     if (!ReadBinary(input_stream, field_count)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read metadata field count"));
     }
-    constexpr uint64_t kMinSerializedMetadataFieldSize = sizeof(uint32_t) + sizeof(uint8_t) + sizeof(bool);
     if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(field_count) * kMinSerializedMetadataFieldSize)) {
       return MakeUnexpected(
           MakeError(ErrorCode::kStorageDumpReadError, "Metadata field count exceeds remaining data for: " + id));
@@ -1341,12 +1335,10 @@ namespace {
 
 Expected<void, Error> SerializeDeletedItems(std::ostream& output_stream, const events::EventStore& event_store) {
   const std::vector<std::string> deleted = event_store.GetDeletedItems();
-  auto item_count = CheckedSizeToU32(deleted.size(), std::numeric_limits<uint32_t>::max(), "deleted item count");
-  if (!item_count) {
-    return MakeUnexpected(item_count.error());
-  }
-  if (!WriteBinary(output_stream, *item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write deleted item count"));
+  if (auto written =
+          WriteCount(output_stream, deleted.size(), "deleted item count", "Failed to write deleted item count");
+      !written) {
+    return written;
   }
   for (const auto& item_id : deleted) {
     if (!WriteString(output_stream, item_id)) {
@@ -1358,14 +1350,12 @@ Expected<void, Error> SerializeDeletedItems(std::ostream& output_stream, const e
 
 /// Restore deleted ids into a store whose events section was already read.
 Expected<void, Error> DeserializeDeletedItems(std::istream& input_stream, events::EventStore& event_store) {
-  uint32_t item_count = 0;
-  if (!ReadBinary(input_stream, item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read deleted item count"));
+  auto counted_items = ReadCount(input_stream, kMinSerializedDeletedItemSize, "Failed to read deleted item count",
+                                 "Deleted item count exceeds remaining store data");
+  if (!counted_items) {
+    return MakeUnexpected(counted_items.error());
   }
-  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * sizeof(uint32_t))) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kStorageDumpReadError, "Deleted item count exceeds remaining store data"));
-  }
+  const uint32_t item_count = *counted_items;
   std::unordered_set<std::string> seen;
   for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
     std::string item_id;
@@ -1417,14 +1407,12 @@ Expected<void, Error> DeserializeItemScores(std::istream& input_stream, events::
           MakeError(ErrorCode::kStorageDumpReadError, "Invalid popularity base: " + restored.error().message()));
     }
   }
-  uint32_t item_count = 0;
-  if (!ReadBinary(input_stream, item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item score count"));
+  auto counted_items = ReadCount(input_stream, kMinSerializedItemScoreSize, "Failed to read item score count",
+                                 "Item score count exceeds remaining store data");
+  if (!counted_items) {
+    return MakeUnexpected(counted_items.error());
   }
-  constexpr uint64_t kMinSerializedItemScoreSize = sizeof(uint32_t) + sizeof(double);
-  if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(item_count) * kMinSerializedItemScoreSize)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Item score count exceeds remaining store data"));
-  }
+  const uint32_t item_count = *counted_items;
   std::unordered_set<std::string> seen;
   for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
     std::string item_id;
@@ -1777,191 +1765,181 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
                   "Failed to open secure temporary snapshot stream (" + std::string(std::strerror(errno)) + ")"));
   }
 
-  {
-    // Write fixed header (magic + version)
-    output_stream.write(snapshot_format::kMagicNumber.data(), snapshot_format::kMagicNumber.size());
-    if (!output_stream.good()) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write magic number"));
-    }
-    uint32_t version = snapshot_format::kCurrentVersion;
-    WriteBinary(output_stream, version);
-
-    // Prepare V1 header (we'll update CRC32 and file size later)
-    HeaderV1 header;
-    header.header_size = 0;  // Will calculate
-    header.flags = snapshot_format::flags_v1::kWithCRC;
-    if (stats != nullptr) {
-      header.flags |= snapshot_format::flags_v1::kWithStatistics;
-    }
-    header.snapshot_timestamp = static_cast<uint64_t>(std::time(nullptr));
-    header.total_file_size = 0;  // Will calculate
-    header.file_crc32 = 0;       // Will calculate
-    header.reserved = "";        // Reserved for future use
-
-    // Calculate header size
-    std::ostringstream header_ss;
-    auto header_result = WriteHeaderV1(header_ss, header);
-    if (!header_result) {
-      return header_result;
-    }
-    auto header_size = CheckedSizeToU32(header_ss.str().size(), kMaxConfigSize, "snapshot header");
-    if (!header_size) {
-      return MakeUnexpected(header_size.error());
-    }
-    header.header_size = *header_size;
-
-    // Write V1 header (with placeholder values)
-    auto write_header_result = WriteHeaderV1(output_stream, header);
-    if (!write_header_result) {
-      return write_header_result;
-    }
-
-    // Everything past the header is folded into the file checksum as it is written.
-    SnapshotSink sink(output_stream);
-
-    // Write config section
-    std::ostringstream config_ss;
-    auto config_result = SerializeConfig(config_ss, config);
-    if (!config_result) {
-      return config_result;
-    }
-    std::string config_data = config_ss.str();
-    auto config_write = WriteSizedPayload(sink.tracked, config_data, max_config_size, "config section");
-    if (!config_write) {
-      return config_write;
-    }
-
-    // Write statistics section (if provided)
-    if (stats != nullptr) {
-      std::ostringstream stats_ss;
-      auto stats_result = SerializeStatistics(stats_ss, *stats);
-      if (!stats_result) {
-        return stats_result;
-      }
-      std::string stats_data = stats_ss.str();
-      auto stats_write = WriteSizedPayload(sink.tracked, stats_data, max_stats_size, "statistics section");
-      if (!stats_write) {
-        return stats_write;
-      }
-    }
-
-    // Write store data section: every store, in kVersion2StoreOrder
-    auto store_count = static_cast<uint32_t>(kVersion2StoreOrder.size());
-    WriteBinary(sink.tracked, store_count);
-
-    auto events_write =
-        WriteStoreSection(sink, kEventsStoreName, "events", store_stats, max_store_stats_size,
-                          [&](std::ostream& section) { return SerializeEventStore(section, event_store); });
-    if (!events_write) {
-      return events_write;
-    }
-
-    auto co_occurrence_write =
-        WriteStoreSection(sink, kCoOccurrenceStoreName, "co-occurrence", store_stats, max_store_stats_size,
-                          [&](std::ostream& section) { return SerializeCoOccurrenceIndex(section, co_index); });
-    if (!co_occurrence_write) {
-      return co_occurrence_write;
-    }
-
-    auto vectors_write =
-        WriteStoreSection(sink, kVectorsStoreName, "vectors", store_stats, max_store_stats_size,
-                          [&](std::ostream& section) { return SerializeVectorStore(section, vector_store); });
-    if (!vectors_write) {
-      return vectors_write;
-    }
-
-    vectors::MetadataStore empty_metadata_store;
-    const auto& written_metadata = metadata_store != nullptr ? *metadata_store : empty_metadata_store;
-    auto metadata_write =
-        WriteStoreSection(sink, kMetadataStoreName, "metadata", nullptr, max_store_stats_size,
-                          [&](std::ostream& section) { return SerializeMetadataStore(section, written_metadata); });
-    if (!metadata_write) {
-      return metadata_write;
-    }
-
-    auto deleted_items_write =
-        WriteStoreSection(sink, kDeletedItemsStoreName, "deleted items", store_stats, max_store_stats_size,
-                          [&](std::ostream& section) { return SerializeDeletedItems(section, event_store); });
-    if (!deleted_items_write) {
-      return deleted_items_write;
-    }
-
-    auto item_scores_write =
-        WriteStoreSection(sink, kItemScoresStoreName, "item scores", store_stats, max_store_stats_size,
-                          [&](std::ostream& section) { return SerializeItemScores(section, co_index); });
-    if (!item_scores_write) {
-      return item_scores_write;
-    }
-
-    // Check stream state after all store writes
-    if (!output_stream.good()) {
-      output_stream.close();
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Stream error during snapshot write"));
-    }
-
-    // Calculate total file size
-    header.total_file_size = static_cast<uint64_t>(output_stream.tellp());
-
-    // Rewrite the header with the final total_file_size (file_crc32 still 0 as placeholder)
-    header.file_crc32 = 0;
-    output_stream.seekp(snapshot_format::kFixedHeaderSize, std::ios::beg);
-    auto rewrite_header_result = WriteHeaderV1(output_stream, header);
-    if (!rewrite_header_result) {
-      return rewrite_header_result;
-    }
-
-    // The file CRC32 is the checksum of the final prefix followed by the body folded above.
-    std::ostringstream prefix_ss;
-    prefix_ss.write(snapshot_format::kMagicNumber.data(), snapshot_format::kMagicNumber.size());
-    WriteBinary(prefix_ss, version);
-    auto prefix_result = WriteHeaderV1(prefix_ss, header);
-    if (!prefix_result) {
-      return prefix_result;
-    }
-    const std::string prefix = prefix_ss.str();
-    FileCrc prefix_crc;
-    prefix_crc.Fold(prefix.data(), prefix.size());
-    prefix_crc.FoldRun(sink.Crc().Value(), sink.Crc().Length());
-    header.file_crc32 = prefix_crc.Value();
-
-    output_stream.seekp(static_cast<std::streamoff>(kFileCRC32Offset), std::ios::beg);
-    if (!WriteBinary(output_stream, header.file_crc32)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write snapshot file CRC32"));
-    }
-
-    // Close file to flush all data and surface buffered write failures.
-    output_stream.close();
-    if (output_stream.fail()) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to close snapshot temp file"));
-    }
-
-#ifndef _WIN32
-    // Persist the same opened inode that was written.
-    if (::fsync(temp_file.Get()) != 0) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
-                                      "Failed to fsync snapshot temp file: " + std::string(std::strerror(errno))));
-    }
-#endif
-
-    auto publish_result = storage_target.Publish(temp_file);
-    if (!publish_result) {
-      return publish_result;
-    }
-
-#ifndef _WIN32
-    auto directory_sync_result = storage_target.FsyncDirectory();
-    if (!directory_sync_result) {
-      return directory_sync_result;
-    }
-#endif
-
-    // Skip spdlog when running on a post-fork child path, where the logger is
-    // not safe to touch (see suppress_logging in WriteSnapshotV1's docs).
-    if (!suppress_logging) {
-      LogStorageInfo("snapshot_write", "Snapshot written successfully to " + resolved_filepath);
-    }
-    return {};
+  // Write fixed header (magic + version)
+  const uint32_t version = snapshot_format::kCurrentVersion;
+  if (!WriteFixedHeader(output_stream, version)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write magic number"));
   }
+
+  // Prepare V1 header (we'll update CRC32 and file size later)
+  HeaderV1 header;
+  header.flags = snapshot_format::flags_v1::kWithCRC;
+  if (stats != nullptr) {
+    header.flags |= snapshot_format::flags_v1::kWithStatistics;
+  }
+  header.snapshot_timestamp = static_cast<uint64_t>(std::time(nullptr));
+
+  // Calculate header size
+  std::ostringstream header_ss;
+  auto header_result = WriteHeaderV1(header_ss, header);
+  if (!header_result) {
+    return header_result;
+  }
+  auto header_size = CheckedSizeToU32(header_ss.str().size(), kMaxConfigSize, "snapshot header");
+  if (!header_size) {
+    return MakeUnexpected(header_size.error());
+  }
+  header.header_size = *header_size;
+
+  // Write V1 header (with placeholder values)
+  auto write_header_result = WriteHeaderV1(output_stream, header);
+  if (!write_header_result) {
+    return write_header_result;
+  }
+
+  // Everything past the header is folded into the file checksum as it is written.
+  SnapshotSink sink(output_stream);
+
+  // Write config section
+  std::ostringstream config_ss;
+  auto config_result = SerializeConfig(config_ss, config);
+  if (!config_result) {
+    return config_result;
+  }
+  std::string config_data = config_ss.str();
+  auto config_write = WriteSizedPayload(sink.tracked, config_data, max_config_size, "config section");
+  if (!config_write) {
+    return config_write;
+  }
+
+  // Write statistics section (if provided)
+  if (stats != nullptr) {
+    std::ostringstream stats_ss;
+    auto stats_result = SerializeStatistics(stats_ss, *stats);
+    if (!stats_result) {
+      return stats_result;
+    }
+    std::string stats_data = stats_ss.str();
+    auto stats_write = WriteSizedPayload(sink.tracked, stats_data, max_stats_size, "statistics section");
+    if (!stats_write) {
+      return stats_write;
+    }
+  }
+
+  // Write store data section: every store, in kVersion2StoreOrder
+  auto store_count = static_cast<uint32_t>(kVersion2StoreOrder.size());
+  WriteBinary(sink.tracked, store_count);
+
+  auto events_write =
+      WriteStoreSection(sink, kEventsStoreName, "events", store_stats, max_store_stats_size,
+                        [&](std::ostream& section) { return SerializeEventStore(section, event_store); });
+  if (!events_write) {
+    return events_write;
+  }
+
+  auto co_occurrence_write =
+      WriteStoreSection(sink, kCoOccurrenceStoreName, "co-occurrence", store_stats, max_store_stats_size,
+                        [&](std::ostream& section) { return SerializeCoOccurrenceIndex(section, co_index); });
+  if (!co_occurrence_write) {
+    return co_occurrence_write;
+  }
+
+  auto vectors_write =
+      WriteStoreSection(sink, kVectorsStoreName, "vectors", store_stats, max_store_stats_size,
+                        [&](std::ostream& section) { return SerializeVectorStore(section, vector_store); });
+  if (!vectors_write) {
+    return vectors_write;
+  }
+
+  vectors::MetadataStore empty_metadata_store;
+  const auto& written_metadata = metadata_store != nullptr ? *metadata_store : empty_metadata_store;
+  auto metadata_write =
+      WriteStoreSection(sink, kMetadataStoreName, "metadata", nullptr, max_store_stats_size,
+                        [&](std::ostream& section) { return SerializeMetadataStore(section, written_metadata); });
+  if (!metadata_write) {
+    return metadata_write;
+  }
+
+  auto deleted_items_write =
+      WriteStoreSection(sink, kDeletedItemsStoreName, "deleted items", store_stats, max_store_stats_size,
+                        [&](std::ostream& section) { return SerializeDeletedItems(section, event_store); });
+  if (!deleted_items_write) {
+    return deleted_items_write;
+  }
+
+  auto item_scores_write =
+      WriteStoreSection(sink, kItemScoresStoreName, "item scores", store_stats, max_store_stats_size,
+                        [&](std::ostream& section) { return SerializeItemScores(section, co_index); });
+  if (!item_scores_write) {
+    return item_scores_write;
+  }
+
+  // Check stream state after all store writes
+  if (!output_stream.good()) {
+    output_stream.close();
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Stream error during snapshot write"));
+  }
+
+  // Calculate total file size
+  header.total_file_size = static_cast<uint64_t>(output_stream.tellp());
+
+  // Rewrite the header with the final total_file_size (file_crc32 still 0 as placeholder)
+  output_stream.seekp(snapshot_format::kFixedHeaderSize, std::ios::beg);
+  auto rewrite_header_result = WriteHeaderV1(output_stream, header);
+  if (!rewrite_header_result) {
+    return rewrite_header_result;
+  }
+
+  // The file CRC32 is the checksum of the final prefix followed by the body folded above.
+  std::ostringstream prefix_ss;
+  WriteFixedHeader(prefix_ss, version);
+  auto prefix_result = WriteHeaderV1(prefix_ss, header);
+  if (!prefix_result) {
+    return prefix_result;
+  }
+  const std::string prefix = prefix_ss.str();
+  FileCrc prefix_crc;
+  prefix_crc.Fold(prefix.data(), prefix.size());
+  prefix_crc.FoldRun(sink.Crc().Value(), sink.Crc().Length());
+  header.file_crc32 = prefix_crc.Value();
+
+  output_stream.seekp(static_cast<std::streamoff>(kFileCRC32Offset), std::ios::beg);
+  if (!WriteBinary(output_stream, header.file_crc32)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write snapshot file CRC32"));
+  }
+
+  // Close file to flush all data and surface buffered write failures.
+  output_stream.close();
+  if (output_stream.fail()) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to close snapshot temp file"));
+  }
+
+#ifndef _WIN32
+  // Persist the same opened inode that was written.
+  if (::fsync(temp_file.Get()) != 0) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
+                                    "Failed to fsync snapshot temp file: " + std::string(std::strerror(errno))));
+  }
+#endif
+
+  auto publish_result = storage_target.Publish(temp_file);
+  if (!publish_result) {
+    return publish_result;
+  }
+
+#ifndef _WIN32
+  auto directory_sync_result = storage_target.FsyncDirectory();
+  if (!directory_sync_result) {
+    return directory_sync_result;
+  }
+#endif
+
+  // Skip spdlog when running on a post-fork child path, where the logger is
+  // not safe to touch (see suppress_logging in WriteSnapshotV1's docs).
+  if (!suppress_logging) {
+    LogStorageInfo("snapshot_write", "Snapshot written successfully to " + resolved_filepath);
+  }
+  return {};
 }
 
 namespace {

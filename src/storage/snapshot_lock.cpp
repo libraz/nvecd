@@ -42,11 +42,7 @@ utils::Expected<void, utils::Error> WriteSnapshotWithLock(
       return;
     }
     result->status = SnapshotStatus::kCompleted;
-    std::error_code size_error;
-    const auto size = std::filesystem::file_size(filepath, size_error);
-    result->file_size = size_error ? 0 : static_cast<uint64_t>(size);
-    result->duration_ms = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started_at).count());
+    FillCompletedSnapshotMetrics(*result, filepath, started_at);
   };
 
   if (captured_sequence != nullptr) {

@@ -56,6 +56,10 @@ struct SnapshotResult {
   uint64_t duration_ms = 0;   ///< Milliseconds from start to completion (completed snapshots only)
 };
 
+/// Fill the size and duration of a completed snapshot published at @p filepath.
+void FillCompletedSnapshotMetrics(SnapshotResult& result, const std::string& filepath,
+                                  std::chrono::steady_clock::time_point started_at);
+
 /**
  * @brief Fork-based COW snapshot writer
  *

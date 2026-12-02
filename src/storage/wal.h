@@ -329,6 +329,9 @@ class WriteAheadLog {
   /// written. std::nullopt when `seq` is truncated away or beyond the next one.
   std::optional<SegmentLocation> LocateSegment(uint64_t seq) const;
 
+  /// kWalNotOpen error unless the active segment is open. Caller holds mutex_.
+  Expected<void, Error> RequireOpenLocked() const;
+
   /// Write one fully formed record at `seq`. Caller holds mutex_.
   Expected<void, Error> AppendLocked(uint64_t seq, uint64_t timestamp_us, WalOpType op, const void* payload,
                                      size_t payload_size);

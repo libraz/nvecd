@@ -414,10 +414,17 @@ void WriteAheadLog::Close() {
   durable_cv_.notify_all();
 }
 
-Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payload, uint32_t payload_size) {
-  std::lock_guard<std::mutex> lock(mutex_);
+Expected<void, Error> WriteAheadLog::RequireOpenLocked() const {
   if (!open_ || current_fd_ < 0) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  }
+  return {};
+}
+
+Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payload, uint32_t payload_size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (auto open_check = RequireOpenLocked(); !open_check) {
+    return utils::MakeUnexpected(open_check.error());
   }
   if (current_sequence_ == std::numeric_limits<uint64_t>::max()) {
     return utils::MakeUnexpected(
@@ -434,8 +441,8 @@ Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payloa
 Expected<void, Error> WriteAheadLog::AppendReplicated(uint64_t seq, uint64_t timestamp_us, WalOpType op,
                                                       const uint8_t* payload, size_t size) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!open_ || current_fd_ < 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  if (auto open_check = RequireOpenLocked(); !open_check) {
+    return utils::MakeUnexpected(open_check.error());
   }
   if (current_sequence_ == std::numeric_limits<uint64_t>::max() || seq != current_sequence_ + 1) {
     return utils::MakeUnexpected(utils::MakeError(
@@ -730,8 +737,8 @@ bool WriteAheadLog::WaitDurable(uint64_t seq, std::chrono::steady_clock::time_po
 
 Expected<uint64_t, Error> WriteAheadLog::SyncNow() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!open_ || current_fd_ < 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  if (auto open_check = RequireOpenLocked(); !open_check) {
+    return utils::MakeUnexpected(open_check.error());
   }
   needs_sync_.store(false);
   if (::fsync(current_fd_) != 0) {
@@ -746,8 +753,8 @@ Expected<uint64_t, Error> WriteAheadLog::SyncNow() {
 
 Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!open_ || current_fd_ < 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  if (auto open_check = RequireOpenLocked(); !open_check) {
+    return utils::MakeUnexpected(open_check.error());
   }
 
   // The discarded records are never read again, so the active segment is
@@ -902,28 +909,26 @@ Expected<void, Error> WriteAheadLog::RotateFile() {
   current_fd_ = fd;
   current_file_size_ = 0;
 
-  auto result = WriteFileHeader();
-  if (!result) {
+  auto abandon_new_segment = [&](Error error) {
     ::close(current_fd_);
     current_fd_ = -1;
     ::unlink(path.c_str());
-    return utils::MakeUnexpected(result.error());
+    return utils::MakeUnexpected(std::move(error));
+  };
+
+  auto result = WriteFileHeader();
+  if (!result) {
+    return abandon_new_segment(result.error());
   }
   if (::fsync(current_fd_) != 0) {
     const int saved_errno = errno;
-    ::close(current_fd_);
-    current_fd_ = -1;
-    ::unlink(path.c_str());
-    return utils::MakeUnexpected(
+    return abandon_new_segment(
         utils::MakeError(utils::ErrorCode::kWalRotationFailed,
                          "Failed to fsync new WAL segment: " + std::string(std::strerror(saved_errno))));
   }
   if (!fd_io::FsyncDirectory(config_.directory)) {
     const int saved_errno = errno;
-    ::close(current_fd_);
-    current_fd_ = -1;
-    ::unlink(path.c_str());
-    return utils::MakeUnexpected(
+    return abandon_new_segment(
         utils::MakeError(utils::ErrorCode::kWalRotationFailed,
                          "Failed to fsync WAL directory: " + std::string(std::strerror(saved_errno))));
   }
@@ -932,7 +937,6 @@ Expected<void, Error> WriteAheadLog::RotateFile() {
   WalFile wf;
   wf.path = path;
   wf.file_number = current_file_number_;
-  wf.max_sequence = 0;
   wf.size_bytes = current_file_size_;
   files_.push_back(std::move(wf));
 
@@ -976,12 +980,7 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
                        [](unsigned char character) { return std::isdigit(character) != 0; })) {
         continue;
       }
-      try {
-        auto num = static_cast<uint32_t>(std::stoul(num_str));
-        file_numbers.push_back(num);
-      } catch (...) {
-        // Skip malformed filenames
-      }
+      file_numbers.push_back(static_cast<uint32_t>(std::stoul(num_str)));
     }
   }
   ::closedir(dir);
@@ -1023,7 +1022,6 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
       ::close(fd);
       return utils::MakeUnexpected(header_result.error());
     }
-    wf.max_sequence = 0;
     off_t last_valid_offset = kWalFileHeaderSize;
 
     // Scan records to find the max sequence

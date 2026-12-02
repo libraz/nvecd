@@ -127,47 +127,38 @@ utils::Expected<void, utils::Error> WriteWalCheckpoint(const std::string& snapsh
                          "Failed to create WAL checkpoint temp file: " + std::string(std::strerror(errno))));
   }
   const std::string tmp_path(mutable_template.data());
-  if (::fchmod(fd, kSidecarMode) != 0) {
+  // Unlinks the temp file (closing fd first when still open) and reports the failed step.
+  auto fail = [&](bool close_fd, const char* step, const std::string& subject) {
     const int saved_errno = errno;
-    ::close(fd);
+    if (close_fd) {
+      ::close(fd);
+    }
     ::unlink(tmp_path.c_str());
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kStorageWriteError,
-                         "Failed to set WAL checkpoint permissions: " + std::string(std::strerror(saved_errno))));
+    std::string message = std::string("Failed to ") + step;
+    if (!subject.empty()) {
+      message += " '" + subject + "'";
+    }
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kStorageWriteError,
+                                                  message + ": " + std::string(std::strerror(saved_errno))));
+  };
+  if (::fchmod(fd, kSidecarMode) != 0) {
+    return fail(true, "set WAL checkpoint permissions", std::string());
   }
 
   if (!fd_io::WriteAll(fd, bytes.data(), bytes.size())) {
-    const int saved_errno = errno;
-    ::close(fd);
-    ::unlink(tmp_path.c_str());
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kStorageWriteError,
-        "Failed to write WAL checkpoint '" + tmp_path + "': " + std::string(std::strerror(saved_errno))));
+    return fail(true, "write WAL checkpoint", tmp_path);
   }
 
   if (::fsync(fd) != 0) {
-    const int saved_errno = errno;
-    ::close(fd);
-    ::unlink(tmp_path.c_str());
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kStorageWriteError,
-        "Failed to fsync WAL checkpoint '" + tmp_path + "': " + std::string(std::strerror(saved_errno))));
+    return fail(true, "fsync WAL checkpoint", tmp_path);
   }
 
   if (::close(fd) != 0) {
-    const int saved_errno = errno;
-    ::unlink(tmp_path.c_str());
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kStorageWriteError,
-        "Failed to close WAL checkpoint '" + tmp_path + "': " + std::string(std::strerror(saved_errno))));
+    return fail(false, "close WAL checkpoint", tmp_path);
   }
 
   if (::rename(tmp_path.c_str(), final_path.c_str()) != 0) {
-    const int saved_errno = errno;
-    ::unlink(tmp_path.c_str());
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kStorageWriteError,
-        "Failed to rename WAL checkpoint into place '" + final_path + "': " + std::string(std::strerror(saved_errno))));
+    return fail(false, "rename WAL checkpoint into place", final_path);
   }
 
   if (!FsyncParentDirectory(final_path)) {

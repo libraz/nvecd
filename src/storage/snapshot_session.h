@@ -49,10 +49,8 @@ utils::Expected<void, utils::Error> PreserveRecoveryBase(const std::string& snap
 
 /// Side effects produced by a snapshot session that ran to completion.
 struct SnapshotOutcome {
-  std::string filepath;                 ///< Snapshot that was published
-  uint64_t wal_sequence = 0;            ///< Sequence captured under the pre-write barrier
-  bool wal_checkpoint_written = false;  ///< A checkpoint sidecar now binds the snapshot
-  bool wal_truncated = false;           ///< The WAL was truncated up to wal_sequence
+  std::string filepath;       ///< Snapshot that was published
+  uint64_t wal_sequence = 0;  ///< Sequence captured under the pre-write barrier
 };
 
 /**
@@ -116,8 +114,6 @@ class SnapshotSession {
   SnapshotSession& operator=(SnapshotSession&&) = delete;
 
   [[nodiscard]] const std::string& filepath() const { return filepath_; }
-  [[nodiscard]] pid_t child_pid() const { return child_pid_; }
-  [[nodiscard]] uint64_t wal_sequence() const { return wal_sequence_; }
 
   /// True once the handshake has reached its terminal state.
   [[nodiscard]] bool IsFinished() const;

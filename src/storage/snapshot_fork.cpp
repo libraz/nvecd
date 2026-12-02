@@ -33,6 +33,15 @@
 
 namespace nvecd::storage {
 
+void FillCompletedSnapshotMetrics(SnapshotResult& result, const std::string& filepath,
+                                  std::chrono::steady_clock::time_point started_at) {
+  std::error_code size_error;
+  const auto size = std::filesystem::file_size(filepath, size_error);
+  result.file_size = size_error ? 0 : static_cast<uint64_t>(size);
+  result.duration_ms = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started_at).count());
+}
+
 namespace {
 constexpr int kMinInheritedFD = 3;  // Close FDs >= 3 (preserve stdin/stdout/stderr)
 
@@ -130,15 +139,10 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
     // Reserve ownership before taking store locks or calling fork(). A second
     // caller can no longer pass a status check while this caller is between
     // the check and publishing its child PID.
+    current_result_ = SnapshotResult{};
     current_result_.status = SnapshotStatus::kInProgress;
     current_result_.filepath = filepath;
-    current_result_.error_message.clear();
-    current_result_.child_pid = -1;
     current_result_.start_time = static_cast<uint64_t>(std::time(nullptr));
-    current_result_.end_time = 0;
-    current_result_.wal_sequence = 0;
-    current_result_.file_size = 0;
-    current_result_.duration_ms = 0;
     started_at_ = std::chrono::steady_clock::now();
   }
 
@@ -332,12 +336,7 @@ void ForkSnapshotWriter::PublishOutcome(const std::shared_ptr<SnapshotSession>& 
     if (outcome) {
       current_result_.status = SnapshotStatus::kCompleted;
       current_result_.error_message.clear();
-      std::error_code size_error;
-      const auto size = std::filesystem::file_size(session->filepath(), size_error);
-      current_result_.file_size = size_error ? 0 : static_cast<uint64_t>(size);
-      current_result_.duration_ms = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started_at_)
-              .count());
+      FillCompletedSnapshotMetrics(current_result_, session->filepath(), started_at_);
     } else {
       current_result_.status = SnapshotStatus::kFailed;
       current_result_.error_message = outcome.error().message();
