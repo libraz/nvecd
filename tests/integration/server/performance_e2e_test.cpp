@@ -2,7 +2,6 @@
  * @file performance_e2e_test.cpp
  * @brief Performance and benchmark tests for nvecd server
  *
- * Reference: ../mygram-db/tests/integration/server/stress_test.cpp
  *
  * Tests measure throughput, latency, and scalability of core operations.
  * All tests are DISABLED by default (CI-safe). Run with:

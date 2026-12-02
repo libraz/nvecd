@@ -1,7 +1,4 @@
 # nvecd tests
-#
-# Reference: ../mygram-db/tests/CMakeLists.txt
-# Reusability: 90%
 
 include(GoogleTest)
 
@@ -14,6 +11,13 @@ add_test(NAME docs_contract_test
           $<TARGET_FILE:nvecd-cli>
 )
 set_tests_properties(docs_contract_test PROPERTIES LABELS "docs")
+
+add_test(NAME source_hygiene_test
+  COMMAND ${Python3_EXECUTABLE}
+          ${CMAKE_CURRENT_SOURCE_DIR}/source_hygiene_test.py
+          ${CMAKE_SOURCE_DIR}
+)
+set_tests_properties(source_hygiene_test PROPERTIES LABELS "docs")
 
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/install_consumer/install_consumer_smoke.cmake.in

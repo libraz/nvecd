@@ -1,6 +1,4 @@
 # Snapshot Integration Tests
-# Reference: ../mygram-db/tests/integration/server/CMakeLists.txt
-# Reusability: 90%
 
 # Snapshot Integration Tests
 add_executable(snapshot_integration_test

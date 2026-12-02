@@ -2,7 +2,6 @@
  * @file nvecdclient_test.cpp
  * @brief Unit tests for nvecd C++ client library
  *
- * Reference: ../mygram-db/tests/client/mygramclient_test.cpp (patterns)
  * Note: This is an E2E integration test that requires a running nvecd server
  */
 

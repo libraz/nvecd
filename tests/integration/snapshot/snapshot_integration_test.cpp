@@ -2,8 +2,6 @@
  * @file snapshot_integration_test.cpp
  * @brief Integration tests for snapshot functionality (DUMP commands)
  *
- * Reference: ../mygram-db/tests/integration/server/end_to_end_test.cpp
- * Reusability: 75% (server setup pattern, TcpClient helper)
  *
  * Tests:
  * - Round-trip: Populate via TCP → SAVE → Clear → LOAD → Verify via TCP

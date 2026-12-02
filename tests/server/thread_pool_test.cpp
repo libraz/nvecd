@@ -1,9 +1,6 @@
 /**
  * @file thread_pool_test.cpp
  * @brief Unit tests for ThreadPool
- *
- * Reference: ../mygram-db/tests/server/thread_pool_test.cpp
- * Reusability: 95% (same patterns)
  */
 
 #include "server/thread_pool.h"

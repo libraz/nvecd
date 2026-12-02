@@ -1,6 +1,4 @@
 # Integration Tests
-# Reference: ../mygram-db/tests/integration/CMakeLists.txt
-# Reusability: 95%
 #
 # These tests verify end-to-end functionality and component interactions
 

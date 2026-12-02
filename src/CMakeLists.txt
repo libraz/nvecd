@@ -1,7 +1,4 @@
 # nvecd source files
-#
-# Reference: ../mygram-db/src/CMakeLists.txt
-# Reusability: 60% (simplified for nvecd structure)
 
 # Include directories
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
@@ -125,7 +122,6 @@ target_link_libraries(nvecd_similarity PUBLIC
 )
 
 # Config library with JSON Schema support
-# Reference: ../mygram-db/src/config/CMakeLists.txt
 # Generates embedded schema header at build time
 
 # Read schema file content
@@ -254,8 +250,6 @@ install(TARGETS nvecd
 )
 
 # CLI executable (nvecd-cli)
-# Reference: ../mygram-db/src/cli/CMakeLists.txt
-# Reusability: 90% (namespace/command changes only)
 add_executable(nvecd-cli
   cli/nvecd-cli.cpp
 )

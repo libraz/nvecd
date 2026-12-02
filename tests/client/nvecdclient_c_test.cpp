@@ -1,8 +1,6 @@
 /**
  * @file nvecdclient_c_test.cpp
  * @brief Unit tests for nvecd C API client library
- *
- * Reference: ../mygram-db/tests/client/mygramclient_c_test.cpp (patterns)
  */
 
 #include "client/nvecdclient_c.h"

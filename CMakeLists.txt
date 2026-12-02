@@ -1,8 +1,5 @@
 cmake_minimum_required(VERSION 3.15)
 
-# Reference: ../mygram-db/CMakeLists.txt
-# Reusability: 80% (removed MySQL/ICU detection, simplified)
-
 # Set CMake policies
 cmake_policy(SET CMP0048 NEW)
 cmake_policy(SET CMP0077 NEW)

@@ -1,9 +1,6 @@
 /**
  * @file server_stats_test.cpp
  * @brief Unit tests for ServerStats
- *
- * Reference: ../mygram-db/tests/server/server_stats_test.cpp
- * Reusability: 70% (adapted for nvecd command types)
  */
 
 #include <gtest/gtest.h>
