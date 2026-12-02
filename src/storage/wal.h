@@ -114,6 +114,16 @@ constexpr size_t kRecordFrameSize = 8;
 Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::string& path,
                                            std::optional<uint64_t>& previous_sequence, SegmentRecord& record);
 
+/**
+ * Decode one framed record `[length u32][crc u32][body]` at @p data.
+ *
+ * Applies ReadNextRecord's length, CRC and sequence-zero checks with the same
+ * error codes; sequence contiguity is the caller's. A buffer shorter than the
+ * frame header or the declared body is kWalCorrupted, not a torn tail. On
+ * success `record.end_offset` equals the returned byte count.
+ */
+Expected<size_t, Error> DecodeRecordAt(const uint8_t* data, size_t size, SegmentRecord& record);
+
 /// Open a segment without following links or blocking on special files.
 Expected<int, Error> OpenSegment(const std::string& path, int access_flags, off_t* file_size);
 

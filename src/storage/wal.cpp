@@ -81,6 +81,47 @@ const char* TornTailDescription(NextRecord status) {
   return status == NextRecord::kTornHeader ? "Torn WAL header" : "Torn WAL body";
 }
 
+Expected<void, Error> CheckRecordLength(uint32_t body_length, const std::string& where) {
+  if (body_length >= kWalRecordHeaderSize && body_length <= kMaxWalRecordBodySize) {
+    return {};
+  }
+  utils::StructuredLog()
+      .Event("wal_record_length_invalid")
+      .Field("file", where)
+      .Field("body_length", static_cast<int64_t>(body_length))
+      .Warn();
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid WAL record length in " + where));
+}
+
+/// Checks the CRC of `record.body` and decodes its header fields into `record`.
+Expected<void, Error> CheckRecordBody(uint32_t expected_crc, const std::string& where, SegmentRecord& record) {
+  // A CRC mismatch means the length prefix is itself untrustworthy, so the rest
+  // of the segment is never reinterpreted as records. It is corruption, not a
+  // torn tail: only a short header or body is repaired.
+  const uint32_t actual_crc = snapshot_v1::CalculateCRC32(record.body.data(), record.body.size());
+  if (actual_crc != expected_crc) {
+    utils::StructuredLog()
+        .Event("wal_crc_mismatch")
+        .Field("file", where)
+        .Field("expected_crc", static_cast<int64_t>(expected_crc))
+        .Field("actual_crc", static_cast<int64_t>(actual_crc))
+        .Warn();
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalCRCMismatch, "WAL record CRC mismatch in " + where));
+  }
+
+  record.crc32 = expected_crc;
+  record.sequence = fd_io::ReadU64(record.body.data());
+  record.timestamp_us = fd_io::ReadU64(record.body.data() + 8);
+  record.op = static_cast<WalOpType>(record.body[16]);
+  if (record.sequence == 0) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "WAL sequence zero is invalid in " + where));
+  }
+  return {};
+}
+
 }  // namespace
 
 namespace wal_detail {
@@ -109,14 +150,9 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
 
   const uint32_t body_length = fd_io::ReadU32(frame);
   const uint32_t expected_crc = fd_io::ReadU32(frame + 4);
-  if (body_length < kWalRecordHeaderSize || body_length > kMaxWalRecordBodySize) {
-    utils::StructuredLog()
-        .Event("wal_record_length_invalid")
-        .Field("file", path)
-        .Field("body_length", static_cast<int64_t>(body_length))
-        .Warn();
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid WAL record length in " + path));
+  auto length_ok = CheckRecordLength(body_length, path);
+  if (!length_ok) {
+    return utils::MakeUnexpected(length_ok.error());
   }
   if (remaining - kRecordFrameSize < body_length) {
     return NextRecord::kTornBody;
@@ -127,28 +163,9 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
         utils::MakeError(utils::ErrorCode::kWalReadError, "Failed to read WAL record body: " + path));
   }
 
-  // A CRC mismatch means the length prefix is itself untrustworthy, so the rest
-  // of the segment is never reinterpreted as records. It is corruption, not a
-  // torn tail: only a short header or body is repaired.
-  const uint32_t actual_crc = snapshot_v1::CalculateCRC32(record.body.data(), record.body.size());
-  if (actual_crc != expected_crc) {
-    utils::StructuredLog()
-        .Event("wal_crc_mismatch")
-        .Field("file", path)
-        .Field("expected_crc", static_cast<int64_t>(expected_crc))
-        .Field("actual_crc", static_cast<int64_t>(actual_crc))
-        .Warn();
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalCRCMismatch, "WAL record CRC mismatch in " + path));
-  }
-
-  record.crc32 = expected_crc;
-  record.sequence = fd_io::ReadU64(record.body.data());
-  record.timestamp_us = fd_io::ReadU64(record.body.data() + 8);
-  record.op = static_cast<WalOpType>(record.body[16]);
-  if (record.sequence == 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalCorrupted, "WAL sequence zero is invalid in " + path));
+  auto body_ok = CheckRecordBody(expected_crc, path, record);
+  if (!body_ok) {
+    return utils::MakeUnexpected(body_ok.error());
   }
   if (previous_sequence.has_value() &&
       (*previous_sequence == std::numeric_limits<uint64_t>::max() || record.sequence != *previous_sequence + 1)) {
@@ -160,6 +177,32 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
   previous_sequence = record.sequence;
   record.end_offset = offset + static_cast<off_t>(kRecordFrameSize + body_length);
   return NextRecord::kRecord;
+}
+
+Expected<size_t, Error> DecodeRecordAt(const uint8_t* data, size_t size, SegmentRecord& record) {
+  static const std::string kWhere = "WAL record buffer";
+  if (size < kRecordFrameSize) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Truncated WAL record header in " + kWhere));
+  }
+  const uint32_t body_length = fd_io::ReadU32(data);
+  const uint32_t expected_crc = fd_io::ReadU32(data + 4);
+  auto length_ok = CheckRecordLength(body_length, kWhere);
+  if (!length_ok) {
+    return utils::MakeUnexpected(length_ok.error());
+  }
+  if (size - kRecordFrameSize < body_length) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Truncated WAL record body in " + kWhere));
+  }
+  record.body.assign(data + kRecordFrameSize, data + kRecordFrameSize + body_length);
+  auto body_ok = CheckRecordBody(expected_crc, kWhere, record);
+  if (!body_ok) {
+    return utils::MakeUnexpected(body_ok.error());
+  }
+  const size_t consumed = kRecordFrameSize + body_length;
+  record.end_offset = static_cast<off_t>(consumed);
+  return consumed;
 }
 
 // The opened inode is validated before any read or recovery truncation.

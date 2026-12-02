@@ -155,5 +155,128 @@ TEST_F(WalRecordCorruptionTest, ChecksumMismatchIsReportedAlike) {
   ExpectSameCode(wal, utils::ErrorCode::kWalCRCMismatch);
 }
 
+/// Segment bytes after the file header: the framed records exactly as Append wrote them.
+std::vector<uint8_t> RecordBytes(const std::string& path) {
+  std::vector<uint8_t> bytes;
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd < 0) {
+    return bytes;
+  }
+  const auto size = static_cast<size_t>(fs::file_size(path)) - kWalFileHeaderSize;
+  bytes.resize(size);
+  if (::pread(fd, bytes.data(), size, kWalFileHeaderSize) != static_cast<ssize_t>(size)) {
+    bytes.clear();
+  }
+  ::close(fd);
+  return bytes;
+}
+
+utils::ErrorCode DecodeError(const std::vector<uint8_t>& bytes, size_t size) {
+  wal_detail::SegmentRecord record;
+  const auto decoded = wal_detail::DecodeRecordAt(bytes.data(), size, record);
+  EXPECT_FALSE(decoded.has_value());
+  return decoded ? utils::ErrorCode::kSuccess : decoded.error().code();
+}
+
+class WalDecodeRecordAtTest : public WalRecordCorruptionTest {
+ protected:
+  /// Appends one record to an empty log and returns its framed bytes.
+  std::vector<uint8_t> OneRecord() {
+    fs::remove_all(test_dir_);
+    fs::create_directories(test_dir_);
+    WriteAheadLog wal;
+    EXPECT_TRUE(wal.Open(MakeConfig()));
+    AppendRecords(wal, 1);
+    wal.Close();
+    return RecordBytes(Segment(1));
+  }
+};
+
+TEST_F(WalDecodeRecordAtTest, MatchesReadNextRecordAndConsumesInSequence) {
+  WriteAheadLog wal;
+  ASSERT_TRUE(wal.Open(MakeConfig()));
+  const std::string first = "first payload";
+  const std::string second = "second, longer payload";
+  ASSERT_TRUE(wal.Append(WalOpType::kVecSet, first.data(), static_cast<uint32_t>(first.size())));
+  ASSERT_TRUE(wal.Append(WalOpType::kEventAdd, second.data(), static_cast<uint32_t>(second.size())));
+  wal.Close();
+
+  const std::vector<uint8_t> bytes = RecordBytes(Segment(1));
+  ASSERT_FALSE(bytes.empty());
+
+  off_t file_size = 0;
+  auto fd = wal_detail::OpenSegment(Segment(1), O_RDONLY, &file_size);
+  ASSERT_TRUE(fd);
+  ASSERT_TRUE(wal_detail::ValidateSegmentHeader(*fd, Segment(1)));
+  std::optional<uint64_t> previous;
+
+  size_t offset = 0;
+  for (int i = 0; i < 2; ++i) {
+    wal_detail::SegmentRecord from_fd;
+    auto next = wal_detail::ReadNextRecord(*fd, file_size, Segment(1), previous, from_fd);
+    ASSERT_TRUE(next);
+    ASSERT_EQ(*next, wal_detail::NextRecord::kRecord);
+
+    wal_detail::SegmentRecord from_buffer;
+    auto consumed = wal_detail::DecodeRecordAt(bytes.data() + offset, bytes.size() - offset, from_buffer);
+    ASSERT_TRUE(consumed) << consumed.error().message();
+    EXPECT_EQ(from_buffer.sequence, from_fd.sequence);
+    EXPECT_EQ(from_buffer.timestamp_us, from_fd.timestamp_us);
+    EXPECT_EQ(from_buffer.op, from_fd.op);
+    EXPECT_EQ(from_buffer.body, from_fd.body);
+    EXPECT_EQ(from_buffer.crc32, from_fd.crc32);
+    EXPECT_EQ(from_buffer.end_offset, static_cast<off_t>(*consumed));
+    offset += *consumed;
+    EXPECT_EQ(static_cast<off_t>(kWalFileHeaderSize + offset), from_fd.end_offset);
+  }
+  ::close(*fd);
+  EXPECT_EQ(offset, bytes.size());
+}
+
+TEST_F(WalDecodeRecordAtTest, TruncatedHeaderIsCorruption) {
+  const std::vector<uint8_t> bytes = OneRecord();
+  ASSERT_GT(bytes.size(), kRecordFrameBytes);
+  EXPECT_EQ(DecodeError(bytes, 0), utils::ErrorCode::kWalCorrupted);
+  EXPECT_EQ(DecodeError(bytes, kRecordFrameBytes - 1), utils::ErrorCode::kWalCorrupted);
+}
+
+TEST_F(WalDecodeRecordAtTest, TruncatedBodyIsCorruption) {
+  const std::vector<uint8_t> bytes = OneRecord();
+  ASSERT_GT(bytes.size(), kRecordFrameBytes);
+  EXPECT_EQ(DecodeError(bytes, kRecordFrameBytes), utils::ErrorCode::kWalCorrupted);
+  EXPECT_EQ(DecodeError(bytes, bytes.size() - 1), utils::ErrorCode::kWalCorrupted);
+}
+
+TEST_F(WalDecodeRecordAtTest, LengthOutsideBoundsIsCorruption) {
+  for (const uint32_t length : {uint32_t{0}, kWalRecordHeaderSize - 1, kMaxWalRecordBodySize + 1}) {
+    std::vector<uint8_t> bytes = OneRecord();
+    std::memcpy(bytes.data(), &length, sizeof(length));
+    EXPECT_EQ(DecodeError(bytes, bytes.size()), utils::ErrorCode::kWalCorrupted) << "length " << length;
+  }
+}
+
+TEST_F(WalDecodeRecordAtTest, ChecksumMismatchIsReported) {
+  std::vector<uint8_t> body_flipped = OneRecord();
+  body_flipped[kRecordFrameBytes + kWalRecordHeaderSize] ^= 0xFFU;
+  EXPECT_EQ(DecodeError(body_flipped, body_flipped.size()), utils::ErrorCode::kWalCRCMismatch);
+
+  std::vector<uint8_t> crc_flipped = OneRecord();
+  crc_flipped[sizeof(uint32_t)] ^= 0x01U;
+  EXPECT_EQ(DecodeError(crc_flipped, crc_flipped.size()), utils::ErrorCode::kWalCRCMismatch);
+}
+
+TEST_F(WalDecodeRecordAtTest, SequenceZeroIsCorruption) {
+  std::vector<uint8_t> bytes = OneRecord();
+  const uint64_t zero = 0;
+  std::memcpy(bytes.data() + kRecordFrameBytes, &zero, sizeof(zero));
+  uint32_t body_length = 0;
+  std::memcpy(&body_length, bytes.data(), sizeof(body_length));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto crc =
+      static_cast<uint32_t>(crc32(0L, reinterpret_cast<const Bytef*>(bytes.data() + kRecordFrameBytes), body_length));
+  std::memcpy(bytes.data() + sizeof(uint32_t), &crc, sizeof(crc));
+  EXPECT_EQ(DecodeError(bytes, bytes.size()), utils::ErrorCode::kWalCorrupted);
+}
+
 }  // namespace
 }  // namespace nvecd::storage
