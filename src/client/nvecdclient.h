@@ -2,8 +2,6 @@
  * @file nvecdclient.h
  * @brief C++ Client library for nvecd
  *
- * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, CTXGET)
- *
  * This library provides a high-level C++ interface for connecting to and
  * querying nvecd servers. It supports all nvecd protocol commands including
  * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, CTXGET, INFO, DUMP, and DEBUG.
@@ -12,14 +10,17 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
-#include "utils/error.h"
-#include "utils/expected.h"
+#include "client/error.h"
 
 namespace nvecd::client {
 
@@ -61,27 +62,156 @@ std::optional<size_t> CompleteResponseLength(const std::string& buffer);
 
 }  // namespace detail
 
-/**
- * @brief Similarity search result item
- */
-struct SimResultItem {
-  std::string id;     ///< Document/vector ID
-  float score{0.0F};  ///< Similarity score
+/// Ranking source of a SIM or REC search (mode=).
+enum class SearchMode : std::uint8_t {
+  kEvents,   ///< mode=events: co-occurrence only
+  kVectors,  ///< mode=vectors: vector similarity only
+  kFusion,   ///< mode=fusion: both, combined (the server default)
+};
 
-  SimResultItem() = default;
-  SimResultItem(std::string id_value, float score_value) : id(std::move(id_value)), score(score_value) {}
+/// EVENT type.
+enum class EventType : std::uint8_t {
+  kAdd,  ///< ADD: add the score to the item's state
+  kSet,  ///< SET: replace the item's state score
+  kDel,  ///< DEL: remove the item from the context
+};
+
+/// How fusion combines the two rankings (fusion_method=).
+enum class FusionMethod : std::uint8_t {
+  kLinear,  ///< fusion_method=linear
+  kRrf,     ///< fusion_method=rrf
+};
+
+/// Event score normalization (events_norm=).
+enum class EventsNorm : std::uint8_t {
+  kNone,        ///< events_norm=none
+  kPopularity,  ///< events_norm=popularity
+};
+
+/// Per-value cap on results (diversify=<field>:<limit>).
+struct Diversify {
+  std::string field;   ///< Metadata field
+  uint32_t limit = 0;  ///< Results kept per value of the field
+};
+
+/// Exploration slots of a REC search (explore=<ratio>:<max_popularity>).
+struct Explore {
+  float ratio = 0.0F;           ///< Share of the results given to exploration, 0 to 1
+  float max_popularity = 0.0F;  ///< Items above this popularity are not explored
 };
 
 /**
- * @brief Similarity search response
+ * @brief Options shared by every search command (TOP takes only these)
+ *
+ * @c filter is sent as written; quote values inside it yourself. Each
+ * @c exclude element is quoted by the client when it needs quoting.
  */
-struct SimResponse {
-  std::vector<SimResultItem> results;   ///< Search results (sorted by score descending)
-  std::string mode;                     ///< Search mode used (events/vectors/fusion/popularity)
-  std::vector<std::string> explain;     ///< Raw explanation lines in result order, empty when absent
-  std::vector<SimResultItem> explored;  ///< REC exploration rows (# EXPLORE block), empty when absent
+struct FilterOptions {
+  std::string filter;                  ///< Metadata filter expression; empty = none
+  std::vector<std::string> exclude;    ///< Item IDs left out of the results
+  std::optional<Diversify> diversify;  ///< Per-value result cap
+};
 
-  SimResponse() = default;
+/// SIMV options.
+struct SimvOptions : FilterOptions {
+  std::optional<float> min_score;  ///< Results scoring below this are dropped
+};
+
+/**
+ * @brief SIM options
+ *
+ * @c adaptive and @c fusion_method take effect only with SearchMode::kFusion,
+ * @c events_norm only with kEvents or kFusion; any other combination is
+ * refused locally with kInvalidClientArgument and the server's text.
+ */
+struct SimOptions : SimvOptions {
+  std::optional<bool> adaptive;               ///< adaptive=on|off
+  bool explain = false;                       ///< Request the per-row score breakdown
+  std::optional<EventsNorm> events_norm;      ///< events_norm=
+  std::optional<FusionMethod> fusion_method;  ///< fusion_method=
+};
+
+/// REC options.
+struct RecOptions : SimOptions {
+  std::optional<uint32_t> max_seeds;  ///< Context items used as seeds
+  std::optional<bool> exclude_seen;   ///< Leave out items already in the context
+  std::optional<Explore> explore;     ///< Exploration slots
+};
+
+/// EVENT options.
+struct EventOptions {
+  std::optional<uint64_t> timestamp;  ///< Event time in seconds; the server's clock when unset
+};
+
+/**
+ * @brief One metadata value; strings are sent quoted, numbers and booleans bare
+ *
+ * The constructors fix the held type, so a string literal is always a string:
+ * text -> std::string, bool -> bool, an integral type that fits int64_t ->
+ * int64_t (a 64-bit unsigned type does not compile), a floating type -> double.
+ * Default-constructed it holds an empty string.
+ */
+class MetadataValue {
+ public:
+  /// The held value.
+  using Variant = std::variant<std::string, int64_t, double, bool>;
+
+  MetadataValue() = default;
+  MetadataValue(const char* text) : value_(std::string(text)) {}       // NOLINT(google-explicit-constructor)
+  MetadataValue(std::string text) : value_(std::move(text)) {}         // NOLINT(google-explicit-constructor)
+  MetadataValue(std::string_view text) : value_(std::string(text)) {}  // NOLINT(google-explicit-constructor)
+  // A template, so a pointer or an out-of-range integer cannot reach it by boolean conversion.
+  template <typename T, std::enable_if_t<std::is_same_v<T, bool>, int> = 0>
+  MetadataValue(T flag) : value_(flag) {}  // NOLINT(google-explicit-constructor)
+  template <typename T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool> &&
+                                             (std::is_signed_v<T> || sizeof(T) < sizeof(int64_t)),
+                                         int> = 0>
+  MetadataValue(T number) : value_(static_cast<int64_t>(number)) {}  // NOLINT(google-explicit-constructor)
+  template <typename T, std::enable_if_t<std::is_floating_point_v<T>, int> = 0>
+  MetadataValue(T number) : value_(static_cast<double>(number)) {}  // NOLINT(google-explicit-constructor)
+
+  /// The held value, for std::get / std::holds_alternative / std::visit.
+  [[nodiscard]] const Variant& value() const { return value_; }
+
+ private:
+  Variant value_;
+};
+
+/// A complete metadata map for METASET.
+using Metadata = std::map<std::string, MetadataValue>;
+
+/// One result row.
+struct SearchResultItem {
+  std::string id;     ///< Item ID
+  float score{0.0F};  ///< Score as the server rounded it
+};
+
+/// Score breakdown of one result row (# EXPLAIN block); components absent from the row are unset.
+struct Explain {
+  std::string id;                                ///< Item ID of the row
+  std::optional<float> event_score;              ///< event_score
+  std::optional<float> event_score_normalized;   ///< event_score_normalized
+  std::optional<float> vector_score;             ///< vector_score
+  std::optional<float> vector_score_normalized;  ///< vector_score_normalized
+  float event_weight{0.0F};                      ///< event_weight
+  float vector_weight{0.0F};                     ///< vector_weight
+  std::vector<std::string> seeds;                ///< REC seeds that led to the row
+};
+
+/// Query diagnostics (# DEBUG block, present while debug mode is on).
+struct DebugInfo {
+  std::string mode;            ///< mode: the ranking that ran, as the server spells it
+  uint64_t query_time_us = 0;  ///< query_time_us
+  uint64_t candidates = 0;     ///< candidates
+  uint64_t results = 0;        ///< results
+};
+
+/// Reply to SIM, SIMV, REC and TOP.
+struct SearchResponse {
+  std::vector<SearchResultItem> results;   ///< Rows, best first
+  std::vector<Explain> explain;            ///< One per row when explain was requested, else empty
+  std::vector<SearchResultItem> explored;  ///< REC exploration rows, else empty
+  std::optional<DebugInfo> debug;          ///< Set while debug mode is on
 };
 
 /**
@@ -94,86 +224,80 @@ struct ContextState {
 };
 
 /**
- * @brief Optional search parameters for similarity and feed searches.
- *
- * These map directly to search command options:
- * @code
- *   SIM  <id>   <top_k> [mode=<mode>] [filter=<expr>] [min_score=<f>] [adaptive=on|off]
- *       [exclude=<id>|...] [diversify=<field>:<n>] [explain=on]
- *       [events_norm=none|popularity] [fusion_method=linear|rrf]
- *   SIMV <top_k> [filter=<expr>] [min_score=<f>] [exclude=<id>|...]
- *        [diversify=<field>:<n>] <f1> <f2> ...
- *   REC  <ctx> <top_k> [mode=<mode>] [adaptive=on|off] [filter=<expr>]
- *        [min_score=<f>] [max_seeds=<n>] [exclude_seen=on|off] [exclude=<id>|...]
- *        [diversify=<field>:<n>] [explain=on] [events_norm=none|popularity]
- *        [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
- *   TOP  <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
- * @endcode
- * Empty/unset fields are omitted from the command, preserving server defaults.
- * Every set field is sent; the server is the only validator. @c adaptive takes
- * effect only for fusion-mode SIM and REC, and SIMV and TOP reject it; the
- * same holds for @c events_norm and @c fusion.
- */
-struct SearchOptions {
-  std::string filter;                ///< Metadata filter expression, e.g. "category:books"
-  std::optional<float> min_score;    ///< Minimum score threshold (min_score=)
-  std::optional<bool> adaptive;      ///< Adaptive fusion toggle (SIM/REC fusion only)
-  std::vector<std::string> exclude;  ///< Item IDs to exclude from results
-  std::string diversify;             ///< Field cap in "<field>:<n>" form
-  bool explain = false;              ///< Request raw score explanation lines
-  std::string events_norm;           ///< Event score normalization: "none" or "popularity" (SIM/REC)
-  std::string fusion;                ///< Fusion method (fusion_method=): "linear" or "rrf" (SIM/REC)
-};
-
-/**
- * @brief Optional parameters for a REC context search.
- */
-struct RecOptions {
-  SearchOptions search;              ///< Search filters and result controls
-  std::optional<uint32_t> seeds;     ///< Maximum number of context seeds (max_seeds=)
-  std::optional<bool> exclude_seen;  ///< Exclude items already seen in the context
-  std::string explore;               ///< Exploration slots in "<ratio>:<max_popularity>" form
-};
-
-/**
  * @brief Outcome of a DUMP SAVE request
  *
- * The server answers DUMP SAVE differently depending on @c snapshot.mode, and
- * the two answers carry different durability guarantees:
- *
- * - lock mode replies @c "OK DUMP_SAVED <path>": the snapshot is written and
- *   the file at @c filepath is complete and loadable when Save() returns.
- * - fork mode (the default) replies @c "OK DUMP_SAVE_STARTED <path>": a child
- *   process has been started and @c filepath does not exist yet, or still
- *   holds the previous snapshot. It only becomes loadable once the writer
- *   finishes; poll DumpStatus() before reading or copying it.
+ * lock mode writes the snapshot before replying, so @c completed is true and
+ * the file is loadable when Save() returns. fork mode (the default) replies
+ * once a writer process is running: @c completed is false and the file is not
+ * usable until GetDumpStatus() reports DumpState::kCompleted.
  */
 struct SaveResult {
   std::string filepath;   ///< Snapshot path reported by the server
   bool completed{false};  ///< true if the snapshot is already complete and loadable
 };
 
+/// Background snapshot state (DUMP STATUS status:).
+enum class DumpState : std::uint8_t {
+  kIdle,        ///< idle
+  kInProgress,  ///< in_progress
+  kCompleted,   ///< completed
+  kFailed,      ///< failed
+};
+
+/// Reply to DUMP STATUS; members are the reply's keys, unset when the state does not report them.
+struct DumpStatus {
+  DumpState status = DumpState::kIdle;  ///< status
+  std::string filepath;                 ///< filepath
+  uint64_t pid = 0;                     ///< pid (in_progress)
+  uint64_t start_time = 0;              ///< start_time
+  uint64_t end_time = 0;                ///< end_time (completed, failed)
+  uint64_t file_size = 0;               ///< file_size (completed)
+  std::string error;                    ///< error (failed)
+};
+
+/// Reply to CACHE STATS; members are the reply's keys.
+struct CacheStatistics {
+  bool cache_enabled = false;
+  uint64_t cache_entries = 0;
+  uint64_t cache_memory_bytes = 0;
+  double cache_memory_mb = 0.0;
+  double min_query_cost_ms = 0.0;
+  uint64_t ttl_sec = 0;
+  bool compression_enabled = false;
+  uint64_t eviction_batch_size = 0;
+  uint64_t max_memory_mb = 0;
+  uint64_t total_queries = 0;
+  uint64_t cache_hits = 0;
+  uint64_t cache_misses = 0;
+  uint64_t cache_misses_invalidated = 0;
+  uint64_t cache_misses_not_found = 0;
+  double cache_hit_rate = 0.0;
+  uint64_t evictions = 0;
+  uint64_t ttl_expirations = 0;
+  double avg_hit_latency_ms = 0.0;
+  double avg_miss_latency_ms = 0.0;
+  double total_time_saved_ms = 0.0;
+};
+
 /**
  * @brief Server information
  *
- * Field names mirror the keys emitted by the server's INFO command
- * (see src/server/handlers/info_handler.cpp).
+ * Members are the INFO keys they hold.
  */
 struct ServerInfo {
   std::string version;
   uint64_t uptime_seconds = 0;
-  uint64_t total_commands_processed = 0;    ///< INFO key: total_commands_processed
-  uint64_t failed_commands = 0;             ///< INFO key: failed_commands
-  uint64_t total_connections_received = 0;  ///< INFO key: total_connections_received
-  uint64_t active_connections = 0;          ///< INFO key: active_connections
-  /// Events that changed a context's state since start, deduplicated and no-op events excluded (INFO key: total_events)
+  uint64_t total_commands_processed = 0;
+  uint64_t failed_commands = 0;
+  uint64_t total_connections_received = 0;
+  uint64_t active_connections = 0;
+  /// Events that changed a context's state since start, deduplicated and no-op events excluded
   uint64_t total_events = 0;
-  uint64_t vectors = 0;        ///< Vectors stored (INFO key: vectors)
-  uint64_t tracked_ids = 0;    ///< Distinct co-occurrence IDs (INFO key: tracked_ids)
-  uint64_t contexts = 0;       ///< Distinct event contexts (INFO key: contexts)
-  uint64_t deleted_items = 0;  ///< IDs on the deleted list (INFO key: deleted_items)
-  uint64_t deleted_item_events_dropped =
-      0;  ///< Events dropped for deleted items (INFO key: deleted_item_events_dropped)
+  uint64_t vectors = 0;                      ///< Vectors stored
+  uint64_t tracked_ids = 0;                  ///< Distinct co-occurrence IDs
+  uint64_t contexts = 0;                     ///< Distinct event contexts
+  uint64_t deleted_items = 0;                ///< IDs on the deleted list
+  uint64_t deleted_item_events_dropped = 0;  ///< Events dropped for deleted items
 };
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers) - Default nvecd client
@@ -181,20 +305,15 @@ struct ServerInfo {
 inline constexpr std::string_view kDefaultHost = "127.0.0.1";  ///< Default server address
 inline constexpr uint16_t kDefaultPort = 11017;                ///< Default port for nvecd protocol
 
-/// Search mode labels as the server spells them.
-inline constexpr std::string_view kModeFusion = "fusion";
-inline constexpr std::string_view kModeVectors = "vectors";
-inline constexpr std::string_view kModePopularity = "popularity";
-
 /**
  * @brief Client configuration
  */
 struct ClientConfig {
-  std::string host{kDefaultHost};     ///< Server hostname or IPv4 address
-  uint16_t port = kDefaultPort;       ///< Server port
-  uint32_t timeout_ms = 5000;         ///< Default timeout in milliseconds
-  uint32_t recv_buffer_size = 65536;  ///< Default buffer size (64KB)
-  std::string unix_socket_path;       ///< Unix socket path (empty = use TCP)
+  std::string host{kDefaultHost};      ///< Server hostname or IPv4 address
+  uint16_t port = kDefaultPort;        ///< Server port
+  uint32_t timeout_ms = 5000;          ///< Send and receive timeout in milliseconds; 0 = default
+  uint32_t recv_buffer_bytes = 65536;  ///< Receive buffer size in bytes; 0 = default
+  std::string unix_socket_path;        ///< Unix socket path (empty = use TCP)
   /**
    * How long a command refused with the `READONLY` class (replica, role change,
    * lock-mode snapshot) keeps being retried, in milliseconds; 0 = return the
@@ -204,10 +323,10 @@ struct ClientConfig {
    * up to 500 ms), reconnects, repeats the last successful Auth() and DEBUG ON
    * if it was on, and resends the command. A refusal precedes any apply, so
    * the resend cannot apply a write twice. Past the deadline the command fails
-   * with kClientReadOnly, whose message ends with the time spent retrying, and
+   * with ErrorCode::kReadOnly, whose message ends with " (retried for <n> ms)", and
    * the client is left disconnected. Every other class (`LOADING`,
    * `PERSISTENCE`, ...) and a transport failure after the resend are returned
-   * as they are.
+   * as they are. Changing it needs a new client.
    */
   uint32_t readonly_retry_ms = 0;
 };
@@ -226,7 +345,7 @@ struct ClientConfig {
  *
  * Moved-from state: a moved-from instance stays valid and destructible.
  * IsConnected() reports false on it, Disconnect() is a no-op, and every
- * command returns ErrorCode::kClientNotConnected instead of dereferencing the
+ * command returns ErrorCode::kNotConnected instead of dereferencing the
  * implementation it gave away.
  *
  * Example usage:
@@ -242,15 +361,14 @@ struct ClientConfig {
  *     return;
  *   }
  *
- *   // Register event
- *   client.Event("ctx123", "ADD", "vec456", 95);
+ *   if (auto added = client.Event("ctx123", EventType::kAdd, "vec456", 95); !added) {
+ *     std::cerr << "EVENT failed: " << added.error().message() << std::endl;
+ *   }
  *
- *   // Register vector
- *   std::vector<float> vec = {0.1f, 0.2f, 0.3f};
- *   client.Vecset("vec456", vec);
+ *   std::vector<float> vec = {0.1F, 0.2F, 0.3F};
+ *   (void)client.Vecset("vec456", vec);
  *
- *   // Search by ID
- *   auto result = client.Sim("vec456", 10, "fusion");
+ *   auto result = client.Sim("vec456", 10, SearchMode::kFusion);
  *   if (!result) {
  *     std::cerr << "Search failed: " << result.error().message() << std::endl;
  *   } else {
@@ -284,9 +402,8 @@ class NvecdClient {
 
   /**
    * @brief Connect to nvecd server
-   * @return Expected<void, Error> - success or error
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Connect();
+  [[nodiscard]] Expected<void> Connect();
 
   /**
    * @brief Disconnect from server
@@ -295,146 +412,120 @@ class NvecdClient {
 
   /**
    * @brief Check if connected to server
-   * @return true if connected
    */
   [[nodiscard]] bool IsConnected() const;
-
-  /**
-   * @brief Change ClientConfig::readonly_retry_ms; takes effect from the next command
-   */
-  void SetReadOnlyRetryMs(uint32_t ms);
 
   //
   // nvecd-specific commands
   //
 
   /**
-   * @brief Register event (EVENT command)
+   * @brief Record an ADD or SET event (EVENT command)
    *
    * @param ctx Context ID
-   * @param type Event type ("ADD", "SET", or "DEL")
-   * @param id Document/vector ID
-   * @param score Event score (0-100) - ignored for DEL type
-   * @return Expected<void, Error>
+   * @param type EventType::kAdd or EventType::kSet; kDel takes the overload without a score
+   * @param id Item ID
+   * @param score Event score, 0-100
+   * @param options Optional event time
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Event(const std::string& ctx, const std::string& type,
-                                                          const std::string& id, int score = 0) const;
+  [[nodiscard]] Expected<void> Event(const std::string& ctx, EventType type, const std::string& id, int score,
+                                     const EventOptions& options = {}) const;
+
+  /**
+   * @brief Record a DEL event (EVENT command)
+   *
+   * @param ctx Context ID
+   * @param type EventType::kDel; kAdd and kSet need a score
+   * @param id Item ID
+   * @param options Optional event time
+   */
+  [[nodiscard]] Expected<void> Event(const std::string& ctx, EventType type, const std::string& id,
+                                     const EventOptions& options = {}) const;
 
   /**
    * @brief Register vector (VECSET command)
    *
    * @param id Vector ID
    * @param vector Vector data (dimension must match server config)
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Vecset(const std::string& id,
-                                                           const std::vector<float>& vector) const;
+  [[nodiscard]] Expected<void> Vecset(const std::string& id, const std::vector<float>& vector) const;
 
   /**
    * @brief Delete a vector (VECDEL command)
-   *
-   * @param id Vector ID
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Vecdel(const std::string& id) const;
+  [[nodiscard]] Expected<void> Vecdel(const std::string& id) const;
 
   /**
    * @brief Permanently delete an item and its associated server state (ITEMDEL command).
    *
    * The server refuses later VECSET/METASET writes to the id and drops its events.
-   *
-   * @param id Item ID
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Itemdel(const std::string& id) const;
+  [[nodiscard]] Expected<void> Itemdel(const std::string& id) const;
 
   /**
    * @brief Delete a context and retract its contribution (CTXDEL command).
    *
    * The server removes the context's per-item state and subtracts what it added to
    * co-occurrence and popularity. Idempotent: an unknown context also succeeds.
-   *
-   * @param ctx Context ID
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Ctxdel(const std::string& ctx) const;
+  [[nodiscard]] Expected<void> Ctxdel(const std::string& ctx) const;
 
   /**
    * @brief Read a context's item states (CTXGET command).
    *
-   * @param ctx Context ID
    * @return States, oldest change first; empty for an unknown context
    */
-  nvecd::utils::Expected<std::vector<ContextState>, nvecd::utils::Error> Ctxget(const std::string& ctx) const;
+  [[nodiscard]] Expected<std::vector<ContextState>> Ctxget(const std::string& ctx) const;
 
   /**
    * @brief Replace an item's metadata map (METASET command)
    *
-   * Sends @c "METASET <id> <key:value[,key:value...]>". The item needs no
-   * vector. Stored metadata enables filtered searches.
+   * The item needs no vector. An empty map clears the item's metadata.
    *
    * @param id Item ID
-   * @param metadata Metadata expression, e.g. "category:books,active:true"
-   * @return Expected<void, Error>
+   * @param metadata The complete new map
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Metaset(const std::string& id, const std::string& metadata) const;
+  [[nodiscard]] Expected<void> Metaset(const std::string& id, const Metadata& metadata) const;
 
   /**
    * @brief Similarity search by ID (SIM command)
    *
-   * @param id Document/vector ID
-   * @param top_k Number of results to return (default: 10)
-   * @param mode Search mode: "events", "vectors", or "fusion" (default: "fusion")
-   * @param options Optional filter/min_score/adaptive parameters
-   * @return Expected<SimResponse, Error>
+   * @param id Item ID
+   * @param top_k Number of results
+   * @param mode Ranking source
+   * @param options Optional filters and ranking options
    */
-  nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Sim(
-      const std::string& id,
-      uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
-                            // - Default result limit
-      const std::string& mode = std::string(kModeFusion), const SearchOptions& options = {}) const;
+  [[nodiscard]] Expected<SearchResponse> Sim(const std::string& id, uint32_t top_k, SearchMode mode,
+                                             const SimOptions& options = {}) const;
 
   /**
    * @brief Similarity search by vector (SIMV command)
    *
    * @param vector Query vector
-   * @param top_k Number of results to return (default: 10)
-   * @param mode Search mode: "vectors" only (default: "vectors")
-   * @param options Optional search parameters (the server rejects adaptive for SIMV)
-   * @return Expected<SimResponse, Error>
+   * @param top_k Number of results
+   * @param options Optional filters
    */
-  nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Simv(
-      const std::vector<float>& vector,
-      uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
-                            // - Default result limit
-      const std::string& mode = std::string(kModeVectors), const SearchOptions& options = {}) const;
+  [[nodiscard]] Expected<SearchResponse> Simv(const std::vector<float>& vector, uint32_t top_k,
+                                              const SimvOptions& options = {}) const;
 
   /**
    * @brief Recommend items from a context's event history (REC command).
    *
    * @param ctx Context ID
-   * @param top_k Number of results to return (default: 10)
-   * @param mode Search mode: "events", "vectors", or "fusion"
-   * @param options Optional seed and search parameters
-   * @return Expected<SimResponse, Error>
+   * @param top_k Number of results
+   * @param mode Ranking source
+   * @param options Optional seed, filter and ranking options
    */
-  nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Rec(
-      const std::string& ctx,
-      uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
-                            // - Default result limit
-      const std::string& mode = std::string(kModeFusion), const RecOptions& options = {}) const;
+  [[nodiscard]] Expected<SearchResponse> Rec(const std::string& ctx, uint32_t top_k, SearchMode mode,
+                                             const RecOptions& options = {}) const;
 
   /**
    * @brief Search items by popularity (TOP command).
    *
-   * @param top_k Number of results to return (default: 10)
-   * @param options Optional search parameters
-   * @return Expected<SimResponse, Error>
+   * @param top_k Number of results
+   * @param options Optional filters
    */
-  nvecd::utils::Expected<SimResponse, nvecd::utils::Error> Top(
-      uint32_t top_k = 10,  // NOLINT(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
-                            // - Default result limit
-      const SearchOptions& options = {}) const;
+  [[nodiscard]] Expected<SearchResponse> Top(uint32_t top_k, const FilterOptions& options = {}) const;
 
   //
   // MygramDB-compatible commands
@@ -448,112 +539,108 @@ class NvecdClient {
    * commands work without authentication. The client keeps the password of
    * the last successful call so a read-only retry can authenticate its new
    * connection; Connect() and Disconnect() forget it.
-   *
-   * @param password Server password
-   * @return Expected<void, Error> - success, or an error on invalid password
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> Auth(const std::string& password) const;
+  [[nodiscard]] Expected<void> Auth(const std::string& password) const;
 
   /**
    * @brief Get server information (INFO command)
-   * @return Expected<ServerInfo, Error>
    */
-  nvecd::utils::Expected<ServerInfo, nvecd::utils::Error> Info() const;
+  [[nodiscard]] Expected<ServerInfo> Info() const;
 
   /**
-   * @brief Get server configuration (CONFIG SHOW command)
-   * @return Expected<std::string, Error>
+   * @brief Get server configuration (CONFIG SHOW command), as the raw reply body
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> GetConfig() const;
+  [[nodiscard]] Expected<std::string> GetConfig() const;
 
   /**
    * @brief Save snapshot to disk (DUMP SAVE command)
    *
-   * Under the default @c snapshot.mode: "fork" the server writes the snapshot
-   * in a child process and answers as soon as that child exists, so a
-   * successful return does not mean the file is readable. Inspect
-   * SaveResult::completed and poll DumpStatus() until the writer finishes
-   * before loading, copying or uploading the file.
+   * Under the default @c snapshot.mode: "fork" a successful return does not
+   * mean the file is readable; see SaveResult.
    *
    * @param filepath Optional filepath (empty for default)
-   * @return Expected<SaveResult, Error> - snapshot path with its completion
-   *         state, or error
    */
-  nvecd::utils::Expected<SaveResult, nvecd::utils::Error> Save(const std::string& filepath = "") const;
+  [[nodiscard]] Expected<SaveResult> Save(const std::string& filepath = "") const;
 
   /**
    * @brief Load snapshot from disk (DUMP LOAD command)
-   * @param filepath Snapshot filepath
-   * @return Expected<std::string, Error> - loaded filepath or error
+   * @return The loaded filepath
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> Load(const std::string& filepath) const;
+  [[nodiscard]] Expected<std::string> Load(const std::string& filepath) const;
 
   /**
    * @brief Verify snapshot integrity (DUMP VERIFY command)
-   * @param filepath Snapshot filepath
-   * @return Expected<std::string, Error> - verification result or error
+   *
+   * Fails with ErrorCode::kCorrupt when the file is unusable.
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> Verify(const std::string& filepath) const;
+  [[nodiscard]] Expected<void> DumpVerify(const std::string& filepath) const;
 
   /**
-   * @brief Get snapshot metadata (DUMP INFO command)
-   * @param filepath Snapshot filepath
-   * @return Expected<std::string, Error> - snapshot metadata or error
+   * @brief Get snapshot metadata (DUMP INFO command), as the raw reply body
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> DumpInfo(const std::string& filepath) const;
+  [[nodiscard]] Expected<std::string> DumpInfo(const std::string& filepath) const;
 
   /**
-   * @brief Query background snapshot status (DUMP STATUS command)
-   * @return Expected<std::string, Error> - raw status block or error
+   * @brief Background snapshot status (DUMP STATUS command), as the raw reply body
+   *
+   * GetDumpStatus() returns the same reply parsed.
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> DumpStatus() const;
+  [[nodiscard]] Expected<std::string> DumpStatus() const;
 
   /**
-   * @brief Get cache statistics (CACHE STATS command)
-   * @return Expected<std::string, Error> - raw stats block or error
+   * @brief Background snapshot status (DUMP STATUS command)
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> CacheStats() const;
+  [[nodiscard]] Expected<nvecd::client::DumpStatus> GetDumpStatus() const;
+
+  /**
+   * @brief Cache statistics (CACHE STATS command), as the raw reply body
+   *
+   * GetCacheStatistics() returns the same reply parsed.
+   */
+  [[nodiscard]] Expected<std::string> CacheStats() const;
+
+  /**
+   * @brief Cache statistics (CACHE STATS command)
+   */
+  [[nodiscard]] Expected<CacheStatistics> GetCacheStatistics() const;
 
   /**
    * @brief Clear all cache entries (CACHE CLEAR command)
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> CacheClear() const;
+  [[nodiscard]] Expected<void> CacheClear() const;
 
   /**
    * @brief Enable the query result cache (CACHE ENABLE command)
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> CacheEnable() const;
+  [[nodiscard]] Expected<void> CacheEnable() const;
 
   /**
    * @brief Disable the query result cache (CACHE DISABLE command)
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> CacheDisable() const;
+  [[nodiscard]] Expected<void> CacheDisable() const;
 
   /**
    * @brief Enable debug mode for this connection (DEBUG ON command)
-   * @return Expected<void, Error>
+   *
+   * Search replies then carry SearchResponse::debug.
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> EnableDebug() const;
+  [[nodiscard]] Expected<void> EnableDebug() const;
 
   /**
    * @brief Disable debug mode for this connection (DEBUG OFF command)
-   * @return Expected<void, Error>
    */
-  nvecd::utils::Expected<void, nvecd::utils::Error> DisableDebug() const;
+  [[nodiscard]] Expected<void> DisableDebug() const;
 
   /**
    * @brief Send raw command to server
    *
-   * This is a low-level interface for sending custom commands.
-   * Most users should use the higher-level methods instead.
+   * A low-level interface for commands without a typed method. An ERROR reply
+   * is returned as an Error like any other.
    *
    * @param command Command string (without \r\n terminator)
-   * @return Expected<std::string, Error>
+   * @return The raw reply
    */
-  nvecd::utils::Expected<std::string, nvecd::utils::Error> SendCommand(const std::string& command) const;
+  [[nodiscard]] Expected<std::string> SendCommand(const std::string& command) const;
 
  private:
   class Impl;  // Forward declaration for PIMPL

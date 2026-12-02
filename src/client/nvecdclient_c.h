@@ -1,22 +1,27 @@
 /**
  * @file nvecdclient_c.h
- * @brief C API wrapper for nvecd client library
+ * @brief C API for the nvecd client library
  *
- * Adapted for: nvecd-specific commands (EVENT, VECSET, SIM, SIMV)
+ * A C-compatible interface over the C++ client, suitable for FFI bindings
+ * (node-gyp, ctypes, cffi, etc.).
  *
- * This header provides a C-compatible interface for the nvecd client library,
- * suitable for use with FFI bindings (node-gyp, ctypes, cffi, etc.).
+ * Every function that sends a command returns 0 on success and -1 on failure;
+ * nvecdclient_get_last_error_code() then gives an NVECDCLIENT_ERR_* code and
+ * nvecdclient_get_last_error() its message. Both describe the calling thread's
+ * last call on that handle, and the code is NVECDCLIENT_OK after a success.
  *
- * All functions return 0 on success and a negative value on error, except
- * nvecdclient_save(), which also reports an asynchronous save with a positive
- * value. Use nvecdclient_get_last_error() to retrieve error messages.
+ * Versioned structs: every struct passed by pointer starts with
+ * @c struct_size, which its *_init function sets. Fields are only ever
+ * appended. The library reads a caller's struct only up to its struct_size and
+ * gives the fields beyond it their defaults; a struct_size of 0, or smaller
+ * than the first published layout, is refused with
+ * NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT. Element structs of arrays
+ * (result rows, metadata pairs) carry no struct_size: their layout is fixed.
  *
  * Concurrency: a handle may be used from several threads at once. Commands on
- * one handle are serialized internally (they do not run in parallel), and the
- * handle's error slot is synchronized, so no call can observe a torn or freed
- * error message. Sharing one handle avoids paying for one server connection
- * per thread. Handle creation and destruction are not synchronized: no call
- * may be in flight when nvecdclient_destroy() runs.
+ * one handle are serialized internally (they do not run in parallel). Handle
+ * creation and destruction are not synchronized: no call may be in flight when
+ * nvecdclient_destroy() runs.
  *
  * Note: This is a C API header, so typedef is used instead of using declarations
  * for C compatibility. The modernize-use-using check is disabled for this file.
@@ -24,7 +29,7 @@
 
 #pragma once
 
-// NOLINTBEGIN(modernize-use-using) - C API requires typedef for C compatibility
+// NOLINTBEGIN(modernize-use-using,cppcoreguidelines-macro-usage) - C API: typedef and #define constants
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,517 +38,469 @@ extern "C" {
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * Error codes: the same numbers as nvecd::client::ErrorCode.
+ */
+#define NVECDCLIENT_OK 0
+#define NVECDCLIENT_ERR_NOT_CONNECTED 7000
+#define NVECDCLIENT_ERR_CONNECTION_FAILED 7001
+#define NVECDCLIENT_ERR_SEND_FAILED 7002
+#define NVECDCLIENT_ERR_RECEIVE_FAILED 7003
+#define NVECDCLIENT_ERR_TIMEOUT 7005
+#define NVECDCLIENT_ERR_ALREADY_CONNECTED 7006
+#define NVECDCLIENT_ERR_CONNECTION_CLOSED 7008
+#define NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT 7009
+#define NVECDCLIENT_ERR_PROTOCOL_ERROR 7011
+#define NVECDCLIENT_ERR_ARG 7100
+#define NVECDCLIENT_ERR_SYNTAX 7101
+#define NVECDCLIENT_ERR_NOT_FOUND 7102
+#define NVECDCLIENT_ERR_GONE 7103
+#define NVECDCLIENT_ERR_NO_AUTH 7104
+#define NVECDCLIENT_ERR_WRONG_PASS 7105
+#define NVECDCLIENT_ERR_NO_PERM 7106
+#define NVECDCLIENT_ERR_CONFLICT 7107
+#define NVECDCLIENT_ERR_SNAPSHOT_BUSY 7108
+#define NVECDCLIENT_ERR_CORRUPT 7109
+#define NVECDCLIENT_ERR_TOO_LARGE 7110
+#define NVECDCLIENT_ERR_RATE_LIMIT 7111
+#define NVECDCLIENT_ERR_LOADING 7112
+#define NVECDCLIENT_ERR_READ_ONLY 7113
+#define NVECDCLIENT_ERR_PERSISTENCE 7114
+#define NVECDCLIENT_ERR_NO_MEMORY 7115
+#define NVECDCLIENT_ERR_SERVER_BUSY 7116
+#define NVECDCLIENT_ERR_SHUTDOWN 7117
+#define NVECDCLIENT_ERR_INTERNAL 7118
+#define NVECDCLIENT_ERR_UNKNOWN_SERVER_ERROR 7199
+
 /**
  * @brief Opaque handle to nvecd client
  */
 typedef struct NvecdClient_C NvecdClient_C;
 
+/// Ranking source of a SIM or REC search (mode=).
+typedef enum NvecdSearchMode_C {
+  NVECDCLIENT_MODE_EVENTS = 0,
+  NVECDCLIENT_MODE_VECTORS = 1,
+  NVECDCLIENT_MODE_FUSION = 2,
+} NvecdSearchMode_C;
+
+/// EVENT type.
+typedef enum NvecdEventType_C {
+  NVECDCLIENT_EVENT_ADD = 0,
+  NVECDCLIENT_EVENT_SET = 1,
+  NVECDCLIENT_EVENT_DEL = 2,
+} NvecdEventType_C;
+
+/// fusion_method= value.
+typedef enum NvecdFusionMethod_C {
+  NVECDCLIENT_FUSION_LINEAR = 0,
+  NVECDCLIENT_FUSION_RRF = 1,
+} NvecdFusionMethod_C;
+
+/// events_norm= value.
+typedef enum NvecdEventsNorm_C {
+  NVECDCLIENT_EVENTS_NORM_NONE = 0,
+  NVECDCLIENT_EVENTS_NORM_POPULARITY = 1,
+} NvecdEventsNorm_C;
+
+/// DUMP STATUS status: value.
+typedef enum NvecdDumpState_C {
+  NVECDCLIENT_DUMP_IDLE = 0,
+  NVECDCLIENT_DUMP_IN_PROGRESS = 1,
+  NVECDCLIENT_DUMP_COMPLETED = 2,
+  NVECDCLIENT_DUMP_FAILED = 3,
+} NvecdDumpState_C;
+
 /**
- * @brief Client configuration
+ * @brief Client configuration; initialize with nvecdclient_config_init()
  */
-typedef struct {
-  const char* host;           ///< Server hostname or IPv4 address (default: "127.0.0.1")
-  uint16_t port;              ///< Server port (default: 11017)
-  uint32_t timeout_ms;        ///< Send and receive timeout in milliseconds (default: 5000)
-  uint32_t recv_buffer_size;  ///< Receive buffer size (default: 65536)
+typedef struct NvecdClientConfig_C {
+  size_t struct_size;            ///< Set by nvecdclient_config_init()
+  const char* host;              ///< Server hostname or IPv4 address (default "127.0.0.1")
+  uint16_t port;                 ///< Server port (default 11017)
+  uint32_t timeout_ms;           ///< Send and receive timeout in milliseconds; 0 = default (5000)
+  uint32_t recv_buffer_bytes;    ///< Receive buffer size in bytes; 0 = default (65536)
+  const char* unix_socket_path;  ///< Unix socket path; NULL or "" = use TCP
+  uint32_t readonly_retry_ms;    ///< How long READONLY refusals are retried; 0 = not retried
 } NvecdClientConfig_C;
 
-/**
- * @brief Similarity search result item
- */
-typedef struct {
-  char* id;     ///< Document/vector ID
-  float score;  ///< Similarity score
-} NvecdSimResultItem_C;
+/// One result row.
+typedef struct NvecdSearchResultItem_C {
+  char* id;     ///< Item ID
+  float score;  ///< Score as the server rounded it
+} NvecdSearchResultItem_C;
+
+/// Score breakdown of one result row; a component is valid only when its has_* is non-zero.
+typedef struct NvecdExplain_C {
+  char* id;                         ///< Item ID of the row
+  float event_score;                ///< event_score
+  int has_event_score;              ///< Non-zero when event_score is present
+  float event_score_normalized;     ///< event_score_normalized
+  int has_event_score_normalized;   ///< Non-zero when event_score_normalized is present
+  float vector_score;               ///< vector_score
+  int has_vector_score;             ///< Non-zero when vector_score is present
+  float vector_score_normalized;    ///< vector_score_normalized
+  int has_vector_score_normalized;  ///< Non-zero when vector_score_normalized is present
+  float event_weight;               ///< event_weight
+  float vector_weight;              ///< vector_weight
+  char** seeds;                     ///< REC seeds, NULL when seed_count is 0
+  size_t seed_count;                ///< Number of seeds
+} NvecdExplain_C;
 
 /**
- * @brief Similarity search response
+ * @brief Reply to SIM, SIMV, REC and TOP; free with nvecdclient_free_search_response()
  */
-typedef struct {
-  NvecdSimResultItem_C* results;   ///< Array of result items
-  size_t count;                    ///< Number of results
-  char* mode;                      ///< Search mode used (events/vectors/fusion/popularity)
-  char** explain;                  ///< Raw explanation lines, one per result, or NULL when absent
-  NvecdSimResultItem_C* explored;  ///< REC exploration rows, or NULL when absent
-  size_t explored_count;           ///< Number of exploration rows
-} NvecdSimResponse_C;
+typedef struct NvecdSearchResponse_C {
+  size_t struct_size;                 ///< Size of this struct as the library built it
+  NvecdSearchResultItem_C* results;   ///< Rows, best first; NULL when count is 0
+  size_t count;                       ///< Number of rows
+  NvecdExplain_C* explain;            ///< One per row when explain was requested, else NULL
+  size_t explain_count;               ///< Number of explain rows
+  NvecdSearchResultItem_C* explored;  ///< REC exploration rows, else NULL
+  size_t explored_count;              ///< Number of exploration rows
+  int has_debug;                      ///< Non-zero when the debug_* fields are set (debug mode on)
+  char* debug_mode;                   ///< DEBUG mode:, NULL without debug
+  uint64_t debug_query_time_us;       ///< DEBUG query_time_us:
+  uint64_t debug_candidates;          ///< DEBUG candidates:
+  uint64_t debug_results;             ///< DEBUG results:
+} NvecdSearchResponse_C;
 
-/**
- * @brief One item state of a context
- */
-typedef struct {
+/// One item state of a context (CTXGET row).
+typedef struct NvecdContextState_C {
   char* id;            ///< Item ID
   int score;           ///< State score, 0-100
   uint64_t timestamp;  ///< Time of the last change, seconds
 } NvecdContextState_C;
 
 /**
- * @brief States of one context, oldest change first
+ * @brief Reply to CTXGET; free with nvecdclient_free_context_states()
  */
-typedef struct {
-  NvecdContextState_C* states;  ///< Array of states, NULL when count is 0
+typedef struct NvecdContextStates_C {
+  size_t struct_size;           ///< Size of this struct as the library built it
+  NvecdContextState_C* states;  ///< States, oldest change first; NULL when count is 0
   size_t count;                 ///< Number of states
 } NvecdContextStates_C;
 
 /**
- * @brief Server information
- *
- * Field names mirror the keys emitted by the server's INFO command.
+ * @brief Reply to INFO; members are the INFO keys; free with nvecdclient_free_server_info()
  */
-typedef struct {
-  char* version;                        ///< Caller frees via nvecdclient_free_server_info
-  uint64_t uptime_seconds;              ///< INFO key: uptime_seconds
-  uint64_t total_commands_processed;    ///< INFO key: total_commands_processed
-  uint64_t failed_commands;             ///< INFO key: failed_commands
-  uint64_t total_connections_received;  ///< INFO key: total_connections_received
-  uint64_t active_connections;          ///< INFO key: active_connections
-  /// Events that changed a context's state since start, deduplicated and no-op events excluded (INFO key: total_events)
-  uint64_t total_events;
-  uint64_t vectors;                      ///< INFO key: vectors
-  uint64_t tracked_ids;                  ///< INFO key: tracked_ids
-  uint64_t contexts;                     ///< INFO key: contexts
-  uint64_t deleted_items;                ///< INFO key: deleted_items
-  uint64_t deleted_item_events_dropped;  ///< INFO key: deleted_item_events_dropped
+typedef struct NvecdServerInfo_C {
+  size_t struct_size;                    ///< Size of this struct as the library built it
+  char* version;                         ///< version
+  uint64_t uptime_seconds;               ///< uptime_seconds
+  uint64_t total_commands_processed;     ///< total_commands_processed
+  uint64_t failed_commands;              ///< failed_commands
+  uint64_t total_connections_received;   ///< total_connections_received
+  uint64_t active_connections;           ///< active_connections
+  uint64_t total_events;                 ///< total_events
+  uint64_t vectors;                      ///< vectors
+  uint64_t tracked_ids;                  ///< tracked_ids
+  uint64_t contexts;                     ///< contexts
+  uint64_t deleted_items;                ///< deleted_items
+  uint64_t deleted_item_events_dropped;  ///< deleted_item_events_dropped
 } NvecdServerInfo_C;
 
 /**
- * @brief Optional SIM/SIMV/REC/TOP search parameters.
+ * @brief Reply to DUMP STATUS; free with nvecdclient_free_dump_status()
  *
- * Pass NULL to use server defaults. When non-NULL:
- * - @c filter: NULL or empty string means no metadata filter.
- * - @c has_min_score: set non-zero to apply @c min_score.
- * - @c has_adaptive: set non-zero to send @c adaptive (effective for SIM and
- *   REC fusion; SIMV and TOP reject it).
- * - @c exclude: NULL or empty string means no exclusion; otherwise a
- *   pipe-delimited list of item IDs.
- * - @c diversify: NULL or empty means no diversification.
- * - @c explain: non-zero requests explanation lines where supported.
- * - @c events_norm, @c fusion: NULL or empty means the server default (SIM
- *   and REC; SIMV and TOP reject them).
+ * Members are the reply's keys; a key the state does not report is 0 or NULL.
  */
-typedef struct {
-  const char* filter;       ///< Metadata filter expression (NULL/"" = none)
-  float min_score;          ///< Minimum score threshold (used when has_min_score != 0)
-  int has_min_score;        ///< Non-zero to apply min_score
-  int adaptive;             ///< Non-zero = adaptive on, zero = off (used when has_adaptive != 0)
-  int has_adaptive;         ///< Non-zero to apply adaptive
-  const char* exclude;      ///< Pipe-delimited item IDs (NULL/"" = none)
-  const char* diversify;    ///< Diversification field and per-value limit (NULL/"" = none)
-  int explain;              ///< Non-zero requests explanation lines when supported
-  const char* events_norm;  ///< Event score normalization, "none" or "popularity" (NULL/"" = default)
-  const char* fusion;       ///< Fusion method, "linear" or "rrf" (NULL/"" = default)
-} NvecdSearchOptions_C;
+typedef struct NvecdDumpStatus_C {
+  size_t struct_size;       ///< Size of this struct as the library built it
+  NvecdDumpState_C status;  ///< status
+  char* filepath;           ///< filepath, NULL when idle
+  uint64_t pid;             ///< pid (in_progress)
+  uint64_t start_time;      ///< start_time
+  uint64_t end_time;        ///< end_time (completed, failed)
+  uint64_t file_size;       ///< file_size (completed)
+  char* error;              ///< error (failed), else NULL
+} NvecdDumpStatus_C;
 
 /**
- * @brief Optional REC parameters
- *
- * @c search supplies search and ranking options. The @c has_seeds and
- * @c has_exclude_seen flags control whether their paired fields are sent;
- * @c explore is sent when non-NULL and non-empty.
+ * @brief Reply to CACHE STATS; members are the reply's keys; free with nvecdclient_free_cache_statistics()
  */
-typedef struct {
-  NvecdSearchOptions_C search;  ///< Search filters and ranking options
-  uint32_t seeds;               ///< Maximum seed count (used when has_seeds != 0)
-  int has_seeds;                ///< Non-zero to apply seeds
-  int exclude_seen;             ///< Non-zero excludes context items, used when has_exclude_seen != 0
-  int has_exclude_seen;         ///< Non-zero to apply exclude_seen
-  const char* explore;          ///< Exploration slots as "<ratio>:<max_popularity>" (NULL/"" = none)
+typedef struct NvecdCacheStatistics_C {
+  size_t struct_size;  ///< Size of this struct as the library built it
+  int cache_enabled;
+  uint64_t cache_entries;
+  uint64_t cache_memory_bytes;
+  double cache_memory_mb;
+  double min_query_cost_ms;
+  uint64_t ttl_sec;
+  int compression_enabled;
+  uint64_t eviction_batch_size;
+  uint64_t max_memory_mb;
+  uint64_t total_queries;
+  uint64_t cache_hits;
+  uint64_t cache_misses;
+  uint64_t cache_misses_invalidated;
+  uint64_t cache_misses_not_found;
+  double cache_hit_rate;
+  uint64_t evictions;
+  uint64_t ttl_expirations;
+  double avg_hit_latency_ms;
+  double avg_miss_latency_ms;
+  double total_time_saved_ms;
+} NvecdCacheStatistics_C;
+
+/**
+ * @brief TOP options; initialize with nvecdclient_filter_options_init()
+ *
+ * @c filter is sent as written. Each @c exclude element is quoted when it needs quoting.
+ */
+typedef struct NvecdFilterOptions_C {
+  size_t struct_size;           ///< Set by the *_init function
+  const char* filter;           ///< Metadata filter expression; NULL or "" = none
+  const char* const* exclude;   ///< Item IDs left out of the results
+  size_t exclude_count;         ///< Number of exclude elements
+  const char* diversify_field;  ///< diversify field (used when has_diversify != 0)
+  uint32_t diversify_limit;     ///< Results kept per value of the field
+  int has_diversify;            ///< Non-zero to send diversify=
+} NvecdFilterOptions_C;
+
+/**
+ * @brief SIMV options; initialize with nvecdclient_simv_options_init()
+ */
+typedef struct NvecdSimvOptions_C {
+  size_t struct_size;
+  const char* filter;
+  const char* const* exclude;
+  size_t exclude_count;
+  const char* diversify_field;
+  uint32_t diversify_limit;
+  int has_diversify;
+  float min_score;    ///< Results scoring below this are dropped (used when has_min_score != 0)
+  int has_min_score;  ///< Non-zero to send min_score=
+} NvecdSimvOptions_C;
+
+/**
+ * @brief SIM options; initialize with nvecdclient_sim_options_init()
+ *
+ * adaptive and fusion_method take effect only with NVECDCLIENT_MODE_FUSION,
+ * events_norm only with EVENTS or FUSION; any other combination is refused
+ * locally with NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT and the server's text.
+ */
+typedef struct NvecdSimOptions_C {
+  size_t struct_size;
+  const char* filter;
+  const char* const* exclude;
+  size_t exclude_count;
+  const char* diversify_field;
+  uint32_t diversify_limit;
+  int has_diversify;
+  float min_score;
+  int has_min_score;
+  int adaptive;                       ///< Non-zero = on (used when has_adaptive != 0)
+  int has_adaptive;                   ///< Non-zero to send adaptive=
+  int explain;                        ///< Non-zero requests the per-row score breakdown
+  NvecdEventsNorm_C events_norm;      ///< used when has_events_norm != 0
+  int has_events_norm;                ///< Non-zero to send events_norm=
+  NvecdFusionMethod_C fusion_method;  ///< used when has_fusion_method != 0
+  int has_fusion_method;              ///< Non-zero to send fusion_method=
+} NvecdSimOptions_C;
+
+/**
+ * @brief REC options; initialize with nvecdclient_rec_options_init()
+ */
+typedef struct NvecdRecOptions_C {
+  size_t struct_size;
+  const char* filter;
+  const char* const* exclude;
+  size_t exclude_count;
+  const char* diversify_field;
+  uint32_t diversify_limit;
+  int has_diversify;
+  float min_score;
+  int has_min_score;
+  int adaptive;
+  int has_adaptive;
+  int explain;
+  NvecdEventsNorm_C events_norm;
+  int has_events_norm;
+  NvecdFusionMethod_C fusion_method;
+  int has_fusion_method;
+  uint32_t max_seeds;            ///< Context items used as seeds (used when has_max_seeds != 0)
+  int has_max_seeds;             ///< Non-zero to send max_seeds=
+  int exclude_seen;              ///< Non-zero leaves out items already in the context
+  int has_exclude_seen;          ///< Non-zero to send exclude_seen=
+  float explore_ratio;           ///< Share of results given to exploration, 0 to 1
+  float explore_max_popularity;  ///< Items above this popularity are not explored
+  int has_explore;               ///< Non-zero to send explore=
 } NvecdRecOptions_C;
 
 /**
- * @brief Create a new nvecd client
+ * @brief EVENT options; initialize with nvecdclient_event_options_init()
+ */
+typedef struct NvecdEventOptions_C {
+  size_t struct_size;
+  uint64_t timestamp;  ///< Event time in seconds (used when has_timestamp != 0)
+  int has_timestamp;   ///< Non-zero to send timestamp=
+} NvecdEventOptions_C;
+
+/**
+ * @brief One METASET pair
  *
- * @param config Client configuration
- * @return Client handle, or NULL on error
+ * is_string non-zero sends the value quoted, as a string. Zero sends it bare
+ * and the server types it from its spelling; a bare value containing a space
+ * or a quote is refused locally with NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT.
+ */
+typedef struct NvecdMetadataPair_C {
+  const char* key;
+  const char* value;
+  int is_string;
+} NvecdMetadataPair_C;
+
+/// Fill @p config with struct_size and the defaults.
+void nvecdclient_config_init(NvecdClientConfig_C* config);
+
+/**
+ * @brief Create a client handle (not yet connected)
+ * @return Handle, or NULL when @p config is NULL or its struct_size is invalid
  */
 NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config);
 
-/**
- * @brief Destroy a nvecd client and free resources
- *
- * @param client Client handle
- */
+/// Destroy a handle, closing its connection and freeing every thread's error slot.
 void nvecdclient_destroy(NvecdClient_C* client);
 
-/**
- * @brief Connect to nvecd server
- *
- * @param client Client handle
- * @return 0 on success, -1 on error
- */
 int nvecdclient_connect(NvecdClient_C* client);
-
-/**
- * @brief Disconnect from server
- *
- * @param client Client handle
- */
 void nvecdclient_disconnect(NvecdClient_C* client);
 
-/**
- * @brief Check if connected to server
- *
- * @param client Client handle
- * @return 1 if connected, 0 otherwise
- */
+/// @return 1 when connected, 0 otherwise
 int nvecdclient_is_connected(const NvecdClient_C* client);
 
-/**
- * @brief Set how long writes refused by a role change are retried
- *
- * Same as ClientConfig::readonly_retry_ms in the C++ client (0 = no retry,
- * the default). Takes effect from the next command.
- *
- * @param client Client handle
- * @param ms Retry deadline in milliseconds
- * @return 0 on success, -1 on error
- */
-int nvecdclient_set_readonly_retry_ms(NvecdClient_C* client, uint32_t ms);
+//
+// Option initializers: struct_size and every field unset.
+//
+
+void nvecdclient_event_options_init(NvecdEventOptions_C* options);
+void nvecdclient_filter_options_init(NvecdFilterOptions_C* options);
+void nvecdclient_simv_options_init(NvecdSimvOptions_C* options);
+void nvecdclient_sim_options_init(NvecdSimOptions_C* options);
+void nvecdclient_rec_options_init(NvecdRecOptions_C* options);
 
 //
 // nvecd-specific commands
 //
 
 /**
- * @brief Register event (EVENT command)
+ * @brief Record an event (EVENT command)
  *
- * @param client Client handle
- * @param ctx Context ID
- * @param type Event type ("ADD", "SET", or "DEL")
- * @param id Document/vector ID
- * @param score Event score (0-100) - ignored for DEL type
- * @return 0 on success, -1 on error
+ * @param type ADD and SET send @p score; DEL takes no score and @p score must be 0
+ * @param options Optional event time; NULL for none
  */
-int nvecdclient_event(NvecdClient_C* client, const char* ctx, const char* type, const char* id, int score);
+int nvecdclient_event(NvecdClient_C* client, const char* ctx, NvecdEventType_C type, const char* id, int score,
+                      const NvecdEventOptions_C* options);
 
-/**
- * @brief Register vector (VECSET command)
- *
- * @param client Client handle
- * @param id Vector ID
- * @param vector Vector data array
- * @param dimension Vector dimension
- * @return 0 on success, -1 on error
- */
 int nvecdclient_vecset(NvecdClient_C* client, const char* id, const float* vector, size_t dimension);
-
-/**
- * @brief Delete a vector (VECDEL command)
- *
- * @param client Client handle
- * @param id Vector ID
- * @return 0 on success, -1 on error
- */
 int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
-
-/**
- * @brief Permanently delete an item and its associated state (ITEMDEL command)
- *
- * @param client Client handle
- * @param id Item ID
- * @return 0 on success, -1 on error
- */
 int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
-
-/**
- * @brief Delete a context and retract its contribution (CTXDEL command)
- *
- * Succeeds whether or not the server knew the context.
- *
- * @param client Client handle
- * @param ctx Context ID
- * @return 0 on success, -1 on error
- */
 int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 
-/**
- * @brief Read a context's item states (CTXGET command)
- *
- * An unknown context yields a result with count 0.
- *
- * @param client Client handle
- * @param ctx Context ID
- * @param result Output states (caller must free with nvecdclient_free_context_states)
- * @return 0 on success, -1 on error
- */
+/// @param result Output states; free with nvecdclient_free_context_states()
 int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result);
 
 /**
  * @brief Replace an item's metadata map (METASET command)
  *
- * The item needs no vector. Stored metadata enables filtered searches.
- *
- * @param client Client handle
- * @param id Item ID
- * @param metadata Metadata expression, e.g. "category:books,active:true"
- * @return 0 on success, -1 on error
+ * NULL @p pairs with @p count 0 clears the item's metadata.
  */
-int nvecdclient_metaset(NvecdClient_C* client, const char* id, const char* metadata);
+int nvecdclient_metaset(NvecdClient_C* client, const char* id, const NvecdMetadataPair_C* pairs, size_t count);
 
-/**
- * @brief Similarity search by ID (SIM command)
- *
- * @param client Client handle
- * @param id Document/vector ID
- * @param top_k Number of results to return
- * @param mode Search mode ("events", "vectors", or "fusion"; NULL for default "fusion")
- * @param result Output search results (caller must free with nvecdclient_free_sim_response)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k, const char* mode,
-                    NvecdSimResponse_C** result);
+/// SIM; @p options may be NULL; free @p result with nvecdclient_free_search_response().
+int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k, NvecdSearchMode_C mode,
+                    const NvecdSimOptions_C* options, NvecdSearchResponse_C** result);
 
-/**
- * @brief Similarity search by ID with filter/min_score/adaptive options (SIM command)
- *
- * @param client Client handle
- * @param id Document/vector ID
- * @param top_k Number of results to return
- * @param mode Search mode ("events", "vectors", or "fusion"; NULL for default "fusion")
- * @param options Optional search parameters (NULL for none)
- * @param result Output search results (caller must free with nvecdclient_free_sim_response)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_sim_ex(NvecdClient_C* client, const char* id, uint32_t top_k, const char* mode,
-                       const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
+/// SIMV; @p options may be NULL; free @p result with nvecdclient_free_search_response().
+int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k,
+                     const NvecdSimvOptions_C* options, NvecdSearchResponse_C** result);
 
-/**
- * @brief Similarity search by vector (SIMV command)
- *
- * @param client Client handle
- * @param vector Query vector array
- * @param dimension Vector dimension
- * @param top_k Number of results to return
- * @param mode Search mode ("vectors" only; NULL for default "vectors")
- * @param result Output search results (caller must free with nvecdclient_free_sim_response)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
-                     NvecdSimResponse_C** result);
+/// REC; @p options may be NULL; free @p result with nvecdclient_free_search_response().
+int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, NvecdSearchMode_C mode,
+                    const NvecdRecOptions_C* options, NvecdSearchResponse_C** result);
 
-/**
- * @brief Similarity search by vector with filter/min_score options (SIMV command)
- *
- * @param client Client handle
- * @param vector Query vector array
- * @param dimension Vector dimension
- * @param top_k Number of results to return
- * @param mode Search mode ("vectors" only; NULL for default "vectors")
- * @param options Optional search parameters (NULL for none; the server rejects adaptive)
- * @param result Output search results (caller must free with nvecdclient_free_sim_response)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_simv_ex(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
-                        const NvecdSearchOptions_C* options, NvecdSimResponse_C** result);
-
-/**
- * @brief Recommend items for a context (REC command)
- *
- * @param client Client handle
- * @param ctx Context ID
- * @param top_k Number of results to return
- * @param mode Search mode ("events", "vectors", or "fusion"; NULL for default "fusion")
- * @param options Optional recommendation and search parameters (NULL for defaults)
- * @param result Output search results (caller must free with nvecdclient_free_sim_response)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
-                    const NvecdRecOptions_C* options, NvecdSimResponse_C** result);
-
-/**
- * @brief List popular items (TOP command)
- *
- * @param client Client handle
- * @param top_k Number of results to return
- * @param options Optional search parameters (NULL for none)
- * @param result Output search results (caller must free with nvecdclient_free_sim_response)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
-                    NvecdSimResponse_C** result);
+/// TOP; @p options may be NULL; free @p result with nvecdclient_free_search_response().
+int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdFilterOptions_C* options,
+                    NvecdSearchResponse_C** result);
 
 //
 // MygramDB-compatible commands
 //
 
-/**
- * @brief Authenticate the connection (AUTH command)
- *
- * Required when the server has security.requirepass set. Call after connect and
- * before write/admin commands.
- *
- * @param client Client handle
- * @param password Server password
- * @return 0 on success, -1 on error
- */
 int nvecdclient_auth(NvecdClient_C* client, const char* password);
 
-/**
- * @brief Get server information (INFO command)
- *
- * @param client Client handle
- * @param info Output server info (caller must free with nvecdclient_free_server_info)
- * @return 0 on success, -1 on error
- */
+/// @param info Output; free with nvecdclient_free_server_info()
 int nvecdclient_info(NvecdClient_C* client, NvecdServerInfo_C** info);
 
-/**
- * @brief Get server configuration (CONFIG SHOW command)
- *
- * @param client Client handle
- * @param config_str Output configuration string (caller must free with nvecdclient_free_string)
- * @return 0 on success, -1 on error
- */
+/// CONFIG SHOW as the raw reply body; free @p config_str with nvecdclient_free_string().
 int nvecdclient_get_config(NvecdClient_C* client, char** config_str);
 
 /**
- * @brief Save snapshot to disk (DUMP SAVE command)
+ * @brief DUMP SAVE
  *
- * Under the default snapshot mode "fork" the server writes the snapshot in a
- * child process and answers as soon as that child exists, so the file named by
- * @p saved_path is not readable yet: it may be missing, or still hold the
- * previous snapshot. Poll nvecdclient_dump_status() until the writer finishes
- * before loading, copying or uploading it.
- *
- * @param client Client handle
- * @param filepath Optional filepath (NULL for default)
- * @param saved_path Output snapshot filepath (caller must free with nvecdclient_free_string).
- *                   Written for both success codes.
- * @return 0 when the snapshot is complete and loadable, 1 when a background
- *         writer was started and the file is not ready yet, -1 on error
+ * @param filepath NULL or "" for the server's default path
+ * @param saved_path Output path; free with nvecdclient_free_string()
+ * @param completed Output: 1 when the file is complete and loadable (lock mode),
+ *        0 when a writer process is still running (fork mode)
  */
-int nvecdclient_save(NvecdClient_C* client, const char* filepath, char** saved_path);
+int nvecdclient_save(NvecdClient_C* client, const char* filepath, char** saved_path, int* completed);
 
-/**
- * @brief Load snapshot from disk (DUMP LOAD command)
- *
- * @param client Client handle
- * @param filepath Snapshot filepath
- * @param loaded_path Output loaded filepath (caller must free with nvecdclient_free_string)
- * @return 0 on success, -1 on error
- */
+/// DUMP LOAD; free @p loaded_path with nvecdclient_free_string().
 int nvecdclient_load(NvecdClient_C* client, const char* filepath, char** loaded_path);
 
-/**
- * @brief Verify snapshot integrity (DUMP VERIFY command)
- *
- * @param client Client handle
- * @param filepath Snapshot filepath
- * @param result_str Output verification result (caller must free with nvecdclient_free_string)
- * @return 0 on success, -1 on error
- */
-int nvecdclient_verify(NvecdClient_C* client, const char* filepath, char** result_str);
+/// DUMP VERIFY; -1 with NVECDCLIENT_ERR_CORRUPT when the file is unusable.
+int nvecdclient_dump_verify(NvecdClient_C* client, const char* filepath);
 
-/**
- * @brief Get snapshot metadata (DUMP INFO command)
- *
- * @param client Client handle
- * @param filepath Snapshot filepath
- * @param info_str Output snapshot metadata (caller must free with nvecdclient_free_string)
- * @return 0 on success, -1 on error
- */
+/// DUMP INFO as the raw reply body; free @p info_str with nvecdclient_free_string().
 int nvecdclient_dump_info(NvecdClient_C* client, const char* filepath, char** info_str);
 
-/**
- * @brief Query background snapshot status (DUMP STATUS command)
- *
- * @param client Client handle
- * @param status_str Output status block (caller must free with nvecdclient_free_string)
- * @return 0 on success, -1 on error
- */
+/// DUMP STATUS as the raw reply body; nvecdclient_get_dump_status() parses it.
 int nvecdclient_dump_status(NvecdClient_C* client, char** status_str);
 
-/**
- * @brief Get cache statistics (CACHE STATS command)
- *
- * @param client Client handle
- * @param stats_str Output stats block (caller must free with nvecdclient_free_string)
- * @return 0 on success, -1 on error
- */
+/// DUMP STATUS; free @p status with nvecdclient_free_dump_status().
+int nvecdclient_get_dump_status(NvecdClient_C* client, NvecdDumpStatus_C** status);
+
+/// CACHE STATS as the raw reply body; nvecdclient_get_cache_statistics() parses it.
 int nvecdclient_cache_stats(NvecdClient_C* client, char** stats_str);
 
-/**
- * @brief Clear all cache entries (CACHE CLEAR command)
- *
- * @param client Client handle
- * @return 0 on success, -1 on error
- */
+/// CACHE STATS; free @p statistics with nvecdclient_free_cache_statistics().
+int nvecdclient_get_cache_statistics(NvecdClient_C* client, NvecdCacheStatistics_C** statistics);
+
 int nvecdclient_cache_clear(NvecdClient_C* client);
-
-/**
- * @brief Enable the query result cache (CACHE ENABLE command)
- *
- * @param client Client handle
- * @return 0 on success, -1 on error
- */
 int nvecdclient_cache_enable(NvecdClient_C* client);
-
-/**
- * @brief Disable the query result cache (CACHE DISABLE command)
- *
- * @param client Client handle
- * @return 0 on success, -1 on error
- */
 int nvecdclient_cache_disable(NvecdClient_C* client);
-
-/**
- * @brief Enable debug mode (DEBUG ON command)
- *
- * @param client Client handle
- * @return 0 on success, -1 on error
- */
 int nvecdclient_debug_on(NvecdClient_C* client);
-
-/**
- * @brief Disable debug mode (DEBUG OFF command)
- *
- * @param client Client handle
- * @return 0 on success, -1 on error
- */
 int nvecdclient_debug_off(NvecdClient_C* client);
 
 /**
- * @brief Get last error message
+ * @brief Send a raw command
  *
- * The returned buffer belongs to the calling thread and stays valid until that
- * thread calls this function again; copy it if it has to outlive that. Other
- * threads using the same handle never invalidate it.
- *
- * @param client Client handle
- * @return Error message string (do not free)
+ * An ERROR reply fails like any other command. Free @p reply with nvecdclient_free_string().
  */
+int nvecdclient_send_command(NvecdClient_C* client, const char* command, char** reply);
+
+//
+// Errors
+//
+
+/// Message of the calling thread's last call on @p client; "" after a success. Valid until that thread's next call.
 const char* nvecdclient_get_last_error(const NvecdClient_C* client);
 
-/**
- * @brief Free similarity search response
- *
- * @param result Search response to free
- */
-void nvecdclient_free_sim_response(NvecdSimResponse_C* result);
+/// Code of the calling thread's last call on @p client: NVECDCLIENT_OK or an NVECDCLIENT_ERR_* value.
+int nvecdclient_get_last_error_code(const NvecdClient_C* client);
 
-/**
- * @brief Free context states
- *
- * @param result States to free
- */
+//
+// Freeing results (each accepts NULL)
+//
+
+void nvecdclient_free_search_response(NvecdSearchResponse_C* result);
 void nvecdclient_free_context_states(NvecdContextStates_C* result);
-
-/**
- * @brief Free server info
- *
- * @param info Server info to free
- */
 void nvecdclient_free_server_info(NvecdServerInfo_C* info);
-
-/**
- * @brief Free string
- *
- * @param str String to free
- */
+void nvecdclient_free_dump_status(NvecdDumpStatus_C* status);
+void nvecdclient_free_cache_statistics(NvecdCacheStatistics_C* statistics);
 void nvecdclient_free_string(char* str);
 
 #ifdef __cplusplus
 }
 #endif
 
-// NOLINTEND(modernize-use-using)
+// NOLINTEND(modernize-use-using,cppcoreguidelines-macro-usage)

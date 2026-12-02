@@ -233,7 +233,7 @@ TCP では、拒否は `ERROR <TOKEN> <text>` で返ります。拒否された�
 
 `READONLY Replica` で拒否した後、レプリカは接続を閉じます。TCP でも HTTP の keep-alive でも同じです。そのため、仮想 IP やプライマリに追従するプロキシの後ろにいるクライアントは、次の接続で新しいプライマリに届きます。Unix ソケットを使うクライアントは同じノードに接続し直し、そのノードはレプリカのままなので、運用者が向け先を変えるまで拒否され続けます。
 
-C++ クライアントが再試行するのは `READONLY` クラスの拒否だけです。レプリカ、役割の変更、`lock` モードのスナップショットがこれに当たります。`ClientConfig::readonly_retry_ms` が 0 より大きいときに再試行します（既定は 0 で、拒否をすぐ返します）。切断し、50 ms から始めて 500 ms まで倍にしていく間隔で待ち、接続し直し、直前の `AUTH` と `DEBUG ON` を繰り返してから、コマンドを再送します。`LOADING`、`PERSISTENCE` とそのほかの拒否はすぐ返します。期限を過ぎると `kClientReadOnly` を、`Still refused at the read-only retry deadline` で始まり `(retried for <n> ms)` で終わるメッセージとともに返します。`<n>` は経過時間をミリ秒の整数で表した値です。C API では `nvecdclient_set_readonly_retry_ms` で同じ値を設定します。[クライアントライブラリ](./client-library.md)を参照してください。
+C++ と C のクライアントが再試行するのは `READONLY` クラスの拒否だけです。レプリカ、役割の変更、lock モードのスナップショットがこれに当たります。クライアント設定の `readonly_retry_ms` が 0 より大きいときに再試行します（既定は 0 で、拒否をすぐ返します）。クライアントは切断し、50 ms から始めて 500 ms まで倍にしていく間隔で待ち、接続し直し、直前の `AUTH` と `DEBUG ON` を繰り返してから、コマンドを再送します。`LOADING`、`PERSISTENCE` とそのほかの拒否はすぐ返します。期限を過ぎると呼び出しは `ErrorCode::kReadOnly`（C API では `NVECDCLIENT_ERR_READ_ONLY`）で失敗し、メッセージはサーバの文面に ` (retried for <n> ms)` を続けたものになります。`<n>` は経過時間をミリ秒の整数で表した値です。[クライアントライブラリ](./client-library.md)を参照してください。
 
 ## 監視
 

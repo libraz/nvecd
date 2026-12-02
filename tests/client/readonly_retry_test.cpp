@@ -8,15 +8,17 @@
 #include <chrono>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "canned_response_server.h"
 #include "client/nvecdclient.h"
 
 using nvecd::client::ClientConfig;
+using nvecd::client::ErrorCode;
+using nvecd::client::EventType;
 using nvecd::client::NvecdClient;
 using nvecd::testing::CannedResponseServer;
-using nvecd::utils::ErrorCode;
 using Session = CannedResponseServer::Session;
 
 namespace {
@@ -39,7 +41,7 @@ ClientConfig ConfigFor(const CannedResponseServer& server, uint32_t retry_ms, co
 }
 
 auto Write(const NvecdClient& client) {
-  return client.Event("ctx1", "ADD", "item1", kWriteScore);
+  return client.Event("ctx1", EventType::kAdd, "item1", kWriteScore);
 }
 
 // One refused write, retried with the session restored before the resend.
@@ -111,8 +113,8 @@ TEST(ReadOnlyRetryTest, DisabledByDefaultReturnsTheRefusal) {
   ASSERT_TRUE(client.Connect().has_value());
   const auto written = Write(client);
   ASSERT_FALSE(written.has_value());
-  EXPECT_EQ(written.error().code(), ErrorCode::kClientServerError);
-  EXPECT_NE(written.error().message().find("READONLY Role change"), std::string::npos);
+  EXPECT_EQ(written.error().code(), ErrorCode::kReadOnly);
+  EXPECT_EQ(written.error().message(), "Role change in progress");
   EXPECT_TRUE(client.IsConnected());
   client.Disconnect();
 
@@ -136,8 +138,11 @@ TEST(ReadOnlyRetryTest, ASnapshotInProgressRefusalIsRetried) {
 }
 
 TEST(ReadOnlyRetryTest, RefusalsThatDoNotClearByWaitingAreReturnedAtOnce) {
-  for (const char* refusal :
-       {"ERROR PERSISTENCE Writes are refused until restart\r\n", "ERROR LOADING Snapshot load in progress\r\n"}) {
+  const std::vector<std::pair<const char*, ErrorCode>> refusals = {
+      {"ERROR PERSISTENCE Writes are refused until restart\r\n", ErrorCode::kPersistence},
+      {"ERROR LOADING Snapshot load in progress\r\n", ErrorCode::kLoading},
+  };
+  for (const auto& [refusal, code] : refusals) {
     CannedResponseServer server({Session{{refusal}, false}, Session{{"OK\r\n"}, false}});
     ASSERT_GT(server.Port(), 0);
 
@@ -145,14 +150,14 @@ TEST(ReadOnlyRetryTest, RefusalsThatDoNotClearByWaitingAreReturnedAtOnce) {
     ASSERT_TRUE(client.Connect().has_value());
     const auto written = Write(client);
     ASSERT_FALSE(written.has_value()) << refusal;
-    EXPECT_EQ(written.error().code(), ErrorCode::kClientServerError) << refusal;
+    EXPECT_EQ(written.error().code(), code) << refusal;
     client.Disconnect();
 
     EXPECT_EQ(server.Accepted(), 1U) << refusal;
   }
 }
 
-TEST(ReadOnlyRetryTest, DeadlineReturnsClientReadOnlyAndLeavesTheClientDisconnected) {
+TEST(ReadOnlyRetryTest, DeadlineReturnsReadOnlyAndLeavesTheClientDisconnected) {
   // Attempts at 0, 50, 150, 350 ms, then the 400 ms backoff is clipped to the deadline for a fifth.
   constexpr uint32_t kRetryMs = 400;
   constexpr size_t kMoreSessionsThanAttempts = 8;
@@ -167,10 +172,9 @@ TEST(ReadOnlyRetryTest, DeadlineReturnsClientReadOnlyAndLeavesTheClientDisconnec
   const auto elapsed = std::chrono::steady_clock::now() - started;
 
   ASSERT_FALSE(written.has_value());
-  EXPECT_EQ(written.error().code(), ErrorCode::kClientReadOnly);
+  EXPECT_EQ(written.error().code(), ErrorCode::kReadOnly);
   const std::string message = written.error().message();
-  EXPECT_NE(message.find("READONLY Replica; writes go to the primary"), std::string::npos) << message;
-  const std::regex deadline_message(R"(^Still refused at the read-only retry deadline: .* \(retried for [0-9]+ ms\)$)");
+  const std::regex deadline_message(R"(^Replica; writes go to the primary \(retried for [0-9]+ ms\)$)");
   EXPECT_TRUE(std::regex_search(message, deadline_message)) << message;
   EXPECT_FALSE(client.IsConnected());
   EXPECT_GE(elapsed, std::chrono::milliseconds(kRetryMs));
@@ -189,8 +193,8 @@ TEST(ReadOnlyRetryTest, ARejectedReauthIsReturnedWithoutRetrying) {
   const auto written = Write(client);
 
   ASSERT_FALSE(written.has_value());
-  EXPECT_EQ(written.error().code(), ErrorCode::kClientServerError);
-  EXPECT_NE(written.error().message().find("Invalid password"), std::string::npos);
+  EXPECT_EQ(written.error().code(), ErrorCode::kWrongPass);
+  EXPECT_EQ(written.error().message(), "Invalid password");
   EXPECT_FALSE(client.IsConnected());
   EXPECT_EQ(server.Accepted(), 2U);
 }
@@ -237,25 +241,7 @@ TEST(ReadOnlyRetryTest, ATransportFailureAfterTheResendIsNotRetried) {
   const auto written = Write(client);
 
   ASSERT_FALSE(written.has_value());
-  EXPECT_EQ(written.error().code(), ErrorCode::kClientConnectionClosed);
-  EXPECT_EQ(server.Accepted(), 2U);
-}
-
-TEST(ReadOnlyRetryTest, TheSetterTakesEffectFromTheNextCommand) {
-  CannedResponseServer server({Session{{kRoleChangeRefusal}, false}, Session{{"OK\r\n"}, false}});
-  ASSERT_GT(server.Port(), 0);
-
-  NvecdClient client(ConfigFor(server, 0));
-  ASSERT_TRUE(client.Connect().has_value());
-  const auto refused = Write(client);
-  ASSERT_FALSE(refused.has_value());
-  EXPECT_EQ(refused.error().code(), ErrorCode::kClientServerError);
-
-  client.SetReadOnlyRetryMs(kGenerousRetryMs);
-  const auto written = Write(client);
-  EXPECT_TRUE(written.has_value()) << written.error().message();
-  client.Disconnect();
-
+  EXPECT_EQ(written.error().code(), ErrorCode::kConnectionClosed);
   EXPECT_EQ(server.Accepted(), 2U);
 }
 
@@ -275,11 +261,4 @@ TEST(ReadOnlyRetryTest, ConnectAndDisconnectForgetThePassword) {
 
   const std::vector<std::string> expected = {kAuthLine, kWriteLine, kWriteLine};
   EXPECT_EQ(server.Commands(), expected);
-}
-
-TEST(ReadOnlyRetryTest, AMovedFromClientIgnoresTheSetter) {
-  NvecdClient client{ClientConfig{}};
-  NvecdClient moved(std::move(client));
-  client.SetReadOnlyRetryMs(kGenerousRetryMs);  // NOLINT(bugprone-use-after-move) - the moved-from contract
-  EXPECT_FALSE(client.IsConnected());           // NOLINT(bugprone-use-after-move)
 }

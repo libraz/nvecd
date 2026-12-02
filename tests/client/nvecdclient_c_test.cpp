@@ -8,17 +8,23 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "canned_response_server.h"
 #include "config/config.h"
+#include "server/argument_validation.h"
+#include "server/command_parser.h"
+#include "server/handlers/debug_handler.h"
 #include "server/nvecd_server.h"
 
 using namespace nvecd;
@@ -31,13 +37,49 @@ namespace {
 
 constexpr uint16_t kTestPort = 0;  // Let OS assign random port
 
+using ClientPtr = std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)>;
+using ResponsePtr = std::unique_ptr<NvecdSearchResponse_C, decltype(&nvecdclient_free_search_response)>;
+
+/// A config from nvecdclient_config_init pointed at @p port.
+NvecdClientConfig_C MakeConfig(uint16_t port) {
+  NvecdClientConfig_C config;
+  nvecdclient_config_init(&config);
+  config.host = "127.0.0.1";
+  config.port = port;
+  config.timeout_ms = 2000;  // NOLINT
+  return config;
+}
+
+ClientPtr CreateClient(uint16_t port) {
+  const NvecdClientConfig_C config = MakeConfig(port);
+  return ClientPtr(nvecdclient_create(&config), nvecdclient_destroy);
+}
+
+/// A command's words in sorted order, so option order does not matter.
+std::vector<std::string> SortedWords(const std::string& command) {
+  std::istringstream stream(command);
+  std::vector<std::string> words;
+  std::string word;
+  while (stream >> word) {
+    words.push_back(word);
+  }
+  std::sort(words.begin(), words.end());
+  return words;
+}
+
+/// Unique per test case, so parallel cases never share a directory.
+std::filesystem::path PerTestDir(const char* prefix) {
+  const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+  return std::filesystem::temp_directory_path() /
+         (std::string(prefix) + std::to_string(::getpid()) + "_" + info->test_suite_name() + "_" + info->name());
+}
+
 /**
  * @brief Test fixture with embedded server
  */
 class NvecdClientCTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    // Create config
     config_ = std::make_unique<config::Config>();
     config_->api.tcp.port = kTestPort;
     config_->api.http.enabled = false;
@@ -47,11 +89,10 @@ class NvecdClientCTest : public ::testing::Test {
     config_->events.decay_factor = 0.9;               // NOLINT
     config_->vectors.index_presize_dimension = 3;     // Small dimension for tests
     config_->network.allow_cidrs = {"127.0.0.1/32"};  // Allow localhost
-    snapshot_dir_ = std::filesystem::temp_directory_path() / ("nvecd_client_c_test_" + std::to_string(::getpid()));
+    snapshot_dir_ = PerTestDir("nvecd_client_c_test_");
     std::filesystem::remove_all(snapshot_dir_);
-    config_->snapshot.dir = snapshot_dir_.string();  // Isolated from parallel CTest processes
+    config_->snapshot.dir = snapshot_dir_.string();
 
-    // Create and start server (server owns stores)
     server_start_ = std::chrono::steady_clock::now();
     server_ = std::make_unique<server::NvecdServer>(*config_);
     auto start_result = server_->Start();
@@ -70,13 +111,22 @@ class NvecdClientCTest : public ::testing::Test {
     std::filesystem::remove_all(snapshot_dir_);
   }
 
-  std::unique_ptr<config::Config> config_;
-  std::unique_ptr<server::NvecdServer> server_;
+  /// A handle connected to the embedded server.
+  ClientPtr ConnectedClient() const {
+    ClientPtr client = CreateClient(port_);
+    if (client != nullptr) {
+      EXPECT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+    }
+    return client;
+  }
+
   uint64_t SecondsSinceServerStart() const {
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - server_start_).count());
   }
 
+  std::unique_ptr<config::Config> config_;
+  std::unique_ptr<server::NvecdServer> server_;
   std::chrono::steady_clock::time_point server_start_;
   std::filesystem::path snapshot_dir_;
   uint16_t port_ = 0;
@@ -89,11 +139,9 @@ class NvecdClientCTest : public ::testing::Test {
 //
 
 TEST_F(NvecdClientCTest, CreateAndConnect) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-  config.timeout_ms = 5000;         // NOLINT
-  config.recv_buffer_size = 65536;  // NOLINT
+  NvecdClientConfig_C config = MakeConfig(port_);
+  config.timeout_ms = 5000;          // NOLINT
+  config.recv_buffer_bytes = 65536;  // NOLINT
 
   NvecdClient_C* client = nvecdclient_create(&config);
   ASSERT_NE(client, nullptr);
@@ -111,11 +159,8 @@ TEST_F(NvecdClientCTest, CreateAndConnect) {
 TEST_F(NvecdClientCTest, ConnectAcceptsAHostnameAsWellAsANumericAddress) {
   // The quick-start snippets for this ABI pass "localhost", so the C path has to
   // resolve a name exactly as the C++ one does.
-  NvecdClientConfig_C config = {};
+  NvecdClientConfig_C config = MakeConfig(port_);
   config.host = "localhost";
-  config.port = port_;
-  config.timeout_ms = 5000;         // NOLINT
-  config.recv_buffer_size = 65536;  // NOLINT
 
   NvecdClient_C* client = nvecdclient_create(&config);
   ASSERT_NE(client, nullptr);
@@ -128,9 +173,8 @@ TEST_F(NvecdClientCTest, ConnectAcceptsAHostnameAsWellAsANumericAddress) {
 
 TEST(NvecdClientCConnectTest, UnresolvableHostReportsTheResolutionFailure) {
   // The .invalid top-level domain is reserved precisely so it never resolves.
-  NvecdClientConfig_C config = {};
+  NvecdClientConfig_C config = MakeConfig(11017);  // NOLINT
   config.host = "nvecd-no-such-host.invalid";
-  config.port = 11017;       // NOLINT
   config.timeout_ms = 1000;  // NOLINT
 
   NvecdClient_C* client = nvecdclient_create(&config);
@@ -140,9 +184,38 @@ TEST(NvecdClientCConnectTest, UnresolvableHostReportsTheResolutionFailure) {
   const std::string message = nvecdclient_get_last_error(client);
   EXPECT_NE(message.find("Failed to resolve host"), std::string::npos) << message;
   EXPECT_EQ(message.find("Invalid address"), std::string::npos) << message;
+  EXPECT_EQ(nvecdclient_get_last_error_code(client), NVECDCLIENT_ERR_CONNECTION_FAILED);
   EXPECT_EQ(nvecdclient_is_connected(client), 0);
 
   nvecdclient_destroy(client);
+}
+
+TEST(NvecdClientCConfigTest, InitFillsTheCppClientDefaults) {
+  NvecdClientConfig_C config;
+  std::memset(&config, 0xAB, sizeof(config));  // NOLINT
+  nvecdclient_config_init(&config);
+  EXPECT_EQ(config.struct_size, sizeof(NvecdClientConfig_C));
+  EXPECT_STREQ(config.host, "127.0.0.1");
+  EXPECT_EQ(config.port, 11017);
+  EXPECT_EQ(config.timeout_ms, 5000U);
+  EXPECT_EQ(config.recv_buffer_bytes, 65536U);
+  EXPECT_EQ(config.unix_socket_path, nullptr);
+  EXPECT_EQ(config.readonly_retry_ms, 0U);
+  nvecdclient_config_init(nullptr);
+}
+
+TEST(NvecdClientCConfigTest, UnixSocketPathIsUsed) {
+  const std::string path = nvecd::testing::CannedResponseServer::UniqueUnixSocketPath();
+  nvecd::testing::CannedResponseServer server({"OK CTXDEL\r\n"}, false, std::chrono::milliseconds::zero(), path);
+  ASSERT_TRUE(server.Listening());
+
+  NvecdClientConfig_C config = MakeConfig(1);
+  config.unix_socket_path = path.c_str();
+  ClientPtr client(nvecdclient_create(&config), nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_ctxdel(client.get(), "ctx-a"), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"CTXDEL ctx-a\r\n"}));
 }
 
 //
@@ -150,18 +223,132 @@ TEST(NvecdClientCConnectTest, UnresolvableHostReportsTheResolutionFailure) {
 //
 
 TEST_F(NvecdClientCTest, EventCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
-  int result = nvecdclient_event(client, "ctx123", "ADD", "vec456", 95);  // NOLINT
-  EXPECT_EQ(result, 0) << "Event failed: " << nvecdclient_get_last_error(client);
+  int result = nvecdclient_event(client.get(), "ctx123", NVECDCLIENT_EVENT_ADD, "vec456", 95, nullptr);  // NOLINT
+  EXPECT_EQ(result, 0) << "Event failed: " << nvecdclient_get_last_error(client.get());
+}
 
-  nvecdclient_destroy(client);
+TEST(NvecdClientCFramingTest, EventSendsEachTypeAndTheTimestamp) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdEventOptions_C options;
+  nvecdclient_event_options_init(&options);
+  options.timestamp = 1700000000;  // NOLINT
+  options.has_timestamp = 1;
+
+  EXPECT_EQ(nvecdclient_event(client.get(), "c", NVECDCLIENT_EVENT_ADD, "a", 10, nullptr), 0)  // NOLINT
+      << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_event(client.get(), "c", NVECDCLIENT_EVENT_SET, "a", 20, &options), 0)  // NOLINT
+      << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_event(client.get(), "c", NVECDCLIENT_EVENT_DEL, "a", 0, &options), 0)
+      << nvecdclient_get_last_error(client.get());
+
+  EXPECT_EQ(server.Commands(),
+            (std::vector<std::string>{"EVENT c ADD a 10\r\n", "EVENT c SET a 20 timestamp=1700000000\r\n",
+                                      "EVENT c DEL a timestamp=1700000000\r\n"}));
+}
+
+TEST(NvecdClientCFailureTest, DelWithAScoreIsRefusedWithTheServersArityText) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  EXPECT_EQ(nvecdclient_event(client.get(), "ctx", NVECDCLIENT_EVENT_DEL, "item", 5, nullptr), -1);  // NOLINT
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  // A DEL with one argument too many draws the server's arity error.
+  const auto server_refusal = server::ParseCommand("EVENT ctx DEL item 5 6");
+  ASSERT_FALSE(server_refusal);
+  EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())), server_refusal.error().message());
+  EXPECT_TRUE(server.Commands().empty());
+}
+
+TEST(NvecdClientCFailureTest, OutOfRangeEnumValuesAreRefusedLocally) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  const auto bad_event_type = static_cast<NvecdEventType_C>(7);  // NOLINT
+  EXPECT_EQ(nvecdclient_event(client.get(), "ctx", bad_event_type, "item", 1, nullptr), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  const auto bad_mode = static_cast<NvecdSearchMode_C>(9);  // NOLINT
+  NvecdSearchResponse_C* raw = nullptr;
+  EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, bad_mode, nullptr, &raw), -1);
+  EXPECT_EQ(raw, nullptr);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_EQ(nvecdclient_rec(client.get(), "ctx", 1, bad_mode, nullptr, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  NvecdSimOptions_C options;
+  nvecdclient_sim_options_init(&options);
+  options.events_norm = static_cast<NvecdEventsNorm_C>(5);  // NOLINT
+  options.has_events_norm = 1;
+  EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_FUSION, &options, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  nvecdclient_sim_options_init(&options);
+  options.fusion_method = static_cast<NvecdFusionMethod_C>(5);  // NOLINT
+  options.has_fusion_method = 1;
+  EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_FUSION, &options, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  EXPECT_TRUE(server.Commands().empty());
+}
+
+TEST(NvecdClientCFailureTest, NoEffectOptionsAreRefusedWithTheServersText) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  const auto server_text = [](std::string_view mode, bool adaptive, bool events_norm, bool fusion_method) {
+    auto refusal =
+        server::ValidateOptionEffect(mode, adaptive, events_norm, fusion_method, server::OptionSurface::kTcp);
+    return refusal ? std::string() : refusal.error().message();
+  };
+  NvecdSearchResponse_C* raw = nullptr;
+
+  NvecdSimOptions_C adaptive;
+  nvecdclient_sim_options_init(&adaptive);
+  adaptive.adaptive = 1;
+  adaptive.has_adaptive = 1;
+  EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_VECTORS, &adaptive, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())),
+            server_text(server::kSearchModeVectors, true, false, false));
+
+  NvecdRecOptions_C events_norm;
+  nvecdclient_rec_options_init(&events_norm);
+  events_norm.events_norm = NVECDCLIENT_EVENTS_NORM_POPULARITY;
+  events_norm.has_events_norm = 1;
+  EXPECT_EQ(nvecdclient_rec(client.get(), "ctx", 1, NVECDCLIENT_MODE_VECTORS, &events_norm, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())),
+            server_text(server::kSearchModeVectors, false, true, false));
+
+  NvecdSimOptions_C fusion_method;
+  nvecdclient_sim_options_init(&fusion_method);
+  fusion_method.fusion_method = NVECDCLIENT_FUSION_RRF;
+  fusion_method.has_fusion_method = 1;
+  EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_EVENTS, &fusion_method, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())),
+            server_text(server::kSearchModeEvents, false, false, true));
+
+  EXPECT_EQ(raw, nullptr);
+  EXPECT_TRUE(server.Commands().empty());
 }
 
 //
@@ -169,36 +356,22 @@ TEST_F(NvecdClientCTest, EventCommand) {
 //
 
 TEST_F(NvecdClientCTest, VecsetCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   float vector[] = {0.1F, 0.2F, 0.3F};  // NOLINT
-  int result = nvecdclient_vecset(client, "vec1", vector, 3);
-  EXPECT_EQ(result, 0) << "Vecset failed: " << nvecdclient_get_last_error(client);
-
-  nvecdclient_destroy(client);
+  int result = nvecdclient_vecset(client.get(), "vec1", vector, 3);
+  EXPECT_EQ(result, 0) << "Vecset failed: " << nvecdclient_get_last_error(client.get());
 }
 
 TEST_F(NvecdClientCTest, VecdelCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   float vector[] = {0.1F, 0.2F, 0.3F};  // NOLINT
-  ASSERT_EQ(nvecdclient_vecset(client, "delete_me", vector, 3), 0);
-  EXPECT_EQ(nvecdclient_vecdel(client, "delete_me"), 0) << nvecdclient_get_last_error(client);
-  EXPECT_EQ(nvecdclient_vecdel(client, "delete_me"), 0) << nvecdclient_get_last_error(client);
-
-  nvecdclient_destroy(client);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "delete_me", vector, 3), 0);
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "delete_me"), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "delete_me"), 0) << nvecdclient_get_last_error(client.get());
 }
 
 //
@@ -206,34 +379,28 @@ TEST_F(NvecdClientCTest, VecdelCommand) {
 //
 
 TEST_F(NvecdClientCTest, SimCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
-  // Register vectors
   float vec1[] = {1.0F, 0.0F, 0.0F};  // NOLINT
   float vec2[] = {0.9F, 0.1F, 0.0F};  // NOLINT
-  ASSERT_EQ(nvecdclient_vecset(client, "vec1", vec1, 3), 0);
-  ASSERT_EQ(nvecdclient_vecset(client, "vec2", vec2, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec1", vec1, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec2", vec2, 3), 0);
 
-  // Search
-  NvecdSimResponse_C* response = nullptr;
-  int result = nvecdclient_sim(client, "vec1", 10, "vectors", &response);  // NOLINT
-  ASSERT_EQ(result, 0) << "Sim failed: " << nvecdclient_get_last_error(client);
+  NvecdSearchResponse_C* raw = nullptr;
+  int result = nvecdclient_sim(client.get(), "vec1", 10, NVECDCLIENT_MODE_VECTORS, nullptr, &raw);  // NOLINT
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  ASSERT_EQ(result, 0) << "Sim failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(response, nullptr);
 
-  EXPECT_GE(response->count, 1);
-  EXPECT_STREQ(response->mode, "vectors");
+  EXPECT_EQ(response->struct_size, sizeof(NvecdSearchResponse_C));
+  EXPECT_GE(response->count, 1U);
   if (response->count > 0) {
     EXPECT_STREQ(response->results[0].id, "vec2");  // vec2 should be most similar (self is skipped)
   }
-
-  nvecdclient_free_sim_response(response);
-  nvecdclient_destroy(client);
+  EXPECT_EQ(response->explain, nullptr);
+  EXPECT_EQ(response->has_debug, 0);
+  EXPECT_EQ(response->debug_mode, nullptr);
 }
 
 //
@@ -241,32 +408,23 @@ TEST_F(NvecdClientCTest, SimCommand) {
 //
 
 TEST_F(NvecdClientCTest, SimvCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
-  // Register vector
   float vec1[] = {1.0F, 0.0F, 0.0F};  // NOLINT
-  ASSERT_EQ(nvecdclient_vecset(client, "vec1", vec1, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec1", vec1, 3), 0);
 
-  // Search by vector
   float query[] = {0.9F, 0.1F, 0.0F};  // NOLINT
-  NvecdSimResponse_C* response = nullptr;
-  int result = nvecdclient_simv(client, query, 3, 10, "vectors", &response);  // NOLINT
-  ASSERT_EQ(result, 0) << "Simv failed: " << nvecdclient_get_last_error(client);
+  NvecdSearchResponse_C* raw = nullptr;
+  int result = nvecdclient_simv(client.get(), query, 3, 10, nullptr, &raw);  // NOLINT
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  ASSERT_EQ(result, 0) << "Simv failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(response, nullptr);
 
-  EXPECT_GE(response->count, 1);
+  EXPECT_GE(response->count, 1U);
   if (response->count > 0) {
     EXPECT_STREQ(response->results[0].id, "vec1");
   }
-
-  nvecdclient_free_sim_response(response);
-  nvecdclient_destroy(client);
 }
 
 //
@@ -274,25 +432,130 @@ TEST_F(NvecdClientCTest, SimvCommand) {
 //
 
 TEST_F(NvecdClientCTest, MetasetCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   float vec[] = {0.1F, 0.2F, 0.3F};  // NOLINT
-  ASSERT_EQ(nvecdclient_vecset(client, "item1", vec, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "item1", vec, 3), 0);
 
-  EXPECT_EQ(nvecdclient_metaset(client, "item1", "category:books,active:true"), 0)
-      << "Metaset failed: " << nvecdclient_get_last_error(client);
+  const NvecdMetadataPair_C pairs[] = {{"category", "books", 1}, {"active", "true", 0}};
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "item1", pairs, 2), 0)
+      << "Metaset failed: " << nvecdclient_get_last_error(client.get());
 
   // An item without a vector accepts metadata too.
-  EXPECT_EQ(nvecdclient_metaset(client, "ghost", "category:books"), 0)
-      << "Metaset failed: " << nvecdclient_get_last_error(client);
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "ghost", pairs, 1), 0)
+      << "Metaset failed: " << nvecdclient_get_last_error(client.get());
 
-  nvecdclient_destroy(client);
+  // No pairs clears the map.
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "item1", nullptr, 0), 0)
+      << "Metaset failed: " << nvecdclient_get_last_error(client.get());
+}
+
+TEST(NvecdClientCFramingTest, MetasetSendsStringsQuotedAndOtherValuesBare) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  const NvecdMetadataPair_C pairs[] = {{"code", "007", 1}, {"rank", "7", 0}};
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "item", pairs, 2), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "item", nullptr, 0), 0) << nvecdclient_get_last_error(client.get());
+
+  // A non-zero count with NULL pairs, or a NULL key, is refused before sending.
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "item", nullptr, 1), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  const NvecdMetadataPair_C null_key[] = {{nullptr, "x", 1}};
+  EXPECT_EQ(nvecdclient_metaset(client.get(), "item", null_key, 1), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"METASET item code:\"007\",rank:7\r\n", "METASET item\r\n"}));
+}
+
+//
+// Quoting: METASET bare values and exclude elements
+//
+
+namespace {
+
+/// One quoting row: the value, and the wire it produces (empty = refused locally).
+struct QuotingRow {
+  const char* label;
+  std::string value;
+  std::string wire;
+};
+
+}  // namespace
+
+TEST_F(NvecdClientCTest, QuotingMetasetBareValues) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  // An empty bare value, or one holding a space or a double quote, is refused; any other goes out as written.
+  const std::vector<QuotingRow> rows = {
+      {"pipe end", "ab|", "METASET item k:ab|\r\n"},
+      {"comma end", "ab,", "METASET item k:ab,\r\n"},
+      {"empty whole", "", ""},
+      {"none whole", "ab", "METASET item k:ab\r\n"},
+      {"comma middle", "a,b", "METASET item k:a,b\r\n"},
+      {"backslash start", "\\ab", "METASET item k:\\ab\r\n"},
+      {"double_quote middle", "a\"b", ""},
+      {"colon start", ":ab", "METASET item k::ab\r\n"},
+      {"space middle", "a b", ""},
+  };
+
+  std::vector<std::string> expected_commands;
+  for (const auto& row : rows) {
+    const NvecdMetadataPair_C pair = {"k", row.value.c_str(), 0};
+    const int status = nvecdclient_metaset(client.get(), "item", &pair, 1);
+    if (row.wire.empty()) {
+      EXPECT_EQ(status, -1) << row.label;
+      EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT) << row.label;
+    } else {
+      EXPECT_EQ(status, 0) << row.label << ": " << nvecdclient_get_last_error(client.get());
+      expected_commands.push_back(row.wire);
+    }
+  }
+  EXPECT_EQ(server.Commands(), expected_commands);
+}
+
+TEST_F(NvecdClientCTest, QuotingExcludeElements) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  // Elements holding | " \ , are quoted; an empty element or a space is refused as the server refuses it.
+  const std::vector<QuotingRow> rows = {
+      {"comma start", ",ab", "TOP 1 exclude=\",ab\"\r\n"},          {"none whole", "ab", "TOP 1 exclude=ab\r\n"},
+      {"double_quote end", "ab\"", "TOP 1 exclude=\"ab\\\"\"\r\n"}, {"colon middle", "a:b", "TOP 1 exclude=a:b\r\n"},
+      {"backslash end", "ab\\", "TOP 1 exclude=\"ab\\\\\"\r\n"},    {"space start", " ab", ""},
+      {"pipe start", "|ab", "TOP 1 exclude=\"|ab\"\r\n"},           {"empty whole", "", ""},
+  };
+
+  std::vector<std::string> expected_commands;
+  for (const auto& row : rows) {
+    const char* const exclude[] = {row.value.c_str()};
+    NvecdFilterOptions_C options;
+    nvecdclient_filter_options_init(&options);
+    options.exclude = exclude;
+    options.exclude_count = 1;
+    NvecdSearchResponse_C* raw = nullptr;
+    const int status = nvecdclient_top(client.get(), 1, &options, &raw);
+    ResponsePtr response(raw, nvecdclient_free_search_response);
+    if (row.wire.empty()) {
+      EXPECT_EQ(status, -1) << row.label;
+      EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT) << row.label;
+    } else {
+      EXPECT_EQ(status, 0) << row.label << ": " << nvecdclient_get_last_error(client.get());
+      expected_commands.push_back(row.wire);
+    }
+  }
+  EXPECT_EQ(server.Commands(), expected_commands);
 }
 
 //
@@ -301,83 +564,66 @@ TEST_F(NvecdClientCTest, MetasetCommand) {
 
 TEST_F(NvecdClientCTest, AuthCommand) {
   // No requirepass configured: the server returns "OK AUTH no_password_required".
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
-  EXPECT_EQ(nvecdclient_auth(client, "anything"), 0) << "Auth failed: " << nvecdclient_get_last_error(client);
-
-  nvecdclient_destroy(client);
+  EXPECT_EQ(nvecdclient_auth(client.get(), "anything"), 0)
+      << "Auth failed: " << nvecdclient_get_last_error(client.get());
 }
 
 //
 // SIM/SIMV options tests
 //
 
-TEST_F(NvecdClientCTest, SimExWithFilter) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+TEST_F(NvecdClientCTest, SimWithFilter) {
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   float vec1[] = {1.0F, 0.0F, 0.0F};  // NOLINT
   float vec2[] = {0.9F, 0.1F, 0.0F};  // NOLINT
-  ASSERT_EQ(nvecdclient_vecset(client, "vec1", vec1, 3), 0);
-  ASSERT_EQ(nvecdclient_vecset(client, "vec2", vec2, 3), 0);
-  ASSERT_EQ(nvecdclient_metaset(client, "vec2", "category:books"), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec1", vec1, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec2", vec2, 3), 0);
+  const NvecdMetadataPair_C pair = {"category", "books", 1};
+  ASSERT_EQ(nvecdclient_metaset(client.get(), "vec2", &pair, 1), 0) << nvecdclient_get_last_error(client.get());
 
-  NvecdSearchOptions_C options = {};
+  NvecdSimOptions_C options;
+  nvecdclient_sim_options_init(&options);
   options.filter = "category:music";  // vec2 does not match
 
-  NvecdSimResponse_C* response = nullptr;
-  int result = nvecdclient_sim_ex(client, "vec1", 10, "vectors", &options, &response);  // NOLINT
-  ASSERT_EQ(result, 0) << "sim_ex failed: " << nvecdclient_get_last_error(client);
+  NvecdSearchResponse_C* raw = nullptr;
+  int result = nvecdclient_sim(client.get(), "vec1", 10, NVECDCLIENT_MODE_VECTORS, &options, &raw);  // NOLINT
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  ASSERT_EQ(result, 0) << "sim failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(response, nullptr);
   for (size_t i = 0; i < response->count; ++i) {
     EXPECT_STRNE(response->results[i].id, "vec2");
   }
-
-  nvecdclient_free_sim_response(response);
-  nvecdclient_destroy(client);
 }
 
-TEST_F(NvecdClientCTest, SimvExWithMinScore) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+TEST_F(NvecdClientCTest, SimvWithMinScore) {
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   float vec1[] = {1.0F, 0.0F, 0.0F};  // NOLINT
   float vec2[] = {0.0F, 1.0F, 0.0F};  // NOLINT - orthogonal
-  ASSERT_EQ(nvecdclient_vecset(client, "vec1", vec1, 3), 0);
-  ASSERT_EQ(nvecdclient_vecset(client, "vec2", vec2, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec1", vec1, 3), 0);
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "vec2", vec2, 3), 0);
 
   float query[] = {1.0F, 0.0F, 0.0F};  // NOLINT
-  NvecdSearchOptions_C options = {};
+  NvecdSimvOptions_C options;
+  nvecdclient_simv_options_init(&options);
   options.min_score = 0.99F;  // NOLINT
   options.has_min_score = 1;
 
-  NvecdSimResponse_C* response = nullptr;
-  int result = nvecdclient_simv_ex(client, query, 3, 10, "vectors", &options, &response);  // NOLINT
-  ASSERT_EQ(result, 0) << "simv_ex failed: " << nvecdclient_get_last_error(client);
+  NvecdSearchResponse_C* raw = nullptr;
+  int result = nvecdclient_simv(client.get(), query, 3, 10, &options, &raw);  // NOLINT
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  ASSERT_EQ(result, 0) << "simv failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(response, nullptr);
   for (size_t i = 0; i < response->count; ++i) {
     EXPECT_GE(response->results[i].score, 0.99F);
     EXPECT_STRNE(response->results[i].id, "vec2");
   }
-
-  nvecdclient_free_sim_response(response);
-  nvecdclient_destroy(client);
 }
 
 //
@@ -385,24 +631,18 @@ TEST_F(NvecdClientCTest, SimvExWithMinScore) {
 //
 
 TEST_F(NvecdClientCTest, CacheCommands) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   char* stats = nullptr;
-  ASSERT_EQ(nvecdclient_cache_stats(client, &stats), 0) << "cache_stats failed: " << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_cache_stats(client.get(), &stats), 0)
+      << "cache_stats failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(stats, nullptr);
   nvecdclient_free_string(stats);
 
-  EXPECT_EQ(nvecdclient_cache_clear(client), 0);
-  EXPECT_EQ(nvecdclient_cache_enable(client), 0);
-  EXPECT_EQ(nvecdclient_cache_disable(client), 0);
-
-  nvecdclient_destroy(client);
+  EXPECT_EQ(nvecdclient_cache_clear(client.get()), 0);
+  EXPECT_EQ(nvecdclient_cache_enable(client.get()), 0);
+  EXPECT_EQ(nvecdclient_cache_disable(client.get()), 0);
 }
 
 //
@@ -410,22 +650,15 @@ TEST_F(NvecdClientCTest, CacheCommands) {
 //
 
 TEST_F(NvecdClientCTest, DumpStatusCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   char* status = nullptr;
-  ASSERT_EQ(nvecdclient_dump_status(client, &status), 0)
-      << "dump_status failed: " << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_dump_status(client.get(), &status), 0)
+      << "dump_status failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(status, nullptr);
   EXPECT_NE(std::string(status).find("status:"), std::string::npos);
   nvecdclient_free_string(status);
-
-  nvecdclient_destroy(client);
 }
 
 //
@@ -433,30 +666,28 @@ TEST_F(NvecdClientCTest, DumpStatusCommand) {
 //
 
 TEST_F(NvecdClientCTest, InfoCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   // Drive some traffic so the correctly named INFO fields become non-zero.
   // Two distinct items in one context register a co-occurrence pair (tracked_ids).
   float vec[] = {0.5F, 0.5F, 0.5F};  // NOLINT
-  ASSERT_EQ(nvecdclient_vecset(client, "metric_item", vec, 3), 0);
-  ASSERT_EQ(nvecdclient_event(client, "ctxA", "ADD", "metric_item", 50), 0);   // NOLINT
-  ASSERT_EQ(nvecdclient_event(client, "ctxA", "ADD", "metric_item2", 60), 0);  // NOLINT
+  ASSERT_EQ(nvecdclient_vecset(client.get(), "metric_item", vec, 3), 0);
+  ASSERT_EQ(nvecdclient_event(client.get(), "ctxA", NVECDCLIENT_EVENT_ADD, "metric_item", 50, nullptr), 0);   // NOLINT
+  ASSERT_EQ(nvecdclient_event(client.get(), "ctxA", NVECDCLIENT_EVENT_ADD, "metric_item2", 60, nullptr), 0);  // NOLINT
   // A deleted item, and one event the server drops because of it.
-  ASSERT_EQ(nvecdclient_event(client, "ctxB", "ADD", "metric_doomed", 40), 0);  // NOLINT
-  ASSERT_EQ(nvecdclient_itemdel(client, "metric_doomed"), 0);
-  ASSERT_EQ(nvecdclient_event(client, "ctxB", "ADD", "metric_doomed", 40), 0);  // NOLINT
+  ASSERT_EQ(nvecdclient_event(client.get(), "ctxB", NVECDCLIENT_EVENT_ADD, "metric_doomed", 40, nullptr),  // NOLINT
+            0);
+  ASSERT_EQ(nvecdclient_itemdel(client.get(), "metric_doomed"), 0);
+  ASSERT_EQ(nvecdclient_event(client.get(), "ctxB", NVECDCLIENT_EVENT_ADD, "metric_doomed", 40, nullptr),  // NOLINT
+            0);
 
   NvecdServerInfo_C* info = nullptr;
-  int result = nvecdclient_info(client, &info);
-  ASSERT_EQ(result, 0) << "Info failed: " << nvecdclient_get_last_error(client);
+  int result = nvecdclient_info(client.get(), &info);
+  ASSERT_EQ(result, 0) << "Info failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(info, nullptr);
 
+  EXPECT_EQ(info->struct_size, sizeof(NvecdServerInfo_C));
   EXPECT_NE(info->version, nullptr);
   // Uptime is counted from server start, so it cannot exceed the time since the fixture began starting it.
   EXPECT_LE(info->uptime_seconds, SecondsSinceServerStart());
@@ -467,7 +698,6 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   EXPECT_EQ(info->deleted_item_events_dropped, 1U);
 
   nvecdclient_free_server_info(info);
-  nvecdclient_destroy(client);
 }
 
 //
@@ -475,21 +705,15 @@ TEST_F(NvecdClientCTest, InfoCommand) {
 //
 
 TEST_F(NvecdClientCTest, GetConfigCommand) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
   char* config_str = nullptr;
-  int result = nvecdclient_get_config(client, &config_str);
-  ASSERT_EQ(result, 0) << "GetConfig failed: " << nvecdclient_get_last_error(client);
+  int result = nvecdclient_get_config(client.get(), &config_str);
+  ASSERT_EQ(result, 0) << "GetConfig failed: " << nvecdclient_get_last_error(client.get());
   ASSERT_NE(config_str, nullptr);
 
   nvecdclient_free_string(config_str);
-  nvecdclient_destroy(client);
 }
 
 //
@@ -497,18 +721,35 @@ TEST_F(NvecdClientCTest, GetConfigCommand) {
 //
 
 TEST_F(NvecdClientCTest, DebugCommands) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = port_;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = ConnectedClient();
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0);
 
-  EXPECT_EQ(nvecdclient_debug_on(client), 0);
-  EXPECT_EQ(nvecdclient_debug_off(client), 0);
+  EXPECT_EQ(nvecdclient_debug_on(client.get()), 0);
+  EXPECT_EQ(nvecdclient_debug_off(client.get()), 0);
+}
 
-  nvecdclient_destroy(client);
+//
+// Raw command tests
+//
+
+TEST(NvecdClientCFramingTest, SendCommandReturnsTheReplyAndFailsOnAnErrorLine) {
+  nvecd::testing::CannedResponseServer server({"OK CACHE_CLEARED\r\n", "ERROR NOTFOUND Item not found: x\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  char* reply = nullptr;
+  ASSERT_EQ(nvecdclient_send_command(client.get(), "CACHE CLEAR", &reply), 0)
+      << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(reply, nullptr);
+  EXPECT_NE(std::string(reply).find("CACHE_CLEARED"), std::string::npos) << reply;
+  nvecdclient_free_string(reply);
+
+  auto* sentinel = reinterpret_cast<char*>(std::uintptr_t{1});
+  EXPECT_EQ(nvecdclient_send_command(client.get(), "VECDEL x", &sentinel), -1);
+  EXPECT_EQ(sentinel, nullptr);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_NOT_FOUND);
 }
 
 //
@@ -516,28 +757,28 @@ TEST_F(NvecdClientCTest, DebugCommands) {
 //
 
 TEST_F(NvecdClientCTest, MemoryManagement) {
-  // Ensure all free functions handle NULL gracefully
-  nvecdclient_free_sim_response(nullptr);
+  // Every free function accepts NULL.
+  nvecdclient_free_search_response(nullptr);
+  nvecdclient_free_context_states(nullptr);
   nvecdclient_free_server_info(nullptr);
+  nvecdclient_free_dump_status(nullptr);
+  nvecdclient_free_cache_statistics(nullptr);
   nvecdclient_free_string(nullptr);
-  // Should not crash
 }
 
 TEST(NvecdClientCFailureTest, OverlongPasswordIsRejectedByTheClientLibrary) {
-  NvecdClientConfig_C config = {};
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = CreateClient(1);
   ASSERT_NE(client, nullptr);
 
   const std::string password(5000, 'a');
-  EXPECT_EQ(nvecdclient_auth(client, password.c_str()), -1);
-  EXPECT_NE(std::string(nvecdclient_get_last_error(client)).find("Password exceeds"), std::string::npos);
-
-  nvecdclient_destroy(client);
+  EXPECT_EQ(nvecdclient_auth(client.get(), password.c_str()), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_NE(std::string(nvecdclient_get_last_error(client.get())).find("Password exceeds"), std::string::npos);
 }
 
 TEST(NvecdClientCFailureTest, FailureOutputsAreAlwaysInitialized) {
-  auto* sim_sentinel = reinterpret_cast<NvecdSimResponse_C*>(std::uintptr_t{1});
-  EXPECT_EQ(nvecdclient_sim(nullptr, "item", 1, "vectors", &sim_sentinel), -1);
+  auto* sim_sentinel = reinterpret_cast<NvecdSearchResponse_C*>(std::uintptr_t{1});
+  EXPECT_EQ(nvecdclient_sim(nullptr, "item", 1, NVECDCLIENT_MODE_VECTORS, nullptr, &sim_sentinel), -1);
   EXPECT_EQ(sim_sentinel, nullptr);
 
   auto* info_sentinel = reinterpret_cast<NvecdServerInfo_C*>(std::uintptr_t{1});
@@ -547,23 +788,32 @@ TEST(NvecdClientCFailureTest, FailureOutputsAreAlwaysInitialized) {
   auto* string_sentinel = reinterpret_cast<char*>(std::uintptr_t{1});
   EXPECT_EQ(nvecdclient_get_config(nullptr, &string_sentinel), -1);
   EXPECT_EQ(string_sentinel, nullptr);
+
+  auto* status_sentinel = reinterpret_cast<NvecdDumpStatus_C*>(std::uintptr_t{1});
+  EXPECT_EQ(nvecdclient_get_dump_status(nullptr, &status_sentinel), -1);
+  EXPECT_EQ(status_sentinel, nullptr);
+
+  auto* stats_sentinel = reinterpret_cast<NvecdCacheStatistics_C*>(std::uintptr_t{1});
+  EXPECT_EQ(nvecdclient_get_cache_statistics(nullptr, &stats_sentinel), -1);
+  EXPECT_EQ(stats_sentinel, nullptr);
+
+  auto* path_sentinel = reinterpret_cast<char*>(std::uintptr_t{1});
+  int completed = 7;  // NOLINT
+  EXPECT_EQ(nvecdclient_save(nullptr, nullptr, &path_sentinel, &completed), -1);
+  EXPECT_EQ(path_sentinel, nullptr);
+  EXPECT_EQ(completed, 0);
 }
 
 TEST(NvecdClientCFailureTest, AllocationExceptionCannotEscapeCAbi) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
+  const NvecdClientConfig_C config = MakeConfig(1);
   nvecd::client::testing::FailNextCAllocationForTest();
   EXPECT_EQ(nvecdclient_create(&config), nullptr);
 }
 
 TEST(NvecdClientCConcurrencyTest, SharedHandleSurvivesConcurrentFailures) {
-  // A handle shared between threads must keep its error slot intact: the
+  // A handle shared between threads must keep its error slots intact: the
   // message a caller reads may not be a half-written or already-freed string.
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = 1;  // Never connected, so every command fails and reports.
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = CreateClient(1);  // Never connected, so every command fails and reports.
   ASSERT_NE(client, nullptr);
 
   constexpr int kThreadCount = 8;
@@ -572,14 +822,15 @@ TEST(NvecdClientCConcurrencyTest, SharedHandleSurvivesConcurrentFailures) {
   std::vector<std::thread> threads;
   threads.reserve(kThreadCount);
   for (int thread_index = 0; thread_index < kThreadCount; ++thread_index) {
-    threads.emplace_back([client, &unreadable_messages]() {
+    threads.emplace_back([&client, &unreadable_messages]() {
       for (int iteration = 0; iteration < kIterations; ++iteration) {
-        if (nvecdclient_event(client, "ctx", "ADD", "item", 1) != -1) {
+        if (nvecdclient_event(client.get(), "ctx", NVECDCLIENT_EVENT_ADD, "item", 1, nullptr) != -1) {
           ++unreadable_messages;
           continue;
         }
-        const char* message = nvecdclient_get_last_error(client);
-        if (message == nullptr || std::string(message).empty()) {
+        const char* message = nvecdclient_get_last_error(client.get());
+        if (message == nullptr || std::string(message).empty() ||
+            nvecdclient_get_last_error_code(client.get()) != NVECDCLIENT_ERR_NOT_CONNECTED) {
           ++unreadable_messages;
         }
       }
@@ -590,106 +841,93 @@ TEST(NvecdClientCConcurrencyTest, SharedHandleSurvivesConcurrentFailures) {
   }
 
   EXPECT_EQ(unreadable_messages.load(), 0);
-  nvecdclient_destroy(client);
 }
 
-TEST(NvecdClientCSaveTest, StartedSaveGetsItsOwnReturnCode) {
-  // Fork mode answers DUMP SAVE before the snapshot exists. Reporting that as
-  // a plain success would tell a backup script to copy a file that is missing
-  // or still holds the previous snapshot.
+TEST(NvecdClientCSaveTest, SaveReportsWhetherTheSnapshotIsComplete) {
+  // Fork mode answers DUMP SAVE before the snapshot exists, so success alone
+  // cannot tell a backup script the file is ready.
   nvecd::testing::CannedResponseServer server(
       {"OK DUMP_SAVED /tmp/nvecd-complete.dmp\r\n", "OK DUMP_SAVE_STARTED /tmp/nvecd-pending.dmp\r\n"});
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0) << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
   char* completed_path = nullptr;
-  EXPECT_EQ(nvecdclient_save(client, nullptr, &completed_path), 0);
+  int completed = 0;
+  EXPECT_EQ(nvecdclient_save(client.get(), nullptr, &completed_path, &completed), 0)
+      << nvecdclient_get_last_error(client.get());
   ASSERT_NE(completed_path, nullptr);
   EXPECT_STREQ(completed_path, "/tmp/nvecd-complete.dmp");
+  EXPECT_EQ(completed, 1);
   nvecdclient_free_string(completed_path);
 
   char* pending_path = nullptr;
-  EXPECT_EQ(nvecdclient_save(client, nullptr, &pending_path), 1);
+  completed = 1;
+  EXPECT_EQ(nvecdclient_save(client.get(), nullptr, &pending_path, &completed), 0)
+      << nvecdclient_get_last_error(client.get());
   ASSERT_NE(pending_path, nullptr);
   EXPECT_STREQ(pending_path, "/tmp/nvecd-pending.dmp");
+  EXPECT_EQ(completed, 0);
   nvecdclient_free_string(pending_path);
 
-  nvecdclient_disconnect(client);
-  nvecdclient_destroy(client);
+  char* unused = nullptr;
+  EXPECT_EQ(nvecdclient_save(client.get(), nullptr, &unused, nullptr), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
 }
 
 TEST(NvecdClientCFailureTest, EveryRejectedCallDescribesItselfInsteadOfLeavingAStaleMessage) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = 1;  // Never connected
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = CreateClient(1);  // Never connected
   ASSERT_NE(client, nullptr);
 
   const float vec[3] = {1.0F, 0.0F, 0.0F};
 
   // A refused empty identifier is reported as such, not as the connection
   // failure that preceded it.
-  EXPECT_EQ(nvecdclient_connect(client), -1);
-  const std::string connect_error = nvecdclient_get_last_error(client);
-  EXPECT_EQ(nvecdclient_vecset(client, "", vec, 3), -1);
-  const std::string empty_id_error = nvecdclient_get_last_error(client);
+  EXPECT_EQ(nvecdclient_connect(client.get()), -1);
+  const std::string connect_error = nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_vecset(client.get(), "", vec, 3), -1);
+  const std::string empty_id_error = nvecdclient_get_last_error(client.get());
   EXPECT_NE(empty_id_error, connect_error);
   EXPECT_NE(empty_id_error.find("cannot be empty"), std::string::npos) << empty_id_error;
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
 
   // Null arguments leave a current message as well.
-  EXPECT_EQ(nvecdclient_vecset(client, "item", nullptr, 3), -1);
-  const std::string null_arg_error = nvecdclient_get_last_error(client);
+  EXPECT_EQ(nvecdclient_vecset(client.get(), "item", nullptr, 3), -1);
+  const std::string null_arg_error = nvecdclient_get_last_error(client.get());
   EXPECT_NE(null_arg_error, empty_id_error);
   EXPECT_FALSE(null_arg_error.empty());
 
-  EXPECT_EQ(nvecdclient_connect(client), -1);
-  EXPECT_EQ(nvecdclient_vecdel(client, nullptr), -1);
-  EXPECT_EQ(std::string(nvecdclient_get_last_error(client)), null_arg_error);
+  EXPECT_EQ(nvecdclient_connect(client.get()), -1);
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), nullptr), -1);
+  EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())), null_arg_error);
 
   // Out-parameters are NULL after a rejection, never left as the caller had them.
-  auto* sim_sentinel = reinterpret_cast<NvecdSimResponse_C*>(std::uintptr_t{1});
-  EXPECT_EQ(nvecdclient_sim(client, "", 1, "vectors", &sim_sentinel), -1);
+  auto* sim_sentinel = reinterpret_cast<NvecdSearchResponse_C*>(std::uintptr_t{1});
+  EXPECT_EQ(nvecdclient_sim(client.get(), "", 1, NVECDCLIENT_MODE_VECTORS, nullptr, &sim_sentinel), -1);
   EXPECT_EQ(sim_sentinel, nullptr);
   auto* string_sentinel = reinterpret_cast<char*>(std::uintptr_t{1});
-  EXPECT_EQ(nvecdclient_dump_info(client, nullptr, &string_sentinel), -1);
+  EXPECT_EQ(nvecdclient_dump_info(client.get(), nullptr, &string_sentinel), -1);
   EXPECT_EQ(string_sentinel, nullptr);
-
-  nvecdclient_destroy(client);
 }
 
 TEST(NvecdClientCConfigTest, ZeroTimeoutAndBufferSizeUseTheSameDefaultsAsTheCppClient) {
   nvecd::testing::CannedResponseServer server({"OK\r\n"});
   ASSERT_GT(server.Port(), 0);
 
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  NvecdClient_C* client = nvecdclient_create(&config);
+  NvecdClientConfig_C config = MakeConfig(server.Port());
+  config.timeout_ms = 0;
+  config.recv_buffer_bytes = 0;
+  ClientPtr client(nvecdclient_create(&config), nvecdclient_destroy);
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0) << nvecdclient_get_last_error(client);
-  EXPECT_EQ(nvecdclient_cache_clear(client), 0) << nvecdclient_get_last_error(client);
-  nvecdclient_disconnect(client);
-  nvecdclient_destroy(client);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_cache_clear(client.get()), 0) << nvecdclient_get_last_error(client.get());
 }
 
 TEST(NvecdClientCFramingTest, CtxdelSendsTheCommand) {
   nvecd::testing::CannedResponseServer server({"OK CTXDEL\r\n"});
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
-                                                                        nvecdclient_destroy);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
   ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
@@ -697,26 +935,20 @@ TEST(NvecdClientCFramingTest, CtxdelSendsTheCommand) {
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 1U);
   EXPECT_EQ(commands[0], "CTXDEL ctx-a\r\n");
-  nvecdclient_disconnect(client.get());
 }
 
 TEST(NvecdClientCFramingTest, CtxgetReadsTheStateBlock) {
   nvecd::testing::CannedResponseServer server(
       {"OK CTXGET 2\r\na 100 1700000000\r\nb 0 1700000005\r\nEND\r\n", "OK CTXGET 0\r\nEND\r\n", "OK\r\n"});
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
-                                                                        nvecdclient_destroy);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
   ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
   NvecdContextStates_C* states = nullptr;
   ASSERT_EQ(nvecdclient_ctxget(client.get(), "ctx-a", &states), 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(states, nullptr);
+  EXPECT_EQ(states->struct_size, sizeof(NvecdContextStates_C));
   ASSERT_EQ(states->count, 2U);
   EXPECT_STREQ(states->states[0].id, "a");
   EXPECT_EQ(states->states[0].score, 100);
@@ -744,83 +976,77 @@ TEST(NvecdClientCFramingTest, CtxgetReadsTheStateBlock) {
   EXPECT_EQ(untouched, nullptr);
   EXPECT_EQ(nvecdclient_ctxget(client.get(), "ctx-a", nullptr), -1);
   nvecdclient_free_context_states(nullptr);
-  nvecdclient_disconnect(client.get());
 }
 
 TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   nvecd::testing::CannedResponseServer server({
       "OK ITEMDEL\r\n",
-      "OK RESULTS 2\r\nitem-a 0.9\r\nitem-b 0.8\r\n# EXPLAIN 2\r\n"
-      "item-a event_score=3.0\r\nitem-b vector_score=0.8\r\nEND\r\n",
+      "OK RESULTS 2\r\nitem-a 0.9\r\nitem-b 0.8\r\nEND\r\n",
       "OK RESULTS 1\r\npopular 12.5\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
-                                                                        nvecdclient_destroy);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
   ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
   EXPECT_EQ(nvecdclient_itemdel(client.get(), "obsolete-item"), 0) << nvecdclient_get_last_error(client.get());
 
-  NvecdRecOptions_C rec_options = {};
-  rec_options.search.filter = "category:books";
-  rec_options.search.min_score = 0.125F;
-  rec_options.search.has_min_score = 1;
-  rec_options.search.adaptive = 0;
-  rec_options.search.has_adaptive = 1;
-  rec_options.search.exclude = "seen|blocked";
-  rec_options.search.diversify = "category:2";
-  rec_options.search.explain = 1;
-  rec_options.seeds = 3;
-  rec_options.has_seeds = 1;
+  const char* const rec_exclude[] = {"seen", "blocked"};
+  NvecdRecOptions_C rec_options;
+  nvecdclient_rec_options_init(&rec_options);
+  rec_options.filter = "category:books";
+  rec_options.min_score = 0.125F;  // NOLINT
+  rec_options.has_min_score = 1;
+  rec_options.adaptive = 0;
+  rec_options.has_adaptive = 1;
+  rec_options.exclude = rec_exclude;
+  rec_options.exclude_count = 2;
+  rec_options.diversify_field = "category";
+  rec_options.diversify_limit = 2;
+  rec_options.has_diversify = 1;
+  rec_options.max_seeds = 3;
+  rec_options.has_max_seeds = 1;
   rec_options.exclude_seen = 0;
   rec_options.has_exclude_seen = 1;
 
-  NvecdSimResponse_C* rec_raw = nullptr;
-  const int rec_status = nvecdclient_rec(client.get(), "reader", 3, "fusion", &rec_options, &rec_raw);
-  std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> rec_response(
-      rec_raw, nvecdclient_free_sim_response);
+  NvecdSearchResponse_C* rec_raw = nullptr;
+  const int rec_status = nvecdclient_rec(client.get(), "reader", 3, NVECDCLIENT_MODE_FUSION, &rec_options, &rec_raw);
+  ResponsePtr rec_response(rec_raw, nvecdclient_free_search_response);
   ASSERT_EQ(rec_status, 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(rec_response, nullptr);
   ASSERT_EQ(rec_response->count, 2U);
-  EXPECT_STREQ(rec_response->mode, "fusion");
   EXPECT_STREQ(rec_response->results[0].id, "item-a");
   EXPECT_FLOAT_EQ(rec_response->results[0].score, 0.9F);
   EXPECT_STREQ(rec_response->results[1].id, "item-b");
   EXPECT_FLOAT_EQ(rec_response->results[1].score, 0.8F);
-  ASSERT_NE(rec_response->explain, nullptr);
-  EXPECT_STREQ(rec_response->explain[0], "item-a event_score=3.0");
-  EXPECT_STREQ(rec_response->explain[1], "item-b vector_score=0.8");
 
-  NvecdSearchOptions_C top_options = {};
+  const char* const top_exclude[] = {"hidden"};
+  NvecdFilterOptions_C top_options;
+  nvecdclient_filter_options_init(&top_options);
   top_options.filter = "active:true";
-  top_options.exclude = "hidden";
-  top_options.diversify = "topic:1";
+  top_options.exclude = top_exclude;
+  top_options.exclude_count = 1;
+  top_options.diversify_field = "topic";
+  top_options.diversify_limit = 1;
+  top_options.has_diversify = 1;
 
-  NvecdSimResponse_C* top_raw = nullptr;
+  NvecdSearchResponse_C* top_raw = nullptr;
   const int top_status = nvecdclient_top(client.get(), 1, &top_options, &top_raw);
-  std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> top_response(
-      top_raw, nvecdclient_free_sim_response);
+  ResponsePtr top_response(top_raw, nvecdclient_free_search_response);
   ASSERT_EQ(top_status, 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(top_response, nullptr);
   ASSERT_EQ(top_response->count, 1U);
-  EXPECT_STREQ(top_response->mode, "popularity");
   EXPECT_STREQ(top_response->results[0].id, "popular");
   EXPECT_FLOAT_EQ(top_response->results[0].score, 12.5F);
   EXPECT_EQ(top_response->explain, nullptr);
 
-  EXPECT_EQ(server.Commands(),
-            (std::vector<std::string>{
-                "ITEMDEL obsolete-item\r\n",
-                "REC reader 3 mode=fusion adaptive=off filter=category:books min_score=0.125 "
-                "max_seeds=3 exclude_seen=off exclude=seen|blocked diversify=category:2 explain=on\r\n",
-                "TOP 1 filter=active:true exclude=hidden diversify=topic:1\r\n",
-            }));
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 3U);
+  EXPECT_EQ(commands[0], "ITEMDEL obsolete-item\r\n");
+  EXPECT_EQ(SortedWords(commands[1]),
+            SortedWords("REC reader 3 mode=fusion adaptive=off filter=category:books min_score=0.125 "
+                        "max_seeds=3 exclude_seen=off exclude=seen|blocked diversify=category:2"));
+  EXPECT_EQ(SortedWords(commands[2]), SortedWords("TOP 1 filter=active:true exclude=hidden diversify=topic:1"));
 }
 
 TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
@@ -830,27 +1056,25 @@ TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
       "OK RESULTS 1\r\nitem-a 0.9\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
-                                                                        nvecdclient_destroy);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
   ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
-  NvecdRecOptions_C options = {};
-  options.search.events_norm = "popularity";
-  options.search.fusion = "rrf";
-  options.seeds = 2;
-  options.has_seeds = 1;
-  options.explore = "0.5:3";
+  NvecdRecOptions_C options;
+  nvecdclient_rec_options_init(&options);
+  options.events_norm = NVECDCLIENT_EVENTS_NORM_POPULARITY;
+  options.has_events_norm = 1;
+  options.fusion_method = NVECDCLIENT_FUSION_RRF;
+  options.has_fusion_method = 1;
+  options.max_seeds = 2;
+  options.has_max_seeds = 1;
+  options.explore_ratio = 0.5F;           // NOLINT
+  options.explore_max_popularity = 3.0F;  // NOLINT
+  options.has_explore = 1;
 
-  NvecdSimResponse_C* raw = nullptr;
-  int status = nvecdclient_rec(client.get(), "reader", 3, "fusion", &options, &raw);
-  std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> response(raw,
-                                                                                         nvecdclient_free_sim_response);
+  NvecdSearchResponse_C* raw = nullptr;
+  int status = nvecdclient_rec(client.get(), "reader", 3, NVECDCLIENT_MODE_FUSION, &options, &raw);
+  ResponsePtr response(raw, nvecdclient_free_search_response);
   ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(response, nullptr);
   ASSERT_EQ(response->count, 1U);
@@ -864,169 +1088,474 @@ TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
 
   // An empty block and an absent block both read as NULL and 0.
   raw = nullptr;
-  status = nvecdclient_rec(client.get(), "nobody", 3, "fusion", &options, &raw);
+  status = nvecdclient_rec(client.get(), "nobody", 3, NVECDCLIENT_MODE_FUSION, &options, &raw);
   response.reset(raw);
   ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
   EXPECT_EQ(response->count, 0U);
   EXPECT_EQ(response->explored, nullptr);
   EXPECT_EQ(response->explored_count, 0U);
 
-  // A zero-initialized struct, or empty strings, send nothing new.
-  NvecdRecOptions_C empty = {};
-  empty.search.events_norm = "";
-  empty.explore = "";
+  // An initialized struct with nothing set sends no option, like NULL options.
+  NvecdRecOptions_C unset;
+  nvecdclient_rec_options_init(&unset);
   raw = nullptr;
-  status = nvecdclient_rec(client.get(), "reader", 3, "fusion", &empty, &raw);
+  status = nvecdclient_rec(client.get(), "reader", 3, NVECDCLIENT_MODE_FUSION, &unset, &raw);
   response.reset(raw);
   ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
   EXPECT_EQ(response->explored, nullptr);
   EXPECT_EQ(response->explored_count, 0U);
+  raw = nullptr;
+  status = nvecdclient_rec(client.get(), "reader", 3, NVECDCLIENT_MODE_FUSION, nullptr, &raw);
+  response.reset(raw);
+  ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
 
-  EXPECT_EQ(server.Commands(),
-            (std::vector<std::string>{
-                "REC reader 3 mode=fusion max_seeds=2 explore=0.5:3 events_norm=popularity fusion_method=rrf\r\n",
-                "REC nobody 3 mode=fusion max_seeds=2 explore=0.5:3 events_norm=popularity fusion_method=rrf\r\n",
-                "REC reader 3 mode=fusion\r\n",
-            }));
+  const auto commands = server.Commands();
+  ASSERT_EQ(commands.size(), 4U);
+  const auto with_options =
+      SortedWords("REC reader 3 mode=fusion max_seeds=2 explore=0.5:3 events_norm=popularity fusion_method=rrf");
+  EXPECT_EQ(SortedWords(commands[0]), with_options);
+  EXPECT_EQ(SortedWords(commands[1]),
+            SortedWords("REC nobody 3 mode=fusion max_seeds=2 explore=0.5:3 events_norm=popularity fusion_method=rrf"));
+  EXPECT_EQ(commands[2], commands[3]);
 }
 
-TEST(NvecdClientCFramingTest, SimvExForwardsAdaptive) {
+TEST(NvecdClientCFramingTest, ServerRefusalReportsItsClassAndText) {
   nvecd::testing::CannedResponseServer server({"ERROR SYNTAX Invalid SIMV option: adaptive=on\r\n"});
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
-                                                                        nvecdclient_destroy);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
   ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
-  NvecdSearchOptions_C options = {};
-  options.adaptive = 1;
-  options.has_adaptive = 1;
   const float vec[1] = {1.0F};
-
-  NvecdSimResponse_C* raw = nullptr;
-  const int status = nvecdclient_simv_ex(client.get(), vec, 1, 1, "vectors", &options, &raw);
-  EXPECT_NE(status, 0);
+  NvecdSearchResponse_C* raw = nullptr;
+  const int status = nvecdclient_simv(client.get(), vec, 1, 1, nullptr, &raw);
+  EXPECT_EQ(status, -1);
   EXPECT_EQ(raw, nullptr);
-  EXPECT_STREQ(nvecdclient_get_last_error(client.get()),
-               "[Server error (7010)] SYNTAX Invalid SIMV option: adaptive=on");
-
-  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"SIMV 1 adaptive=on 1\r\n"}));
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_SYNTAX);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "Invalid SIMV option: adaptive=on");
 }
 
 TEST(NvecdClientCFramingTest, DumpInfoReturnsTheWholeBlockAndKeepsTheStreamAligned) {
   nvecd::testing::CannedResponseServer server(
       {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK\r\n"});
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0) << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
   char* info = nullptr;
-  ASSERT_EQ(nvecdclient_dump_info(client, "/tmp/snap.dmp", &info), 0) << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_dump_info(client.get(), "/tmp/snap.dmp", &info), 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(info, nullptr);
   EXPECT_NE(std::string(info).find("stores: 3"), std::string::npos) << info;
   nvecdclient_free_string(info);
 
-  EXPECT_EQ(nvecdclient_vecdel(client, "item"), 0) << nvecdclient_get_last_error(client);
-  nvecdclient_disconnect(client);
-  nvecdclient_destroy(client);
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "item"), 0) << nvecdclient_get_last_error(client.get());
 }
 
-TEST(NvecdClientCFailureTest, EveryStoredErrorMessageCarriesAClientErrorCode) {
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = 1;  // Never connected
-  NvecdClient_C* client = nvecdclient_create(&config);
+TEST(NvecdClientCFailureTest, EveryFailureCarriesAClientErrorCode) {
+  ClientPtr client = CreateClient(1);  // Never connected
   ASSERT_NE(client, nullptr);
 
-  const auto expect_client_code = [](const std::string& message) {
-    const auto open = message.find('(');
-    const auto close = message.find(')', open);
-    ASSERT_NE(open, std::string::npos) << message;
-    ASSERT_NE(close, std::string::npos) << message;
-    const int code = std::stoi(message.substr(open + 1, close - open - 1));
-    EXPECT_GE(code, 7000) << message;
-    EXPECT_LT(code, 8000) << message;
+  const auto expect_client_code = [&client]() {
+    const int code = nvecdclient_get_last_error_code(client.get());
+    EXPECT_GE(code, NVECDCLIENT_ERR_NOT_CONNECTED);
+    EXPECT_LE(code, NVECDCLIENT_ERR_UNKNOWN_SERVER_ERROR);
+    EXPECT_FALSE(std::string(nvecdclient_get_last_error(client.get())).empty());
   };
 
   // Null-argument rejection.
-  EXPECT_EQ(nvecdclient_vecdel(client, nullptr), -1);
-  expect_client_code(nvecdclient_get_last_error(client));
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), nullptr), -1);
+  expect_client_code();
   // Transport failure.
-  EXPECT_EQ(nvecdclient_connect(client), -1);
-  expect_client_code(nvecdclient_get_last_error(client));
-
-  nvecdclient_destroy(client);
+  EXPECT_EQ(nvecdclient_connect(client.get()), -1);
+  expect_client_code();
+  // Command on a closed handle.
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "item"), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_NOT_CONNECTED);
 }
 
-TEST(NvecdClientCSnapshotTest, LoadAndVerifyReturnOwnedStringsAndLeaveOutputNullOnError) {
+TEST(NvecdClientCSnapshotTest, LoadAndVerifyReportSuccessAndCorruption) {
   nvecd::testing::CannedResponseServer server({"OK DUMP_LOADED /tmp/snap.dmp\r\n", "OK DUMP_VERIFIED /tmp/snap.dmp\r\n",
                                                "ERROR CORRUPT snapshot is corrupt\r\n",
                                                "ERROR CORRUPT snapshot is corrupt\r\n"});
   ASSERT_GT(server.Port(), 0);
-
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  config.timeout_ms = 2000;
-  NvecdClient_C* client = nvecdclient_create(&config);
+  ClientPtr client = CreateClient(server.Port());
   ASSERT_NE(client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(client), 0) << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
 
   char* loaded = nullptr;
-  ASSERT_EQ(nvecdclient_load(client, "/tmp/snap.dmp", &loaded), 0) << nvecdclient_get_last_error(client);
+  ASSERT_EQ(nvecdclient_load(client.get(), "/tmp/snap.dmp", &loaded), 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(loaded, nullptr);
   EXPECT_STREQ(loaded, "/tmp/snap.dmp");
   nvecdclient_free_string(loaded);
 
-  char* verified = nullptr;
-  ASSERT_EQ(nvecdclient_verify(client, "/tmp/snap.dmp", &verified), 0) << nvecdclient_get_last_error(client);
-  ASSERT_NE(verified, nullptr);
-  EXPECT_NE(std::string(verified).find("DUMP_VERIFIED"), std::string::npos) << verified;
-  nvecdclient_free_string(verified);
+  EXPECT_EQ(nvecdclient_dump_verify(client.get(), "/tmp/snap.dmp"), 0) << nvecdclient_get_last_error(client.get());
 
   auto* load_sentinel = reinterpret_cast<char*>(std::uintptr_t{1});
-  EXPECT_EQ(nvecdclient_load(client, "/tmp/bad.dmp", &load_sentinel), -1);
+  EXPECT_EQ(nvecdclient_load(client.get(), "/tmp/bad.dmp", &load_sentinel), -1);
   EXPECT_EQ(load_sentinel, nullptr);
-  EXPECT_NE(std::string(nvecdclient_get_last_error(client)).find("snapshot is corrupt"), std::string::npos);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_CORRUPT);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "snapshot is corrupt");
 
-  auto* verify_sentinel = reinterpret_cast<char*>(std::uintptr_t{1});
-  EXPECT_EQ(nvecdclient_verify(client, "/tmp/bad.dmp", &verify_sentinel), -1);
-  EXPECT_EQ(verify_sentinel, nullptr);
-  EXPECT_NE(std::string(nvecdclient_get_last_error(client)).find("snapshot is corrupt"), std::string::npos);
-
-  nvecdclient_disconnect(client);
-  nvecdclient_destroy(client);
+  EXPECT_EQ(nvecdclient_dump_verify(client.get(), "/tmp/bad.dmp"), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_CORRUPT);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "snapshot is corrupt");
 }
 
-TEST(NvecdClientCReadOnlyRetryTest, SetterEnablesTheRetryAndRejectsANullHandle) {
-  EXPECT_EQ(nvecdclient_set_readonly_retry_ms(nullptr, 1000), -1);
-
+TEST(NvecdClientCReadOnlyRetryTest, ConfigEnablesTheRetry) {
   using Session = nvecd::testing::CannedResponseServer::Session;
   nvecd::testing::CannedResponseServer server(std::vector<Session>{
       Session{{"ERROR READONLY Replica; writes go to the primary\r\n"}, true}, Session{{"OK\r\n"}, false}});
   ASSERT_GT(server.Port(), 0);
 
-  NvecdClientConfig_C config = {};
-  config.host = "127.0.0.1";
-  config.port = server.Port();
-  NvecdClient_C* client = nvecdclient_create(&config);
+  NvecdClientConfig_C config = MakeConfig(server.Port());
+  config.readonly_retry_ms = 5000;  // NOLINT
+  ClientPtr client(nvecdclient_create(&config), nvecdclient_destroy);
   ASSERT_NE(client, nullptr);
-  EXPECT_EQ(nvecdclient_set_readonly_retry_ms(client, 5000), 0);
-  ASSERT_EQ(nvecdclient_connect(client), 0) << nvecdclient_get_last_error(client);
-  EXPECT_EQ(nvecdclient_vecdel(client, "item1"), 0) << nvecdclient_get_last_error(client);
-  nvecdclient_disconnect(client);
-  nvecdclient_destroy(client);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "item1"), 0) << nvecdclient_get_last_error(client.get());
+  nvecdclient_disconnect(client.get());
 
   EXPECT_EQ(server.Accepted(), 2U);
+}
+
+//
+// Error slots
+//
+
+TEST_F(NvecdClientCTest, LastErrorCodeIsOkAfterSuccess) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+
+  // A thread with no call on the handle yet reads OK and "".
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_OK);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "");
+
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), nullptr), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_STRNE(nvecdclient_get_last_error(client.get()), "");
+
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "item"), 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_OK);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "");
+}
+
+TEST_F(NvecdClientCTest, LastErrorCodeForANullHandle) {
+  EXPECT_EQ(nvecdclient_get_last_error_code(nullptr), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_STRNE(nvecdclient_get_last_error(nullptr), "");
+}
+
+TEST_F(NvecdClientCTest, LastErrorCodeFollowsTheServerClass) {
+  nvecd::testing::CannedResponseServer server({"ERROR NOTFOUND Item not found: x\r\n",
+                                               "ERROR FUTURECLASS something new\r\n",
+                                               "ERROR GONE Item deleted: x\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "x"), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_NOT_FOUND);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "Item not found: x");
+
+  // An unknown token keeps the token as the message's first word.
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "x"), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_UNKNOWN_SERVER_ERROR);
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "FUTURECLASS something new");
+
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), "x"), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_GONE);
+}
+
+TEST_F(NvecdClientCTest, LastErrorCodeIsPerThread) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  // This thread fails; its message must survive other threads' calls on the same handle.
+  EXPECT_EQ(nvecdclient_vecdel(client.get(), nullptr), -1);
+  const char* main_message = nvecdclient_get_last_error(client.get());
+  const std::string main_copy = main_message;
+  ASSERT_FALSE(main_copy.empty());
+
+  int other_code_after_success = -1;
+  int other_code_after_failure = -1;
+  std::string other_message_after_success = "unset";
+  std::thread other([&]() {
+    if (nvecdclient_vecdel(client.get(), "item") == 0) {
+      other_code_after_success = nvecdclient_get_last_error_code(client.get());
+      other_message_after_success = nvecdclient_get_last_error(client.get());
+    }
+    for (int i = 0; i < 50; ++i) {  // NOLINT
+      (void)nvecdclient_ctxdel(client.get(), nullptr);
+    }
+    other_code_after_failure = nvecdclient_get_last_error_code(client.get());
+  });
+  other.join();
+
+  EXPECT_EQ(other_code_after_success, NVECDCLIENT_OK);
+  EXPECT_EQ(other_message_after_success, "");
+  EXPECT_EQ(other_code_after_failure, NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_EQ(std::string(main_message), main_copy);
+  EXPECT_EQ(nvecdclient_get_last_error(client.get()), main_message);
+}
+
+//
+// Versioned structs
+//
+
+TEST_F(NvecdClientCTest, StructSizeZeroIsRefused) {
+  NvecdClientConfig_C config = MakeConfig(1);
+  config.struct_size = 0;
+  EXPECT_EQ(nvecdclient_create(&config), nullptr);
+  EXPECT_EQ(nvecdclient_create(nullptr), nullptr);
+
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdFilterOptions_C options;
+  nvecdclient_filter_options_init(&options);
+  options.struct_size = 0;
+  NvecdSearchResponse_C* raw = nullptr;
+  EXPECT_EQ(nvecdclient_top(client.get(), 1, &options, &raw), -1);
+  EXPECT_EQ(raw, nullptr);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  NvecdEventOptions_C event_options;
+  nvecdclient_event_options_init(&event_options);
+  event_options.struct_size = 0;
+  EXPECT_EQ(nvecdclient_event(client.get(), "c", NVECDCLIENT_EVENT_ADD, "a", 1, &event_options), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_TRUE(server.Commands().empty());
+}
+
+TEST_F(NvecdClientCTest, StructSizeSmallerThanTheFirstLayoutIsRefused) {
+  NvecdClientConfig_C config = MakeConfig(1);
+  config.struct_size = sizeof(NvecdClientConfig_C) - 1;
+  EXPECT_EQ(nvecdclient_create(&config), nullptr);
+
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdSearchResponse_C* raw = nullptr;
+  NvecdSimOptions_C sim_options;
+  nvecdclient_sim_options_init(&sim_options);
+  sim_options.struct_size = sizeof(size_t);
+  EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_FUSION, &sim_options, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  NvecdSimvOptions_C simv_options;
+  nvecdclient_simv_options_init(&simv_options);
+  simv_options.struct_size = sizeof(NvecdSimvOptions_C) - 1;
+  const float vec[1] = {1.0F};
+  EXPECT_EQ(nvecdclient_simv(client.get(), vec, 1, 1, &simv_options, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  NvecdRecOptions_C rec_options;
+  nvecdclient_rec_options_init(&rec_options);
+  rec_options.struct_size = sizeof(NvecdSimOptions_C);
+  EXPECT_EQ(nvecdclient_rec(client.get(), "ctx", 1, NVECDCLIENT_MODE_FUSION, &rec_options, &raw), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+
+  EXPECT_EQ(raw, nullptr);
+  EXPECT_TRUE(server.Commands().empty());
+}
+
+TEST_F(NvecdClientCTest, StructSizeEqualToTheLayoutIsRead) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  NvecdClientConfig_C config = MakeConfig(server.Port());
+  ASSERT_EQ(config.struct_size, sizeof(NvecdClientConfig_C));
+  ClientPtr client(nvecdclient_create(&config), nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdFilterOptions_C options;
+  nvecdclient_filter_options_init(&options);
+  ASSERT_EQ(options.struct_size, sizeof(NvecdFilterOptions_C));
+  options.filter = "active:true";
+  NvecdSearchResponse_C* raw = nullptr;
+  EXPECT_EQ(nvecdclient_top(client.get(), 2, &options, &raw), 0) << nvecdclient_get_last_error(client.get());
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"TOP 2 filter=active:true\r\n"}));
+}
+
+TEST_F(NvecdClientCTest, StructSizeLargerThanTheLayoutIgnoresTheExcess) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  // A caller built against a later header: the struct is longer and its tail is unknown here.
+  constexpr size_t kExtra = 32;
+  alignas(NvecdClientConfig_C) unsigned char config_bytes[sizeof(NvecdClientConfig_C) + kExtra];
+  std::memset(config_bytes, 0xCD, sizeof(config_bytes));  // NOLINT
+  NvecdClientConfig_C config = MakeConfig(server.Port());
+  config.struct_size = sizeof(config_bytes);
+  std::memcpy(config_bytes, &config, sizeof(config));
+  ClientPtr client(nvecdclient_create(reinterpret_cast<const NvecdClientConfig_C*>(config_bytes)), nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  alignas(NvecdFilterOptions_C) unsigned char option_bytes[sizeof(NvecdFilterOptions_C) + kExtra];
+  std::memset(option_bytes, 0xCD, sizeof(option_bytes));  // NOLINT
+  NvecdFilterOptions_C options;
+  nvecdclient_filter_options_init(&options);
+  options.struct_size = sizeof(option_bytes);
+  options.filter = "active:true";
+  std::memcpy(option_bytes, &options, sizeof(options));
+  NvecdSearchResponse_C* raw = nullptr;
+  EXPECT_EQ(nvecdclient_top(client.get(), 2, reinterpret_cast<const NvecdFilterOptions_C*>(option_bytes), &raw), 0)
+      << nvecdclient_get_last_error(client.get());
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"TOP 2 filter=active:true\r\n"}));
+}
+
+//
+// Typed accessors
+//
+
+TEST_F(NvecdClientCTest, TypedAccessorsCacheStatistics) {
+  ClientPtr client = ConnectedClient();
+  ASSERT_NE(client, nullptr);
+
+  NvecdCacheStatistics_C* stats = nullptr;
+  ASSERT_EQ(nvecdclient_get_cache_statistics(client.get(), &stats), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(stats, nullptr);
+  EXPECT_EQ(stats->struct_size, sizeof(NvecdCacheStatistics_C));
+  EXPECT_EQ(stats->cache_enabled, config_->cache.enabled ? 1 : 0);
+  EXPECT_EQ(stats->compression_enabled, config_->cache.compression_enabled ? 1 : 0);
+  EXPECT_EQ(stats->ttl_sec, static_cast<uint64_t>(config_->cache.ttl_sec));
+  EXPECT_EQ(stats->eviction_batch_size, static_cast<uint64_t>(config_->cache.eviction_batch_size));
+  EXPECT_EQ(stats->max_memory_mb, config_->cache.max_memory_bytes / config::defaults::kBytesPerMB);
+  EXPECT_DOUBLE_EQ(stats->min_query_cost_ms, config_->cache.min_query_cost_ms);
+  nvecdclient_free_cache_statistics(stats);
+
+  EXPECT_EQ(nvecdclient_get_cache_statistics(client.get(), nullptr), -1);
+  EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+}
+
+TEST_F(NvecdClientCTest, TypedAccessorsDumpStatusIdle) {
+  ClientPtr client = ConnectedClient();
+  ASSERT_NE(client, nullptr);
+
+  NvecdDumpStatus_C* status = nullptr;
+  ASSERT_EQ(nvecdclient_get_dump_status(client.get(), &status), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(status, nullptr);
+  EXPECT_EQ(status->struct_size, sizeof(NvecdDumpStatus_C));
+  EXPECT_EQ(status->status, NVECDCLIENT_DUMP_IDLE);
+  EXPECT_EQ(status->filepath, nullptr);
+  EXPECT_EQ(status->error, nullptr);
+  nvecdclient_free_dump_status(status);
+}
+
+TEST_F(NvecdClientCTest, TypedAccessorsDumpStatusStates) {
+  // The replies the DUMP STATUS handler renders for each background state.
+  nvecd::testing::CannedResponseServer server({
+      "OK DUMP_STATUS\r\nstatus: in_progress\r\nfilepath: /tmp/a.dmp\r\npid: 4242\r\nstart_time: 1700000000\r\nEND\r\n",
+      "OK DUMP_STATUS\r\nstatus: completed\r\nfilepath: /tmp/a.dmp\r\nstart_time: 1700000000\r\n"
+      "end_time: 1700000009\r\nfile_size: 123456\r\nEND\r\n",
+      "OK DUMP_STATUS\r\nstatus: failed\r\nfilepath: /tmp/a.dmp\r\nstart_time: 1700000000\r\n"
+      "end_time: 1700000003\r\nerror: disk full\r\nEND\r\n",
+  });
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdDumpStatus_C* status = nullptr;
+  ASSERT_EQ(nvecdclient_get_dump_status(client.get(), &status), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(status, nullptr);
+  EXPECT_EQ(status->status, NVECDCLIENT_DUMP_IN_PROGRESS);
+  EXPECT_STREQ(status->filepath, "/tmp/a.dmp");
+  EXPECT_EQ(status->pid, 4242U);
+  EXPECT_EQ(status->start_time, 1700000000U);
+  EXPECT_EQ(status->end_time, 0U);
+  EXPECT_EQ(status->error, nullptr);
+  nvecdclient_free_dump_status(status);
+
+  status = nullptr;
+  ASSERT_EQ(nvecdclient_get_dump_status(client.get(), &status), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(status, nullptr);
+  EXPECT_EQ(status->status, NVECDCLIENT_DUMP_COMPLETED);
+  EXPECT_EQ(status->end_time, 1700000009U);
+  EXPECT_EQ(status->file_size, 123456U);
+  EXPECT_EQ(status->pid, 0U);
+  nvecdclient_free_dump_status(status);
+
+  status = nullptr;
+  ASSERT_EQ(nvecdclient_get_dump_status(client.get(), &status), 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(status, nullptr);
+  EXPECT_EQ(status->status, NVECDCLIENT_DUMP_FAILED);
+  EXPECT_STREQ(status->error, "disk full");
+  EXPECT_EQ(status->end_time, 1700000003U);
+  nvecdclient_free_dump_status(status);
+}
+
+TEST_F(NvecdClientCTest, TypedAccessorsExplainAndDebugArrays) {
+  const std::string reply =
+      "OK RESULTS 2\r\nitem-a 0.9\r\nitem-b 0.8\r\n# EXPLAIN 2\r\n"
+      "item-a event_score=3 event_score_normalized=1 event_weight=0.4 vector_weight=0.6 seeds=s1|\"s|2\"\r\n"
+      "item-b vector_score=0.8 vector_score_normalized=0.5 event_weight=0.4 vector_weight=0.6\r\n" +
+      server::handlers::FormatSimDebugBlock("fusion", 0.5, 7, 2) + "END\r\n";  // NOLINT
+  nvecd::testing::CannedResponseServer server({reply});
+  ASSERT_GT(server.Port(), 0);
+  ClientPtr client = CreateClient(server.Port());
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdRecOptions_C options;
+  nvecdclient_rec_options_init(&options);
+  options.explain = 1;
+  NvecdSearchResponse_C* raw = nullptr;
+  const int status = nvecdclient_rec(client.get(), "reader", 2, NVECDCLIENT_MODE_FUSION, &options, &raw);
+  ResponsePtr response(raw, nvecdclient_free_search_response);
+  ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(response, nullptr);
+
+  ASSERT_EQ(response->count, 2U);
+  ASSERT_EQ(response->explain_count, 2U);
+  ASSERT_NE(response->explain, nullptr);
+
+  const NvecdExplain_C& first = response->explain[0];
+  EXPECT_STREQ(first.id, "item-a");
+  EXPECT_EQ(first.has_event_score, 1);
+  EXPECT_FLOAT_EQ(first.event_score, 3.0F);
+  EXPECT_EQ(first.has_event_score_normalized, 1);
+  EXPECT_FLOAT_EQ(first.event_score_normalized, 1.0F);
+  EXPECT_EQ(first.has_vector_score, 0);
+  EXPECT_EQ(first.has_vector_score_normalized, 0);
+  EXPECT_FLOAT_EQ(first.event_weight, 0.4F);
+  EXPECT_FLOAT_EQ(first.vector_weight, 0.6F);
+  ASSERT_EQ(first.seed_count, 2U);
+  EXPECT_STREQ(first.seeds[0], "s1");
+  EXPECT_STREQ(first.seeds[1], "s|2");
+
+  const NvecdExplain_C& second = response->explain[1];
+  EXPECT_STREQ(second.id, "item-b");
+  EXPECT_EQ(second.has_event_score, 0);
+  EXPECT_EQ(second.has_event_score_normalized, 0);
+  EXPECT_EQ(second.has_vector_score, 1);
+  EXPECT_FLOAT_EQ(second.vector_score, 0.8F);
+  EXPECT_EQ(second.has_vector_score_normalized, 1);
+  EXPECT_FLOAT_EQ(second.vector_score_normalized, 0.5F);
+  EXPECT_EQ(second.seed_count, 0U);
+  EXPECT_EQ(second.seeds, nullptr);
+
+  EXPECT_EQ(response->has_debug, 1);
+  EXPECT_STREQ(response->debug_mode, "fusion");
+  EXPECT_EQ(response->debug_query_time_us, 500U);
+  EXPECT_EQ(response->debug_candidates, 7U);
+  EXPECT_EQ(response->debug_results, 2U);
 }

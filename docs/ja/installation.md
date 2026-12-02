@@ -151,7 +151,7 @@ sudo make install
 |---|---|
 | `bin/nvecd`、`bin/nvecd-cli` | サーバーと CLI |
 | `lib/libnvecdclient.*` | 共有クライアントライブラリ |
-| `include/nvecd/` | `nvecdclient.h`、`nvecdclient_c.h`、および `utils/error.h`、`utils/expected.h` |
+| `include/nvecd/` | `nvecdclient.h`、`nvecdclient_c.h`、および `client/error.h`、`utils/error.h`、`utils/expected.h` |
 | `lib/cmake/nvecd/` | `nvecd::client` ターゲットをエクスポートする CMake パッケージ |
 | `etc/nvecd/config.yaml.example` | 注釈付きの設定例（サンプルとしてインストールされます） |
 | `etc/nvecd/config-schema.json` | サーバーが設定を検証するスキーマ |

@@ -1,11 +1,10 @@
 /**
  * @file nvecdclient_c.cpp
- * @brief C API wrapper implementation
+ * @brief C API wrapper over the C++ client
  *
- * Adapted for: nvecd-specific C API (EVENT, VECSET, SIM, SIMV)
- *
- * This file implements a C API wrapper which requires manual memory management
- * and uses C naming conventions. All related warnings are suppressed for the entire file.
+ * Each exported function is a thin barrier around an *_impl body: no exception
+ * crosses the C boundary. The wrapper owns only the per-(handle, thread) error
+ * slots; command serialization is the C++ client's.
  */
 
 // NOLINTBEGIN(readability-identifier-naming, cppcoreguidelines-owning-memory,
@@ -14,20 +13,57 @@
 #include "client/nvecdclient_c.h"
 
 #include <atomic>
-#include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
-#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#include "client/error.h"
+#include "client/metaset_wire.h"
 #include "client/nvecdclient.h"
 
 using namespace nvecd::client;
+
+#define NVECD_C_ASSERT_CODE(macro, code) \
+  static_assert((macro) == static_cast<int>(ErrorCode::code), #macro " must equal ErrorCode::" #code)
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_NOT_CONNECTED, kNotConnected);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_CONNECTION_FAILED, kConnectionFailed);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_SEND_FAILED, kSendFailed);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_RECEIVE_FAILED, kReceiveFailed);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_TIMEOUT, kTimeout);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_ALREADY_CONNECTED, kAlreadyConnected);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_CONNECTION_CLOSED, kConnectionClosed);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT, kInvalidClientArgument);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_PROTOCOL_ERROR, kProtocolError);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_ARG, kArg);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_SYNTAX, kSyntax);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_NOT_FOUND, kNotFound);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_GONE, kGone);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_NO_AUTH, kNoAuth);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_WRONG_PASS, kWrongPass);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_NO_PERM, kNoPerm);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_CONFLICT, kConflict);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_SNAPSHOT_BUSY, kSnapshotBusy);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_CORRUPT, kCorrupt);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_TOO_LARGE, kTooLarge);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_RATE_LIMIT, kRateLimit);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_LOADING, kLoading);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_READ_ONLY, kReadOnly);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_PERSISTENCE, kPersistence);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_NO_MEMORY, kNoMemory);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_SERVER_BUSY, kServerBusy);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_SHUTDOWN, kShutdown);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_INTERNAL, kInternal);
+NVECD_C_ASSERT_CODE(NVECDCLIENT_ERR_UNKNOWN_SERVER_ERROR, kUnknownServerError);
+#undef NVECD_C_ASSERT_CODE
 
 #ifdef NVECD_ENABLE_TEST_HOOKS
 namespace nvecd::client::testing {
@@ -47,43 +83,64 @@ void MaybeFailCAllocationForTest() {
 }  // namespace nvecd::client::testing
 #endif
 
-// Opaque handle structure.
-//
-// The C++ client already serializes commands on one instance, so the only
-// mutable state the C wrapper adds is the error slot. Two threads failing at
-// the same time on a shared handle would otherwise write and read one
-// std::string without synchronization, so every access goes through
-// error_mutex.
+namespace {
+
+/// The server's EVENT DEL arity text, sent back for a DEL carrying a score.
+constexpr const char* kEventDelArityText = "EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]";
+
+constexpr const char* kInvalidHandleText = "Invalid client handle";
+
+/// Outcome of one thread's last call on a handle.
+struct ErrorSlot {
+  int code = NVECDCLIENT_OK;
+  std::string message;
+};
+
+}  // namespace
+
+// Opaque handle. A slot's node never moves once inserted, and only its own
+// thread rewrites it, so get_last_error can hand out its c_str().
 struct NvecdClient_C {
   std::unique_ptr<NvecdClient> client;
   mutable std::mutex error_mutex;
-  std::string last_error;  ///< Guarded by error_mutex
+  mutable std::map<std::thread::id, ErrorSlot> error_slots;  ///< Guarded by error_mutex
 };
 
-// Record the message nvecdclient_get_last_error will report for this handle.
-// Only Error values are accepted so every stored message is an
-// Error::to_string() rendering that carries a code.
-static void set_last_error(NvecdClient_C* client, const nvecd::utils::Error& error) {
-  std::string message = error.to_string();
+namespace {
+
+void record(NvecdClient_C* client, int code, std::string message) {
   const std::lock_guard<std::mutex> lock(client->error_mutex);
-  client->last_error = std::move(message);
+  ErrorSlot& slot = client->error_slots[std::this_thread::get_id()];
+  slot.code = code;
+  slot.message = std::move(message);
 }
 
-// Failures raised by the wrapper itself rather than the C++ client.
-static void set_invalid_argument(NvecdClient_C* client) {
-  set_last_error(client, nvecd::utils::Error(nvecd::utils::ErrorCode::kClientInvalidArgument, "Invalid argument"));
+void record_ok(NvecdClient_C* client) {
+  const std::lock_guard<std::mutex> lock(client->error_mutex);
+  ErrorSlot& slot = client->error_slots[std::this_thread::get_id()];
+  slot.code = NVECDCLIENT_OK;
+  slot.message.clear();
 }
 
-static void set_allocation_failed(NvecdClient_C* client) {
-  set_last_error(client,
-                 nvecd::utils::Error(nvecd::utils::ErrorCode::kClientProtocolError, "Memory allocation failed"));
+void record_error(NvecdClient_C* client, const Error& error) {
+  record(client, static_cast<int>(error.code()), error.message());
 }
 
-// Validate the handle and every required pointer argument. A rejected call
-// leaves its reason in the handle's error slot, so get_last_error never reports
-// a message left over from an earlier call; a NULL handle has no slot and gets
-// the fallback string from get_last_error instead.
-static bool args_usable(NvecdClient_C* client, std::initializer_list<const void*> required) {
+int fail(NvecdClient_C* client, int code, std::string message) {
+  record(client, code, std::move(message));
+  return -1;
+}
+
+int fail_argument(NvecdClient_C* client, std::string message) {
+  return fail(client, NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT, std::move(message));
+}
+
+int fail_allocation(NvecdClient_C* client) {
+  return fail(client, NVECDCLIENT_ERR_PROTOCOL_ERROR, "Memory allocation failed");
+}
+
+// Validate the handle and every required pointer; a refusal is recorded in the slot.
+bool args_usable(NvecdClient_C* client, std::initializer_list<const void*> required) {
   if (client == nullptr) {
     return false;
   }
@@ -92,13 +149,33 @@ static bool args_usable(NvecdClient_C* client, std::initializer_list<const void*
     usable = usable && argument != nullptr;
   }
   if (!usable) {
-    set_invalid_argument(client);
+    fail_argument(client, "Invalid argument: a required pointer is NULL");
   }
   return usable;
 }
 
-// Helper: Allocate C string copy
-static char* strdup_safe(const std::string& str) {
+/**
+ * @brief Read a caller's versioned struct into @p out
+ *
+ * @p out must already hold the *_init defaults. Copies min(struct_size, sizeof)
+ * bytes; a struct_size below the first published layout is refused.
+ */
+template <typename T>
+bool read_versioned(const T* in, T* out) {
+  if (in->struct_size == 0 || in->struct_size < sizeof(T)) {
+    return false;
+  }
+  const size_t size = in->struct_size < sizeof(T) ? in->struct_size : sizeof(T);
+  std::memcpy(out, in, size);
+  out->struct_size = sizeof(T);
+  return true;
+}
+
+int fail_struct_size(NvecdClient_C* client, const char* name) {
+  return fail_argument(client, std::string("Invalid struct_size of ") + name);
+}
+
+char* strdup_safe(const std::string& str) {
   char* result = static_cast<char*>(malloc(str.size() + 1));
   if (result != nullptr) {
     std::memcpy(result, str.c_str(), str.size() + 1);
@@ -106,79 +183,218 @@ static char* strdup_safe(const std::string& str) {
   return result;
 }
 
-// Transfer an owned string to a C out-parameter. Do not report success with a
-// null output when allocation fails: callers otherwise cannot distinguish OOM
-// from a valid empty response.
-static int copy_string_result(const std::string& value, char** out, NvecdClient_C* client) {
+// NULL for an empty string; false only when an allocation failed.
+bool strdup_or_null(const std::string& str, char** out) {
+  *out = nullptr;
+  if (str.empty()) {
+    return true;
+  }
+  *out = strdup_safe(str);
+  return *out != nullptr;
+}
+
+int copy_string_result(NvecdClient_C* client, const std::string& value, char** out) {
   char* copy = strdup_safe(value);
   if (copy == nullptr) {
-    set_allocation_failed(client);
-    return -1;
+    return fail_allocation(client);
   }
   *out = copy;
+  record_ok(client);
   return 0;
 }
 
-// Helper: Translate C search options to the C++ SearchOptions struct.
-static SearchOptions to_cpp_options(const NvecdSearchOptions_C* options) {
-  SearchOptions cpp_options;
-  if (options == nullptr) {
-    return cpp_options;
+//
+// Option translation
+//
+
+bool valid_mode(NvecdSearchMode_C mode) {
+  return mode == NVECDCLIENT_MODE_EVENTS || mode == NVECDCLIENT_MODE_VECTORS || mode == NVECDCLIENT_MODE_FUSION;
+}
+
+SearchMode to_cpp_mode(NvecdSearchMode_C mode) {
+  switch (mode) {
+    case NVECDCLIENT_MODE_EVENTS:
+      return SearchMode::kEvents;
+    case NVECDCLIENT_MODE_VECTORS:
+      return SearchMode::kVectors;
+    case NVECDCLIENT_MODE_FUSION:
+      return SearchMode::kFusion;
   }
-  if (options->filter != nullptr) {
-    cpp_options.filter = options->filter;
+  return SearchMode::kFusion;
+}
+
+std::string invalid_mode_text(NvecdSearchMode_C mode) {
+  return "Invalid mode value: " + std::to_string(static_cast<int>(mode)) + " (must be events, vectors or fusion)";
+}
+
+/// The fields every options struct starts with, translated; false (with the slot set) on a refusal.
+template <typename C>
+bool read_filter_fields(NvecdClient_C* client, const C& in, FilterOptions* out) {
+  if (in.filter != nullptr) {
+    out->filter = in.filter;
   }
-  if (options->has_min_score != 0) {
-    cpp_options.min_score = options->min_score;
-  }
-  if (options->has_adaptive != 0) {
-    cpp_options.adaptive = (options->adaptive != 0);
-  }
-  if (options->exclude != nullptr && options->exclude[0] != '\0') {
-    const std::string_view input(options->exclude);
-    size_t start = 0;
-    while (true) {
-      const size_t end = input.find('|', start);
-      if (end == std::string_view::npos) {
-        cpp_options.exclude.emplace_back(input.substr(start));
-        break;
+  if (in.exclude_count > 0) {
+    if (in.exclude == nullptr) {
+      fail_argument(client, "Invalid argument: exclude is NULL with a non-zero exclude_count");
+      return false;
+    }
+    out->exclude.reserve(in.exclude_count);
+    for (size_t i = 0; i < in.exclude_count; ++i) {
+      if (in.exclude[i] == nullptr) {
+        fail_argument(client, "Invalid argument: exclude element " + std::to_string(i) + " is NULL");
+        return false;
       }
-      cpp_options.exclude.emplace_back(input.substr(start, end - start));
-      start = end + 1;
+      out->exclude.emplace_back(in.exclude[i]);
     }
   }
-  if (options->diversify != nullptr) {
-    cpp_options.diversify = options->diversify;
+  if (in.has_diversify != 0) {
+    if (in.diversify_field == nullptr) {
+      fail_argument(client, "Invalid argument: diversify_field is NULL with has_diversify set");
+      return false;
+    }
+    out->diversify = Diversify{in.diversify_field, in.diversify_limit};
   }
-  cpp_options.explain = options->explain != 0;
-  if (options->events_norm != nullptr) {
-    cpp_options.events_norm = options->events_norm;
-  }
-  if (options->fusion != nullptr) {
-    cpp_options.fusion = options->fusion;
-  }
-  return cpp_options;
+  return true;
 }
 
-static RecOptions to_cpp_rec_options(const NvecdRecOptions_C* options) {
-  RecOptions cpp_options;
+template <typename C>
+void read_min_score(const C& in, SimvOptions* out) {
+  if (in.has_min_score != 0) {
+    out->min_score = in.min_score;
+  }
+}
+
+template <typename C>
+bool read_sim_fields(NvecdClient_C* client, const C& in, SimOptions* out) {
+  if (!read_filter_fields(client, in, out)) {
+    return false;
+  }
+  read_min_score(in, out);
+  if (in.has_adaptive != 0) {
+    out->adaptive = in.adaptive != 0;
+  }
+  out->explain = in.explain != 0;
+  if (in.has_events_norm != 0) {
+    switch (in.events_norm) {
+      case NVECDCLIENT_EVENTS_NORM_NONE:
+        out->events_norm = EventsNorm::kNone;
+        break;
+      case NVECDCLIENT_EVENTS_NORM_POPULARITY:
+        out->events_norm = EventsNorm::kPopularity;
+        break;
+      default:
+        fail_argument(client, "Invalid events_norm value: " + std::to_string(static_cast<int>(in.events_norm)) +
+                                  " (must be none or popularity)");
+        return false;
+    }
+  }
+  if (in.has_fusion_method != 0) {
+    switch (in.fusion_method) {
+      case NVECDCLIENT_FUSION_LINEAR:
+        out->fusion_method = FusionMethod::kLinear;
+        break;
+      case NVECDCLIENT_FUSION_RRF:
+        out->fusion_method = FusionMethod::kRrf;
+        break;
+      default:
+        fail_argument(client, "Invalid fusion_method value: " + std::to_string(static_cast<int>(in.fusion_method)) +
+                                  " (must be linear or rrf)");
+        return false;
+    }
+  }
+  return true;
+}
+
+// Each to_cpp_* returns false with the slot set when the options are refused; NULL options give defaults.
+bool to_cpp_filter_options(NvecdClient_C* client, const NvecdFilterOptions_C* options, FilterOptions* out) {
   if (options == nullptr) {
-    return cpp_options;
+    return true;
   }
-  cpp_options.search = to_cpp_options(&options->search);
-  if (options->has_seeds != 0) {
-    cpp_options.seeds = options->seeds;
+  NvecdFilterOptions_C in;
+  nvecdclient_filter_options_init(&in);
+  if (!read_versioned(options, &in)) {
+    fail_struct_size(client, "NvecdFilterOptions_C");
+    return false;
   }
-  if (options->has_exclude_seen != 0) {
-    cpp_options.exclude_seen = options->exclude_seen != 0;
-  }
-  if (options->explore != nullptr) {
-    cpp_options.explore = options->explore;
-  }
-  return cpp_options;
+  return read_filter_fields(client, in, out);
 }
 
-static void free_sim_items(NvecdSimResultItem_C* items, size_t count) {
+bool to_cpp_simv_options(NvecdClient_C* client, const NvecdSimvOptions_C* options, SimvOptions* out) {
+  if (options == nullptr) {
+    return true;
+  }
+  NvecdSimvOptions_C in;
+  nvecdclient_simv_options_init(&in);
+  if (!read_versioned(options, &in)) {
+    fail_struct_size(client, "NvecdSimvOptions_C");
+    return false;
+  }
+  if (!read_filter_fields(client, in, out)) {
+    return false;
+  }
+  read_min_score(in, out);
+  return true;
+}
+
+bool to_cpp_sim_options(NvecdClient_C* client, const NvecdSimOptions_C* options, SimOptions* out) {
+  if (options == nullptr) {
+    return true;
+  }
+  NvecdSimOptions_C in;
+  nvecdclient_sim_options_init(&in);
+  if (!read_versioned(options, &in)) {
+    fail_struct_size(client, "NvecdSimOptions_C");
+    return false;
+  }
+  return read_sim_fields(client, in, out);
+}
+
+bool to_cpp_rec_options(NvecdClient_C* client, const NvecdRecOptions_C* options, RecOptions* out) {
+  if (options == nullptr) {
+    return true;
+  }
+  NvecdRecOptions_C in;
+  nvecdclient_rec_options_init(&in);
+  if (!read_versioned(options, &in)) {
+    fail_struct_size(client, "NvecdRecOptions_C");
+    return false;
+  }
+  if (!read_sim_fields(client, in, out)) {
+    return false;
+  }
+  if (in.has_max_seeds != 0) {
+    out->max_seeds = in.max_seeds;
+  }
+  if (in.has_exclude_seen != 0) {
+    out->exclude_seen = in.exclude_seen != 0;
+  }
+  if (in.has_explore != 0) {
+    out->explore = Explore{in.explore_ratio, in.explore_max_popularity};
+  }
+  return true;
+}
+
+bool to_cpp_event_options(NvecdClient_C* client, const NvecdEventOptions_C* options, EventOptions* out) {
+  if (options == nullptr) {
+    return true;
+  }
+  NvecdEventOptions_C in;
+  nvecdclient_event_options_init(&in);
+  if (!read_versioned(options, &in)) {
+    fail_struct_size(client, "NvecdEventOptions_C");
+    return false;
+  }
+  if (in.has_timestamp != 0) {
+    out->timestamp = in.timestamp;
+  }
+  return true;
+}
+
+//
+// Result marshalling
+//
+
+void free_items(NvecdSearchResultItem_C* items, size_t count) {
   if (items == nullptr) {
     return;
   }
@@ -189,11 +405,11 @@ static void free_sim_items(NvecdSimResultItem_C* items, size_t count) {
 }
 
 // Copies @p src into a calloc'd array at *out; on failure the partial array stays at *out for the caller to free.
-static bool copy_sim_items(const std::vector<SimResultItem>& src, NvecdSimResultItem_C** out) {
+bool copy_items(const std::vector<SearchResultItem>& src, NvecdSearchResultItem_C** out) {
   if (src.empty()) {
     return true;
   }
-  *out = static_cast<NvecdSimResultItem_C*>(calloc(src.size(), sizeof(NvecdSimResultItem_C)));
+  *out = static_cast<NvecdSearchResultItem_C*>(calloc(src.size(), sizeof(NvecdSearchResultItem_C)));
   if (*out == nullptr) {
     return false;
   }
@@ -207,73 +423,131 @@ static bool copy_sim_items(const std::vector<SimResultItem>& src, NvecdSimResult
   return true;
 }
 
-static void free_sim_response(NvecdSimResponse_C* result) {
-  if (result == nullptr) {
+void free_explain(NvecdExplain_C* rows, size_t count) {
+  if (rows == nullptr) {
     return;
   }
-  free_sim_items(result->results, result->count);
-  free_sim_items(result->explored, result->explored_count);
-  if (result->explain != nullptr) {
-    for (size_t i = 0; i < result->count; ++i) {
-      free(result->explain[i]);
+  for (size_t i = 0; i < count; ++i) {
+    free(rows[i].id);
+    if (rows[i].seeds != nullptr) {
+      for (size_t seed = 0; seed < rows[i].seed_count; ++seed) {
+        free(rows[i].seeds[seed]);
+      }
+      free(rows[i].seeds);
     }
-    free(result->explain);
   }
-  free(result->mode);
-  free(result);
+  free(rows);
 }
 
-// Helper: Marshal a C++ SimResponse into a freshly allocated C result struct.
-// On success *out is set and 0 is returned; on allocation failure last_error is
-// set, *out is left untouched, and -1 is returned. Ownership of the returned
-// struct transfers to the caller (free via nvecdclient_free_sim_response).
-static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, NvecdClient_C* client) {
-  // The response parser accepts an EXPLAIN block only when it has one line per result.
-  assert(src.explain.empty() || src.explain.size() == src.results.size());
+void copy_optional(const std::optional<float>& value, float* out, int* has) {
+  *has = value.has_value() ? 1 : 0;
+  *out = value.value_or(0.0F);
+}
 
-  auto* c_result = static_cast<NvecdSimResponse_C*>(calloc(1, sizeof(NvecdSimResponse_C)));
-  if (c_result == nullptr) {
-    set_allocation_failed(client);
-    return -1;
+// Same partial-ownership rule as copy_items.
+bool copy_explain(const std::vector<Explain>& src, NvecdExplain_C** out) {
+  if (src.empty()) {
+    return true;
   }
-
-  c_result->count = src.results.size();
-  c_result->mode = strdup_safe(src.mode);
-  if (c_result->mode == nullptr) {
-    free_sim_response(c_result);
-    set_allocation_failed(client);
-    return -1;
+  *out = static_cast<NvecdExplain_C*>(calloc(src.size(), sizeof(NvecdExplain_C)));
+  if (*out == nullptr) {
+    return false;
   }
-
-  c_result->explored_count = src.explored.size();
-  if (!copy_sim_items(src.results, &c_result->results) || !copy_sim_items(src.explored, &c_result->explored)) {
-    free_sim_response(c_result);
-    set_allocation_failed(client);
-    return -1;
-  }
-
-  if (!src.explain.empty()) {
-    c_result->explain = static_cast<char**>(calloc(c_result->count, sizeof(char*)));
-    if (c_result->explain == nullptr) {
-      free_sim_response(c_result);
-      set_allocation_failed(client);
-      return -1;
+  for (size_t i = 0; i < src.size(); ++i) {
+    NvecdExplain_C& row = (*out)[i];
+    row.id = strdup_safe(src[i].id);
+    if (row.id == nullptr) {
+      return false;
     }
-    for (size_t i = 0; i < c_result->count; ++i) {
-      c_result->explain[i] = strdup_safe(src.explain[i]);
-      if (c_result->explain[i] == nullptr) {
-        free_sim_response(c_result);
-        set_allocation_failed(client);
-        return -1;
+    copy_optional(src[i].event_score, &row.event_score, &row.has_event_score);
+    copy_optional(src[i].event_score_normalized, &row.event_score_normalized, &row.has_event_score_normalized);
+    copy_optional(src[i].vector_score, &row.vector_score, &row.has_vector_score);
+    copy_optional(src[i].vector_score_normalized, &row.vector_score_normalized, &row.has_vector_score_normalized);
+    row.event_weight = src[i].event_weight;
+    row.vector_weight = src[i].vector_weight;
+    if (!src[i].seeds.empty()) {
+      row.seeds = static_cast<char**>(calloc(src[i].seeds.size(), sizeof(char*)));
+      if (row.seeds == nullptr) {
+        return false;
+      }
+      row.seed_count = src[i].seeds.size();
+      for (size_t seed = 0; seed < src[i].seeds.size(); ++seed) {
+        row.seeds[seed] = strdup_safe(src[i].seeds[seed]);
+        if (row.seeds[seed] == nullptr) {
+          return false;
+        }
       }
     }
   }
+  return true;
+}
 
+void free_search_response(NvecdSearchResponse_C* result) {
+  if (result == nullptr) {
+    return;
+  }
+  free_items(result->results, result->count);
+  free_explain(result->explain, result->explain_count);
+  free_items(result->explored, result->explored_count);
+  free(result->debug_mode);
+  free(result);
+}
+
+int build_search_response(NvecdClient_C* client, const SearchResponse& src, NvecdSearchResponse_C** out) {
+  auto* c_result = static_cast<NvecdSearchResponse_C*>(calloc(1, sizeof(NvecdSearchResponse_C)));
+  if (c_result == nullptr) {
+    return fail_allocation(client);
+  }
+  c_result->struct_size = sizeof(NvecdSearchResponse_C);
+  // Counts are set first so a partial copy is freed in full.
+  c_result->count = src.results.size();
+  c_result->explain_count = src.explain.size();
+  c_result->explored_count = src.explored.size();
+  bool copied = copy_items(src.results, &c_result->results) && copy_explain(src.explain, &c_result->explain) &&
+                copy_items(src.explored, &c_result->explored);
+  if (copied && src.debug.has_value()) {
+    c_result->has_debug = 1;
+    c_result->debug_mode = strdup_safe(src.debug->mode);
+    copied = c_result->debug_mode != nullptr;
+    c_result->debug_query_time_us = src.debug->query_time_us;
+    c_result->debug_candidates = src.debug->candidates;
+    c_result->debug_results = src.debug->results;
+  }
+  if (!copied) {
+    free_search_response(c_result);
+    return fail_allocation(client);
+  }
   *out = c_result;
+  record_ok(client);
   return 0;
 }
 
-static void free_context_states(NvecdContextStates_C* result) {
+int finish_search(NvecdClient_C* client, const Expected<SearchResponse>& search, NvecdSearchResponse_C** out) {
+  if (!search) {
+    record_error(client, search.error());
+    return -1;
+  }
+  return build_search_response(client, *search, out);
+}
+
+int finish_void(NvecdClient_C* client, const Expected<void>& result) {
+  if (!result) {
+    record_error(client, result.error());
+    return -1;
+  }
+  record_ok(client);
+  return 0;
+}
+
+int finish_string(NvecdClient_C* client, const Expected<std::string>& result, char** out) {
+  if (!result) {
+    record_error(client, result.error());
+    return -1;
+  }
+  return copy_string_result(client, *result, out);
+}
+
+void free_context_states(NvecdContextStates_C* result) {
   if (result == nullptr) {
     return;
   }
@@ -286,115 +560,127 @@ static void free_context_states(NvecdContextStates_C* result) {
   free(result);
 }
 
-// Helper: Marshal context states into a freshly allocated C result struct.
-// On failure last_error is set, *out is left untouched, and -1 is returned.
-static int build_context_states(const std::vector<ContextState>& src, NvecdContextStates_C** out,
-                                NvecdClient_C* client) {
+int build_context_states(NvecdClient_C* client, const std::vector<ContextState>& src, NvecdContextStates_C** out) {
   auto* c_result = static_cast<NvecdContextStates_C*>(calloc(1, sizeof(NvecdContextStates_C)));
   if (c_result == nullptr) {
-    set_allocation_failed(client);
-    return -1;
+    return fail_allocation(client);
   }
-
+  c_result->struct_size = sizeof(NvecdContextStates_C);
   if (!src.empty()) {
     c_result->states = static_cast<NvecdContextState_C*>(calloc(src.size(), sizeof(NvecdContextState_C)));
     if (c_result->states == nullptr) {
       free_context_states(c_result);
-      set_allocation_failed(client);
-      return -1;
+      return fail_allocation(client);
     }
     c_result->count = src.size();
     for (size_t i = 0; i < src.size(); ++i) {
       c_result->states[i].id = strdup_safe(src[i].id);
       if (c_result->states[i].id == nullptr) {
         free_context_states(c_result);
-        set_allocation_failed(client);
-        return -1;
+        return fail_allocation(client);
       }
       c_result->states[i].score = src[i].score;
       c_result->states[i].timestamp = src[i].timestamp;
     }
   }
-
   *out = c_result;
+  record_ok(client);
   return 0;
 }
 
-// Helper: Report a failed search through last_error, or marshal a successful one into *out.
-static int finish_search(NvecdClient_C* client, const nvecd::utils::Expected<SimResponse, nvecd::utils::Error>& search,
-                         NvecdSimResponse_C** out) {
-  if (!search) {
-    set_last_error(client, search.error());
-    return -1;
+void free_dump_status(NvecdDumpStatus_C* status) {
+  if (status == nullptr) {
+    return;
   }
-  return build_sim_response(*search, out, client);
+  free(status->filepath);
+  free(status->error);
+  free(status);
 }
 
-// Helper: Report a failed void result through last_error; 0 on success.
-static int finish_void(NvecdClient_C* client, const nvecd::utils::Expected<void, nvecd::utils::Error>& result) {
-  if (!result) {
-    set_last_error(client, result.error());
-    return -1;
+NvecdDumpState_C to_c_dump_state(DumpState state) {
+  switch (state) {
+    case DumpState::kIdle:
+      return NVECDCLIENT_DUMP_IDLE;
+    case DumpState::kInProgress:
+      return NVECDCLIENT_DUMP_IN_PROGRESS;
+    case DumpState::kCompleted:
+      return NVECDCLIENT_DUMP_COMPLETED;
+    case DumpState::kFailed:
+      return NVECDCLIENT_DUMP_FAILED;
   }
+  return NVECDCLIENT_DUMP_IDLE;
+}
+
+int build_dump_status(NvecdClient_C* client, const DumpStatus& src, NvecdDumpStatus_C** out) {
+  auto* c_status = static_cast<NvecdDumpStatus_C*>(calloc(1, sizeof(NvecdDumpStatus_C)));
+  if (c_status == nullptr) {
+    return fail_allocation(client);
+  }
+  c_status->struct_size = sizeof(NvecdDumpStatus_C);
+  c_status->status = to_c_dump_state(src.status);
+  c_status->pid = src.pid;
+  c_status->start_time = src.start_time;
+  c_status->end_time = src.end_time;
+  c_status->file_size = src.file_size;
+  if (!strdup_or_null(src.filepath, &c_status->filepath) || !strdup_or_null(src.error, &c_status->error)) {
+    free_dump_status(c_status);
+    return fail_allocation(client);
+  }
+  *out = c_status;
+  record_ok(client);
   return 0;
 }
 
-// Helper: Report a failed string result through last_error, or copy a successful one into *out.
-static int finish_string(NvecdClient_C* client, const nvecd::utils::Expected<std::string, nvecd::utils::Error>& result,
-                         char** out) {
-  if (!result) {
-    set_last_error(client, result.error());
-    return -1;
+}  // namespace
+
+// Implementation bodies are named *_impl; the barriers at the end of this file
+// keep every exception, std::bad_alloc included, on the C++ side.
+
+void nvecdclient_config_init_impl(NvecdClientConfig_C* config) {
+  if (config == nullptr) {
+    return;
   }
-  return copy_string_result(*result, out, client);
+  const ClientConfig defaults;
+  *config = NvecdClientConfig_C{};
+  config->struct_size = sizeof(NvecdClientConfig_C);
+  config->host = kDefaultHost.data();
+  config->port = defaults.port;
+  config->timeout_ms = defaults.timeout_ms;
+  config->recv_buffer_bytes = defaults.recv_buffer_bytes;
+  config->unix_socket_path = nullptr;
+  config->readonly_retry_ms = defaults.readonly_retry_ms;
 }
 
-// Helper: Run a client method whose only operand is an id.
-static int run_id_command(NvecdClient_C* client, const char* id,
-                          nvecd::utils::Expected<void, nvecd::utils::Error> (NvecdClient::*method)(const std::string&)
-                              const) {
-  if (!args_usable(client, {id})) {
-    return -1;
-  }
-
-  return finish_void(client, ((*client->client).*method)(id));
-}
-
-// Implementation bodies are named *_impl, separate from the exported C symbols.
-// The wrappers at the end of this file establish one exception barrier for every
-// entry point, including allocation-heavy std::string/std::vector paths.
 NvecdClient_C* nvecdclient_create_impl(const NvecdClientConfig_C* config) {
   if (config == nullptr) {
+    return nullptr;
+  }
+  NvecdClientConfig_C in;
+  nvecdclient_config_init_impl(&in);
+  if (!read_versioned(config, &in)) {
     return nullptr;
   }
 #ifdef NVECD_ENABLE_TEST_HOOKS
   nvecd::client::testing::MaybeFailCAllocationForTest();
 #endif
 
-  auto* client_c = new (std::nothrow) NvecdClient_C();
-  if (client_c == nullptr) {
-    return nullptr;
-  }
-  std::unique_ptr<NvecdClient_C> client_holder(client_c);
-
   ClientConfig cpp_config;
-  // Unset (NULL / zero) C fields keep the ClientConfig defaults.
-  if (config->host != nullptr) {
-    cpp_config.host = config->host;
+  if (in.host != nullptr) {
+    cpp_config.host = in.host;
   }
-  if (config->port != 0) {
-    cpp_config.port = config->port;
+  if (in.port != 0) {
+    cpp_config.port = in.port;
   }
-  if (config->timeout_ms != 0) {
-    cpp_config.timeout_ms = config->timeout_ms;
+  cpp_config.timeout_ms = in.timeout_ms;
+  cpp_config.recv_buffer_bytes = in.recv_buffer_bytes;
+  if (in.unix_socket_path != nullptr) {
+    cpp_config.unix_socket_path = in.unix_socket_path;
   }
-  if (config->recv_buffer_size != 0) {
-    cpp_config.recv_buffer_size = config->recv_buffer_size;
-  }
+  cpp_config.readonly_retry_ms = in.readonly_retry_ms;
 
-  client_c->client = std::make_unique<NvecdClient>(cpp_config);
-
-  return client_holder.release();
+  auto client_c = std::make_unique<NvecdClient_C>();
+  client_c->client = std::make_unique<NvecdClient>(std::move(cpp_config));
+  return client_c.release();
 }
 
 void nvecdclient_destroy_impl(NvecdClient_C* client) {
@@ -405,141 +691,202 @@ int nvecdclient_connect_impl(NvecdClient_C* client) {
   if (!args_usable(client, {})) {
     return -1;
   }
-
-  auto result = client->client->Connect();
-  if (!result) {
-    set_last_error(client, result.error());
-    return -1;
-  }
-
-  return 0;
+  return finish_void(client, client->client->Connect());
 }
 
 void nvecdclient_disconnect_impl(NvecdClient_C* client) {
-  if (client != nullptr && client->client != nullptr) {
-    client->client->Disconnect();
+  if (client == nullptr || client->client == nullptr) {
+    return;
   }
+  client->client->Disconnect();
+  record_ok(client);
 }
 
 int nvecdclient_is_connected_impl(const NvecdClient_C* client) {
   if (client == nullptr || client->client == nullptr) {
     return 0;
   }
-
   return client->client->IsConnected() ? 1 : 0;
 }
 
-int nvecdclient_set_readonly_retry_ms_impl(NvecdClient_C* client, uint32_t ms) {
-  if (!args_usable(client, {})) {
-    return -1;
-  }
+//
+// Option initializers
+//
 
-  client->client->SetReadOnlyRetryMs(ms);
-  return 0;
+void nvecdclient_event_options_init_impl(NvecdEventOptions_C* options) {
+  if (options != nullptr) {
+    *options = NvecdEventOptions_C{};
+    options->struct_size = sizeof(NvecdEventOptions_C);
+  }
+}
+
+void nvecdclient_filter_options_init_impl(NvecdFilterOptions_C* options) {
+  if (options != nullptr) {
+    *options = NvecdFilterOptions_C{};
+    options->struct_size = sizeof(NvecdFilterOptions_C);
+  }
+}
+
+void nvecdclient_simv_options_init_impl(NvecdSimvOptions_C* options) {
+  if (options != nullptr) {
+    *options = NvecdSimvOptions_C{};
+    options->struct_size = sizeof(NvecdSimvOptions_C);
+  }
+}
+
+void nvecdclient_sim_options_init_impl(NvecdSimOptions_C* options) {
+  if (options != nullptr) {
+    *options = NvecdSimOptions_C{};
+    options->struct_size = sizeof(NvecdSimOptions_C);
+  }
+}
+
+void nvecdclient_rec_options_init_impl(NvecdRecOptions_C* options) {
+  if (options != nullptr) {
+    *options = NvecdRecOptions_C{};
+    options->struct_size = sizeof(NvecdRecOptions_C);
+  }
 }
 
 //
 // nvecd-specific commands
 //
 
-int nvecdclient_event_impl(NvecdClient_C* client, const char* ctx, const char* type, const char* id, int score) {
-  if (!args_usable(client, {ctx, type, id})) {
+int nvecdclient_event_impl(NvecdClient_C* client, const char* ctx, NvecdEventType_C type, const char* id, int score,
+                           const NvecdEventOptions_C* options) {
+  if (!args_usable(client, {ctx, id})) {
     return -1;
   }
-
-  return finish_void(client, client->client->Event(ctx, type, id, score));
+  EventOptions cpp_options;
+  if (!to_cpp_event_options(client, options, &cpp_options)) {
+    return -1;
+  }
+  switch (type) {
+    case NVECDCLIENT_EVENT_ADD:
+      return finish_void(client, client->client->Event(ctx, EventType::kAdd, id, score, cpp_options));
+    case NVECDCLIENT_EVENT_SET:
+      return finish_void(client, client->client->Event(ctx, EventType::kSet, id, score, cpp_options));
+    case NVECDCLIENT_EVENT_DEL:
+      if (score != 0) {
+        return fail_argument(client, kEventDelArityText);
+      }
+      return finish_void(client, client->client->Event(ctx, EventType::kDel, id, cpp_options));
+  }
+  return fail_argument(client,
+                       "Invalid type value: " + std::to_string(static_cast<int>(type)) + " (must be ADD, SET or DEL)");
 }
 
 int nvecdclient_vecset_impl(NvecdClient_C* client, const char* id, const float* vector, size_t dimension) {
   if (!args_usable(client, {id, vector})) {
     return -1;
   }
-
-  std::vector<float> vec(vector, vector + dimension);
-  return finish_void(client, client->client->Vecset(id, vec));
+  return finish_void(client, client->client->Vecset(id, std::vector<float>(vector, vector + dimension)));
 }
 
 int nvecdclient_vecdel_impl(NvecdClient_C* client, const char* id) {
-  return run_id_command(client, id, &NvecdClient::Vecdel);
+  if (!args_usable(client, {id})) {
+    return -1;
+  }
+  return finish_void(client, client->client->Vecdel(id));
 }
 
 int nvecdclient_itemdel_impl(NvecdClient_C* client, const char* id) {
-  return run_id_command(client, id, &NvecdClient::Itemdel);
+  if (!args_usable(client, {id})) {
+    return -1;
+  }
+  return finish_void(client, client->client->Itemdel(id));
 }
 
 int nvecdclient_ctxdel_impl(NvecdClient_C* client, const char* ctx) {
-  return run_id_command(client, ctx, &NvecdClient::Ctxdel);
+  if (!args_usable(client, {ctx})) {
+    return -1;
+  }
+  return finish_void(client, client->client->Ctxdel(ctx));
 }
 
 int nvecdclient_ctxget_impl(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result) {
   if (!args_usable(client, {ctx, result})) {
     return -1;
   }
-
   auto states = client->client->Ctxget(ctx);
   if (!states) {
-    set_last_error(client, states.error());
+    record_error(client, states.error());
     return -1;
   }
-  return build_context_states(*states, result, client);
+  return build_context_states(client, *states, result);
 }
 
-int nvecdclient_metaset_impl(NvecdClient_C* client, const char* id, const char* metadata) {
-  if (!args_usable(client, {id, metadata})) {
+int nvecdclient_metaset_impl(NvecdClient_C* client, const char* id, const NvecdMetadataPair_C* pairs, size_t count) {
+  if (!args_usable(client, {id})) {
     return -1;
   }
-
-  return finish_void(client, client->client->Metaset(id, metadata));
+  if (count > 0 && pairs == nullptr) {
+    return fail_argument(client, "Invalid argument: pairs is NULL with a non-zero count");
+  }
+  std::vector<detail::MetadataToken> tokens;
+  tokens.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    if (pairs[i].key == nullptr || pairs[i].value == nullptr) {
+      return fail_argument(client, "Invalid argument: metadata pair " + std::to_string(i) + " has a NULL key or value");
+    }
+    tokens.push_back(detail::MetadataToken{pairs[i].key, pairs[i].value, pairs[i].is_string != 0});
+  }
+  return finish_void(client, detail::SendMetaset(*client->client, id, tokens));
 }
 
-int nvecdclient_sim_ex_impl(NvecdClient_C* client, const char* id, uint32_t top_k, const char* mode,
-                            const NvecdSearchOptions_C* options, NvecdSimResponse_C** result) {
+int nvecdclient_sim_impl(NvecdClient_C* client, const char* id, uint32_t top_k, NvecdSearchMode_C mode,
+                         const NvecdSimOptions_C* options, NvecdSearchResponse_C** result) {
   if (!args_usable(client, {id, result})) {
     return -1;
   }
-
-  std::string mode_str = (mode != nullptr) ? std::string(mode) : std::string(kModeFusion);
-  return finish_search(client, client->client->Sim(id, top_k, mode_str, to_cpp_options(options)), result);
-}
-
-int nvecdclient_sim_impl(NvecdClient_C* client, const char* id, uint32_t top_k, const char* mode,
-                         NvecdSimResponse_C** result) {
-  return nvecdclient_sim_ex_impl(client, id, top_k, mode, nullptr, result);
-}
-
-int nvecdclient_simv_ex_impl(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k,
-                             const char* mode, const NvecdSearchOptions_C* options, NvecdSimResponse_C** result) {
-  if (!args_usable(client, {vector, result})) {
+  if (!valid_mode(mode)) {
+    return fail_argument(client, invalid_mode_text(mode));
+  }
+  SimOptions cpp_options;
+  if (!to_cpp_sim_options(client, options, &cpp_options)) {
     return -1;
   }
-
-  std::vector<float> vec(vector, vector + dimension);
-  std::string mode_str = (mode != nullptr) ? std::string(mode) : std::string(kModeVectors);
-  return finish_search(client, client->client->Simv(vec, top_k, mode_str, to_cpp_options(options)), result);
+  return finish_search(client, client->client->Sim(id, top_k, to_cpp_mode(mode), cpp_options), result);
 }
 
 int nvecdclient_simv_impl(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k,
-                          const char* mode, NvecdSimResponse_C** result) {
-  return nvecdclient_simv_ex_impl(client, vector, dimension, top_k, mode, nullptr, result);
+                          const NvecdSimvOptions_C* options, NvecdSearchResponse_C** result) {
+  if (!args_usable(client, {vector, result})) {
+    return -1;
+  }
+  SimvOptions cpp_options;
+  if (!to_cpp_simv_options(client, options, &cpp_options)) {
+    return -1;
+  }
+  return finish_search(client, client->client->Simv(std::vector<float>(vector, vector + dimension), top_k, cpp_options),
+                       result);
 }
 
-int nvecdclient_rec_impl(NvecdClient_C* client, const char* ctx, uint32_t top_k, const char* mode,
-                         const NvecdRecOptions_C* options, NvecdSimResponse_C** result) {
+int nvecdclient_rec_impl(NvecdClient_C* client, const char* ctx, uint32_t top_k, NvecdSearchMode_C mode,
+                         const NvecdRecOptions_C* options, NvecdSearchResponse_C** result) {
   if (!args_usable(client, {ctx, result})) {
     return -1;
   }
-
-  std::string mode_str = (mode != nullptr) ? std::string(mode) : std::string(kModeFusion);
-  return finish_search(client, client->client->Rec(ctx, top_k, mode_str, to_cpp_rec_options(options)), result);
+  if (!valid_mode(mode)) {
+    return fail_argument(client, invalid_mode_text(mode));
+  }
+  RecOptions cpp_options;
+  if (!to_cpp_rec_options(client, options, &cpp_options)) {
+    return -1;
+  }
+  return finish_search(client, client->client->Rec(ctx, top_k, to_cpp_mode(mode), cpp_options), result);
 }
 
-int nvecdclient_top_impl(NvecdClient_C* client, uint32_t top_k, const NvecdSearchOptions_C* options,
-                         NvecdSimResponse_C** result) {
+int nvecdclient_top_impl(NvecdClient_C* client, uint32_t top_k, const NvecdFilterOptions_C* options,
+                         NvecdSearchResponse_C** result) {
   if (!args_usable(client, {result})) {
     return -1;
   }
-
-  return finish_search(client, client->client->Top(top_k, to_cpp_options(options)), result);
+  FilterOptions cpp_options;
+  if (!to_cpp_filter_options(client, options, &cpp_options)) {
+    return -1;
+  }
+  return finish_search(client, client->client->Top(top_k, cpp_options), result);
 }
 
 //
@@ -550,7 +897,6 @@ int nvecdclient_auth_impl(NvecdClient_C* client, const char* password) {
   if (!args_usable(client, {password})) {
     return -1;
   }
-
   return finish_void(client, client->client->Auth(password));
 }
 
@@ -558,25 +904,21 @@ int nvecdclient_info_impl(NvecdClient_C* client, NvecdServerInfo_C** info) {
   if (!args_usable(client, {info})) {
     return -1;
   }
-
   auto cpp_result = client->client->Info();
   if (!cpp_result) {
-    set_last_error(client, cpp_result.error());
+    record_error(client, cpp_result.error());
     return -1;
   }
 
-  // Allocate C result structure
-  auto* c_info = static_cast<NvecdServerInfo_C*>(malloc(sizeof(NvecdServerInfo_C)));
+  auto* c_info = static_cast<NvecdServerInfo_C*>(calloc(1, sizeof(NvecdServerInfo_C)));
   if (c_info == nullptr) {
-    set_allocation_failed(client);
-    return -1;
+    return fail_allocation(client);
   }
-
+  c_info->struct_size = sizeof(NvecdServerInfo_C);
   c_info->version = strdup_safe(cpp_result->version);
   if (c_info->version == nullptr) {
     free(c_info);
-    set_allocation_failed(client);
-    return -1;
+    return fail_allocation(client);
   }
   c_info->uptime_seconds = cpp_result->uptime_seconds;
   c_info->total_commands_processed = cpp_result->total_commands_processed;
@@ -591,6 +933,7 @@ int nvecdclient_info_impl(NvecdClient_C* client, NvecdServerInfo_C** info) {
   c_info->deleted_item_events_dropped = cpp_result->deleted_item_events_dropped;
 
   *info = c_info;
+  record_ok(client);
   return 0;
 }
 
@@ -598,53 +941,43 @@ int nvecdclient_get_config_impl(NvecdClient_C* client, char** config_str) {
   if (!args_usable(client, {config_str})) {
     return -1;
   }
-
   return finish_string(client, client->client->GetConfig(), config_str);
 }
 
-int nvecdclient_save_impl(NvecdClient_C* client, const char* filepath, char** saved_path) {
-  if (!args_usable(client, {saved_path})) {
+int nvecdclient_save_impl(NvecdClient_C* client, const char* filepath, char** saved_path, int* completed) {
+  if (!args_usable(client, {saved_path, completed})) {
     return -1;
   }
-
-  std::string filepath_str = (filepath != nullptr) ? filepath : "";
-  auto result = client->client->Save(filepath_str);
+  auto result = client->client->Save(filepath != nullptr ? filepath : "");
   if (!result) {
-    set_last_error(client, result.error());
+    record_error(client, result.error());
     return -1;
   }
-
-  const int copy_status = copy_string_result(result->filepath, saved_path, client);
-  if (copy_status != 0) {
-    return copy_status;
+  if (copy_string_result(client, result->filepath, saved_path) != 0) {
+    return -1;
   }
-  // In fork mode the snapshot is still being written when the server answers.
-  // Reporting that as a plain success would tell a backup script to copy a
-  // file that does not exist yet, so it gets its own return code.
-  return result->completed ? 0 : 1;
+  *completed = result->completed ? 1 : 0;
+  return 0;
 }
 
 int nvecdclient_load_impl(NvecdClient_C* client, const char* filepath, char** loaded_path) {
   if (!args_usable(client, {filepath, loaded_path})) {
     return -1;
   }
-
   return finish_string(client, client->client->Load(filepath), loaded_path);
 }
 
-int nvecdclient_verify_impl(NvecdClient_C* client, const char* filepath, char** result_str) {
-  if (!args_usable(client, {filepath, result_str})) {
+int nvecdclient_dump_verify_impl(NvecdClient_C* client, const char* filepath) {
+  if (!args_usable(client, {filepath})) {
     return -1;
   }
-
-  return finish_string(client, client->client->Verify(filepath), result_str);
+  return finish_void(client, client->client->DumpVerify(filepath));
 }
 
 int nvecdclient_dump_info_impl(NvecdClient_C* client, const char* filepath, char** info_str) {
   if (!args_usable(client, {filepath, info_str})) {
     return -1;
   }
-
   return finish_string(client, client->client->DumpInfo(filepath), info_str);
 }
 
@@ -652,23 +985,72 @@ int nvecdclient_dump_status_impl(NvecdClient_C* client, char** status_str) {
   if (!args_usable(client, {status_str})) {
     return -1;
   }
-
   return finish_string(client, client->client->DumpStatus(), status_str);
+}
+
+int nvecdclient_get_dump_status_impl(NvecdClient_C* client, NvecdDumpStatus_C** status) {
+  if (!args_usable(client, {status})) {
+    return -1;
+  }
+  auto cpp_result = client->client->GetDumpStatus();
+  if (!cpp_result) {
+    record_error(client, cpp_result.error());
+    return -1;
+  }
+  return build_dump_status(client, *cpp_result, status);
 }
 
 int nvecdclient_cache_stats_impl(NvecdClient_C* client, char** stats_str) {
   if (!args_usable(client, {stats_str})) {
     return -1;
   }
-
   return finish_string(client, client->client->CacheStats(), stats_str);
+}
+
+int nvecdclient_get_cache_statistics_impl(NvecdClient_C* client, NvecdCacheStatistics_C** statistics) {
+  if (!args_usable(client, {statistics})) {
+    return -1;
+  }
+  auto cpp_result = client->client->GetCacheStatistics();
+  if (!cpp_result) {
+    record_error(client, cpp_result.error());
+    return -1;
+  }
+  auto* c_stats = static_cast<NvecdCacheStatistics_C*>(calloc(1, sizeof(NvecdCacheStatistics_C)));
+  if (c_stats == nullptr) {
+    return fail_allocation(client);
+  }
+  const CacheStatistics& src = *cpp_result;
+  c_stats->struct_size = sizeof(NvecdCacheStatistics_C);
+  c_stats->cache_enabled = src.cache_enabled ? 1 : 0;
+  c_stats->cache_entries = src.cache_entries;
+  c_stats->cache_memory_bytes = src.cache_memory_bytes;
+  c_stats->cache_memory_mb = src.cache_memory_mb;
+  c_stats->min_query_cost_ms = src.min_query_cost_ms;
+  c_stats->ttl_sec = src.ttl_sec;
+  c_stats->compression_enabled = src.compression_enabled ? 1 : 0;
+  c_stats->eviction_batch_size = src.eviction_batch_size;
+  c_stats->max_memory_mb = src.max_memory_mb;
+  c_stats->total_queries = src.total_queries;
+  c_stats->cache_hits = src.cache_hits;
+  c_stats->cache_misses = src.cache_misses;
+  c_stats->cache_misses_invalidated = src.cache_misses_invalidated;
+  c_stats->cache_misses_not_found = src.cache_misses_not_found;
+  c_stats->cache_hit_rate = src.cache_hit_rate;
+  c_stats->evictions = src.evictions;
+  c_stats->ttl_expirations = src.ttl_expirations;
+  c_stats->avg_hit_latency_ms = src.avg_hit_latency_ms;
+  c_stats->avg_miss_latency_ms = src.avg_miss_latency_ms;
+  c_stats->total_time_saved_ms = src.total_time_saved_ms;
+  *statistics = c_stats;
+  record_ok(client);
+  return 0;
 }
 
 int nvecdclient_cache_clear_impl(NvecdClient_C* client) {
   if (!args_usable(client, {})) {
     return -1;
   }
-
   return finish_void(client, client->client->CacheClear());
 }
 
@@ -676,7 +1058,6 @@ int nvecdclient_cache_enable_impl(NvecdClient_C* client) {
   if (!args_usable(client, {})) {
     return -1;
   }
-
   return finish_void(client, client->client->CacheEnable());
 }
 
@@ -684,7 +1065,6 @@ int nvecdclient_cache_disable_impl(NvecdClient_C* client) {
   if (!args_usable(client, {})) {
     return -1;
   }
-
   return finish_void(client, client->client->CacheDisable());
 }
 
@@ -692,7 +1072,6 @@ int nvecdclient_debug_on_impl(NvecdClient_C* client) {
   if (!args_usable(client, {})) {
     return -1;
   }
-
   return finish_void(client, client->client->EnableDebug());
 }
 
@@ -700,32 +1079,44 @@ int nvecdclient_debug_off_impl(NvecdClient_C* client) {
   if (!args_usable(client, {})) {
     return -1;
   }
-
   return finish_void(client, client->client->DisableDebug());
 }
 
-const char* nvecdclient_get_last_error_impl(const NvecdClient_C* client) {
-  if (client == nullptr) {
-    return "Invalid client handle";
+int nvecdclient_send_command_impl(NvecdClient_C* client, const char* command, char** reply) {
+  if (!args_usable(client, {command, reply})) {
+    return -1;
   }
-  // Hand back a copy owned by the calling thread rather than a pointer into
-  // the handle: another thread may replace the handle's message at any moment,
-  // and reallocating that std::string would leave the caller holding freed
-  // bytes. The copy stays valid until this thread asks again.
-  static thread_local std::string reported_error;
-  {
-    const std::lock_guard<std::mutex> lock(client->error_mutex);
-    reported_error = client->last_error;
-  }
-  return reported_error.c_str();
+  return finish_string(client, client->client->SendCommand(command), reply);
 }
 
 //
-// Memory management functions
+// Errors
 //
 
-void nvecdclient_free_sim_response_impl(NvecdSimResponse_C* result) {
-  free_sim_response(result);
+const char* nvecdclient_get_last_error_impl(const NvecdClient_C* client) {
+  if (client == nullptr) {
+    return kInvalidHandleText;
+  }
+  const std::lock_guard<std::mutex> lock(client->error_mutex);
+  const auto slot = client->error_slots.find(std::this_thread::get_id());
+  return slot == client->error_slots.end() ? "" : slot->second.message.c_str();
+}
+
+int nvecdclient_get_last_error_code_impl(const NvecdClient_C* client) {
+  if (client == nullptr) {
+    return NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT;
+  }
+  const std::lock_guard<std::mutex> lock(client->error_mutex);
+  const auto slot = client->error_slots.find(std::this_thread::get_id());
+  return slot == client->error_slots.end() ? NVECDCLIENT_OK : slot->second.code;
+}
+
+//
+// Freeing results
+//
+
+void nvecdclient_free_search_response_impl(NvecdSearchResponse_C* result) {
+  free_search_response(result);
 }
 
 void nvecdclient_free_context_states_impl(NvecdContextStates_C* result) {
@@ -736,35 +1127,80 @@ void nvecdclient_free_server_info_impl(NvecdServerInfo_C* info) {
   if (info == nullptr) {
     return;
   }
-
   free(info->version);
   free(info);
+}
+
+void nvecdclient_free_dump_status_impl(NvecdDumpStatus_C* status) {
+  free_dump_status(status);
+}
+
+void nvecdclient_free_cache_statistics_impl(NvecdCacheStatistics_C* statistics) {
+  free(statistics);
 }
 
 void nvecdclient_free_string_impl(char* str) {
   free(str);
 }
 
-static void record_c_api_exception(NvecdClient_C* client) noexcept {
+//
+// Exception barriers
+//
+
+namespace {
+
+void record_c_api_exception(NvecdClient_C* client, bool out_of_memory) noexcept {
   if (client == nullptr) {
     return;
   }
   try {
-    set_last_error(client, nvecd::utils::Error(nvecd::utils::ErrorCode::kClientProtocolError,
-                                               "Unhandled exception at C API boundary"));
+    if (out_of_memory) {
+      fail_allocation(client);
+    } else {
+      fail(client, NVECDCLIENT_ERR_PROTOCOL_ERROR, "Unhandled exception at C API boundary");
+    }
   } catch (...) {
   }
 }
 
-#define NVECD_C_INT_BARRIER(name, signature, arguments, client_arg) \
-  int name signature {                                              \
-    try {                                                           \
-      return name##_impl arguments;                                 \
-    } catch (...) {                                                 \
-      record_c_api_exception(client_arg);                           \
-      return -1;                                                    \
-    }                                                               \
+}  // namespace
+
+#define NVECD_C_INT_BARRIER(name, signature, arguments) \
+  int name signature {                                  \
+    try {                                               \
+      return name##_impl arguments;                     \
+    } catch (const std::bad_alloc&) {                   \
+      record_c_api_exception(client, true);             \
+    } catch (...) {                                     \
+      record_c_api_exception(client, false);            \
+    }                                                   \
+    return -1;                                          \
   }
+
+#define NVECD_C_OUT_BARRIER(name, signature, arguments, out_name) \
+  int name signature {                                            \
+    if (out_name != nullptr) {                                    \
+      *out_name = nullptr;                                        \
+    }                                                             \
+    try {                                                         \
+      return name##_impl arguments;                               \
+    } catch (const std::bad_alloc&) {                             \
+      record_c_api_exception(client, true);                       \
+    } catch (...) {                                               \
+      record_c_api_exception(client, false);                      \
+    }                                                             \
+    return -1;                                                    \
+  }
+
+#define NVECD_C_VOID_BARRIER(name, signature, arguments) \
+  void name signature {                                  \
+    try {                                                \
+      name##_impl arguments;                             \
+    } catch (...) {                                      \
+    }                                                    \
+  }
+
+NVECD_C_VOID_BARRIER(nvecdclient_config_init, (NvecdClientConfig_C * config), (config))
 
 NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config) {
   try {
@@ -774,33 +1210,16 @@ NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config) {
   }
 }
 
-void nvecdclient_destroy(NvecdClient_C* client) {
-  try {
-    nvecdclient_destroy_impl(client);
-  } catch (...) {
-  }
-}
-
-#define NVECD_C_OUT_BARRIER(name, signature, arguments, out_name) \
-  int name signature {                                            \
-    if (out_name != nullptr) {                                    \
-      *out_name = nullptr;                                        \
-    }                                                             \
-    try {                                                         \
-      return name##_impl arguments;                               \
-    } catch (...) {                                               \
-      record_c_api_exception(client);                             \
-      return -1;                                                  \
-    }                                                             \
-  }
-
-NVECD_C_INT_BARRIER(nvecdclient_connect, (NvecdClient_C * client), (client), client)
+NVECD_C_VOID_BARRIER(nvecdclient_destroy, (NvecdClient_C * client), (client))
+NVECD_C_INT_BARRIER(nvecdclient_connect, (NvecdClient_C * client), (client))
 
 void nvecdclient_disconnect(NvecdClient_C* client) {
   try {
     nvecdclient_disconnect_impl(client);
+  } catch (const std::bad_alloc&) {
+    record_c_api_exception(client, true);
   } catch (...) {
-    record_c_api_exception(client);
+    record_c_api_exception(client, false);
   }
 }
 
@@ -812,69 +1231,86 @@ int nvecdclient_is_connected(const NvecdClient_C* client) {
   }
 }
 
-NVECD_C_INT_BARRIER(nvecdclient_set_readonly_retry_ms, (NvecdClient_C * client, uint32_t ms), (client, ms), client)
+NVECD_C_VOID_BARRIER(nvecdclient_event_options_init, (NvecdEventOptions_C * options), (options))
+NVECD_C_VOID_BARRIER(nvecdclient_filter_options_init, (NvecdFilterOptions_C * options), (options))
+NVECD_C_VOID_BARRIER(nvecdclient_simv_options_init, (NvecdSimvOptions_C * options), (options))
+NVECD_C_VOID_BARRIER(nvecdclient_sim_options_init, (NvecdSimOptions_C * options), (options))
+NVECD_C_VOID_BARRIER(nvecdclient_rec_options_init, (NvecdRecOptions_C * options), (options))
 
 NVECD_C_INT_BARRIER(nvecdclient_event,
-                    (NvecdClient_C * client, const char* ctx, const char* type, const char* id, int score),
-                    (client, ctx, type, id, score), client)
+                    (NvecdClient_C * client, const char* ctx, NvecdEventType_C type, const char* id, int score,
+                     const NvecdEventOptions_C* options),
+                    (client, ctx, type, id, score, options))
 NVECD_C_INT_BARRIER(nvecdclient_vecset, (NvecdClient_C * client, const char* id, const float* vector, size_t dimension),
-                    (client, id, vector, dimension), client)
-NVECD_C_INT_BARRIER(nvecdclient_vecdel, (NvecdClient_C * client, const char* id), (client, id), client)
-NVECD_C_INT_BARRIER(nvecdclient_itemdel, (NvecdClient_C * client, const char* id), (client, id), client)
-NVECD_C_INT_BARRIER(nvecdclient_ctxdel, (NvecdClient_C * client, const char* ctx), (client, ctx), client)
+                    (client, id, vector, dimension))
+NVECD_C_INT_BARRIER(nvecdclient_vecdel, (NvecdClient_C * client, const char* id), (client, id))
+NVECD_C_INT_BARRIER(nvecdclient_itemdel, (NvecdClient_C * client, const char* id), (client, id))
+NVECD_C_INT_BARRIER(nvecdclient_ctxdel, (NvecdClient_C * client, const char* ctx), (client, ctx))
 NVECD_C_OUT_BARRIER(nvecdclient_ctxget, (NvecdClient_C * client, const char* ctx, NvecdContextStates_C** result),
                     (client, ctx, result), result)
-NVECD_C_INT_BARRIER(nvecdclient_metaset, (NvecdClient_C * client, const char* id, const char* metadata),
-                    (client, id, metadata), client)
+NVECD_C_INT_BARRIER(nvecdclient_metaset,
+                    (NvecdClient_C * client, const char* id, const NvecdMetadataPair_C* pairs, size_t count),
+                    (client, id, pairs, count))
 
 NVECD_C_OUT_BARRIER(nvecdclient_sim,
-                    (NvecdClient_C * client, const char* id, uint32_t top_k, const char* mode,
-                     NvecdSimResponse_C** result),
-                    (client, id, top_k, mode, result), result)
-NVECD_C_OUT_BARRIER(nvecdclient_sim_ex,
-                    (NvecdClient_C * client, const char* id, uint32_t top_k, const char* mode,
-                     const NvecdSearchOptions_C* options, NvecdSimResponse_C** result),
+                    (NvecdClient_C * client, const char* id, uint32_t top_k, NvecdSearchMode_C mode,
+                     const NvecdSimOptions_C* options, NvecdSearchResponse_C** result),
                     (client, id, top_k, mode, options, result), result)
 NVECD_C_OUT_BARRIER(nvecdclient_simv,
-                    (NvecdClient_C * client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
-                     NvecdSimResponse_C** result),
-                    (client, vector, dimension, top_k, mode, result), result)
-NVECD_C_OUT_BARRIER(nvecdclient_simv_ex,
-                    (NvecdClient_C * client, const float* vector, size_t dimension, uint32_t top_k, const char* mode,
-                     const NvecdSearchOptions_C* options, NvecdSimResponse_C** result),
-                    (client, vector, dimension, top_k, mode, options, result), result)
+                    (NvecdClient_C * client, const float* vector, size_t dimension, uint32_t top_k,
+                     const NvecdSimvOptions_C* options, NvecdSearchResponse_C** result),
+                    (client, vector, dimension, top_k, options, result), result)
 NVECD_C_OUT_BARRIER(nvecdclient_rec,
-                    (NvecdClient_C * client, const char* ctx, uint32_t top_k, const char* mode,
-                     const NvecdRecOptions_C* options, NvecdSimResponse_C** result),
+                    (NvecdClient_C * client, const char* ctx, uint32_t top_k, NvecdSearchMode_C mode,
+                     const NvecdRecOptions_C* options, NvecdSearchResponse_C** result),
                     (client, ctx, top_k, mode, options, result), result)
 NVECD_C_OUT_BARRIER(nvecdclient_top,
-                    (NvecdClient_C * client, uint32_t top_k, const NvecdSearchOptions_C* options,
-                     NvecdSimResponse_C** result),
+                    (NvecdClient_C * client, uint32_t top_k, const NvecdFilterOptions_C* options,
+                     NvecdSearchResponse_C** result),
                     (client, top_k, options, result), result)
 
-NVECD_C_INT_BARRIER(nvecdclient_auth, (NvecdClient_C * client, const char* password), (client, password), client)
-
+NVECD_C_INT_BARRIER(nvecdclient_auth, (NvecdClient_C * client, const char* password), (client, password))
 NVECD_C_OUT_BARRIER(nvecdclient_info, (NvecdClient_C * client, NvecdServerInfo_C** info), (client, info), info)
-
 NVECD_C_OUT_BARRIER(nvecdclient_get_config, (NvecdClient_C * client, char** config_str), (client, config_str),
                     config_str)
-NVECD_C_OUT_BARRIER(nvecdclient_save, (NvecdClient_C * client, const char* filepath, char** saved_path),
-                    (client, filepath, saved_path), saved_path)
+
+int nvecdclient_save(NvecdClient_C* client, const char* filepath, char** saved_path, int* completed) {
+  if (saved_path != nullptr) {
+    *saved_path = nullptr;
+  }
+  if (completed != nullptr) {
+    *completed = 0;
+  }
+  try {
+    return nvecdclient_save_impl(client, filepath, saved_path, completed);
+  } catch (const std::bad_alloc&) {
+    record_c_api_exception(client, true);
+  } catch (...) {
+    record_c_api_exception(client, false);
+  }
+  return -1;
+}
+
 NVECD_C_OUT_BARRIER(nvecdclient_load, (NvecdClient_C * client, const char* filepath, char** loaded_path),
                     (client, filepath, loaded_path), loaded_path)
-NVECD_C_OUT_BARRIER(nvecdclient_verify, (NvecdClient_C * client, const char* filepath, char** result_str),
-                    (client, filepath, result_str), result_str)
+NVECD_C_INT_BARRIER(nvecdclient_dump_verify, (NvecdClient_C * client, const char* filepath), (client, filepath))
 NVECD_C_OUT_BARRIER(nvecdclient_dump_info, (NvecdClient_C * client, const char* filepath, char** info_str),
                     (client, filepath, info_str), info_str)
 NVECD_C_OUT_BARRIER(nvecdclient_dump_status, (NvecdClient_C * client, char** status_str), (client, status_str),
                     status_str)
+NVECD_C_OUT_BARRIER(nvecdclient_get_dump_status, (NvecdClient_C * client, NvecdDumpStatus_C** status), (client, status),
+                    status)
 NVECD_C_OUT_BARRIER(nvecdclient_cache_stats, (NvecdClient_C * client, char** stats_str), (client, stats_str), stats_str)
+NVECD_C_OUT_BARRIER(nvecdclient_get_cache_statistics, (NvecdClient_C * client, NvecdCacheStatistics_C** statistics),
+                    (client, statistics), statistics)
 
-NVECD_C_INT_BARRIER(nvecdclient_cache_clear, (NvecdClient_C * client), (client), client)
-NVECD_C_INT_BARRIER(nvecdclient_cache_enable, (NvecdClient_C * client), (client), client)
-NVECD_C_INT_BARRIER(nvecdclient_cache_disable, (NvecdClient_C * client), (client), client)
-NVECD_C_INT_BARRIER(nvecdclient_debug_on, (NvecdClient_C * client), (client), client)
-NVECD_C_INT_BARRIER(nvecdclient_debug_off, (NvecdClient_C * client), (client), client)
+NVECD_C_INT_BARRIER(nvecdclient_cache_clear, (NvecdClient_C * client), (client))
+NVECD_C_INT_BARRIER(nvecdclient_cache_enable, (NvecdClient_C * client), (client))
+NVECD_C_INT_BARRIER(nvecdclient_cache_disable, (NvecdClient_C * client), (client))
+NVECD_C_INT_BARRIER(nvecdclient_debug_on, (NvecdClient_C * client), (client))
+NVECD_C_INT_BARRIER(nvecdclient_debug_off, (NvecdClient_C * client), (client))
+NVECD_C_OUT_BARRIER(nvecdclient_send_command, (NvecdClient_C * client, const char* command, char** reply),
+                    (client, command, reply), reply)
 
 const char* nvecdclient_get_last_error(const NvecdClient_C* client) {
   try {
@@ -884,36 +1320,24 @@ const char* nvecdclient_get_last_error(const NvecdClient_C* client) {
   }
 }
 
-void nvecdclient_free_sim_response(NvecdSimResponse_C* result) {
+int nvecdclient_get_last_error_code(const NvecdClient_C* client) {
   try {
-    nvecdclient_free_sim_response_impl(result);
+    return nvecdclient_get_last_error_code_impl(client);
   } catch (...) {
+    return NVECDCLIENT_ERR_PROTOCOL_ERROR;
   }
 }
 
-void nvecdclient_free_context_states(NvecdContextStates_C* result) {
-  try {
-    nvecdclient_free_context_states_impl(result);
-  } catch (...) {
-  }
-}
-
-void nvecdclient_free_server_info(NvecdServerInfo_C* info) {
-  try {
-    nvecdclient_free_server_info_impl(info);
-  } catch (...) {
-  }
-}
-
-void nvecdclient_free_string(char* str) {
-  try {
-    nvecdclient_free_string_impl(str);
-  } catch (...) {
-  }
-}
+NVECD_C_VOID_BARRIER(nvecdclient_free_search_response, (NvecdSearchResponse_C * result), (result))
+NVECD_C_VOID_BARRIER(nvecdclient_free_context_states, (NvecdContextStates_C * result), (result))
+NVECD_C_VOID_BARRIER(nvecdclient_free_server_info, (NvecdServerInfo_C * info), (info))
+NVECD_C_VOID_BARRIER(nvecdclient_free_dump_status, (NvecdDumpStatus_C * status), (status))
+NVECD_C_VOID_BARRIER(nvecdclient_free_cache_statistics, (NvecdCacheStatistics_C * statistics), (statistics))
+NVECD_C_VOID_BARRIER(nvecdclient_free_string, (char* str), (str))
 
 #undef NVECD_C_INT_BARRIER
 #undef NVECD_C_OUT_BARRIER
+#undef NVECD_C_VOID_BARRIER
 
 // NOLINTEND(readability-identifier-naming, cppcoreguidelines-owning-memory,
 // cppcoreguidelines-no-malloc, readability-implicit-bool-conversion)

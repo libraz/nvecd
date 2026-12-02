@@ -179,9 +179,10 @@ RESPONSE_LINE = re.compile(r"^(?:→\s*)?\+?OK(?:\s+(?P<status>\S+))?")
 RESPONSE_STATUS = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 # A C++ method as the client guide spells it, e.g.
-# "Expected<SaveResult, Error> Save(filepath)" or "bool IsConnected()".
+# "Expected<SaveResult> Save(filepath)", the same with ", Error" spelled out,
+# or "bool IsConnected()".
 CPP_SIGNATURE = re.compile(
-    r"^(?:Expected<\s*(?P<returns>[\w:<>, ]+?)\s*,\s*Error\s*>|void|bool)"
+    r"^(?:Expected<\s*(?P<returns>[\w:<>, ]+?)(?:\s*,\s*Error)?\s*>|void|bool)"
     r"\s+(?P<name>\w+)\("
 )
 
@@ -686,6 +687,16 @@ def check_wire_vocabulary(source_root: Path) -> None:
     reply_words = set(multi_line_reply_words(source_root))
     without_literals = re.sub(r'"(?:[^"\\\n]|\\.)*"', "", sources)
     identifiers = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", without_literals))
+    # A status sent through a response_words.h constant: defined there and used elsewhere.
+    reply_constants = re.findall(
+        r'constexpr std::string_view (kReply\w+) = "([^"]*)";',
+        (source_root / RESPONSE_WORDS).read_text(encoding="utf-8"),
+    )
+    constant_words = {
+        value
+        for name, value in reply_constants
+        if len(re.findall(rf"\b{name}\b", without_literals)) > 1
+    }
     magics = {
         bytes.fromhex(value)[::-1].decode("latin-1")
         for value in re.findall(r"constexpr uint32_t k\w*Magic = 0x([0-9A-Fa-f]{8})", sources)
@@ -741,7 +752,7 @@ def check_wire_vocabulary(source_root: Path) -> None:
                         continue
                     if f'FormatOK("{status}")' in sources:
                         continue
-                    if status in reply_words:
+                    if status in reply_words or status in constant_words:
                         continue
                     fail(
                         f"{language}/{name} shows a response the server cannot "
@@ -1218,7 +1229,7 @@ def check_client_api_signatures(source_root: Path) -> None:
             if returns is None:
                 continue
             declared = re.search(
-                r"Expected<\s*([\w:<>, ]+?)\s*,\s*[\w:]*Error\s*>\s+"
+                r"Expected<\s*([\w:<>, ]+?)(?:\s*,\s*[\w:]*Error)?\s*>\s+"
                 rf"{re.escape(name)}\s*\(",
                 cpp_header,
             )

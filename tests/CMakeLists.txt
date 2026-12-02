@@ -1109,6 +1109,28 @@ gtest_discover_tests(nvecdclient_test
   PROPERTIES LABELS "client"
 )
 
+add_executable(nvecdclient_shape_test
+  client/nvecdclient_shape_test.cpp
+)
+target_link_libraries(nvecdclient_shape_test
+  nvecdclient
+  nvecd_server
+  nvecd_config
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_utils
+  gtest
+  gtest_main
+)
+target_compile_definitions(nvecdclient_shape_test PRIVATE
+  NVECD_DUMP_HANDLER_SOURCE="${CMAKE_SOURCE_DIR}/src/server/handlers/dump_handler.cpp"
+)
+gtest_discover_tests(nvecdclient_shape_test
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES LABELS "client"
+)
+
 add_executable(readonly_retry_test
   client/readonly_retry_test.cpp
 )

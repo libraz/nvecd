@@ -17,6 +17,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <locale>
 #include <memory>
 #include <string>
@@ -28,10 +29,10 @@
 #include "events/id_validation.h"
 #include "server/command_parser.h"
 #include "server/nvecd_server.h"
+#include "utils/error_class.h"
 
 using namespace nvecd;
 using namespace nvecd::client;
-using namespace nvecd::utils;
 
 namespace {
 
@@ -394,11 +395,11 @@ TEST(NvecdClientValidationTest, SendCommandPutsExactlyOneLineOnTheWire) {
   for (const char* command : {"INFO\r\nVECDEL victim", "INFO\nVECDEL victim", "INFO\rVECDEL victim"}) {
     auto rejected = client.SendCommand(command);
     ASSERT_FALSE(rejected) << command;
-    EXPECT_EQ(rejected.error().code(), ErrorCode::kClientInvalidArgument);
+    EXPECT_EQ(rejected.error().code(), ErrorCode::kInvalidClientArgument);
   }
   auto nul = client.SendCommand(std::string("INFO\0VECDEL victim", 18));
   ASSERT_FALSE(nul);
-  EXPECT_EQ(nul.error().code(), ErrorCode::kClientInvalidArgument);
+  EXPECT_EQ(nul.error().code(), ErrorCode::kInvalidClientArgument);
 
   // None of the refused calls reached the peer, so the first scripted reply is
   // still waiting for this command.
@@ -414,7 +415,7 @@ TEST(NvecdClientConfigTest, ZeroTimeoutAndBufferSizeFallBackToDefaults) {
 
   ClientConfig config = CannedConfig(server);
   config.timeout_ms = 0;
-  config.recv_buffer_size = 0;
+  config.recv_buffer_bytes = 0;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
@@ -514,7 +515,7 @@ TEST(NvecdClientTransportTest, PeerCloseClearsConnectedStateAndBufferedBytes) {
   config.timeout_ms = 1000;
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
-  EXPECT_FALSE(client.Event("ctx", "ADD", "item", 1));
+  EXPECT_FALSE(client.Event("ctx", EventType::kAdd, "item", 1));
   EXPECT_FALSE(client.IsConnected());
   peer.get();
 }
@@ -592,7 +593,7 @@ TEST(NvecdClientIoClassificationTest, ASilentPeerTimesOutInsteadOfFailingToRecei
 
   const auto result = client.SendCommand("PING");
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), ErrorCode::kClientTimeout) << result.error().message();
+  EXPECT_EQ(result.error().code(), ErrorCode::kTimeout) << result.error().message();
   peer.get();
 }
 
@@ -620,7 +621,7 @@ TEST(NvecdClientIoClassificationTest, AResetWhileWaitingIsAReceiveFailure) {
 
   const auto result = client.SendCommand("PING");
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), ErrorCode::kClientReceiveFailed) << result.error().message();
+  EXPECT_EQ(result.error().code(), ErrorCode::kReceiveFailed) << result.error().message();
   peer.get();
 }
 
@@ -655,7 +656,7 @@ TEST(NvecdClientIoClassificationTest, ASendOntoAResetConnectionIsASendFailure) {
 
   const auto result = client.SendCommand("PING");
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), ErrorCode::kClientSendFailed) << result.error().message();
+  EXPECT_EQ(result.error().code(), ErrorCode::kSendFailed) << result.error().message();
   peer.get();
 }
 
@@ -663,18 +664,14 @@ TEST(NvecdClientValidationTest, RejectsWhitespaceInTokenArgumentsInsteadOfQuotin
   NvecdClient client(ClientConfig{});
   EXPECT_FALSE(client.Vecset("item with space", {1.0F, 0.0F, 0.0F}));
   EXPECT_FALSE(client.Save("/tmp/snapshot with space.dmp"));
-
-  SearchOptions options;
-  options.filter = "category:two words";
-  EXPECT_FALSE(client.Simv({1.0F, 0.0F, 0.0F}, 1, "vectors", options));
 }
 
 namespace {
 
 // An unconnected client validates its arguments before it needs a socket, so
 // the error code says whether the argument itself was refused.
-bool ClientRejectsArgument(const Expected<void, Error>& result) {
-  return !result && result.error().code() == ErrorCode::kClientInvalidArgument;
+bool ClientRejectsArgument(const Expected<void>& result) {
+  return !result && result.error().code() == ErrorCode::kInvalidClientArgument;
 }
 
 // Byte sequences that sit on the boundary of "what the line protocol can
@@ -714,12 +711,12 @@ TEST(NvecdClientValidationTest, PasswordOverTheSharedCapIsRejectedBeforeAnything
 
   const auto too_long = client.Auth(std::string(transport::kMaxPasswordBytes + 1, 'a'));
   ASSERT_FALSE(too_long);
-  EXPECT_EQ(too_long.error().code(), ErrorCode::kClientInvalidArgument);
+  EXPECT_EQ(too_long.error().code(), ErrorCode::kInvalidClientArgument);
 
   // At the cap the password is accepted, so the failure is only the missing connection.
   const auto at_cap = client.Auth(std::string(transport::kMaxPasswordBytes, 'a'));
   ASSERT_FALSE(at_cap);
-  EXPECT_EQ(at_cap.error().code(), ErrorCode::kClientNotConnected);
+  EXPECT_EQ(at_cap.error().code(), ErrorCode::kNotConnected);
 }
 
 TEST(NvecdClientValidationTest, AcceptsEveryIdentifierTheEventLayerAccepts) {
@@ -736,19 +733,19 @@ TEST(NvecdClientValidationTest, AcceptsEveryIdentifierTheEventLayerAccepts) {
 }
 
 TEST(NvecdClientValidationTest, EmptyIdentifiersAreRejectedBeforeAnythingIsSent) {
-  // An unconnected client reports kClientNotConnected for anything it would
-  // have sent, so kClientInvalidArgument proves the argument itself was refused.
+  // An unconnected client reports kNotConnected for anything it would
+  // have sent, so kInvalidClientArgument proves the argument itself was refused.
   NvecdClient client(ClientConfig{});
-  EXPECT_TRUE(ClientRejectsArgument(client.Event("", "ADD", "item", 1)));
-  EXPECT_TRUE(ClientRejectsArgument(client.Event("ctx", "ADD", "", 1)));
+  EXPECT_TRUE(ClientRejectsArgument(client.Event("", EventType::kAdd, "item", 1)));
+  EXPECT_TRUE(ClientRejectsArgument(client.Event("ctx", EventType::kAdd, "", 1)));
   EXPECT_TRUE(ClientRejectsArgument(client.Vecset("", {1.0F, 0.0F, 0.0F})));
   EXPECT_TRUE(ClientRejectsArgument(client.Vecdel("")));
-  EXPECT_TRUE(ClientRejectsArgument(client.Metaset("", "category:books")));
-  EXPECT_TRUE(ClientRejectsArgument(client.Event("ctx", "ADD", "bell\x01id", 1)));
+  EXPECT_TRUE(ClientRejectsArgument(client.Metaset("", Metadata{{"category", std::string("books")}})));
+  EXPECT_TRUE(ClientRejectsArgument(client.Event("ctx", EventType::kAdd, "bell\x01id", 1)));
 
-  const auto sim = client.Sim("", 5, "vectors");
+  const auto sim = client.Sim("", 5, SearchMode::kVectors);
   ASSERT_FALSE(sim);
-  EXPECT_EQ(sim.error().code(), ErrorCode::kClientInvalidArgument);
+  EXPECT_EQ(sim.error().code(), ErrorCode::kInvalidClientArgument);
   EXPECT_TRUE(ClientRejectsArgument(client.Auth("")));
 }
 
@@ -761,34 +758,42 @@ TEST(NvecdClientMovedFromTest, MovedFromClientIsSafeAndReportsNotConnected) {
   EXPECT_FALSE(source.IsConnected());
   source.Disconnect();  // Must stay a no-op rather than dereferencing nothing.
 
-  EXPECT_EQ(source.Connect().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Event("ctx", "ADD", "item", 1).error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Vecset("item", {1.0F, 0.0F, 0.0F}).error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Vecdel("item").error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Metaset("item", "category:books").error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Sim("item", 1).error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Simv({1.0F, 0.0F, 0.0F}, 1).error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Auth("secret").error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Info().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.GetConfig().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Save().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Load("/tmp/snapshot.dmp").error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.Verify("/tmp/snapshot.dmp").error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.DumpInfo("/tmp/snapshot.dmp").error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.DumpStatus().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.CacheStats().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.CacheClear().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.CacheEnable().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.CacheDisable().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.EnableDebug().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.DisableDebug().error().code(), ErrorCode::kClientNotConnected);
-  EXPECT_EQ(source.SendCommand("INFO").error().code(), ErrorCode::kClientNotConnected);
+  EXPECT_EQ(source.Connect().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Event("ctx", EventType::kAdd, "item", 1).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Vecset("item", {1.0F, 0.0F, 0.0F}).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Vecdel("item").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Itemdel("item").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Ctxdel("ctx").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Ctxget("ctx").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Metaset("item", Metadata{{"category", std::string("books")}}).error().code(),
+            ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Sim("item", 1, SearchMode::kFusion).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Simv({1.0F, 0.0F, 0.0F}, 1).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Rec("ctx", 1, SearchMode::kFusion).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Top(1).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Auth("secret").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Info().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.GetConfig().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Save().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Load("/tmp/snapshot.dmp").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.DumpVerify("/tmp/snapshot.dmp").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.DumpInfo("/tmp/snapshot.dmp").error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.DumpStatus().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.GetDumpStatus().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.CacheStats().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.GetCacheStatistics().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.CacheClear().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.CacheEnable().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.CacheDisable().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.EnableDebug().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.DisableDebug().error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.SendCommand("INFO").error().code(), ErrorCode::kNotConnected);
 
   // Move assignment leaves the same state, and the target keeps working.
   NvecdClient target(ClientConfig{});
   target = std::move(moved);
   EXPECT_FALSE(moved.IsConnected());
-  EXPECT_EQ(moved.Info().error().code(), ErrorCode::kClientNotConnected);
+  EXPECT_EQ(moved.Info().error().code(), ErrorCode::kNotConnected);
   // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
   EXPECT_FALSE(target.IsConnected());
 }
@@ -807,7 +812,7 @@ TEST(NvecdClientDebugModeTest, ARefusedDebugCommandLeavesTheNextSearchReadable) 
 
   EXPECT_FALSE(client.EnableDebug());
 
-  auto search = client.Simv({1.0F, 0.0F, 0.0F}, 1, "vectors");
+  auto search = client.Simv({1.0F, 0.0F, 0.0F}, 1);
   ASSERT_TRUE(search) << search.error().message();
   ASSERT_EQ(search->results.size(), 1U);
   EXPECT_EQ(search->results[0].id, "item");
@@ -832,14 +837,14 @@ TEST(NvecdClientDebugModeTest, DebugStateFollowsExactRepliesAcrossWhitespaceVari
   auto enabled = client.SendCommand("dEbUg\tON");
   ASSERT_TRUE(enabled) << enabled.error().message();
   EXPECT_EQ(*enabled, "OK DEBUG_ON");
-  auto debug_search = client.Simv({1.0F}, 1, "vectors");
+  auto debug_search = client.Simv({1.0F}, 1);
   ASSERT_TRUE(debug_search) << debug_search.error().message();
   ASSERT_EQ(debug_search->results.size(), 1U);
 
   auto disabled = client.SendCommand("DEBUG  OFF");
   ASSERT_TRUE(disabled) << disabled.error().message();
   EXPECT_EQ(*disabled, "OK DEBUG_OFF");
-  auto plain_search = client.Simv({1.0F}, 1, "vectors");
+  auto plain_search = client.Simv({1.0F}, 1);
   ASSERT_TRUE(plain_search) << plain_search.error().message();
   ASSERT_EQ(plain_search->results.size(), 1U);
 
@@ -856,7 +861,7 @@ TEST(NvecdClientDebugModeTest, SuccessfulLookingButNonExactDebugReplyDoesNotLatc
   ASSERT_TRUE(client.Connect());
 
   EXPECT_EQ(client.SendCommand("DEBUG ON").value(), "OK DEBUG_ON extra");
-  auto search = client.Simv({1.0F}, 1, "vectors");
+  auto search = client.Simv({1.0F}, 1);
   ASSERT_TRUE(search) << search.error().message();
   ASSERT_EQ(search->results.size(), 1U);
 
@@ -875,10 +880,10 @@ TEST(NvecdClientDebugModeTest, DebugTogglesFailUnlessTheReplyConfirmsTheNewState
 
   auto unconfirmed_on = client.EnableDebug();
   ASSERT_FALSE(unconfirmed_on);
-  EXPECT_EQ(unconfirmed_on.error().code(), ErrorCode::kClientProtocolError);
+  EXPECT_EQ(unconfirmed_on.error().code(), ErrorCode::kProtocolError);
   auto unconfirmed_off = client.DisableDebug();
   ASSERT_FALSE(unconfirmed_off);
-  EXPECT_EQ(unconfirmed_off.error().code(), ErrorCode::kClientProtocolError);
+  EXPECT_EQ(unconfirmed_off.error().code(), ErrorCode::kProtocolError);
   EXPECT_TRUE(client.EnableDebug());
   EXPECT_TRUE(client.DisableDebug());
 
@@ -902,9 +907,9 @@ TEST(NvecdClientSimProtocolTest, RejectsMalformedCountsRowsAndNonFiniteScores) {
     NvecdClient client(config);
     ASSERT_TRUE(client.Connect());
 
-    auto result = client.Simv({1.0F}, 1, "vectors");
+    auto result = client.Simv({1.0F}, 1);
     ASSERT_FALSE(result) << reply;
-    EXPECT_EQ(result.error().code(), ErrorCode::kClientProtocolError) << reply;
+    EXPECT_EQ(result.error().code(), ErrorCode::kProtocolError) << reply;
     client.Disconnect();
   }
 }
@@ -959,22 +964,23 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
   ASSERT_TRUE(client.Connect());
 
   RecOptions options;
-  options.search.filter = "category:books";
-  options.search.min_score = 0.125F;
-  options.search.adaptive = false;
-  options.search.exclude = {"seen", "private"};
-  options.search.diversify = "category:2";
-  options.search.explain = true;
-  options.seeds = 4;
+  options.filter = "category:books";
+  options.min_score = 0.125F;
+  options.adaptive = false;
+  options.exclude = {"seen", "private"};
+  options.diversify = Diversify{"category", 2};
+  options.explain = true;
+  options.max_seeds = 4;
   options.exclude_seen = false;
-  const auto result = client.Rec("reader", 3, "fusion", options);
+  const auto result = client.Rec("reader", 3, SearchMode::kFusion, options);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->results.size(), 1U);
   EXPECT_EQ(result->results[0].id, "item");
   EXPECT_FLOAT_EQ(result->results[0].score, 0.75F);
-  EXPECT_EQ(result->mode, "fusion");
   ASSERT_EQ(result->explain.size(), 1U);
-  EXPECT_EQ(result->explain[0], "item event_score=0.75");
+  EXPECT_EQ(result->explain[0].id, "item");
+  EXPECT_EQ(result->explain[0].event_score, 0.75F);
+  EXPECT_FALSE(result->explain[0].vector_score.has_value());
 
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 1U);
@@ -985,56 +991,43 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
 }
 
 TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
-  nvecd::testing::CannedResponseServer server(
-      {"OK RESULTS 1\r\npopular 12.5\r\nEND\r\n", "ERROR SYNTAX explain option is not supported\r\n"});
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\npopular 12.5\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  SearchOptions options;
+  FilterOptions options;
   options.filter = "active:true";
   options.exclude = {"seen", "blocked"};
-  options.diversify = "topic:3";
+  options.diversify = Diversify{"topic", 3};
   const auto result = client.Top(5, options);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->results.size(), 1U);
   EXPECT_EQ(result->results[0].id, "popular");
   EXPECT_FLOAT_EQ(result->results[0].score, 12.5F);
-  EXPECT_EQ(result->mode, "popularity");
-
-  SearchOptions unsupported_options;
-  unsupported_options.explain = true;
-  const auto unsupported = client.Top(5, unsupported_options);
-  ASSERT_FALSE(unsupported);
-  EXPECT_EQ(unsupported.error().message(), "SYNTAX explain option is not supported");
 
   const auto commands = server.Commands();
-  ASSERT_EQ(commands.size(), 2U);
+  ASSERT_EQ(commands.size(), 1U);
   EXPECT_EQ(commands[0], "TOP 5 filter=active:true exclude=seen|blocked diversify=topic:3\r\n");
-  EXPECT_EQ(commands[1], "TOP 5 explain=on\r\n");
   client.Disconnect();
 }
 
-TEST(NvecdClientSimProtocolTest, SimvForwardsAdaptive) {
-  nvecd::testing::CannedResponseServer server({"ERROR SYNTAX Invalid SIMV option: adaptive=on\r\n"});
+TEST(NvecdClientSimProtocolTest, FilterIsSentVerbatim) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 0\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  SearchOptions options;
-  options.adaptive = true;
-  const auto result = client.Simv({1.0F}, 1, "vectors", options);
-  ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), ErrorCode::kClientServerError);
-  EXPECT_EQ(result.error().message(), "SYNTAX Invalid SIMV option: adaptive=on");
-
-  const auto commands = server.Commands();
-  ASSERT_EQ(commands.size(), 1U);
-  EXPECT_EQ(commands[0], "SIMV 1 adaptive=on 1\r\n");
+  // Quoting inside a filter is the caller's, so a quoted value with a space goes out as written.
+  SimvOptions options;
+  options.filter = "category:\"two words\"";
+  const auto result = client.Simv({1.0F}, 1, options);
+  ASSERT_TRUE(result) << result.error().message();
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{"SIMV 1 filter=category:\"two words\" 1\r\n"}));
   client.Disconnect();
 }
 
@@ -1072,41 +1065,40 @@ TEST(NvecdClientFramingTest, CtxdelSendsTheCommand) {
 
 TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) {
   nvecd::testing::CannedResponseServer server(
-      {"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\nEND\r\n"});
+      {"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\nEND\r\n", "OK RESULTS 0\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  SearchOptions options;
+  SimOptions options;
   options.filter = "category:books";
   options.min_score = 0.25F;
   options.adaptive = false;
   options.exclude = {"seen", "private"};
-  options.diversify = "category:2";
+  options.diversify = Diversify{"category", 2};
   options.explain = true;
-  const auto result = client.Sim("item", 4, "fusion", options);
+  const auto result = client.Sim("item", 4, SearchMode::kFusion, options);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->results.size(), 1U);
   EXPECT_EQ(result->results[0].id, "item");
-  EXPECT_EQ(result->mode, "fusion");
   ASSERT_EQ(result->explain.size(), 1U);
-  EXPECT_EQ(result->explain[0], "item event_score=3.0");
+  EXPECT_EQ(result->explain[0].id, "item");
+  EXPECT_EQ(result->explain[0].event_score, 3.0F);
 
-  // '|' separates exclude members on the wire, so an id containing it never leaves the client.
-  SearchOptions piped;
+  // '|' separates exclude members on the wire, so an id containing it is quoted.
+  SimOptions piped;
   piped.exclude = {"a|b"};
-  const auto refused = client.Sim("item", 4, "fusion", piped);
-  ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code(), ErrorCode::kClientInvalidArgument);
-  EXPECT_EQ(refused.error().message(), "Input for exclude item ID must not contain '|'");
+  const auto quoted = client.Sim("item", 4, SearchMode::kFusion, piped);
+  ASSERT_TRUE(quoted) << quoted.error().message();
 
   const auto commands = server.Commands();
-  ASSERT_EQ(commands.size(), 1U);
+  ASSERT_EQ(commands.size(), 2U);
   EXPECT_EQ(commands[0],
             "SIM item 4 mode=fusion filter=category:books min_score=0.25 adaptive=off "
             "exclude=seen|private diversify=category:2 explain=on\r\n");
+  EXPECT_EQ(commands[1], "SIM item 4 mode=fusion exclude=\"a|b\"\r\n");
   client.Disconnect();
 }
 
@@ -1115,8 +1107,6 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
       "OK RESULTS 1\r\nitem 0.9\r\nEND\r\n",
       "OK RESULTS 1\r\nitem 0.5\r\n# EXPLORE 0\r\nEND\r\n",
       "ERROR ARG Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)\r\n",
-      "ERROR SYNTAX Invalid SIMV option: events_norm=popularity\r\n",
-      "ERROR SYNTAX Invalid TOP option: fusion_method=rrf\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
@@ -1124,20 +1114,20 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  SearchOptions sim_options;
-  sim_options.events_norm = "popularity";
-  sim_options.fusion = "rrf";
-  const auto sim = client.Sim("item", 4, "fusion", sim_options);
+  SimOptions sim_options;
+  sim_options.events_norm = EventsNorm::kPopularity;
+  sim_options.fusion_method = FusionMethod::kRrf;
+  const auto sim = client.Sim("item", 4, SearchMode::kFusion, sim_options);
   ASSERT_TRUE(sim) << sim.error().message();
   EXPECT_TRUE(sim->explored.empty());
 
   // Values with no effect, such as explore=0:0 or the defaults, are still sent as written.
   RecOptions rec_options;
-  rec_options.search.events_norm = "none";
-  rec_options.search.fusion = "linear";
-  rec_options.seeds = 2;
-  rec_options.explore = "0:0";
-  const auto rec = client.Rec("reader", 3, "fusion", rec_options);
+  rec_options.events_norm = EventsNorm::kNone;
+  rec_options.fusion_method = FusionMethod::kLinear;
+  rec_options.max_seeds = 2;
+  rec_options.explore = Explore{0.0F, 0.0F};
+  const auto rec = client.Rec("reader", 3, SearchMode::kFusion, rec_options);
   ASSERT_TRUE(rec) << rec.error().message();
   ASSERT_EQ(rec->results.size(), 1U);
   EXPECT_EQ(rec->results[0].id, "item");
@@ -1145,44 +1135,17 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
 
   // The client does no range or number check; the server refuses the value.
   RecOptions not_a_number;
-  not_a_number.explore = "nan:1";
-  const auto refused_by_server = client.Rec("reader", 3, "", not_a_number);
+  not_a_number.explore = Explore{std::numeric_limits<float>::quiet_NaN(), 1.0F};
+  const auto refused_by_server = client.Rec("reader", 3, SearchMode::kFusion, not_a_number);
   ASSERT_FALSE(refused_by_server);
-  EXPECT_EQ(refused_by_server.error().code(), ErrorCode::kClientServerError);
-
-  // SIMV and TOP get the options too, and the server rejects them.
-  SearchOptions simv_options;
-  simv_options.events_norm = "popularity";
-  EXPECT_FALSE(client.Simv({1.0F}, 2, "", simv_options));
-  SearchOptions top_options;
-  top_options.fusion = "rrf";
-  EXPECT_FALSE(client.Top(5, top_options));
-
-  // Whitespace or a framing byte would split the token, so the value never leaves the client.
-  RecOptions spaced;
-  spaced.explore = "0.1 5";
-  const auto spaced_result = client.Rec("reader", 3, "", spaced);
-  ASSERT_FALSE(spaced_result);
-  EXPECT_EQ(spaced_result.error().code(), ErrorCode::kClientInvalidArgument);
-  EXPECT_EQ(spaced_result.error().message(), "Input for explore option must not contain whitespace");
-  SearchOptions spaced_norm;
-  spaced_norm.events_norm = "none popularity";
-  const auto spaced_norm_result = client.Sim("item", 4, "", spaced_norm);
-  ASSERT_FALSE(spaced_norm_result);
-  EXPECT_EQ(spaced_norm_result.error().message(), "Input for events_norm option must not contain whitespace");
-  SearchOptions newline_fusion;
-  newline_fusion.fusion = "rrf\n";
-  const auto newline_result = client.Sim("item", 4, "", newline_fusion);
-  ASSERT_FALSE(newline_result);
-  EXPECT_EQ(newline_result.error().code(), ErrorCode::kClientInvalidArgument);
+  EXPECT_EQ(refused_by_server.error().code(), ErrorCode::kArg);
+  EXPECT_EQ(refused_by_server.error().message(), "Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)");
 
   EXPECT_EQ(server.Commands(),
             (std::vector<std::string>{
                 "SIM item 4 mode=fusion events_norm=popularity fusion_method=rrf\r\n",
                 "REC reader 3 mode=fusion max_seeds=2 explore=0:0 events_norm=none fusion_method=linear\r\n",
-                "REC reader 3 explore=nan:1\r\n",
-                "SIMV 2 events_norm=popularity 1\r\n",
-                "TOP 5 fusion_method=rrf\r\n",
+                "REC reader 3 mode=fusion explore=nan:1\r\n",
             }));
   client.Disconnect();
 }
@@ -1216,13 +1179,20 @@ TEST(NvecdClientFramingTest, ParsesExplainBlock) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
   ASSERT_TRUE(client.EnableDebug());
-  SearchOptions options;
+  SimOptions options;
   options.explain = true;
-  const auto result = client.Sim("reader", 2, "fusion", options);
+  const auto result = client.Sim("reader", 2, SearchMode::kFusion, options);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->explain.size(), 2U);
-  EXPECT_EQ(result->explain[0], "item7 event_score=12.5");
-  EXPECT_EQ(result->explain[1], "item3 vector_score=0.9");
+  EXPECT_EQ(result->explain[0].id, "item7");
+  EXPECT_EQ(result->explain[0].event_score, 12.5F);
+  EXPECT_FALSE(result->explain[0].vector_score.has_value());
+  EXPECT_EQ(result->explain[1].id, "item3");
+  EXPECT_EQ(result->explain[1].vector_score, 0.9F);
+  EXPECT_FALSE(result->explain[1].event_score.has_value());
+  ASSERT_TRUE(result->debug.has_value());
+  EXPECT_EQ(result->debug->mode, "fusion");
+  EXPECT_EQ(result->debug->query_time_us, 4U);
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 2U);
   EXPECT_EQ(commands[0], "DEBUG ON\r\n");
@@ -1274,14 +1244,15 @@ TEST(NvecdClientFramingTest, ReadsTheExploreBlock) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
   RecOptions options;
-  options.search.explain = true;
-  options.explore = "0.5:3";
-  const auto rec = client.Rec("reader", 3, "fusion", options);
+  options.explain = true;
+  options.explore = Explore{0.5F, 3.0F};
+  const auto rec = client.Rec("reader", 3, SearchMode::kFusion, options);
   ASSERT_TRUE(rec) << rec.error().message();
   ASSERT_EQ(rec->results.size(), 1U);
   EXPECT_EQ(rec->results[0].id, "item7");
   ASSERT_EQ(rec->explain.size(), 1U);
-  EXPECT_EQ(rec->explain[0], "item7 event_score=12.5");
+  EXPECT_EQ(rec->explain[0].id, "item7");
+  EXPECT_EQ(rec->explain[0].event_score, 12.5F);
   ASSERT_EQ(rec->explored.size(), 2U);
   EXPECT_EQ(rec->explored[0].id, "cold1");
   EXPECT_FLOAT_EQ(rec->explored[0].score, 0.61F);
@@ -1311,7 +1282,7 @@ TEST(NvecdClientSimProtocolTest, ExplainOffDoesNotWaitForABlock) {
   ASSERT_TRUE(duplicate_result) << duplicate_result.error().message();
   EXPECT_EQ(*duplicate_result, response.substr(0, response.size() - 2));
 
-  const auto result = client.Sim("explain=on", 1, "vectors");
+  const auto result = client.Sim("explain=on", 1, SearchMode::kVectors);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->results.size(), 1U);
   EXPECT_EQ(result->results[0].id, "item");
@@ -1336,14 +1307,17 @@ TEST(NvecdClientFramingTest, RecAndTopRepliesAreReadWholeWithAndWithoutBlocks) {
   ASSERT_TRUE(client.EnableDebug());
 
   RecOptions explained_options;
-  explained_options.search.explain = true;
-  const auto rec = client.Rec("reader", 2, "events", explained_options);
+  explained_options.explain = true;
+  const auto rec = client.Rec("reader", 2, SearchMode::kEvents, explained_options);
   ASSERT_TRUE(rec) << rec.error().message();
   ASSERT_EQ(rec->results.size(), 1U);
   ASSERT_EQ(rec->explain.size(), 1U);
-  EXPECT_EQ(rec->explain[0], "item event_score=0.75");
+  EXPECT_EQ(rec->explain[0].id, "item");
+  EXPECT_EQ(rec->explain[0].event_score, 0.75F);
+  ASSERT_TRUE(rec->debug.has_value());
+  EXPECT_EQ(rec->debug->mode, "events");
 
-  const auto empty_rec = client.Rec("reader", 2, "events", explained_options);
+  const auto empty_rec = client.Rec("reader", 2, SearchMode::kEvents, explained_options);
   ASSERT_TRUE(empty_rec) << empty_rec.error().message();
   EXPECT_TRUE(empty_rec->results.empty());
   EXPECT_TRUE(empty_rec->explain.empty());
@@ -1351,7 +1325,8 @@ TEST(NvecdClientFramingTest, RecAndTopRepliesAreReadWholeWithAndWithoutBlocks) {
   const auto top = client.Top(4);
   ASSERT_TRUE(top) << top.error().message();
   EXPECT_TRUE(top->results.empty());
-  EXPECT_EQ(top->mode, "popularity");
+  ASSERT_TRUE(top->debug.has_value());
+  EXPECT_EQ(top->debug->mode, "popularity");
 
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 4U);
@@ -1373,9 +1348,9 @@ TEST(NvecdClientConfigTest, NumericWireAndResponseParsingIgnoreGlobalDecimalLoca
   ASSERT_TRUE(client.Connect());
 
   ASSERT_TRUE(client.Vecset("item", {0.25F}));
-  SearchOptions options;
+  SimvOptions options;
   options.min_score = 0.375F;
-  const auto result = client.Simv({0.5F}, 1, "vectors", options);
+  const auto result = client.Simv({0.5F}, 1, options);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->results.size(), 1U);
   EXPECT_FLOAT_EQ(result->results[0].score, 0.75F);
@@ -1433,7 +1408,7 @@ TEST(NvecdClientSaveTest, SnapshotCommandsOutlastTheConfiguredTimeoutAndRestoreI
 
   const auto info = client.SendCommand("INFO");
   ASSERT_FALSE(info);
-  EXPECT_EQ(info.error().code(), ErrorCode::kClientTimeout) << info.error().message();
+  EXPECT_EQ(info.error().code(), ErrorCode::kTimeout) << info.error().message();
 }
 
 TEST(NvecdClientErrorParsingTest, ErrorBodyKeepsRepliesWithoutTheErrorPrefixWhole) {
@@ -1442,32 +1417,14 @@ TEST(NvecdClientErrorParsingTest, ErrorBodyKeepsRepliesWithoutTheErrorPrefixWhol
   EXPECT_EQ(transport::ErrorBody("-ERR unauthorized"), "-ERR unauthorized");
 }
 
-TEST(NvecdClientValidationTest, SimvRejectsModesItCannotSend) {
-  // SIMV carries no mode on the wire, so any mode but vectors would only be
-  // echoed back as a label for a search that never ran in that mode.
-  NvecdClient client(ClientConfig{});
-  const std::vector<float> query = {1.0F, 0.0F, 0.0F};
-
-  for (const char* mode : {"fusion", "events", "bogus"}) {
-    const auto rejected = client.Simv(query, 10, mode);
-    ASSERT_FALSE(rejected) << mode;
-    EXPECT_EQ(rejected.error().code(), ErrorCode::kClientInvalidArgument) << mode;
-  }
-  for (const char* mode : {"", "vectors"}) {
-    const auto accepted = client.Simv(query, 10, mode);
-    ASSERT_FALSE(accepted) << mode;
-    EXPECT_EQ(accepted.error().code(), ErrorCode::kClientNotConnected) << mode;
-  }
-}
-
 TEST(NvecdClientErrorParsingTest, EveryMethodSurvivesTheDocumentedErrorShapes) {
   // A bare "ERROR" is five bytes. Taking the body as substr(6) threw
   // std::out_of_range straight out of a library whose contract is to report
   // failures through Expected and never throw - across the C ABI that is
-  // undefined behaviour. The three prefixes the client documents as errors
-  // must all reach the caller as kClientServerError, whichever method parsed
-  // them, so that a non-conforming peer or a corrupted stream cannot make one
-  // method behave differently from another.
+  // undefined behaviour. A reply without a known class token reaches the
+  // caller as kUnknownServerError with its first word as the context,
+  // whichever method parsed it, so that a non-conforming peer or a corrupted
+  // stream cannot make one method behave differently from another.
   nvecd::testing::CannedResponseServer server(
       {"ERROR\r\n", "-ERR unauthorized\r\n", "(error) broken\r\n", "ERROR\r\n", "ERROR NOTFOUND Item not found\r\n"});
   ASSERT_GT(server.Port(), 0);
@@ -1480,30 +1437,34 @@ TEST(NvecdClientErrorParsingTest, EveryMethodSurvivesTheDocumentedErrorShapes) {
 
   const auto vecset = client.Vecset("item", {1.0F, 0.0F, 0.0F});
   ASSERT_FALSE(vecset);
-  EXPECT_EQ(vecset.error().code(), ErrorCode::kClientServerError);
+  EXPECT_EQ(vecset.error().code(), ErrorCode::kUnknownServerError);
   EXPECT_EQ(vecset.error().message(), "ERROR") << "a body-less error keeps its text instead of reading past the end";
+  EXPECT_EQ(vecset.error().context(), "ERROR");
 
   const auto info = client.Info();
   ASSERT_FALSE(info);
-  EXPECT_EQ(info.error().code(), ErrorCode::kClientServerError)
+  EXPECT_EQ(info.error().code(), ErrorCode::kUnknownServerError)
       << "-ERR is a documented error shape, not a protocol error";
   EXPECT_EQ(info.error().message(), "-ERR unauthorized");
+  EXPECT_EQ(info.error().context(), "-ERR");
 
   const auto get_config = client.GetConfig();
   ASSERT_FALSE(get_config);
-  EXPECT_EQ(get_config.error().code(), ErrorCode::kClientServerError);
+  EXPECT_EQ(get_config.error().code(), ErrorCode::kUnknownServerError);
   EXPECT_EQ(get_config.error().message(), "(error) broken");
+  EXPECT_EQ(get_config.error().context(), "(error)");
 
   const auto save = client.Save();
   ASSERT_FALSE(save);
-  EXPECT_EQ(save.error().code(), ErrorCode::kClientServerError);
+  EXPECT_EQ(save.error().code(), ErrorCode::kUnknownServerError);
   EXPECT_EQ(save.error().message(), "ERROR");
 
-  // The ordinary shape has its "ERROR " prefix stripped and keeps the class token.
+  // The ordinary shape maps its class token to a code and keeps only the text after it.
   const auto vecdel = client.Vecdel("item");
   ASSERT_FALSE(vecdel);
-  EXPECT_EQ(vecdel.error().code(), ErrorCode::kClientServerError);
-  EXPECT_EQ(vecdel.error().message(), "NOTFOUND Item not found");
+  EXPECT_EQ(vecdel.error().code(), ErrorCode::kNotFound);
+  EXPECT_EQ(vecdel.error().message(), "Item not found");
+  EXPECT_TRUE(vecdel.error().context().empty());
 
   client.Disconnect();
 }
@@ -1564,7 +1525,7 @@ TEST(NvecdClientConnectTest, UnresolvableHostFailsAsAConnectionFailure) {
   NvecdClient client(config);
   auto result = client.Connect();
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), ErrorCode::kClientConnectionFailed);
+  EXPECT_EQ(result.error().code(), ErrorCode::kConnectionFailed);
   // The message has to name the resolution failure: a caller that reads
   // "invalid address" looks for a typo in an address it never supplied.
   EXPECT_NE(result.error().message().find("Failed to resolve host"), std::string::npos)
@@ -1613,7 +1574,7 @@ TEST_F(NvecdClientTest, EventSuccess) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  auto result = client.Event("ctx123", "ADD", "vec456", 95);  // NOLINT
+  auto result = client.Event("ctx123", EventType::kAdd, "vec456", 95);  // NOLINT
   EXPECT_TRUE(result) << "Event failed: " << result.error().message();
 }
 
@@ -1625,7 +1586,7 @@ TEST_F(NvecdClientTest, EventInvalidScore) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  auto result = client.Event("ctx123", "ADD", "vec456", 150);  // NOLINT - invalid score
+  auto result = client.Event("ctx123", EventType::kAdd, "vec456", 150);  // NOLINT - invalid score
   EXPECT_FALSE(result);
 }
 
@@ -1692,10 +1653,9 @@ TEST_F(NvecdClientTest, SimSuccess) {
   ASSERT_TRUE(vec2_result) << "Vecset vec2 failed: " << vec2_result.error().message();
 
   // Search
-  auto result = client.Sim("vec1", 10, "vectors");  // NOLINT
+  auto result = client.Sim("vec1", 10, SearchMode::kVectors);  // NOLINT
   ASSERT_TRUE(result) << "Sim failed: " << result.error().message();
 
-  EXPECT_EQ(result->mode, "vectors");
   EXPECT_GE(result->results.size(), 1) << "Expected at least vec2 in results";
   if (!result->results.empty()) {
     EXPECT_EQ(result->results[0].id, "vec2");  // vec2 should be most similar (self is skipped)
@@ -1710,7 +1670,7 @@ TEST_F(NvecdClientTest, SimUnknownIdIsEmpty) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  auto result = client.Sim("nonexistent", 10, "vectors");  // NOLINT
+  auto result = client.Sim("nonexistent", 10, SearchMode::kVectors);  // NOLINT
   ASSERT_TRUE(result) << result.error().message();
   EXPECT_TRUE(result->results.empty());
 }
@@ -1733,11 +1693,10 @@ TEST_F(NvecdClientTest, SimvSuccess) {
   ASSERT_TRUE(vec1_result) << "Vecset vec1 failed: " << vec1_result.error().message();
 
   // Search by vector
-  std::vector<float> query = {0.9F, 0.1F, 0.0F};    // NOLINT
-  auto result = client.Simv(query, 10, "vectors");  // NOLINT
+  std::vector<float> query = {0.9F, 0.1F, 0.0F};  // NOLINT
+  auto result = client.Simv(query, 10);           // NOLINT
   ASSERT_TRUE(result) << "Simv failed: " << result.error().message();
 
-  EXPECT_EQ(result->mode, "vectors");
   EXPECT_GE(result->results.size(), 1);
   if (!result->results.empty()) {
     EXPECT_EQ(result->results[0].id, "vec1");
@@ -1760,7 +1719,7 @@ TEST_F(NvecdClientTest, MetasetSuccess) {
   std::vector<float> vec = {0.1F, 0.2F, 0.3F};
   ASSERT_TRUE(client.Vecset("item1", vec));
 
-  auto result = client.Metaset("item1", "category:electronics,active:true");
+  auto result = client.Metaset("item1", Metadata{{"category", std::string("electronics")}, {"active", true}});
   EXPECT_TRUE(result) << "Metaset failed: " << result.error().message();
 }
 
@@ -1773,7 +1732,7 @@ TEST_F(NvecdClientTest, MetasetWithoutVectorSucceeds) {
   ASSERT_TRUE(client.Connect());
 
   // Metadata belongs to the item, so no VECSET is required first.
-  auto result = client.Metaset("ghost", "category:electronics");
+  auto result = client.Metaset("ghost", Metadata{{"category", std::string("electronics")}});
   EXPECT_TRUE(result) << "Metaset failed: " << result.error().message();
 }
 
@@ -1789,12 +1748,12 @@ TEST_F(NvecdClientTest, MetasetEnablesFilteredSim) {
   std::vector<float> vec2 = {0.9F, 0.1F, 0.0F};  // NOLINT
   ASSERT_TRUE(client.Vecset("vec1", vec1));
   ASSERT_TRUE(client.Vecset("vec2", vec2));
-  ASSERT_TRUE(client.Metaset("vec2", "category:books"));
+  ASSERT_TRUE(client.Metaset("vec2", Metadata{{"category", std::string("books")}}));
 
   // Filter to a category vec2 does not have — vec2 must be excluded.
-  SearchOptions options;
+  SimOptions options;
   options.filter = "category:music";
-  auto result = client.Sim("vec1", 10, "vectors", options);  // NOLINT
+  auto result = client.Sim("vec1", 10, SearchMode::kVectors, options);  // NOLINT
   ASSERT_TRUE(result) << "Sim failed: " << result.error().message();
   for (const auto& item : result->results) {
     EXPECT_NE(item.id, "vec2") << "vec2 should be filtered out by category:music";
@@ -1802,7 +1761,7 @@ TEST_F(NvecdClientTest, MetasetEnablesFilteredSim) {
 
   // The matching filter must return vec2, which fails if METASET stored nothing.
   options.filter = "category:books";
-  auto matching = client.Sim("vec1", 10, "vectors", options);  // NOLINT
+  auto matching = client.Sim("vec1", 10, SearchMode::kVectors, options);  // NOLINT
   ASSERT_TRUE(matching) << "Sim failed: " << matching.error().message();
   ASSERT_EQ(matching->results.size(), 1U);
   EXPECT_EQ(matching->results[0].id, "vec2");
@@ -1863,6 +1822,8 @@ TEST_F(NvecdClientTest, CacheCommands) {
   auto stats = client.CacheStats();
   ASSERT_TRUE(stats) << "CacheStats failed: " << stats.error().message();
   EXPECT_NE(stats->find("CACHE_STATS"), std::string::npos);
+  auto typed_stats = client.GetCacheStatistics();
+  ASSERT_TRUE(typed_stats) << "GetCacheStatistics failed: " << typed_stats.error().message();
 
   EXPECT_TRUE(client.CacheClear()) << "CacheClear failed";
   EXPECT_TRUE(client.CacheEnable()) << "CacheEnable failed";
@@ -1895,7 +1856,7 @@ TEST(NvecdClientSimpleResponseTest, PlusOkIsNotASuccessStatus) {
 
   const auto result = client.Auth("secret");
   ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), ErrorCode::kClientProtocolError);
+  EXPECT_EQ(result.error().code(), ErrorCode::kProtocolError);
   client.Disconnect();
 }
 
@@ -1910,7 +1871,7 @@ TEST(NvecdClientSimpleResponseTest, SuccessStatusRequiresATokenBoundary) {
 
     const auto result = client.Vecdel("item");
     ASSERT_FALSE(result) << reply;
-    EXPECT_EQ(result.error().code(), ErrorCode::kClientProtocolError) << reply;
+    EXPECT_EQ(result.error().code(), ErrorCode::kProtocolError) << reply;
     client.Disconnect();
   }
 }
@@ -1930,6 +1891,10 @@ TEST_F(NvecdClientTest, DumpStatusSuccess) {
   auto result = client.DumpStatus();
   ASSERT_TRUE(result) << "DumpStatus failed: " << result.error().message();
   EXPECT_NE(result->find("status:"), std::string::npos);
+
+  auto typed = client.GetDumpStatus();
+  ASSERT_TRUE(typed) << "GetDumpStatus failed: " << typed.error().message();
+  EXPECT_EQ(typed->status, DumpState::kIdle) << "lock mode has no background writer";
 }
 
 //
@@ -1952,9 +1917,9 @@ TEST_F(NvecdClientTest, SimvWithMinScoreOption) {
   // A high min_score must exclude the orthogonal/low-score item. This only
   // works if the client actually serialized "min_score=" into the SIMV command.
   std::vector<float> query = {1.0F, 0.0F, 0.0F};
-  SearchOptions options;
-  options.min_score = 0.99F;                                 // NOLINT
-  auto result = client.Simv(query, 10, "vectors", options);  // NOLINT
+  SimvOptions options;
+  options.min_score = 0.99F;                      // NOLINT
+  auto result = client.Simv(query, 10, options);  // NOLINT
   ASSERT_TRUE(result) << "Simv failed: " << result.error().message();
   for (const auto& item : result->results) {
     EXPECT_GE(item.score, 0.99F) << "min_score filter was not applied server-side";
@@ -1983,7 +1948,7 @@ TEST_F(NvecdClientTest, FloatPrecisionRoundTrips) {
 
   // Query with the exact same components. If serialization round-trips, the
   // normalized self-similarity is ~1.0.
-  auto result = client.Simv(precise, 5, "vectors");  // NOLINT
+  auto result = client.Simv(precise, 5);  // NOLINT
   ASSERT_TRUE(result) << "Simv failed: " << result.error().message();
   ASSERT_FALSE(result->results.empty());
   bool found = false;
@@ -2033,12 +1998,12 @@ TEST_F(NvecdClientTest, InfoParsesRealKeysToNonZero) {
   ASSERT_TRUE(client.Vecset("metric_item", vec));
   // Two distinct items in one context register a co-occurrence pair, so
   // tracked_ids becomes non-zero.
-  ASSERT_TRUE(client.Event("ctxA", "ADD", "metric_item", 50));   // NOLINT
-  ASSERT_TRUE(client.Event("ctxA", "ADD", "metric_item2", 60));  // NOLINT
+  ASSERT_TRUE(client.Event("ctxA", EventType::kAdd, "metric_item", 50));   // NOLINT
+  ASSERT_TRUE(client.Event("ctxA", EventType::kAdd, "metric_item2", 60));  // NOLINT
   // A deleted item, and one event the server drops because of it.
-  ASSERT_TRUE(client.Event("ctxB", "ADD", "metric_doomed", 40));  // NOLINT
+  ASSERT_TRUE(client.Event("ctxB", EventType::kAdd, "metric_doomed", 40));  // NOLINT
   ASSERT_TRUE(client.Itemdel("metric_doomed"));
-  ASSERT_TRUE(client.Event("ctxB", "ADD", "metric_doomed", 40));  // NOLINT
+  ASSERT_TRUE(client.Event("ctxB", EventType::kAdd, "metric_doomed", 40));  // NOLINT
 
   auto result = client.Info();
   ASSERT_TRUE(result) << "Info failed: " << result.error().message();
@@ -2097,7 +2062,7 @@ TEST_F(NvecdClientTest, DebugSimilarityConsumesBlockBeforeNextCommand) {
   ASSERT_TRUE(client.Vecset("debug_b", {0.9F, 0.1F, 0.0F}));
   ASSERT_TRUE(client.EnableDebug());
 
-  auto similarity = client.Sim("debug_a", 1, "vectors");
+  auto similarity = client.Sim("debug_a", 1, SearchMode::kVectors);
   ASSERT_TRUE(similarity) << similarity.error().message();
   ASSERT_EQ(similarity->results.size(), 1U);
 
@@ -2147,11 +2112,11 @@ TEST_F(NvecdClientTest, VerifyAcceptsAValidSnapshotAndRejectsAMissingFile) {
   ASSERT_TRUE(save_result) << save_result.error().message();
   ASSERT_TRUE(save_result->completed);
 
-  auto verified = client.Verify(save_result->filepath);
+  auto verified = client.DumpVerify(save_result->filepath);
   ASSERT_TRUE(verified) << verified.error().message();
-  EXPECT_NE(verified->find("DUMP_VERIFIED"), std::string::npos) << *verified;
 
-  auto missing = client.Verify("no_such_snapshot.dmp");
+  auto missing = client.DumpVerify("no_such_snapshot.dmp");
   ASSERT_FALSE(missing);
-  EXPECT_EQ(missing.error().code(), ErrorCode::kClientServerError);
+  ASSERT_EQ(utils::ClassifyErrorCode(utils::ErrorCode::kStorageFileNotFound), utils::ErrorClass::kNotFound);
+  EXPECT_EQ(missing.error().code(), ErrorCode::kNotFound) << missing.error().message();
 }

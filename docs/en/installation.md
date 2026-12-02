@@ -151,7 +151,7 @@ The default prefix is `/usr/local`. Installed files:
 |---|---|
 | `bin/nvecd`, `bin/nvecd-cli` | The server and the CLI |
 | `lib/libnvecdclient.*` | The shared client library |
-| `include/nvecd/` | `nvecdclient.h`, `nvecdclient_c.h`, and `utils/error.h`, `utils/expected.h` |
+| `include/nvecd/` | `nvecdclient.h`, `nvecdclient_c.h`, and `client/error.h`, `utils/error.h`, `utils/expected.h` |
 | `lib/cmake/nvecd/` | The CMake package, exporting the `nvecd::client` target |
 | `etc/nvecd/config.yaml.example` | The annotated example configuration, installed as a sample |
 | `etc/nvecd/config-schema.json` | The schema the server validates configuration against |

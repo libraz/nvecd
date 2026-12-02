@@ -189,17 +189,6 @@ constexpr ErrorClass ClassifyErrorCode(ErrorCode code) {
     case ErrorCode::kNetworkAddressInUse:
     case ErrorCode::kReplicationLinkLost:
     case ErrorCode::kReplicationProtocolError:
-    case ErrorCode::kClientNotConnected:
-    case ErrorCode::kClientConnectionFailed:
-    case ErrorCode::kClientSendFailed:
-    case ErrorCode::kClientReceiveFailed:
-    case ErrorCode::kClientTimeout:
-    case ErrorCode::kClientAlreadyConnected:
-    case ErrorCode::kClientConnectionClosed:
-    case ErrorCode::kClientInvalidArgument:
-    case ErrorCode::kClientServerError:
-    case ErrorCode::kClientProtocolError:
-    case ErrorCode::kClientReadOnly:
     case ErrorCode::kCacheCompressionFailed:
     case ErrorCode::kCacheDecompressionFailed:
       return ErrorClass::kInternal;

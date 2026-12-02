@@ -29,7 +29,7 @@ namespace nvecd::utils {
  * - 4000-4999: Vector/Similarity errors
  * - 5000-5999: Storage/Snapshot errors
  * - 6000-6999: Network/Server errors
- * - 7000-7999: Client errors
+ * - 7000-7999: Client errors (client::ErrorCode in client/error.h)
  * - 8000-8999: Cache errors
  */
 enum class ErrorCode : std::uint16_t {
@@ -121,26 +121,13 @@ enum class ErrorCode : std::uint16_t {
   kServerBusy = 6028,                    ///< Connection limit reached
   kServerShuttingDown = 6029,            ///< Server is shutting down
 
-  // ===== Client Errors (7000-7999) =====
-  kClientNotConnected = 7000,      ///< Client not connected
-  kClientConnectionFailed = 7001,  ///< Failed to connect to server
-  kClientSendFailed = 7002,        ///< Failed to send request
-  kClientReceiveFailed = 7003,     ///< Failed to receive response
-  kClientTimeout = 7005,           ///< Client operation timed out
-  kClientAlreadyConnected = 7006,  ///< Already connected
-  kClientConnectionClosed = 7008,  ///< Connection closed by server
-  kClientInvalidArgument = 7009,   ///< Invalid argument provided
-  kClientServerError = 7010,       ///< Server returned an error
-  kClientProtocolError = 7011,     ///< Protocol error or unexpected response format
-  kClientReadOnly = 7012,          ///< Writes stayed refused as read-only until the retry deadline
-
   // ===== Cache Errors (8000-8999) =====
   kCacheCompressionFailed = 8002,    ///< Cache compression failed
   kCacheDecompressionFailed = 8003,  ///< Cache decompression failed
 };
 
 /// Every ErrorCode enumerator, in declaration order.
-inline constexpr std::array<ErrorCode, 87> kAllErrorCodes = {
+inline constexpr std::array<ErrorCode, 76> kAllErrorCodes = {
     ErrorCode::kSuccess,
     ErrorCode::kInvalidArgument,
     ErrorCode::kNotImplemented,
@@ -215,17 +202,6 @@ inline constexpr std::array<ErrorCode, 87> kAllErrorCodes = {
     ErrorCode::kMemoryLimitReached,
     ErrorCode::kServerBusy,
     ErrorCode::kServerShuttingDown,
-    ErrorCode::kClientNotConnected,
-    ErrorCode::kClientConnectionFailed,
-    ErrorCode::kClientSendFailed,
-    ErrorCode::kClientReceiveFailed,
-    ErrorCode::kClientTimeout,
-    ErrorCode::kClientAlreadyConnected,
-    ErrorCode::kClientConnectionClosed,
-    ErrorCode::kClientInvalidArgument,
-    ErrorCode::kClientServerError,
-    ErrorCode::kClientProtocolError,
-    ErrorCode::kClientReadOnly,
     ErrorCode::kCacheCompressionFailed,
     ErrorCode::kCacheDecompressionFailed,
 };
@@ -396,30 +372,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Server busy";
     case ErrorCode::kServerShuttingDown:
       return "Server shutting down";
-
-    // Client
-    case ErrorCode::kClientNotConnected:
-      return "Not connected";
-    case ErrorCode::kClientConnectionFailed:
-      return "Connection failed";
-    case ErrorCode::kClientSendFailed:
-      return "Send failed";
-    case ErrorCode::kClientReceiveFailed:
-      return "Receive failed";
-    case ErrorCode::kClientTimeout:
-      return "Timeout";
-    case ErrorCode::kClientAlreadyConnected:
-      return "Already connected";
-    case ErrorCode::kClientConnectionClosed:
-      return "Connection closed";
-    case ErrorCode::kClientInvalidArgument:
-      return "Invalid argument";
-    case ErrorCode::kClientServerError:
-      return "Server error";
-    case ErrorCode::kClientProtocolError:
-      return "Protocol error";
-    case ErrorCode::kClientReadOnly:
-      return "Read-only";
 
     // Cache
     case ErrorCode::kCacheCompressionFailed:

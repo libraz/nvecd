@@ -285,6 +285,10 @@ install(FILES
   utils/expected.h
   DESTINATION include/nvecd/utils
 )
+install(FILES
+  client/error.h
+  DESTINATION include/nvecd/client
+)
 install(EXPORT nvecdTargets
   FILE nvecdTargets.cmake
   NAMESPACE nvecd::
