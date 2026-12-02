@@ -1444,9 +1444,9 @@ TEST(ReplicationProtocolTest, WriteStreamFixture) {
 
 TEST(ReplicationProtocolTest, GoldenStreamDecodesFrameByFrame) {
   const std::filesystem::path path(NVECD_REPLICATION_STREAM_V1_FIXTURE);
-  if (path.empty() || !std::filesystem::exists(path) || std::filesystem::file_size(path) == 0) {
-    GTEST_SKIP() << "golden stream not present";
-  }
+  // The fixture is committed; its absence means a broken checkout, not a reason to skip.
+  ASSERT_TRUE(!path.empty() && std::filesystem::exists(path) && std::filesystem::file_size(path) > 0)
+      << "golden stream missing: " << path;
   const Bytes stream = ReadFile(path);
 
   std::vector<FrameType> types;

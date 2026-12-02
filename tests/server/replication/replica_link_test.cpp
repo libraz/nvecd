@@ -868,9 +868,9 @@ TEST_F(ReplicaLinkTest, UnverifiableSnapshotFailsWithoutTouchingTheDataset) {
 
 TEST_F(ReplicaLinkTest, GoldenStreamApplies) {
   const fs::path fixture(NVECD_REPLICATION_STREAM_V1_FIXTURE);
-  if (fixture.empty() || !fs::exists(fixture) || fs::file_size(fixture) == 0) {
-    GTEST_SKIP() << "golden stream not present";
-  }
+  // The fixture is committed; its absence means a broken checkout, not a reason to skip.
+  ASSERT_TRUE(!fixture.empty() && fs::exists(fixture) && fs::file_size(fixture) > 0)
+      << "golden stream missing: " << fixture;
   const Bytes stream = ReadFileBytes(fixture);
   // Everything after the HELLO is what a primary sends.
   auto header = DecodeFrameHeader(stream.data());
