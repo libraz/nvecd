@@ -118,6 +118,15 @@ target_link_libraries(log_level_test
 )
 gtest_discover_tests(log_level_test)
 
+add_executable(flat_u32_map_test
+  utils/flat_u32_map_test.cpp
+)
+target_link_libraries(flat_u32_map_test
+  nvecd_utils
+  gtest_main
+)
+gtest_discover_tests(flat_u32_map_test)
+
 # Config tests
 add_executable(config_test
   config/config_test.cpp
@@ -150,6 +159,17 @@ target_link_libraries(runtime_variable_manager_test
   gtest_main
 )
 gtest_discover_tests(runtime_variable_manager_test)
+
+add_executable(replication_config_test
+  config/replication_config_test.cpp
+)
+target_link_libraries(replication_config_test
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_config_test)
 
 # Server tests
 add_executable(command_parser_test
@@ -395,6 +415,206 @@ target_link_libraries(wal_codec_test
 )
 gtest_discover_tests(wal_codec_test)
 
+# Replication and write admission
+add_executable(write_admission_test
+  server/write_admission_test.cpp
+)
+target_link_libraries(write_admission_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(write_admission_test)
+
+add_executable(memory_guard_test
+  server/memory_guard_test.cpp
+)
+target_link_libraries(memory_guard_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(memory_guard_test)
+
+add_executable(apply_replicated_test
+  server/apply_replicated_test.cpp
+)
+target_link_libraries(apply_replicated_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(apply_replicated_test)
+
+add_executable(replication_info_test
+  server/replication_info_test.cpp
+)
+target_link_libraries(replication_info_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_info_test)
+
+add_executable(replication_handler_test
+  server/handlers/replication_handler_test.cpp
+)
+target_link_libraries(replication_handler_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_handler_test)
+
+add_executable(replication_protocol_test
+  server/replication/protocol_test.cpp
+)
+target_link_libraries(replication_protocol_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+target_compile_definitions(replication_protocol_test PRIVATE
+  NVECD_REPLICATION_STREAM_V1_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/server/replication/fixtures/stream_v1.bin"
+)
+gtest_discover_tests(replication_protocol_test)
+
+add_executable(replication_state_file_test
+  server/replication/state_file_test.cpp
+)
+target_link_libraries(replication_state_file_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_state_file_test)
+
+add_executable(resync_decision_test
+  server/replication/resync_decision_test.cpp
+)
+target_link_libraries(resync_decision_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(resync_decision_test)
+
+add_executable(replication_source_test
+  server/replication/source_test.cpp
+)
+target_link_libraries(replication_source_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_source_test
+  PROPERTIES TIMEOUT 120
+)
+
+add_executable(replica_link_test
+  server/replication/replica_link_test.cpp
+)
+target_link_libraries(replica_link_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+target_compile_definitions(replica_link_test PRIVATE
+  NVECD_REPLICATION_STREAM_V1_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/server/replication/fixtures/stream_v1.bin"
+)
+gtest_discover_tests(replica_link_test
+  PROPERTIES TIMEOUT 120
+)
+
+add_executable(replication_manager_test
+  server/replication/manager_test.cpp
+)
+target_link_libraries(replication_manager_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_manager_test
+  PROPERTIES TIMEOUT 120
+)
+
 # Events tests
 add_executable(event_store_test
   events/event_store_test.cpp
@@ -404,6 +624,24 @@ target_link_libraries(event_store_test
   gtest_main
 )
 gtest_discover_tests(event_store_test)
+
+add_executable(event_store_memory_test
+  events/event_store_memory_test.cpp
+)
+target_link_libraries(event_store_memory_test
+  nvecd_events
+  gtest_main
+)
+gtest_discover_tests(event_store_memory_test)
+
+add_executable(item_id_table_test
+  events/item_id_table_test.cpp
+)
+target_link_libraries(item_id_table_test
+  nvecd_events
+  gtest_main
+)
+gtest_discover_tests(item_id_table_test)
 
 add_executable(item_lifecycle_test
   events/item_lifecycle_test.cpp
@@ -455,6 +693,15 @@ target_link_libraries(co_occurrence_index_test
   gtest_main
 )
 gtest_discover_tests(co_occurrence_index_test)
+
+add_executable(co_occurrence_memory_test
+  events/co_occurrence_memory_test.cpp
+)
+target_link_libraries(co_occurrence_memory_test
+  nvecd_events
+  gtest_main
+)
+gtest_discover_tests(co_occurrence_memory_test)
 
 add_executable(co_occurrence_temporal_test
   events/co_occurrence_temporal_test.cpp
@@ -526,6 +773,18 @@ target_link_libraries(hnsw_index_test
   gtest_main
 )
 gtest_discover_tests(hnsw_index_test PROPERTIES LABELS "sanitizer;concurrency")
+
+add_executable(hnsw_shared_matrix_test
+  vectors/hnsw_shared_matrix_test.cpp
+)
+target_link_libraries(hnsw_shared_matrix_test
+  nvecd_similarity
+  nvecd_vectors
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(hnsw_shared_matrix_test)
 
 add_executable(hnsw_visited_marks_test
   vectors/hnsw_visited_marks_test.cpp
@@ -794,6 +1053,25 @@ gtest_discover_tests(nvecdclient_test
   PROPERTIES LABELS "client"
 )
 
+add_executable(readonly_retry_test
+  client/readonly_retry_test.cpp
+)
+target_link_libraries(readonly_retry_test
+  nvecdclient
+  nvecd_server
+  nvecd_config
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(readonly_retry_test
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES LABELS "client"
+)
+
 add_executable(nvecdclient_c_test
   client/nvecdclient_c_test.cpp
 )
@@ -933,6 +1211,38 @@ target_link_libraries(wal_rotation_failure_test
   gtest_main
 )
 gtest_discover_tests(wal_rotation_failure_test
+  PROPERTIES TIMEOUT 30
+)
+
+add_executable(wal_reader_test
+  storage/wal_reader_test.cpp
+)
+target_link_libraries(wal_reader_test
+  nvecd_storage
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(wal_reader_test
+  PROPERTIES TIMEOUT 30
+)
+
+add_executable(wal_replication_test
+  storage/wal_replication_test.cpp
+)
+target_link_libraries(wal_replication_test
+  nvecd_storage
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(wal_replication_test
   PROPERTIES TIMEOUT 30
 )
 

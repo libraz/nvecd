@@ -41,9 +41,12 @@ add_library(nvecd_server STATIC
   server/handlers/variable_handler.cpp
   server/handlers/cache_handler.cpp
   server/handlers/dump_handler.cpp
+  server/handlers/replication_handler.cpp
   server/filter_parser.cpp
   server/rate_limiter.cpp
   server/request_dispatcher.cpp
+  server/write_admission.cpp
+  server/memory_guard.cpp
   server/wal_codec.cpp
   server/snapshot_scheduler.cpp
   server/snapshot_coordinator.cpp
@@ -51,6 +54,12 @@ add_library(nvecd_server STATIC
   server/http_body_parser.cpp
   server/http_server.cpp
   server/nvecd_server.cpp
+  server/replication/protocol.cpp
+  server/replication/state_file.cpp
+  server/replication/resync_decision.cpp
+  server/replication/source.cpp
+  server/replication/replica_link.cpp
+  server/replication/manager.cpp
 )
 target_link_libraries(nvecd_server PUBLIC
   nvecd_cache
@@ -184,6 +193,7 @@ add_library(nvecd_storage STATIC
   storage/snapshot_session.cpp
   storage/wal.cpp
   storage/wal_checkpoint.cpp
+  storage/wal_reader.cpp
 )
 target_link_libraries(nvecd_storage PUBLIC
   nvecd_config
