@@ -40,6 +40,12 @@
 
 namespace nvecd::similarity {
 
+/// @brief How two candidate lists are put on one scale before their weighted sum
+enum class FusionMethod : uint8_t {
+  kLinear,  ///< Min-max normalization of each list's scores
+  kRrf,     ///< (k + 1) / (k + rank), rank counted on the returned float scores
+};
+
 /**
  * @brief Options shared by every public search
  *
@@ -49,10 +55,12 @@ namespace nvecd::similarity {
  * metadata field; it changes which rows survive, never their scores.
  */
 struct SearchOptions {
-  vectors::MetadataFilter filter;                ///< Metadata filter (empty = none)
-  std::unordered_set<std::string> excluded_ids;  ///< Items never returned
-  std::optional<vectors::FieldCap> diversify;    ///< Per-value cap on one metadata field
-  bool explain = false;                          ///< Fill SearchResults::breakdown
+  vectors::MetadataFilter filter;                          ///< Metadata filter (empty = none)
+  std::unordered_set<std::string> excluded_ids;            ///< Items never returned
+  std::optional<vectors::FieldCap> diversify;              ///< Per-value cap on one metadata field
+  bool explain = false;                                    ///< Fill SearchResults::breakdown
+  events::EdgeNorm events_norm = events::EdgeNorm::kNone;  ///< Co-occurrence normalization of event scores
+  FusionMethod fusion = FusionMethod::kLinear;             ///< Scale used when both sources contribute
 };
 
 /// @brief Signal used to generate context recommendations
@@ -344,6 +352,15 @@ class SimilarityEngine {
    */
   static void NormalizeScores(std::vector<SimilarityResult>& results);
 
+  /**
+   * @brief Replace each score with (k + 1) / (k + rank), k = 60
+   *
+   * The rank is one plus the number of rows with a strictly greater score, so
+   * equal scores share a rank. @p results must be ordered by non-increasing
+   * score; the order among equal scores does not matter and is not changed.
+   */
+  static void ReciprocalRankScores(std::vector<SimilarityResult>& results);
+
   /// Candidate fetch of a single-source search: score-ordered, already admitted.
   using CandidateFetch = std::function<utils::Expected<std::vector<SimilarityResult>, utils::Error>(int fetch_k)>;
 
@@ -390,16 +407,17 @@ class SimilarityEngine {
   /**
    * @brief Normalize, weight and sum two candidate lists
    *
-   * @param event_results Event candidates (raw scores)
-   * @param vector_results Vector candidates (raw scores)
+   * @param event_results Event candidates (raw scores, non-increasing)
+   * @param vector_results Vector candidates (raw scores, non-increasing)
    * @param alpha Configured vector weight
    * @param beta Configured event weight
    * @param explain Record a breakdown for every fused candidate
+   * @param method Scale applied to each list when both contribute; a lone list keeps its raw scores
    * @return Every fused candidate, sorted, with the aligned breakdown when explain
    */
   static SearchResults FuseCandidates(std::vector<SimilarityResult> event_results,
                                       std::vector<SimilarityResult> vector_results, float alpha, float beta,
-                                      bool explain);
+                                      bool explain, FusionMethod method);
 
   /// @brief Keep the top-k fused rows and their aligned explanations
   SearchResults SelectFusionResults(SearchResults fused, int top_k, const SearchOptions& options) const;

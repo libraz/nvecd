@@ -126,7 +126,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   events::WeightedNeighborSums weighted_events;
   std::vector<SimilarityResult> event_rows;
   if (use_events) {
-    weighted_events = co_index_->GetWeightedNeighborSums(seeds, options.explain);
+    weighted_events = co_index_->GetWeightedNeighborSums(seeds, options.explain, options.events_norm);
     event_rows.reserve(weighted_events.sums.size());
     for (const auto& [item_id, score] : weighted_events.sums) {
       if (Admits(item_id, rec_options)) {
@@ -247,7 +247,8 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
                : static_cast<size_t>(rounded_count);
   });
 
-  auto fused = FuseCandidates(std::move(event_candidates), std::move(vector_rows), alpha, beta, options.explain);
+  auto fused =
+      FuseCandidates(std::move(event_candidates), std::move(vector_rows), alpha, beta, options.explain, options.fusion);
   auto results = SelectFusionResults(std::move(fused), top_k, options);
   add_seed_explanations(results);
   return results;

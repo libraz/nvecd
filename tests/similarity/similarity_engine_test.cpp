@@ -18,6 +18,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "../utils/item_store_probes.h"
@@ -97,6 +98,59 @@ SearchOptions WithFilter(vectors::MetadataFilter filter) {
   SearchOptions options;
   options.filter = std::move(filter);
   return options;
+}
+
+SearchOptions Ranking(events::EdgeNorm events_norm, FusionMethod fusion) {
+  SearchOptions options;
+  options.events_norm = events_norm;
+  options.fusion = fusion;
+  return options;
+}
+
+const char* NormName(events::EdgeNorm norm) {
+  return norm == events::EdgeNorm::kNone ? "none" : "popularity";
+}
+
+const char* FusionName(FusionMethod fusion) {
+  return fusion == FusionMethod::kLinear ? "linear" : "rrf";
+}
+
+/// Same ids in the same order with bitwise-equal scores.
+void ExpectSameRows(const SearchResults& actual, const SearchResults& expected) {
+  ASSERT_EQ(actual.results.size(), expected.results.size());
+  for (size_t row = 0; row < actual.results.size(); ++row) {
+    EXPECT_EQ(actual.results[row].item_id, expected.results[row].item_id) << "row " << row;
+    EXPECT_EQ(actual.results[row].score, expected.results[row].score) << "row " << row;
+  }
+}
+
+/// Expected ids in order, each score within 1e-6 of its hand-computed value.
+void ExpectRowsNear(const SearchResults& actual, const std::vector<std::pair<std::string, double>>& expected) {
+  ASSERT_EQ(actual.results.size(), expected.size());
+  for (size_t row = 0; row < expected.size(); ++row) {
+    EXPECT_EQ(actual.results[row].item_id, expected[row].first) << "row " << row;
+    EXPECT_NEAR(actual.results[row].score, expected[row].second, 1e-6) << expected[row].first;
+  }
+}
+
+/// Events rank q's row A > B > C; only q, B and D have vectors, and B is closer to q than D.
+void SetRrfInput(events::CoOccurrenceIndex& co_index, vectors::VectorStore& vector_store, double score_b) {
+  ASSERT_TRUE(co_index.SetScore("q", "A", 3.0).has_value());
+  ASSERT_TRUE(co_index.SetScore("q", "B", score_b).has_value());
+  ASSERT_TRUE(co_index.SetScore("q", "C", 1.0).has_value());
+  ASSERT_TRUE(vector_store.SetVector("q", {1.0F, 0.0F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store.SetVector("B", {0.9F, 0.1F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store.SetVector("D", {0.5F, 0.5F, 0.0F}).has_value());
+}
+
+float ScoreOf(const SearchResults& searched, const std::string& item_id) {
+  for (const auto& result : searched.results) {
+    if (result.item_id == item_id) {
+      return result.score;
+    }
+  }
+  ADD_FAILURE() << item_id << " not returned";
+  return 0.0F;
 }
 
 // Helper to create configs
@@ -1622,6 +1676,157 @@ TEST_F(SimilarityEngineTest, IdenticalScoresAreDeterministicallyOrdered) {
 }
 
 // ============================================================================
+// Reciprocal rank fusion
+// ============================================================================
+
+// Fixture weights normalize to events 0.4 and vectors 0.6. Events list [A, B, C],
+// vectors list [B, D]; each row adds w * 61 / (60 + rank) per list it appears in.
+TEST_F(SimilarityEngineTest, RrfScoreIsTheWeightedReciprocalRankSum) {
+  SetRrfInput(*co_index_, *vector_store_, 2.0);
+  auto fused = engine_->SearchByIdFusion("q", 10, false, Ranking(events::EdgeNorm::kNone, FusionMethod::kRrf));
+  ASSERT_TRUE(fused.has_value()) << fused.error().message();
+  ExpectRowsNear(*fused, {
+                             {"B", 0.4 * 61.0 / 62.0 + 0.6 * 61.0 / 61.0},  // 0.99355
+                             {"D", 0.6 * 61.0 / 62.0},                      // 0.59032
+                             {"A", 0.4 * 61.0 / 61.0},                      // 0.4
+                             {"C", 0.4 * 61.0 / 63.0},                      // 0.38730
+                         });
+}
+
+// A and B share the top co-occurrence, so both take events rank 1 and C takes rank 3.
+TEST_F(SimilarityEngineTest, RrfGivesEqualScoresTheSameRank) {
+  SetRrfInput(*co_index_, *vector_store_, 3.0);
+  auto fused = engine_->SearchByIdFusion("q", 10, false, Ranking(events::EdgeNorm::kNone, FusionMethod::kRrf));
+  ASSERT_TRUE(fused.has_value()) << fused.error().message();
+  ExpectRowsNear(*fused, {
+                             {"B", 0.4 * 61.0 / 61.0 + 0.6 * 61.0 / 61.0},  // 1.0
+                             {"D", 0.6 * 61.0 / 62.0},                      // 0.59032
+                             {"A", 0.4 * 61.0 / 61.0},                      // 0.4
+                             {"C", 0.4 * 61.0 / 63.0},                      // 0.38730
+                         });
+}
+
+TEST_F(SimilarityEngineTest, RrfIgnoresScoreMagnitude) {
+  SetRrfInput(*co_index_, *vector_store_, 2.0);
+  const SearchOptions rrf = Ranking(events::EdgeNorm::kNone, FusionMethod::kRrf);
+  const SearchOptions linear = Ranking(events::EdgeNorm::kNone, FusionMethod::kLinear);
+  auto rrf_before = engine_->SearchByIdFusion("q", 10, false, rrf);
+  auto linear_before = engine_->SearchByIdFusion("q", 10, false, linear);
+  ASSERT_TRUE(rrf_before.has_value() && linear_before.has_value());
+
+  // A stays first on q's row at a thousand times its score.
+  ASSERT_TRUE(co_index_->SetScore("q", "A", 3000.0).has_value());
+  auto rrf_after = engine_->SearchByIdFusion("q", 10, false, rrf);
+  auto linear_after = engine_->SearchByIdFusion("q", 10, false, linear);
+  ASSERT_TRUE(rrf_after.has_value() && linear_after.has_value());
+
+  ExpectSameRows(*rrf_after, *rrf_before);
+  // Min-max moves B's events value from (2 - 1) / (3 - 1) to (2 - 1) / (3000 - 1).
+  EXPECT_NE(ScoreOf(*linear_after, "B"), ScoreOf(*linear_before, "B"));
+}
+
+TEST_F(SimilarityEngineTest, RrfWithOneSourceEqualsThatSourceAlone) {
+  // q has co-occurrence and no vector (c and d tie on q's row); v has a vector and no co-occurrence.
+  std::vector<events::Event> events = {{"q", 1, 1000}, {"a", 5, 1001}, {"b", 3, 1002}, {"c", 2, 1003}, {"d", 2, 1004}};
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
+  ASSERT_TRUE(vector_store_->SetVector("v", {1.0F, 0.0F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("w", {0.8F, 0.6F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("x", {0.6F, 0.8F, 0.0F}).has_value());
+
+  for (const auto norm : {events::EdgeNorm::kNone, events::EdgeNorm::kPopularity}) {
+    SCOPED_TRACE(NormName(norm));
+    const SearchOptions rrf = Ranking(norm, FusionMethod::kRrf);
+
+    auto fused_events = engine_->SearchByIdFusion("q", 10, false, rrf);
+    auto events_alone = engine_->SearchByIdEvents("q", 10, rrf);
+    ASSERT_TRUE(fused_events.has_value() && events_alone.has_value());
+    ASSERT_EQ(events_alone->results.size(), 4U);
+    ExpectSameRows(*fused_events, *events_alone);
+
+    auto fused_vectors = engine_->SearchByIdFusion("v", 10, false, rrf);
+    auto vectors_alone = engine_->SearchByIdVectors("v", 10, rrf);
+    ASSERT_TRUE(fused_vectors.has_value() && vectors_alone.has_value());
+    ASSERT_EQ(vectors_alone->results.size(), 2U);
+    ExpectSameRows(*fused_vectors, *vectors_alone);
+  }
+
+  // With diversify the row sets may differ: fusion never widens its fetch, a single source does.
+  vectors::MetadataStore metadata;
+  metadata.Set("a", {{"group", std::string("x")}});
+  metadata.Set("b", {{"group", std::string("x")}});
+  metadata.Set("c", {{"group", std::string("y")}});
+  metadata.Set("d", {{"group", std::string("y")}});
+  engine_.reset();
+  SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), similarity_config_, vectors_config_,
+                          &metadata);
+  for (const auto norm : {events::EdgeNorm::kNone, events::EdgeNorm::kPopularity}) {
+    SCOPED_TRACE(NormName(norm));
+    SearchOptions options = Ranking(norm, FusionMethod::kRrf);
+    options.diversify = vectors::FieldCap{"group", 1};
+    auto fused = engine.SearchByIdFusion("q", 2, false, options);
+    auto alone = engine.SearchByIdEvents("q", 2, options);
+    ASSERT_TRUE(fused.has_value() && alone.has_value());
+    size_t shared = 0;
+    for (const auto& row : fused->results) {
+      auto match = std::find_if(alone->results.begin(), alone->results.end(),
+                                [&row](const SimilarityResult& other) { return other.item_id == row.item_id; });
+      if (match != alone->results.end()) {
+        ++shared;
+        EXPECT_EQ(row.score, match->score) << row.item_id;
+      }
+    }
+    EXPECT_GT(shared, 0U);
+  }
+}
+
+TEST_F(SimilarityEngineTest, ExplainReconstructsEveryRankingCombination) {
+  // a and b have both sources, c events only, v_only a vector only.
+  std::vector<events::Event> events = {{"q", 1, 1000}, {"a", 5, 1001}, {"b", 3, 1002}, {"c", 2, 1003}};
+  ASSERT_TRUE(test::ApplyContextEvents(*co_index_, events));
+  ASSERT_TRUE(vector_store_->SetVector("q", {1.0F, 0.0F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("a", {0.6F, 0.8F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("b", {0.9F, 0.4F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("v_only", {0.99F, 0.1F, 0.0F}).has_value());
+
+  for (const auto norm : {events::EdgeNorm::kNone, events::EdgeNorm::kPopularity}) {
+    const auto normalized_events = co_index_->GetSimilar("q", 10, norm);
+    for (const auto fusion : {FusionMethod::kLinear, FusionMethod::kRrf}) {
+      SCOPED_TRACE(std::string(NormName(norm)) + " " + FusionName(fusion));
+      SearchOptions options = Ranking(norm, fusion);
+      options.explain = true;
+      auto explained = engine_->SearchByIdFusion("q", 10, false, options);
+      ASSERT_TRUE(explained.has_value()) << explained.error().message();
+      ASSERT_EQ(explained->results.size(), 4U);
+      ASSERT_EQ(explained->breakdown.size(), explained->results.size());
+
+      for (size_t row = 0; row < explained->results.size(); ++row) {
+        const auto& result = explained->results[row];
+        const auto& parts = explained->breakdown[row];
+        EXPECT_FLOAT_EQ(parts.event_weight, 0.4F);
+        EXPECT_FLOAT_EQ(parts.vector_weight, 0.6F);
+        ASSERT_EQ(parts.event_score.has_value(), parts.event_norm.has_value());
+        ASSERT_EQ(parts.vector_score.has_value(), parts.vector_norm.has_value());
+        EXPECT_EQ(parts.event_score.has_value(), result.item_id != "v_only") << result.item_id;
+        EXPECT_EQ(parts.vector_score.has_value(), result.item_id != "c") << result.item_id;
+        double rebuilt = 0.0;
+        if (parts.event_norm.has_value()) {
+          rebuilt += static_cast<double>(parts.event_weight) * *parts.event_norm;
+          // event_score is the value after events_norm, before fusion rescales it.
+          auto source = std::find_if(normalized_events.begin(), normalized_events.end(),
+                                     [&result](const auto& entry) { return entry.first == result.item_id; });
+          ASSERT_NE(source, normalized_events.end()) << result.item_id;
+          EXPECT_EQ(*parts.event_score, source->second) << result.item_id;
+        }
+        if (parts.vector_norm.has_value()) {
+          rebuilt += static_cast<double>(parts.vector_weight) * *parts.vector_norm;
+        }
+        EXPECT_NEAR(rebuilt, result.score, 1e-4) << result.item_id;
+      }
+    }
+  }
+}
+
+// ============================================================================
 // Search options: exclusion, diversification, explain
 // ============================================================================
 
@@ -1884,6 +2089,58 @@ TEST_F(SearchOptionsTest, ExplainReconstructsFusionScore) {
     EXPECT_EQ(parts.event_norm, parts.event_score);
     EXPECT_EQ(*parts.event_norm, events_only->results[row].score);
     EXPECT_FALSE(parts.vector_score.has_value());
+  }
+}
+
+// Every score is 1. Seed S sits in c1-c5; hub H shares c1-c3 with it and fills 47
+// contexts of its own (popularity 50); niche N shares only c4 and c5 (popularity 2).
+TEST_F(SearchOptionsTest, EventsNormRanksNicheAboveHub) {
+  test::EventFeed feed;
+  for (int index = 1; index <= 5; ++index) {
+    const std::string ctx = "c" + std::to_string(index);
+    feed.Apply(ctx, "S", 1);
+    feed.Apply(ctx, index <= 3 ? "H" : "N", 1);
+  }
+  for (int index = 0; index < 47; ++index) {
+    feed.Apply("hub" + std::to_string(index), "H", 1);
+  }
+  SimilarityEngine engine(&feed.store, &feed.index, vector_store_.get(), similarity_config_, vectors_config_);
+
+  auto raw = engine.SearchByIdEvents("S", 10);
+  ASSERT_TRUE(raw.has_value()) << raw.error().message();
+  ASSERT_EQ(Ids(*raw), (std::vector<std::string>{"H", "N"}));
+  EXPECT_FLOAT_EQ(raw->results[0].score, 3.0F);
+  EXPECT_FLOAT_EQ(raw->results[1].score, 2.0F);
+
+  SearchOptions options;
+  options.events_norm = events::EdgeNorm::kPopularity;
+  auto normalized = engine.SearchByIdEvents("S", 10, options);
+  ASSERT_TRUE(normalized.has_value()) << normalized.error().message();
+  ASSERT_EQ(Ids(*normalized), (std::vector<std::string>{"N", "H"}));
+  EXPECT_NEAR(normalized->results[0].score, 2.0 / std::sqrt(5.0 * 2.0), 1e-6);   // 0.6325
+  EXPECT_NEAR(normalized->results[1].score, 3.0 / std::sqrt(5.0 * 50.0), 1e-6);  // 0.1897
+}
+
+// As DiversifyNeverChangesScores, with both sources rescaled: normalized events and reciprocal ranks.
+TEST_F(SearchOptionsTest, DiversifyNeverChangesScoresUnderNormAndRrf) {
+  SetBlockGroups();
+  const SearchOptions ranking = Ranking(events::EdgeNorm::kPopularity, FusionMethod::kRrf);
+  SearchOptions diversify = Diversify(2);
+  diversify.events_norm = ranking.events_norm;
+  diversify.fusion = ranking.fusion;
+  for (Mode mode : kModes) {
+    auto diversified = Search(mode, 7, diversify);
+    auto plain = Search(mode, kItems, ranking);
+    auto plain_top = Search(mode, 7, ranking);
+    ASSERT_TRUE(diversified.has_value() && plain.has_value() && plain_top.has_value()) << Name(mode);
+    EXPECT_NE(Ids(*diversified), Ids(*plain_top)) << Name(mode);
+    ASSERT_EQ(diversified->results.size(), 7U) << Name(mode);
+    for (const auto& row : diversified->results) {
+      auto match = std::find_if(plain->results.begin(), plain->results.end(),
+                                [&row](const SimilarityResult& other) { return other.item_id == row.item_id; });
+      ASSERT_NE(match, plain->results.end()) << Name(mode) << " " << row.item_id;
+      EXPECT_EQ(row.score, match->score) << Name(mode) << " " << row.item_id;
+    }
   }
 }
 

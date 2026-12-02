@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "../utils/item_store_probes.h"
 #include "config/config.h"
@@ -108,6 +111,43 @@ TEST_F(AdaptiveFusionTest, StaticFusionUsesConfiguredWeightedNormalizedScores) {
   ASSERT_NE(vector_winner, results->results.end());
   EXPECT_NEAR(event_winner->score, 0.75F, 1e-5F);
   EXPECT_NEAR(vector_winner->score, 0.25F, 1e-5F);
+}
+
+// Five neighbors give q a maturity ratio of 0.5, so adaptive weights are vectors
+// 0.9 - 0.5 * (0.9 - 0.2) = 0.55 and events 0.45; RRF sums them over reciprocal ranks.
+TEST_F(AdaptiveFusionTest, AdaptiveWeightsApplyToRrf) {
+  for (int index = 1; index <= 5; ++index) {
+    ASSERT_TRUE(co_index_->SetScore("q", "e" + std::to_string(index), static_cast<double>(6 - index)).has_value());
+  }
+  ASSERT_TRUE(vector_store_->SetVector("q", {1.0F, 0.0F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("v1", {1.0F, 0.1F, 0.0F}).has_value());
+  ASSERT_TRUE(vector_store_->SetVector("e1", {0.5F, 0.5F, 0.0F}).has_value());
+  CreateEngine();
+
+  SearchOptions options;
+  options.fusion = FusionMethod::kRrf;
+  auto adaptive = engine_->SearchByIdFusion("q", 10, true, options);
+  auto fixed = engine_->SearchByIdFusion("q", 10, false, options);
+  ASSERT_TRUE(adaptive.has_value() && fixed.has_value());
+
+  // Events rank e1..e5 at 1..5; vectors rank v1 at 1 and e1 at 2.
+  const auto expect_rows = [](const SearchResults& searched, double event_weight, double vector_weight) {
+    const std::vector<std::pair<std::string, double>> expected = {
+        {"e1", event_weight * 61.0 / 61.0 + vector_weight * 61.0 / 62.0},
+        {"v1", vector_weight * 61.0 / 61.0},
+        {"e2", event_weight * 61.0 / 62.0},
+        {"e3", event_weight * 61.0 / 63.0},
+        {"e4", event_weight * 61.0 / 64.0},
+        {"e5", event_weight * 61.0 / 65.0},
+    };
+    ASSERT_EQ(searched.results.size(), expected.size());
+    for (size_t row = 0; row < expected.size(); ++row) {
+      EXPECT_EQ(searched.results[row].item_id, expected[row].first) << "row " << row;
+      EXPECT_NEAR(searched.results[row].score, expected[row].second, 1e-6) << expected[row].first;
+    }
+  };
+  expect_rows(*adaptive, 0.45, 0.55);
+  expect_rows(*fixed, 0.5, 0.5);
 }
 
 TEST_F(AdaptiveFusionTest, GetNeighborCount) {

@@ -6,6 +6,7 @@
 #include "similarity/similarity_engine.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -40,6 +41,9 @@ struct CandidateRanksBefore {
 
 /// Candidates fetched per requested result when a metadata filter may discard most of them.
 constexpr int64_t kOversamplingFactor = 3;
+
+/// RRF rank constant k: each list's row at rank r contributes (k + 1) / (k + r).
+constexpr int kRrfRankConstant = 60;
 
 /// Rows prefetched ahead of the flat scan cursor.
 constexpr size_t kPrefetchAhead = 4;
@@ -250,7 +254,7 @@ std::vector<SimilarityResult> SimilarityEngine::EventCandidates(const std::strin
   const size_t neighbor_count = co_index_->GetPositiveNeighborCount(item_id);
   int fetch_k = top_k;
   while (true) {
-    auto co_results = co_index_->GetSimilar(item_id, fetch_k);
+    auto co_results = co_index_->GetSimilar(item_id, fetch_k, options.events_norm);
     results.clear();
     results.reserve(std::min(co_results.size(), static_cast<size_t>(top_k)));
     for (const auto& [candidate_id, score] : co_results) {
@@ -376,7 +380,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   SearchResults fused =
       FuseCandidates(std::move(event_results),
                      has_vector_candidates ? std::move(vector_results->results) : std::vector<SimilarityResult>{},
-                     alpha, beta, options.explain);
+                     alpha, beta, options.explain, options.fusion);
 
   return SelectFusionResults(std::move(fused), top_k, options);
 }
@@ -412,7 +416,7 @@ SearchResults SimilarityEngine::SelectFusionResults(SearchResults fused, int top
 
 SearchResults SimilarityEngine::FuseCandidates(std::vector<SimilarityResult> event_results,
                                                std::vector<SimilarityResult> vector_results, float alpha, float beta,
-                                               bool explain) {
+                                               bool explain, FusionMethod method) {
   const bool has_event_candidates = !event_results.empty();
   const bool has_vector_candidates = !vector_results.empty();
 
@@ -427,17 +431,18 @@ SearchResults SimilarityEngine::FuseCandidates(std::vector<SimilarityResult> eve
     }
   }
 
-  // Min-max normalization puts the two sources on one scale so they can be
-  // weighted against each other. A lone source has nothing to be weighed
-  // against and keeps its own scale, so min_score cuts the same items in fusion
-  // as in the single-source query.
+  // Min-max normalization or reciprocal ranks put the two sources on one scale
+  // so they can be weighted against each other. A lone source has nothing to be
+  // weighed against and keeps its own scale under either method, so min_score
+  // cuts the same items in fusion as in the single-source query.
   const bool single_source = has_event_candidates != has_vector_candidates;
   if (!single_source) {
+    const auto rescale = method == FusionMethod::kRrf ? ReciprocalRankScores : NormalizeScores;
     if (has_event_candidates) {
-      NormalizeScores(event_results);
+      rescale(event_results);
     }
     if (has_vector_candidates) {
-      NormalizeScores(vector_results);
+      rescale(vector_results);
     }
   }
 
@@ -803,6 +808,23 @@ void SimilarityEngine::NormalizeScores(std::vector<SimilarityResult>& results) {
 
   for (auto& result : results) {
     result.score = (result.score - min_score) / range;
+  }
+}
+
+void SimilarityEngine::ReciprocalRankScores(std::vector<SimilarityResult>& results) {
+  assert(std::is_sorted(results.begin(), results.end(), [](const SimilarityResult& lhs, const SimilarityResult& rhs) {
+    return lhs.score > rhs.score;
+  }));
+  size_t rank = 1;
+  float previous_score = 0.0F;
+  for (size_t index = 0; index < results.size(); ++index) {
+    // A row below the previous score ranks after every row above it; an equal score keeps the shared rank.
+    if (index > 0 && results[index].score < previous_score) {
+      rank = index + 1;
+    }
+    previous_score = results[index].score;
+    results[index].score = static_cast<float>(static_cast<double>(kRrfRankConstant + 1) /
+                                              (static_cast<double>(kRrfRankConstant) + static_cast<double>(rank)));
   }
 }
 

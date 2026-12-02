@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "../utils/item_store_probes.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "similarity/similarity_engine.h"
@@ -123,6 +124,52 @@ TEST_F(RecommendTest, SingleSeedEqualsSimInEveryMode) {
   const auto adaptive_fusion_sim = engine_->SearchByIdFusion("seed", 10, true);
   ASSERT_TRUE(adaptive_fusion_sim.has_value()) << adaptive_fusion_sim.error().message();
   ExpectSameResults(*adaptive_fusion_rec, *adaptive_fusion_sim);
+}
+
+// The co-occurrence input holds a float tie: under popularity normalization hub
+// (P 9, C 3) and niche (P 1, C 1) both read 1 / sqrt(3) from seed s (P 3).
+TEST_F(RecommendTest, SingleSeedEqualsSimInEveryRankingCombination) {
+  test::EventFeed feed;
+  feed.Apply("ctx1", "s", 1);
+  feed.Apply("ctx1", "niche", 1);
+  feed.Apply("ctx2", "s", 1);
+  feed.Apply("ctx2", "hub", 3);
+  feed.Apply("ctx3", "s", 1);
+  feed.Apply("ctx4", "hub", 6);
+  const auto tied = feed.index.GetSimilar("s", 10, events::EdgeNorm::kPopularity);
+  ASSERT_EQ(tied.size(), 2U);
+  ASSERT_EQ(tied[0].second, tied[1].second);
+
+  ASSERT_TRUE(AddEvent("reader", "s", 10));
+  ASSERT_TRUE(vector_store_->SetVector("s", {1.0F, 0.0F, 0.0F}));
+  ASSERT_TRUE(vector_store_->SetVector("niche", {0.8F, 0.6F, 0.0F}));
+  ASSERT_TRUE(vector_store_->SetVector("hub", {0.6F, 0.8F, 0.0F}));
+  ASSERT_TRUE(vector_store_->SetVector("vector_only", {0.9F, 0.1F, 0.0F}));
+  SimilarityEngine engine(event_store_.get(), &feed.index, vector_store_.get(), similarity_config_, vectors_config_,
+                          metadata_store_.get());
+
+  for (const auto mode : {RecMode::kEvents, RecMode::kVectors, RecMode::kFusion}) {
+    for (const auto norm : {events::EdgeNorm::kNone, events::EdgeNorm::kPopularity}) {
+      for (const auto fusion : {FusionMethod::kLinear, FusionMethod::kRrf}) {
+        SCOPED_TRACE("mode " + std::to_string(static_cast<int>(mode)) + " events_norm " +
+                     std::to_string(static_cast<int>(norm)) + " fusion " + std::to_string(static_cast<int>(fusion)));
+        SearchOptions options;
+        options.events_norm = norm;
+        options.fusion = fusion;
+        ContextQuery query;
+        query.mode = mode;
+        query.adaptive = false;
+        const auto rec = engine.SearchByContext("reader", 10, query, options);
+        ASSERT_TRUE(rec.has_value()) << rec.error().message();
+        const auto sim = mode == RecMode::kEvents    ? engine.SearchByIdEvents("s", 10, options)
+                         : mode == RecMode::kVectors ? engine.SearchByIdVectors("s", 10, options)
+                                                     : engine.SearchByIdFusion("s", 10, false, options);
+        ASSERT_TRUE(sim.has_value()) << sim.error().message();
+        ASSERT_FALSE(sim->results.empty());
+        ExpectSameResults(*rec, *sim);
+      }
+    }
+  }
 }
 
 TEST_F(RecommendTest, UnknownContextIsEmpty) {
