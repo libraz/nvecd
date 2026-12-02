@@ -72,37 +72,21 @@ Expected<void, Error> RepairTornTail(bool latest_segment, int fd, off_t length, 
   return {};
 }
 
-/// One record read from a segment; `body` is the full record body (header + payload).
-struct SegmentRecord {
-  uint64_t sequence = 0;
-  uint64_t timestamp_us = 0;
-  WalOpType op = WalOpType::kVecSet;
-  std::vector<uint8_t> body;
-  off_t end_offset = 0;  ///< File offset just past this record
-};
-
-enum class NextRecord : uint8_t {
-  kRecord,      ///< `record` holds a fully validated record
-  kEnd,         ///< Clean end of the segment
-  kTornHeader,  ///< Record frame header cut short by EOF
-  kTornBody,    ///< Record body cut short by EOF
-};
+using wal_detail::kRecordFrameSize;
+using wal_detail::NextRecord;
+using wal_detail::SegmentRecord;
 
 /// Description of a torn tail, for error messages.
 const char* TornTailDescription(NextRecord status) {
   return status == NextRecord::kTornHeader ? "Torn WAL header" : "Torn WAL body";
 }
 
-/// Length(4) + crc32(4) frame preceding every record body.
-constexpr size_t kRecordFrameSize = 8;
+}  // namespace
 
-/**
- * Read and validate the record at the descriptor's offset.
- *
- * Every corruption is reported here, so recovery and replay agree on the code
- * for the same damage. A torn tail is not an error: the caller decides whether
- * it is recoverable. `previous_sequence` carries contiguity across segments.
- */
+namespace wal_detail {
+
+// Every corruption is reported here, so recovery, replay and the reader agree
+// on the code for the same damage.
 Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::string& path,
                                            std::optional<uint64_t>& previous_sequence, SegmentRecord& record) {
   const off_t offset = ::lseek(fd, 0, SEEK_CUR);
@@ -158,6 +142,7 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
         utils::MakeError(utils::ErrorCode::kWalCRCMismatch, "WAL record CRC mismatch in " + path));
   }
 
+  record.crc32 = expected_crc;
   record.sequence = fd_io::ReadU64(record.body.data());
   record.timestamp_us = fd_io::ReadU64(record.body.data() + 8);
   record.op = static_cast<WalOpType>(record.body[16]);
@@ -177,9 +162,9 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
   return NextRecord::kRecord;
 }
 
-/// Open a WAL segment without following links or blocking on special files,
-/// then validate the opened inode before any reads or recovery truncation.
-Expected<int, Error> OpenWalSegment(const std::string& path, int access_flags, struct stat& file_info) {
+// The opened inode is validated before any read or recovery truncation.
+Expected<int, Error> OpenSegment(const std::string& path, int access_flags, off_t* file_size) {
+  struct stat file_info {};
   struct stat path_info {};
   if (kWalNeedsPathIdentityCheck &&
       (::lstat(path.c_str(), &path_info) != 0 || !S_ISREG(path_info.st_mode) || path_info.st_size < 0)) {
@@ -210,10 +195,36 @@ Expected<int, Error> OpenWalSegment(const std::string& path, int access_flags, s
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalReadError, "WAL segment path changed while opening: " + path, path));
   }
+  *file_size = file_info.st_size;
   return fd;
 }
 
-}  // namespace
+Expected<void, Error> ValidateSegmentHeader(int fd, const std::string& path) {
+  uint8_t header[kWalFileHeaderSize];
+  if (!fd_io::ReadAll(fd, header, sizeof(header))) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalReadError, "Failed to read WAL file header", path));
+  }
+
+  uint32_t magic = fd_io::ReadU32(header);
+  uint32_t version = fd_io::ReadU32(header + 4);
+
+  if (magic != kWalMagic) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid WAL magic number", path));
+  }
+  if (version != kWalVersion) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Unsupported WAL version: " + std::to_string(version), path));
+  }
+
+  return {};
+}
+
+}  // namespace wal_detail
+
+using wal_detail::OpenSegment;
+using wal_detail::ReadNextRecord;
+using wal_detail::ValidateSegmentHeader;
 
 // ---------------------------------------------------------------------------
 // WriteAheadLog
@@ -309,6 +320,9 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
   }
 
   open_ = true;
+  // Records found on disk are as durable as this host can make them, and the
+  // floor is covered by the loaded snapshot.
+  MarkDurableLocked();
 
   // Start batch fsync thread if not sync_on_write
   if (!config_.sync_on_write && config_.sync_interval_ms > 0) {
@@ -345,6 +359,8 @@ void WriteAheadLog::Close() {
   if (current_fd_ >= 0) {
     if (::fsync(current_fd_) != 0) {
       utils::StructuredLog().Event("wal_close_fsync_failed").Field("error", std::string(std::strerror(errno))).Error();
+    } else {
+      MarkDurableLocked();
     }
     if (::close(current_fd_) != 0) {
       utils::StructuredLog().Event("wal_close_failed").Field("error", std::string(std::strerror(errno))).Error();
@@ -352,6 +368,7 @@ void WriteAheadLog::Close() {
     current_fd_ = -1;
   }
   open_ = false;
+  durable_cv_.notify_all();
 }
 
 Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payload, uint32_t payload_size) {
@@ -363,15 +380,52 @@ Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payloa
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalWriteError, "WAL sequence number space exhausted"));
   }
+  const uint64_t seq = current_sequence_ + 1;
+  auto appended = AppendLocked(seq, NowMicros(), op, payload, payload_size);
+  if (!appended) {
+    return utils::MakeUnexpected(appended.error());
+  }
+  return seq;
+}
+
+Expected<void, Error> WriteAheadLog::AppendReplicated(uint64_t seq, uint64_t timestamp_us, WalOpType op,
+                                                      const uint8_t* payload, size_t size) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!open_ || current_fd_ < 0) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  }
+  if (current_sequence_ == std::numeric_limits<uint64_t>::max() || seq != current_sequence_ + 1) {
+    return utils::MakeUnexpected(utils::MakeError(
+        utils::ErrorCode::kWalSequenceGap, "Replicated WAL record " + std::to_string(seq) +
+                                               " does not follow sequence " + std::to_string(current_sequence_)));
+  }
+  return AppendLocked(seq, timestamp_us, op, payload, size);
+}
+
+void WriteAheadLog::PoisonLocked() {
+  if (current_fd_ >= 0) {
+    ::close(current_fd_);
+    current_fd_ = -1;
+  }
+  open_ = false;
+  durable_cv_.notify_all();
+}
+
+void WriteAheadLog::MarkDurableLocked() {
+  durable_sequence_.store(current_sequence_);
+  durable_cv_.notify_all();
+}
+
+Expected<void, Error> WriteAheadLog::AppendLocked(uint64_t seq, uint64_t timestamp_us, WalOpType op,
+                                                  const void* payload, size_t payload_size) {
   if (payload_size > kMaxWalRecordBodySize - kWalRecordHeaderSize) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalWriteError, "WAL payload exceeds maximum record size"));
   }
 
-  // Check if rotation is needed
-  uint32_t record_body_size = kWalRecordHeaderSize + payload_size;
-  uint32_t total_record_size = sizeof(uint32_t) + sizeof(uint32_t) + record_body_size;
   // length(4) + crc32(4) + record_header(17) + payload
+  const auto record_body_size = static_cast<uint32_t>(kWalRecordHeaderSize + payload_size);
+  const uint32_t total_record_size = static_cast<uint32_t>(kRecordFrameSize) + record_body_size;
 
   if (current_file_size_ + total_record_size > config_.max_file_size && current_file_size_ > kWalFileHeaderSize) {
     // Finalize current file info
@@ -384,15 +438,10 @@ Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payloa
     }
   }
 
-  // The counter advances only once the record is completely written, so a
-  // checkpoint taken from CurrentSequence() never names a torn record.
-  const uint64_t seq = current_sequence_ + 1;
-  uint64_t timestamp = NowMicros();
-
   // Build record body: sequence(8) + timestamp(8) + op(1) + payload
   std::vector<uint8_t> body(record_body_size);
   fd_io::WriteU64(body.data(), seq);
-  fd_io::WriteU64(body.data() + 8, timestamp);
+  fd_io::WriteU64(body.data() + 8, timestamp_us);
   body[16] = static_cast<uint8_t>(op);
   if (payload_size > 0 && payload != nullptr) {
     std::memcpy(body.data() + kWalRecordHeaderSize, payload, payload_size);
@@ -402,19 +451,15 @@ Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payloa
   uint32_t crc = snapshot_v1::CalculateCRC32(body.data(), body.size());
 
   // Write: [length:u32] [crc32:u32] [body...]
-  uint8_t header[8];
+  uint8_t header[kRecordFrameSize];
   fd_io::WriteU32(header, record_body_size);
   fd_io::WriteU32(header + 4, crc);
 
-  auto poison_current_segment = [this](const std::string& message) -> Expected<uint64_t, Error> {
+  auto poison_current_segment = [this](const std::string& message) -> Expected<void, Error> {
     // A short/failed write leaves an untrusted tail. Never append another ACKed
     // record to that segment: recovery cuts only a torn tail on the newest
     // segment, so any record written after it would be lost or fail startup.
-    if (current_fd_ >= 0) {
-      ::close(current_fd_);
-      current_fd_ = -1;
-    }
-    open_ = false;
+    PoisonLocked();
     utils::StructuredLog().Event("wal_segment_poisoned").Field("error", message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError, message));
   };
@@ -426,24 +471,32 @@ Expected<uint64_t, Error> WriteAheadLog::Append(WalOpType op, const void* payloa
     return poison_current_segment("Failed to write record body: " + std::string(std::strerror(errno)));
   }
 
-  // Fully written: an fsync failure below still leaves a complete record.
+  // The counter advances only once the record is completely written, so a
+  // checkpoint taken from CurrentSequence() never names a torn record. An fsync
+  // failure below still leaves a complete record.
   current_sequence_ = seq;
   current_file_size_ += total_record_size;
 
   // Update file metadata
   if (!files_.empty()) {
-    files_.back().max_sequence = seq;
+    auto& active = files_.back();
+    if (active.min_sequence == 0) {
+      active.min_sequence = seq;
+    }
+    active.max_sequence = seq;
+    active.size_bytes = current_file_size_;
   }
 
   if (config_.sync_on_write) {
     if (::fsync(current_fd_) != 0) {
       return poison_current_segment("Failed to fsync WAL record: " + std::string(std::strerror(errno)));
     }
+    MarkDurableLocked();
   } else {
     needs_sync_.store(true);
   }
 
-  return seq;
+  return {};
 }
 
 Expected<uint64_t, Error> WriteAheadLog::ReplayValidated(
@@ -466,15 +519,15 @@ Expected<uint64_t, Error> WriteAheadLog::ReplayValidated(
   for (size_t path_index = 0; path_index < paths.size(); ++path_index) {
     const auto& path = paths[path_index];
     const bool latest_segment = path_index + 1 == paths.size();
-    struct stat file_info {};
-    auto opened = OpenWalSegment(path, O_RDONLY, file_info);
+    off_t file_size = 0;
+    auto opened = OpenSegment(path, O_RDONLY, &file_size);
     if (!opened) {
       return utils::MakeUnexpected(opened.error());
     }
     const int fd = *opened;
 
     // Validate file header
-    auto header_result = ValidateFileHeader(fd, path);
+    auto header_result = ValidateSegmentHeader(fd, path);
     if (!header_result) {
       ::close(fd);
       return utils::MakeUnexpected(header_result.error());
@@ -483,7 +536,7 @@ Expected<uint64_t, Error> WriteAheadLog::ReplayValidated(
     // Read records
     while (true) {
       SegmentRecord segment_record;
-      auto next = ReadNextRecord(fd, file_info.st_size, path, previous_sequence, segment_record);
+      auto next = ReadNextRecord(fd, file_size, path, previous_sequence, segment_record);
       if (!next) {
         ::close(fd);
         return utils::MakeUnexpected(next.error());
@@ -537,16 +590,37 @@ Expected<uint64_t, Error> WriteAheadLog::ReplayValidated(
 Expected<void, Error> WriteAheadLog::Truncate(uint64_t up_to_sequence) {
   std::lock_guard<std::mutex> lock(mutex_);
 
+  // A pin protects every segment holding a record at or after its position.
+  uint64_t pin_floor = std::numeric_limits<uint64_t>::max();
+  for (const auto& [id, from_seq] : pins_) {
+    pin_floor = std::min(pin_floor, from_seq);
+  }
+  auto candidate = [&](const WalFile& f) {
+    return f.max_sequence <= up_to_sequence && f.max_sequence > 0 && f.max_sequence < pin_floor &&
+           f.file_number != current_file_number_;
+  };
+
+  // Candidates form a prefix of files_. The retention budget keeps the newest
+  // of them in whole segments, so the oldest `delete_count` are removed.
+  size_t candidate_count = 0;
+  while (candidate_count < files_.size() && candidate(files_[candidate_count])) {
+    ++candidate_count;
+  }
+  size_t delete_count = candidate_count;
+  uint64_t retained_bytes = 0;
+  while (delete_count > 0 && retained_bytes + files_[delete_count - 1].size_bytes <= retain_bytes_) {
+    retained_bytes += files_[delete_count - 1].size_bytes;
+    --delete_count;
+  }
+
   std::vector<WalFile> remaining;
   remaining.reserve(files_.size());
   uint64_t deleted_count = 0;
   std::optional<Error> unlink_error;
 
-  for (auto& f : files_) {
-    // Delete files where ALL records are <= up_to_sequence
-    // (i.e., max_sequence <= up_to_sequence AND it's not the current file)
-    const bool deletable =
-        f.max_sequence <= up_to_sequence && f.max_sequence > 0 && f.file_number != current_file_number_;
+  for (size_t index = 0; index < files_.size(); ++index) {
+    auto& f = files_[index];
+    const bool deletable = index < delete_count;
     // Stop deleting at the first failure. files_ is ordered by segment number,
     // so the deleted set stays a prefix and the surviving set stays a single
     // contiguous range. Continuing past a failure would leave a gap that the
@@ -601,6 +675,133 @@ bool WriteAheadLog::IsOpen() const {
   return open_;
 }
 
+uint64_t WriteAheadLog::DurableSequence() const {
+  return durable_sequence_.load();
+}
+
+bool WriteAheadLog::WaitDurable(uint64_t seq, std::chrono::steady_clock::time_point deadline) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  durable_cv_.wait_until(lock, deadline, [&] { return durable_sequence_.load() >= seq || !open_; });
+  return durable_sequence_.load() >= seq;
+}
+
+Expected<uint64_t, Error> WriteAheadLog::SyncNow() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!open_ || current_fd_ < 0) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  }
+  needs_sync_.store(false);
+  if (::fsync(current_fd_) != 0) {
+    const std::string message = "WAL fsync failed: " + std::string(std::strerror(errno));
+    PoisonLocked();
+    utils::StructuredLog().Event("wal_sync_failed").Field("error", message).Error();
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError, message));
+  }
+  MarkDurableLocked();
+  return current_sequence_;
+}
+
+Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!open_ || current_fd_ < 0) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalNotOpen, "WAL is not open"));
+  }
+
+  // The discarded records are never read again, so the active segment is
+  // closed without an fsync.
+  ::close(current_fd_);
+  current_fd_ = -1;
+  needs_sync_.store(false);
+
+  auto fail = [this](const std::string& message) -> Expected<void, Error> {
+    PoisonLocked();
+    utils::StructuredLog().Event("wal_reset_failed").Field("error", message).Error();
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalTruncateFailed, message));
+  };
+
+  while (!files_.empty()) {
+    const std::string& path = files_.back().path;
+    if (::unlink(path.c_str()) != 0 && errno != ENOENT) {
+      return fail("Failed to unlink WAL segment '" + path + "': " + std::string(std::strerror(errno)));
+    }
+    files_.pop_back();
+  }
+  if (!fd_io::FsyncDirectory(config_.directory)) {
+    return fail("Failed to fsync WAL directory after reset: " + std::string(std::strerror(errno)));
+  }
+
+  current_sequence_ = floor;
+  auto rotated = RotateFile();
+  if (!rotated) {
+    return fail(rotated.error().message());
+  }
+  MarkDurableLocked();
+
+  utils::StructuredLog().Event("wal_reset").Field("floor", static_cast<int64_t>(floor)).Info();
+  return {};
+}
+
+bool WriteAheadLog::IsRetained(uint64_t seq) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return std::any_of(files_.begin(), files_.end(), [seq](const WalFile& f) {
+    return f.min_sequence != 0 && f.min_sequence <= seq && seq <= f.max_sequence;
+  });
+}
+
+void WriteAheadLog::SetRetainBytes(uint64_t bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  retain_bytes_ = bytes;
+}
+
+WriteAheadLog::PinId WriteAheadLog::Pin(uint64_t from_seq) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const PinId id = next_pin_id_++;
+  pins_[id] = from_seq;
+  return id;
+}
+
+void WriteAheadLog::AdvancePin(PinId id, uint64_t from_seq) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto pin = pins_.find(id);
+  if (pin != pins_.end()) {
+    pin->second = from_seq;
+  }
+}
+
+void WriteAheadLog::Unpin(PinId id) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  pins_.erase(id);
+}
+
+uint64_t WriteAheadLog::PinnedBytes(PinId id) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto pin = pins_.find(id);
+  if (pin == pins_.end()) {
+    return 0;
+  }
+  uint64_t total = 0;
+  for (const auto& f : files_) {
+    if (f.file_number == current_file_number_ || f.max_sequence >= pin->second) {
+      total += f.size_bytes;
+    }
+  }
+  return total;
+}
+
+std::optional<WriteAheadLog::SegmentLocation> WriteAheadLog::LocateSegment(uint64_t seq) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& f : files_) {
+    if (f.min_sequence != 0 && f.min_sequence <= seq && seq <= f.max_sequence) {
+      return SegmentLocation{f.path, f.file_number};
+    }
+  }
+  if (current_sequence_ != std::numeric_limits<uint64_t>::max() && seq == current_sequence_ + 1 && !files_.empty() &&
+      files_.back().file_number == current_file_number_) {
+    return SegmentLocation{files_.back().path, files_.back().file_number};
+  }
+  return std::nullopt;
+}
+
 // ---------------------------------------------------------------------------
 // Private methods
 // ---------------------------------------------------------------------------
@@ -615,13 +816,14 @@ Expected<void, Error> WriteAheadLog::RotateFile() {
     if (::fsync(old_fd) != 0) {
       const int saved_errno = errno;
       ::close(old_fd);
-      open_ = false;
+      PoisonLocked();
       return utils::MakeUnexpected(
           utils::MakeError(utils::ErrorCode::kWalRotationFailed,
                            "Failed to fsync WAL segment before rotation: " + std::string(std::strerror(saved_errno))));
     }
+    MarkDurableLocked();
     if (::close(old_fd) != 0) {
-      open_ = false;
+      PoisonLocked();
       return utils::MakeUnexpected(
           utils::MakeError(utils::ErrorCode::kWalRotationFailed,
                            "Failed to close WAL segment before rotation: " + std::string(std::strerror(errno))));
@@ -683,6 +885,7 @@ Expected<void, Error> WriteAheadLog::RotateFile() {
   wf.path = path;
   wf.file_number = current_file_number_;
   wf.max_sequence = 0;
+  wf.size_bytes = current_file_size_;
   files_.push_back(std::move(wf));
 
   return {};
@@ -698,27 +901,6 @@ Expected<void, Error> WriteAheadLog::WriteFileHeader() {
   }
 
   current_file_size_ = kWalFileHeaderSize;
-  return {};
-}
-
-Expected<void, Error> WriteAheadLog::ValidateFileHeader(int fd, const std::string& path) {
-  uint8_t header[kWalFileHeaderSize];
-  if (!fd_io::ReadAll(fd, header, sizeof(header))) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalReadError, "Failed to read WAL file header", path));
-  }
-
-  uint32_t magic = fd_io::ReadU32(header);
-  uint32_t version = fd_io::ReadU32(header + 4);
-
-  if (magic != kWalMagic) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid WAL magic number", path));
-  }
-  if (version != kWalVersion) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Unsupported WAL version: " + std::to_string(version), path));
-  }
-
   return {};
 }
 
@@ -768,8 +950,8 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
     const uint32_t num = file_numbers[file_index];
     const bool latest_segment = file_index + 1 == file_numbers.size();
     std::string path = MakeFilePath(num);
-    struct stat initial_info {};
-    auto opened = OpenWalSegment(path, latest_segment ? O_RDWR : O_RDONLY, initial_info);
+    off_t initial_size = 0;
+    auto opened = OpenSegment(path, latest_segment ? O_RDWR : O_RDONLY, &initial_size);
     if (!opened) {
       return utils::MakeUnexpected(opened.error());
     }
@@ -781,14 +963,14 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
 
     // A crash during rotation can leave the newest segment with a partial file
     // header. It holds no record, so it is reported empty and Open removes it.
-    if (latest_segment && static_cast<uint64_t>(initial_info.st_size) < kWalFileHeaderSize) {
+    if (latest_segment && static_cast<uint64_t>(initial_size) < kWalFileHeaderSize) {
       ::close(fd);
       current_file_number_ = std::max(current_file_number_, num);
       files_.push_back(std::move(wf));
       continue;
     }
 
-    auto header_result = ValidateFileHeader(fd, path);
+    auto header_result = ValidateSegmentHeader(fd, path);
     if (!header_result) {
       ::close(fd);
       return utils::MakeUnexpected(header_result.error());
@@ -799,7 +981,7 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
     // Scan records to find the max sequence
     while (true) {
       SegmentRecord segment_record;
-      auto next = ReadNextRecord(fd, initial_info.st_size, path, previous_sequence, segment_record);
+      auto next = ReadNextRecord(fd, initial_size, path, previous_sequence, segment_record);
       if (!next) {
         ::close(fd);
         return utils::MakeUnexpected(next.error());
@@ -815,11 +997,15 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
         }
         break;
       }
+      if (wf.min_sequence == 0) {
+        wf.min_sequence = segment_record.sequence;
+      }
       wf.max_sequence = std::max(wf.max_sequence, segment_record.sequence);
       last_valid_offset = segment_record.end_offset;
     }
 
     ::close(fd);
+    wf.size_bytes = static_cast<uint64_t>(last_valid_offset);
 
     if (wf.max_sequence > current_sequence_) {
       current_sequence_ = wf.max_sequence;
@@ -856,10 +1042,10 @@ void WriteAheadLog::SyncLoop() {
       if (current_fd_ >= 0) {
         if (::fsync(current_fd_) != 0) {
           const std::string message = "Asynchronous WAL fsync failed: " + std::string(std::strerror(errno));
-          ::close(current_fd_);
-          current_fd_ = -1;
-          open_ = false;
+          PoisonLocked();
           utils::StructuredLog().Event("wal_async_fsync_failed").Field("error", message).Error();
+        } else {
+          MarkDurableLocked();
         }
       }
     }
