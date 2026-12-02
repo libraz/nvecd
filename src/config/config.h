@@ -60,9 +60,9 @@ constexpr int kMaxConnections = 1000;
 constexpr int kConnectionTimeoutSec = 300;
 constexpr int kRecvBufferSize = 4096;
 constexpr int kSendBufferSize = 65536;
-constexpr int kMaxQueryLength = 1024 * 1024;  // 1MB
+constexpr int kMaxQueryLength = static_cast<int>(kBytesPerMB);  // 1MB
 constexpr int kShutdownTimeoutMs = 5000;
-constexpr int kReactorMaxTotalBufferedBytes = 256 * 1024 * 1024;  // 256MB
+constexpr int kReactorMaxTotalBufferedBytes = 256 * static_cast<int>(kBytesPerMB);  // 256MB
 
 // HTTP defaults
 constexpr int kHttpTimeoutSec = 5;
@@ -228,10 +228,10 @@ struct LoggingConfig {
  * @brief Cache configuration
  */
 struct CacheConfig {
-  bool enabled = true;                         ///< Enable/disable cache (default: true)
-  size_t max_memory_bytes = 32 * 1024 * 1024;  ///< Maximum cache memory in bytes (default: 32MB)  // NOLINT
-  double min_query_cost_ms = 10.0;             ///< Minimum query cost to cache (default: 10ms)  // NOLINT
-  int ttl_seconds = 3600;                      ///< Cache entry TTL (default: 1 hour, 0 = no TTL)  // NOLINT
+  bool enabled = true;                                   ///< Enable/disable cache (default: true)
+  size_t max_memory_bytes = 32 * defaults::kBytesPerMB;  ///< Maximum cache memory in bytes (default: 32MB)  // NOLINT
+  double min_query_cost_ms = 10.0;                       ///< Minimum query cost to cache (default: 10ms)  // NOLINT
+  int ttl_seconds = 3600;                                ///< Cache entry TTL (default: 1 hour, 0 = no TTL)  // NOLINT
 
   // Advanced tuning
   bool compression_enabled = true;  ///< Enable LZ4 compression (default: true)
@@ -249,12 +249,12 @@ struct SecurityConfig {
  * @brief Write-Ahead Log (WAL) configuration
  */
 struct WalConfig {
-  bool enabled = false;                          ///< Enable WAL-based crash recovery (default: disabled)
-  std::string dir = "/var/lib/nvecd/wal";        ///< Directory holding WAL segment files
-  uint64_t max_file_size = 64ULL * 1024 * 1024;  ///< Maximum size per WAL file in bytes (default: 64MB)
-  bool sync_on_write = false;                    ///< fsync after every write (high durability, lower throughput)
-  uint32_t sync_interval_ms = 100;               ///< Batch fsync interval in milliseconds
-  bool include_vectors = true;                   ///< Persist vector bodies in VECSET WAL records
+  bool enabled = false;                                    ///< Enable WAL-based crash recovery (default: disabled)
+  std::string dir = "/var/lib/nvecd/wal";                  ///< Directory holding WAL segment files
+  uint64_t max_file_size = 64ULL * defaults::kBytesPerMB;  ///< Maximum size per WAL file in bytes (default: 64MB)
+  bool sync_on_write = false;       ///< fsync after every write (high durability, lower throughput)
+  uint32_t sync_interval_ms = 100;  ///< Batch fsync interval in milliseconds
+  bool include_vectors = true;      ///< Persist vector bodies in VECSET WAL records
 };
 
 /**

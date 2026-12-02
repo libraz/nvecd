@@ -42,6 +42,12 @@ namespace {
 
 constexpr int kMaxPortNumber = 65535;  // Maximum TCP/UDP port number
 
+/// True when @p value lies below @p low or above @p high (NaN is not outside).
+template <typename T>
+bool OutsideRange(T value, T low, T high) {
+  return value < low || value > high;
+}
+
 /**
  * @brief Convert YAML node to JSON (recursive)
  * Reference: ../mygram-db/src/config/config.cpp:YamlToJson
@@ -154,10 +160,39 @@ class ScalarReader {
     }
   }
 
+  /**
+   * @brief Set @p out from @p key when the key is present; leave it untouched otherwise
+   * @throws InvalidConfigValue when the value does not fit the type of @p out
+   */
+  template <typename T>
+  void Assign(const char* key, T& out) const {
+    if (node_[key]) {
+      out = As<T>(key);
+    }
+  }
+
  private:
   const YAML::Node node_;
   const std::string section_;
 };
+
+/// Append every element of @p sequence to @p out; anything that is not a sequence is ignored.
+void AppendStringSequence(const YAML::Node& sequence, std::vector<std::string>& out) {
+  if (!sequence || !sequence.IsSequence()) {
+    return;
+  }
+  for (const auto& item : sequence) {
+    out.push_back(item.as<std::string>());
+  }
+}
+
+/// Parse @p root[@p key] into @p out with @p parse when the section is present.
+template <typename Section, typename Parser>
+void ParseSectionIfPresent(const YAML::Node& root, const char* key, Section& out, Parser parse) {
+  if (root[key]) {
+    out = parse(root[key]);
+  }
+}
 
 /**
  * @brief Parse events configuration
@@ -166,48 +201,20 @@ EventsConfig ParseEventsConfig(const YAML::Node& node) {
   EventsConfig config;
   const ScalarReader read(node, "events");
 
-  if (node["ctx_buffer_size"]) {
-    config.ctx_buffer_size = read.As<uint32_t>("ctx_buffer_size");
-  }
-  if (node["max_contexts"]) {
-    config.max_contexts = read.As<uint32_t>("max_contexts");
-  }
-  if (node["retract_on_evict"]) {
-    config.retract_on_evict = read.As<bool>("retract_on_evict");
-  }
-  if (node["max_neighbors_per_item"]) {
-    config.max_neighbors_per_item = read.As<uint32_t>("max_neighbors_per_item");
-  }
-  if (node["min_support"]) {
-    config.min_support = read.As<double>("min_support");
-  }
-  if (node["decay_interval_sec"]) {
-    config.decay_interval_sec = read.As<uint32_t>("decay_interval_sec");
-  }
-  if (node["decay_alpha"]) {
-    config.decay_alpha = read.As<double>("decay_alpha");
-  }
-  if (node["dedup_window_sec"]) {
-    config.dedup_window_sec = read.As<uint32_t>("dedup_window_sec");
-  }
-  if (node["dedup_cache_size"]) {
-    config.dedup_cache_size = read.As<uint32_t>("dedup_cache_size");
-  }
-  if (node["temporal_cooccurrence"]) {
-    config.temporal_cooccurrence = read.As<bool>("temporal_cooccurrence");
-  }
-  if (node["temporal_half_life_sec"]) {
-    config.temporal_half_life_sec = read.As<double>("temporal_half_life_sec");
-  }
-  if (node["seed_recency_floor"]) {
-    config.seed_recency_floor = read.As<double>("seed_recency_floor");
-  }
-  if (node["negative_signals"]) {
-    config.negative_signals = read.As<bool>("negative_signals");
-  }
-  if (node["negative_weight"]) {
-    config.negative_weight = read.As<double>("negative_weight");
-  }
+  read.Assign("ctx_buffer_size", config.ctx_buffer_size);
+  read.Assign("max_contexts", config.max_contexts);
+  read.Assign("retract_on_evict", config.retract_on_evict);
+  read.Assign("max_neighbors_per_item", config.max_neighbors_per_item);
+  read.Assign("min_support", config.min_support);
+  read.Assign("decay_interval_sec", config.decay_interval_sec);
+  read.Assign("decay_alpha", config.decay_alpha);
+  read.Assign("dedup_window_sec", config.dedup_window_sec);
+  read.Assign("dedup_cache_size", config.dedup_cache_size);
+  read.Assign("temporal_cooccurrence", config.temporal_cooccurrence);
+  read.Assign("temporal_half_life_sec", config.temporal_half_life_sec);
+  read.Assign("seed_recency_floor", config.seed_recency_floor);
+  read.Assign("negative_signals", config.negative_signals);
+  read.Assign("negative_weight", config.negative_weight);
 
   return config;
 }
@@ -219,12 +226,8 @@ VectorsConfig ParseVectorsConfig(const YAML::Node& node) {
   VectorsConfig config;
   const ScalarReader read(node, "vectors");
 
-  if (node["default_dimension"]) {
-    config.default_dimension = read.As<uint32_t>("default_dimension");
-  }
-  if (node["distance_metric"]) {
-    config.distance_metric = read.As<std::string>("distance_metric");
-  }
+  read.Assign("default_dimension", config.default_dimension);
+  read.Assign("distance_metric", config.distance_metric);
 
   return config;
 }
@@ -236,63 +239,25 @@ SimilarityConfig ParseSimilarityConfig(const YAML::Node& node) {
   SimilarityConfig config;
   const ScalarReader read(node, "similarity");
 
-  if (node["default_top_k"]) {
-    config.default_top_k = read.As<uint32_t>("default_top_k");
-  }
-  if (node["max_top_k"]) {
-    config.max_top_k = read.As<uint32_t>("max_top_k");
-  }
-  if (node["fusion_alpha"]) {
-    config.fusion_alpha = read.As<double>("fusion_alpha");
-  }
-  if (node["fusion_beta"]) {
-    config.fusion_beta = read.As<double>("fusion_beta");
-  }
-  if (node["sample_size"]) {
-    config.sample_size = read.As<uint32_t>("sample_size");
-  }
-  if (node["adaptive_fusion"]) {
-    config.adaptive_fusion = read.As<bool>("adaptive_fusion");
-  }
-  if (node["adaptive_min_alpha"]) {
-    config.adaptive_min_alpha = read.As<double>("adaptive_min_alpha");
-  }
-  if (node["adaptive_max_alpha"]) {
-    config.adaptive_max_alpha = read.As<double>("adaptive_max_alpha");
-  }
-  if (node["adaptive_maturity_threshold"]) {
-    config.adaptive_maturity_threshold = read.As<uint32_t>("adaptive_maturity_threshold");
-  }
-  if (node["index_type"]) {
-    config.index_type = read.As<std::string>("index_type");
-  }
-  if (node["ivf_enabled"]) {
-    config.ivf_enabled = read.As<bool>("ivf_enabled");
-  }
-  if (node["ivf_nlist"]) {
-    config.ivf_nlist = read.As<uint32_t>("ivf_nlist");
-  }
-  if (node["ivf_nprobe"]) {
-    config.ivf_nprobe = read.As<uint32_t>("ivf_nprobe");
-  }
-  if (node["ivf_train_threshold"]) {
-    config.ivf_train_threshold = read.As<uint32_t>("ivf_train_threshold");
-  }
-  if (node["ivf_seal_threshold"]) {
-    config.ivf_seal_threshold = read.As<uint32_t>("ivf_seal_threshold");
-  }
-  if (node["hnsw_m"]) {
-    config.hnsw_m = read.As<uint32_t>("hnsw_m");
-  }
-  if (node["hnsw_ef_construction"]) {
-    config.hnsw_ef_construction = read.As<uint32_t>("hnsw_ef_construction");
-  }
-  if (node["hnsw_ef_search"]) {
-    config.hnsw_ef_search = read.As<uint32_t>("hnsw_ef_search");
-  }
-  if (node["hnsw_max_elements"]) {
-    config.hnsw_max_elements = read.As<uint32_t>("hnsw_max_elements");
-  }
+  read.Assign("default_top_k", config.default_top_k);
+  read.Assign("max_top_k", config.max_top_k);
+  read.Assign("fusion_alpha", config.fusion_alpha);
+  read.Assign("fusion_beta", config.fusion_beta);
+  read.Assign("sample_size", config.sample_size);
+  read.Assign("adaptive_fusion", config.adaptive_fusion);
+  read.Assign("adaptive_min_alpha", config.adaptive_min_alpha);
+  read.Assign("adaptive_max_alpha", config.adaptive_max_alpha);
+  read.Assign("adaptive_maturity_threshold", config.adaptive_maturity_threshold);
+  read.Assign("index_type", config.index_type);
+  read.Assign("ivf_enabled", config.ivf_enabled);
+  read.Assign("ivf_nlist", config.ivf_nlist);
+  read.Assign("ivf_nprobe", config.ivf_nprobe);
+  read.Assign("ivf_train_threshold", config.ivf_train_threshold);
+  read.Assign("ivf_seal_threshold", config.ivf_seal_threshold);
+  read.Assign("hnsw_m", config.hnsw_m);
+  read.Assign("hnsw_ef_construction", config.hnsw_ef_construction);
+  read.Assign("hnsw_ef_search", config.hnsw_ef_search);
+  read.Assign("hnsw_max_elements", config.hnsw_max_elements);
   // The legacy flag selects IVF over flat; folding it here gives the engine and
   // every introspection surface the same index_type.
   if (config.ivf_enabled && config.index_type == "flat") {
@@ -309,21 +274,11 @@ SnapshotConfig ParseSnapshotConfig(const YAML::Node& node) {
   SnapshotConfig config;
   const ScalarReader read(node, "snapshot");
 
-  if (node["dir"]) {
-    config.dir = read.As<std::string>("dir");
-  }
-  if (node["default_filename"]) {
-    config.default_filename = read.As<std::string>("default_filename");
-  }
-  if (node["interval_sec"]) {
-    config.interval_sec = read.As<int>("interval_sec");
-  }
-  if (node["retain"]) {
-    config.retain = read.As<int>("retain");
-  }
-  if (node["mode"]) {
-    config.mode = read.As<std::string>("mode");
-  }
+  read.Assign("dir", config.dir);
+  read.Assign("default_filename", config.default_filename);
+  read.Assign("interval_sec", config.interval_sec);
+  read.Assign("retain", config.retain);
+  read.Assign("mode", config.mode);
 
   return config;
 }
@@ -335,33 +290,15 @@ PerformanceConfig ParsePerformanceConfig(const YAML::Node& node) {
   PerformanceConfig config;
   const ScalarReader read(node, "performance");
 
-  if (node["thread_pool_size"]) {
-    config.thread_pool_size = read.As<int>("thread_pool_size");
-  }
-  if (node["max_connections"]) {
-    config.max_connections = read.As<int>("max_connections");
-  }
-  if (node["max_connections_per_ip"]) {
-    config.max_connections_per_ip = read.As<int>("max_connections_per_ip");
-  }
-  if (node["connection_timeout_sec"]) {
-    config.connection_timeout_sec = read.As<int>("connection_timeout_sec");
-  }
-  if (node["recv_buffer_size"]) {
-    config.recv_buffer_size = read.As<int>("recv_buffer_size");
-  }
-  if (node["send_buffer_size"]) {
-    config.send_buffer_size = read.As<int>("send_buffer_size");
-  }
-  if (node["max_query_length"]) {
-    config.max_query_length = read.As<int>("max_query_length");
-  }
-  if (node["shutdown_timeout_ms"]) {
-    config.shutdown_timeout_ms = read.As<int>("shutdown_timeout_ms");
-  }
-  if (node["reactor_max_total_buffered_bytes"]) {
-    config.reactor_max_total_buffered_bytes = read.As<int>("reactor_max_total_buffered_bytes");
-  }
+  read.Assign("thread_pool_size", config.thread_pool_size);
+  read.Assign("max_connections", config.max_connections);
+  read.Assign("max_connections_per_ip", config.max_connections_per_ip);
+  read.Assign("connection_timeout_sec", config.connection_timeout_sec);
+  read.Assign("recv_buffer_size", config.recv_buffer_size);
+  read.Assign("send_buffer_size", config.send_buffer_size);
+  read.Assign("max_query_length", config.max_query_length);
+  read.Assign("shutdown_timeout_ms", config.shutdown_timeout_ms);
+  read.Assign("reactor_max_total_buffered_bytes", config.reactor_max_total_buffered_bytes);
 
   return config;
 }
@@ -376,65 +313,36 @@ ApiConfig ParseApiConfig(const YAML::Node& node) {
   if (node["tcp"]) {
     const auto& tcp_node = node["tcp"];
     const ScalarReader read(tcp_node, "api.tcp");
-    if (tcp_node["enable"]) {
-      config.tcp.enable = read.As<bool>("enable");
-    }
-    if (tcp_node["bind"]) {
-      config.tcp.bind = read.As<std::string>("bind");
-    }
-    if (tcp_node["port"]) {
-      config.tcp.port = read.As<int>("port");
-    }
+    read.Assign("enable", config.tcp.enable);
+    read.Assign("bind", config.tcp.bind);
+    read.Assign("port", config.tcp.port);
   }
 
   // HTTP configuration
   if (node["http"]) {
     const auto& http_node = node["http"];
     const ScalarReader read(http_node, "api.http");
-    if (http_node["enable"]) {
-      config.http.enable = read.As<bool>("enable");
-    }
-    if (http_node["bind"]) {
-      config.http.bind = read.As<std::string>("bind");
-    }
-    if (http_node["port"]) {
-      config.http.port = read.As<int>("port");
-    }
-    if (http_node["enable_cors"]) {
-      config.http.enable_cors = read.As<bool>("enable_cors");
-    }
-    if (http_node["cors_allow_origin"]) {
-      config.http.cors_allow_origin = read.As<std::string>("cors_allow_origin");
-    }
-    if (http_node["timeout_sec"]) {
-      config.http.timeout_sec = read.As<int>("timeout_sec");
-    }
+    read.Assign("enable", config.http.enable);
+    read.Assign("bind", config.http.bind);
+    read.Assign("port", config.http.port);
+    read.Assign("enable_cors", config.http.enable_cors);
+    read.Assign("cors_allow_origin", config.http.cors_allow_origin);
+    read.Assign("timeout_sec", config.http.timeout_sec);
   }
 
   // Unix socket configuration
   if (node["unix_socket"]) {
-    const auto& unix_node = node["unix_socket"];
-    if (unix_node["path"]) {
-      config.unix_socket.path = ScalarReader(unix_node, "api.unix_socket").As<std::string>("path");
-    }
+    ScalarReader(node["unix_socket"], "api.unix_socket").Assign("path", config.unix_socket.path);
   }
 
   // Rate limiting configuration
   if (node["rate_limiting"]) {
     const auto& rl_node = node["rate_limiting"];
     const ScalarReader read(rl_node, "api.rate_limiting");
-    if (rl_node["enable"]) {
-      config.rate_limiting.enable = read.As<bool>("enable");
-    }
-    if (rl_node["capacity"]) {
-      config.rate_limiting.capacity = read.As<int>("capacity");
-    }
-    if (rl_node["refill_rate"]) {
-      config.rate_limiting.refill_rate = read.As<int>("refill_rate");
-    }
-    if (rl_node["max_clients"]) {
-      config.rate_limiting.max_clients = read.As<int>("max_clients");
-    }
+    read.Assign("enable", config.rate_limiting.enable);
+    read.Assign("capacity", config.rate_limiting.capacity);
+    read.Assign("refill_rate", config.rate_limiting.refill_rate);
+    read.Assign("max_clients", config.rate_limiting.max_clients);
   }
 
   return config;
@@ -446,16 +354,8 @@ ApiConfig ParseApiConfig(const YAML::Node& node) {
 NetworkConfig ParseNetworkConfig(const YAML::Node& node) {
   NetworkConfig config;
 
-  if (node["allow_cidrs"] && node["allow_cidrs"].IsSequence()) {
-    for (const auto& cidr_node : node["allow_cidrs"]) {
-      config.allow_cidrs.push_back(cidr_node.as<std::string>());
-    }
-  }
-  if (node["monitoring_allow_cidrs"] && node["monitoring_allow_cidrs"].IsSequence()) {
-    for (const auto& cidr_node : node["monitoring_allow_cidrs"]) {
-      config.monitoring_allow_cidrs.push_back(cidr_node.as<std::string>());
-    }
-  }
+  AppendStringSequence(node["allow_cidrs"], config.allow_cidrs);
+  AppendStringSequence(node["monitoring_allow_cidrs"], config.monitoring_allow_cidrs);
 
   return config;
 }
@@ -467,15 +367,9 @@ LoggingConfig ParseLoggingConfig(const YAML::Node& node) {
   LoggingConfig config;
   const ScalarReader read(node, "logging");
 
-  if (node["level"]) {
-    config.level = read.As<std::string>("level");
-  }
-  if (node["json"]) {
-    config.json = read.As<bool>("json");
-  }
-  if (node["file"]) {
-    config.file = read.As<std::string>("file");
-  }
+  read.Assign("level", config.level);
+  read.Assign("json", config.json);
+  read.Assign("file", config.file);
 
   return config;
 }
@@ -487,25 +381,15 @@ CacheConfig ParseCacheConfig(const YAML::Node& node) {
   CacheConfig config;
   const ScalarReader read(node, "cache");
 
-  if (node["enabled"]) {
-    config.enabled = read.As<bool>("enabled");
-  }
+  read.Assign("enabled", config.enabled);
   if (node["max_memory_mb"]) {
     // Convert MB to bytes
     config.max_memory_bytes = static_cast<size_t>(read.As<int>("max_memory_mb")) * defaults::kBytesPerMB;
   }
-  if (node["min_query_cost_ms"]) {
-    config.min_query_cost_ms = read.As<double>("min_query_cost_ms");
-  }
-  if (node["ttl_seconds"]) {
-    config.ttl_seconds = read.As<int>("ttl_seconds");
-  }
-  if (node["compression_enabled"]) {
-    config.compression_enabled = read.As<bool>("compression_enabled");
-  }
-  if (node["eviction_batch_size"]) {
-    config.eviction_batch_size = read.As<int>("eviction_batch_size");
-  }
+  read.Assign("min_query_cost_ms", config.min_query_cost_ms);
+  read.Assign("ttl_seconds", config.ttl_seconds);
+  read.Assign("compression_enabled", config.compression_enabled);
+  read.Assign("eviction_batch_size", config.eviction_batch_size);
 
   return config;
 }
@@ -515,9 +399,7 @@ CacheConfig ParseCacheConfig(const YAML::Node& node) {
  */
 SecurityConfig ParseSecurityConfig(const YAML::Node& node) {
   SecurityConfig config;
-  if (node["requirepass"]) {
-    config.requirepass = ScalarReader(node, "security").As<std::string>("requirepass");
-  }
+  ScalarReader(node, "security").Assign("requirepass", config.requirepass);
   return config;
 }
 
@@ -528,24 +410,12 @@ WalConfig ParseWalConfig(const YAML::Node& node) {
   WalConfig config;
   const ScalarReader read(node, "wal");
 
-  if (node["enabled"]) {
-    config.enabled = read.As<bool>("enabled");
-  }
-  if (node["dir"]) {
-    config.dir = read.As<std::string>("dir");
-  }
-  if (node["max_file_size"]) {
-    config.max_file_size = read.As<uint64_t>("max_file_size");
-  }
-  if (node["sync_on_write"]) {
-    config.sync_on_write = read.As<bool>("sync_on_write");
-  }
-  if (node["sync_interval_ms"]) {
-    config.sync_interval_ms = read.As<uint32_t>("sync_interval_ms");
-  }
-  if (node["include_vectors"]) {
-    config.include_vectors = read.As<bool>("include_vectors");
-  }
+  read.Assign("enabled", config.enabled);
+  read.Assign("dir", config.dir);
+  read.Assign("max_file_size", config.max_file_size);
+  read.Assign("sync_on_write", config.sync_on_write);
+  read.Assign("sync_interval_ms", config.sync_interval_ms);
+  read.Assign("include_vectors", config.include_vectors);
 
   return config;
 }
@@ -560,31 +430,15 @@ ReplicationConfig ParseReplicationConfig(const YAML::Node& node) {
   if (node["listen"]) {
     const auto& listen_node = node["listen"];
     const ScalarReader listen_read(listen_node, "replication.listen");
-    if (listen_node["enable"]) {
-      config.listen.enable = listen_read.As<bool>("enable");
-    }
-    if (listen_node["bind"]) {
-      config.listen.bind = listen_read.As<std::string>("bind");
-    }
-    if (listen_node["port"]) {
-      config.listen.port = listen_read.As<int>("port");
-    }
+    listen_read.Assign("enable", config.listen.enable);
+    listen_read.Assign("bind", config.listen.bind);
+    listen_read.Assign("port", config.listen.port);
   }
-  if (node["password"]) {
-    config.password = read.As<std::string>("password");
-  }
-  if (node["timeout_ms"]) {
-    config.timeout_ms = read.As<uint32_t>("timeout_ms");
-  }
-  if (node["wal_retain_mb"]) {
-    config.wal_retain_mb = read.As<uint64_t>("wal_retain_mb");
-  }
-  if (node["max_lag_mb"]) {
-    config.max_lag_mb = read.As<uint64_t>("max_lag_mb");
-  }
-  if (node["initial_role"]) {
-    config.initial_role = read.As<std::string>("initial_role");
-  }
+  read.Assign("password", config.password);
+  read.Assign("timeout_ms", config.timeout_ms);
+  read.Assign("wal_retain_mb", config.wal_retain_mb);
+  read.Assign("max_lag_mb", config.max_lag_mb);
+  read.Assign("initial_role", config.initial_role);
 
   return config;
 }
@@ -594,9 +448,7 @@ ReplicationConfig ParseReplicationConfig(const YAML::Node& node) {
  */
 MemoryConfig ParseMemoryConfig(const YAML::Node& node) {
   MemoryConfig config;
-  if (node["limit_mb"]) {
-    config.limit_mb = ScalarReader(node, "memory").As<uint64_t>("limit_mb");
-  }
+  ScalarReader(node, "memory").Assign("limit_mb", config.limit_mb);
   return config;
 }
 
@@ -657,39 +509,17 @@ utils::Expected<Config, utils::Error> LoadConfig(const std::string& path) {
     Config config;
 
     // Parse each section
-    if (root["events"]) {
-      config.events = ParseEventsConfig(root["events"]);
-    }
-    if (root["vectors"]) {
-      config.vectors = ParseVectorsConfig(root["vectors"]);
-    }
-    if (root["similarity"]) {
-      config.similarity = ParseSimilarityConfig(root["similarity"]);
-    }
-    if (root["snapshot"]) {
-      config.snapshot = ParseSnapshotConfig(root["snapshot"]);
-    }
-    if (root["performance"]) {
-      config.perf = ParsePerformanceConfig(root["performance"]);
-    }
-    if (root["api"]) {
-      config.api = ParseApiConfig(root["api"]);
-    }
-    if (root["network"]) {
-      config.network = ParseNetworkConfig(root["network"]);
-    }
-    if (root["logging"]) {
-      config.logging = ParseLoggingConfig(root["logging"]);
-    }
-    if (root["cache"]) {
-      config.cache = ParseCacheConfig(root["cache"]);
-    }
-    if (root["security"]) {
-      config.security = ParseSecurityConfig(root["security"]);
-    }
-    if (root["wal"]) {
-      config.wal = ParseWalConfig(root["wal"]);
-    }
+    ParseSectionIfPresent(root, "events", config.events, ParseEventsConfig);
+    ParseSectionIfPresent(root, "vectors", config.vectors, ParseVectorsConfig);
+    ParseSectionIfPresent(root, "similarity", config.similarity, ParseSimilarityConfig);
+    ParseSectionIfPresent(root, "snapshot", config.snapshot, ParseSnapshotConfig);
+    ParseSectionIfPresent(root, "performance", config.perf, ParsePerformanceConfig);
+    ParseSectionIfPresent(root, "api", config.api, ParseApiConfig);
+    ParseSectionIfPresent(root, "network", config.network, ParseNetworkConfig);
+    ParseSectionIfPresent(root, "logging", config.logging, ParseLoggingConfig);
+    ParseSectionIfPresent(root, "cache", config.cache, ParseCacheConfig);
+    ParseSectionIfPresent(root, "security", config.security, ParseSecurityConfig);
+    ParseSectionIfPresent(root, "wal", config.wal, ParseWalConfig);
 
     if (root["replication"]) {
       config.replication = ParseReplicationConfig(root["replication"]);
@@ -702,9 +532,7 @@ utils::Expected<Config, utils::Error> LoadConfig(const std::string& path) {
       }
     }
 
-    if (root["memory"]) {
-      config.memory = ParseMemoryConfig(root["memory"]);
-    }
+    ParseSectionIfPresent(root, "memory", config.memory, ParseMemoryConfig);
 
     // Validate configuration (semantic validation)
     auto semantic_validation = ValidateConfig(config);
@@ -769,11 +597,11 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "events.temporal_half_life_sec must be greater than 0"));
   }
-  if (config.events.seed_recency_floor < defaults::kSeedRecencyFloor || config.events.seed_recency_floor > 1.0) {
+  if (OutsideRange(config.events.seed_recency_floor, defaults::kSeedRecencyFloor, 1.0)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "events.seed_recency_floor must be between 1e-6 and 1.0"));
   }
-  if (config.events.negative_weight < 0.0 || config.events.negative_weight > 1.0) {
+  if (OutsideRange(config.events.negative_weight, 0.0, 1.0)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "events.negative_weight must be between 0.0 and 1.0"));
   }
@@ -799,11 +627,11 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.max_top_k must be >= default_top_k"));
   }
-  if (config.similarity.fusion_alpha < 0.0 || config.similarity.fusion_alpha > 1.0) {
+  if (OutsideRange(config.similarity.fusion_alpha, 0.0, 1.0)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.fusion_alpha must be between 0.0 and 1.0"));
   }
-  if (config.similarity.fusion_beta < 0.0 || config.similarity.fusion_beta > 1.0) {
+  if (OutsideRange(config.similarity.fusion_beta, 0.0, 1.0)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.fusion_beta must be between 0.0 and 1.0"));
   }
@@ -811,11 +639,11 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "similarity.fusion_alpha and fusion_beta must not both be 0"));
   }
-  if (config.similarity.adaptive_min_alpha < 0.0 || config.similarity.adaptive_min_alpha > 1.0) {
+  if (OutsideRange(config.similarity.adaptive_min_alpha, 0.0, 1.0)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "similarity.adaptive_min_alpha must be between 0.0 and 1.0"));
   }
-  if (config.similarity.adaptive_max_alpha < 0.0 || config.similarity.adaptive_max_alpha > 1.0) {
+  if (OutsideRange(config.similarity.adaptive_max_alpha, 0.0, 1.0)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "similarity.adaptive_max_alpha must be between 0.0 and 1.0"));
   }
@@ -905,24 +733,23 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "performance.connection_timeout_sec must be greater than 0"));
   }
-  if (config.perf.recv_buffer_size < 1024 || config.perf.recv_buffer_size > 1048576) {
+  if (OutsideRange(config.perf.recv_buffer_size, 1024, 1048576)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "performance.recv_buffer_size must be between 1024 and 1048576"));
   }
-  if (config.perf.send_buffer_size < 1024 || config.perf.send_buffer_size > 16777216) {
+  if (OutsideRange(config.perf.send_buffer_size, 1024, 16777216)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "performance.send_buffer_size must be between 1024 and 16777216"));
   }
-  if (config.perf.max_query_length < 1024 || config.perf.max_query_length > 16777216) {
+  if (OutsideRange(config.perf.max_query_length, 1024, 16777216)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "performance.max_query_length must be between 1024 and 16777216"));
   }
-  if (config.perf.shutdown_timeout_ms < 100 || config.perf.shutdown_timeout_ms > 60000) {
+  if (OutsideRange(config.perf.shutdown_timeout_ms, 100, 60000)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "performance.shutdown_timeout_ms must be between 100 and 60000"));
   }
-  if (config.perf.reactor_max_total_buffered_bytes < 1024 * 1024 ||
-      config.perf.reactor_max_total_buffered_bytes > 1024 * 1024 * 1024) {
+  if (OutsideRange(config.perf.reactor_max_total_buffered_bytes, 1024 * 1024, 1024 * 1024 * 1024)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                          "performance.reactor_max_total_buffered_bytes must be between 1048576 and 1073741824"));
@@ -941,7 +768,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "api: at least one of tcp, http or unix_socket must be enabled"));
   }
-  if (config.api.http.timeout_sec < 1 || config.api.http.timeout_sec > 300) {
+  if (OutsideRange(config.api.http.timeout_sec, 1, 300)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.http.timeout_sec must be between 1 and 300"));
   }
@@ -1028,7 +855,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must be ASCII"));
   }
-  if (replication.listen.port < 0 || replication.listen.port > kMaxPortNumber) {
+  if (OutsideRange(replication.listen.port, 0, kMaxPortNumber)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.port must be between 0 and 65535"));
   }
@@ -1037,8 +864,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.password exceeds 65535 bytes"));
   }
-  if (replication.timeout_ms < defaults::kReplicationTimeoutMinMs ||
-      replication.timeout_ms > defaults::kReplicationTimeoutMaxMs) {
+  if (OutsideRange(replication.timeout_ms, defaults::kReplicationTimeoutMinMs, defaults::kReplicationTimeoutMaxMs)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "replication.timeout_ms must be between " +
                                                       std::to_string(defaults::kReplicationTimeoutMinMs) + " and " +

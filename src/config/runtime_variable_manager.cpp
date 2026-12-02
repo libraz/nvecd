@@ -12,6 +12,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <shared_mutex>
 #include <string_view>
@@ -200,6 +201,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   // trip regardless of whether callers used aliases such as "on" or "1".
   Expected<void, Error> result;
   std::string canonical_value;
+  std::function<void()> store_typed_value;
   // Serializing the apply + map-update sequence prevents a slower component
   // callback from making runtime_values_ disagree with the actual last-applied
   // setting when multiple CONFIG SET requests arrive concurrently.
@@ -208,6 +210,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   if (canonical_name == "logging.level") {
     canonical_value = value;
     result = ApplyLoggingLevel(value);
+    store_typed_value = [this, &canonical_value] { base_config_.logging.level = canonical_value; };
   } else if (canonical_name == "logging.json") {
     auto json_enabled = ParseBool(value);
     if (!json_enabled) {
@@ -215,6 +218,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     }
     canonical_value = *json_enabled ? "true" : "false";
     result = ApplyLoggingFormat(*json_enabled ? "json" : "text");
+    store_typed_value = [this, json = *json_enabled] { base_config_.logging.json = json; };
   } else if (canonical_name == "cache.enabled") {
     auto enabled = ParseBool(value);
     if (!enabled) {
@@ -222,6 +226,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     }
     canonical_value = *enabled ? "true" : "false";
     result = ApplyCacheEnabled(*enabled);
+    store_typed_value = [this, enabled = *enabled] { base_config_.cache.enabled = enabled; };
   } else if (canonical_name == "cache.min_query_cost_ms") {
     auto cost = ParseDouble(value);
     if (!cost) {
@@ -229,6 +234,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     }
     canonical_value = utils::FormatShortestDouble(*cost);
     result = ApplyCacheMinQueryCost(*cost);
+    store_typed_value = [this, cost = *cost] { base_config_.cache.min_query_cost_ms = cost; };
   } else if (canonical_name == "cache.ttl_seconds") {
     auto ttl = ParseInt(value);
     if (!ttl) {
@@ -236,6 +242,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     }
     canonical_value = std::to_string(*ttl);
     result = ApplyCacheTtl(*ttl);
+    store_typed_value = [this, ttl = *ttl] { base_config_.cache.ttl_seconds = ttl; };
   } else if (canonical_name == "replication.wal_retain_mb" || canonical_name == "replication.max_lag_mb" ||
              canonical_name == "memory.limit_mb") {
     // Taken up by the listener; the bounds are the schema's.
@@ -250,6 +257,10 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
           MakeError(ErrorCode::kInvalidArgument, canonical_name + " must be between 0 and " + std::to_string(max)));
     }
     canonical_value = std::to_string(*megabytes);
+    uint64_t* target = canonical_name == "replication.wal_retain_mb" ? &base_config_.replication.wal_retain_mb
+                       : canonical_name == "replication.max_lag_mb"  ? &base_config_.replication.max_lag_mb
+                                                                     : &base_config_.memory.limit_mb;
+    store_typed_value = [target, stored_megabytes = static_cast<uint64_t>(*megabytes)] { *target = stored_megabytes; };
   } else {
     return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Variable not implemented: " + variable_name));
   }
@@ -263,23 +274,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     runtime_values_[canonical_name] = canonical_value;
     // Keep the typed configuration in step so EffectiveConfig() reports what
     // is applied, not what the server started with.
-    if (canonical_name == "logging.level") {
-      base_config_.logging.level = canonical_value;
-    } else if (canonical_name == "logging.json") {
-      base_config_.logging.json = canonical_value == "true";
-    } else if (canonical_name == "cache.enabled") {
-      base_config_.cache.enabled = canonical_value == "true";
-    } else if (canonical_name == "cache.min_query_cost_ms") {
-      base_config_.cache.min_query_cost_ms = std::stod(canonical_value);
-    } else if (canonical_name == "cache.ttl_seconds") {
-      base_config_.cache.ttl_seconds = std::stoi(canonical_value);
-    } else if (canonical_name == "replication.wal_retain_mb") {
-      base_config_.replication.wal_retain_mb = std::stoull(canonical_value);
-    } else if (canonical_name == "replication.max_lag_mb") {
-      base_config_.replication.max_lag_mb = std::stoull(canonical_value);
-    } else if (canonical_name == "memory.limit_mb") {
-      base_config_.memory.limit_mb = std::stoull(canonical_value);
-    }
+    store_typed_value();
   }
 
   // Log the change

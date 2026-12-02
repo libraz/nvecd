@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <sstream>
 
 #include "config/config_schema_embedded.h"
@@ -47,13 +48,25 @@ std::string JsonValueToString(const nlohmann::json& value) {
   if (value.is_boolean()) {
     return value.get<bool>() ? "true" : "false";
   }
-  if (value.is_number()) {
-    return value.dump();
-  }
-  if (value.is_null()) {
-    return "null";
-  }
   return value.dump();
+}
+
+/// Write "Range: <min> - <max>" with an infinity sign for a missing bound.
+template <typename T>
+void AppendRange(std::ostringstream& oss, const std::optional<T>& minimum, const std::optional<T>& maximum) {
+  oss << "Range: ";
+  if (minimum.has_value()) {
+    oss << minimum.value();
+  } else {
+    oss << "-∞";
+  }
+  oss << " - ";
+  if (maximum.has_value()) {
+    oss << maximum.value();
+  } else {
+    oss << "+∞";
+  }
+  oss << "\n";
 }
 
 /**
@@ -319,15 +332,19 @@ void MaskSensitiveFieldsRecursive(nlohmann::json& json, const std::string& path)
 std::string JsonToYaml(const nlohmann::json& json, int indent = 0) {
   std::ostringstream oss;
   std::string indent_str(indent * 2, ' ');
+  // Containers nest on the following lines; scalars stay on the key's line.
+  const auto append_value = [&oss](const nlohmann::json& value, int nested_indent) {
+    if (value.is_object() || value.is_array()) {
+      oss << "\n" << JsonToYaml(value, nested_indent);
+    } else {
+      oss << " " << JsonValueToString(value) << "\n";
+    }
+  };
 
   if (json.is_object()) {
     for (const auto& [key, child] : json.items()) {
       oss << indent_str << key << ":";
-      if (child.is_object() || child.is_array()) {
-        oss << "\n" << JsonToYaml(child, indent + 1);
-      } else {
-        oss << " " << JsonValueToString(child) << "\n";
-      }
+      append_value(child, indent + 1);
     }
   } else if (json.is_array()) {
     for (const auto& item : json) {
@@ -338,19 +355,11 @@ std::string JsonToYaml(const nlohmann::json& json, int indent = 0) {
         for (const auto& [key, value] : item.items()) {
           if (first) {
             oss << " " << key << ":";
-            if (value.is_object() || value.is_array()) {
-              oss << "\n" << JsonToYaml(value, indent + 2);
-            } else {
-              oss << " " << JsonValueToString(value) << "\n";
-            }
+            append_value(value, indent + 2);
             first = false;
           } else {
             oss << std::string((indent + 1) * 2, ' ') << key << ":";
-            if (value.is_object() || value.is_array()) {
-              oss << "\n" << JsonToYaml(value, indent + 2);
-            } else {
-              oss << " " << JsonValueToString(value) << "\n";
-            }
+            append_value(value, indent + 2);
           }
         }
       } else {
@@ -436,33 +445,9 @@ std::string ConfigSchemaExplorer::FormatHelp(const ConfigHelpInfo& info) {
 
   // Range for numbers
   if (info.minimum.has_value() || info.maximum.has_value()) {
-    oss << "Range: ";
-    if (info.minimum.has_value()) {
-      oss << info.minimum.value();
-    } else {
-      oss << "-∞";
-    }
-    oss << " - ";
-    if (info.maximum.has_value()) {
-      oss << info.maximum.value();
-    } else {
-      oss << "+∞";
-    }
-    oss << "\n";
+    AppendRange(oss, info.minimum, info.maximum);
   } else if (info.minimum_number.has_value() || info.maximum_number.has_value()) {
-    oss << "Range: ";
-    if (info.minimum_number.has_value()) {
-      oss << info.minimum_number.value();
-    } else {
-      oss << "-∞";
-    }
-    oss << " - ";
-    if (info.maximum_number.has_value()) {
-      oss << info.maximum_number.value();
-    } else {
-      oss << "+∞";
-    }
-    oss << "\n";
+    AppendRange(oss, info.minimum_number, info.maximum_number);
   }
 
   // Allowed values for enums
@@ -615,9 +600,8 @@ ConfigHelpInfo ConfigSchemaExplorer::ExtractHelpInfo(const std::string& path, co
 
 bool IsSensitiveField(const std::string& path) {
   std::string lower_path = ToLower(path);
-  return lower_path.find("password") != std::string::npos || lower_path.find("secret") != std::string::npos ||
-         lower_path.find("key") != std::string::npos || lower_path.find("token") != std::string::npos ||
-         lower_path.find("requirepass") != std::string::npos || lower_path.find("pass") != std::string::npos;
+  return lower_path.find("secret") != std::string::npos || lower_path.find("key") != std::string::npos ||
+         lower_path.find("token") != std::string::npos || lower_path.find("pass") != std::string::npos;
 }
 
 utils::Expected<std::string, utils::Error> FormatConfigForDisplay(const Config& config, const std::string& path) {
