@@ -12,6 +12,7 @@
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -43,6 +44,7 @@
 #include "utils/network_utils.h"
 #include "utils/number_format.h"
 #include "utils/path_utils.h"
+#include "utils/response_words.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
@@ -1906,23 +1908,42 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
 //
 
 namespace {
-/// Parse a handler's "key: value" text block into a JSON object of strings.
-/// Lines without a ": " separator (status line, END) are skipped.
-json KeyValueBlockToJson(const std::string& block) {
-  json fields = json::object();
-  std::istringstream iss(block);
-  std::string line;
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
-    const auto sep = line.find(": ");
-    if (sep == std::string::npos) {
-      continue;
-    }
-    fields[line.substr(0, sep)] = line.substr(sep + 2);
+enum class DumpFieldType : uint8_t { kString, kUnsigned, kBoolean };
+
+/// Type of a DUMP INFO / DUMP STATUS field; a key not listed here is a string.
+DumpFieldType DumpFieldTypeOf(std::string_view key) {
+  static constexpr std::array<std::string_view, 8> kUnsignedKeys = {"version",   "stores", "flags",      "file_size",
+                                                                    "timestamp", "pid",    "start_time", "end_time"};
+  if (key == "has_statistics") {
+    return DumpFieldType::kBoolean;
   }
-  return fields;
+  return std::find(kUnsignedKeys.begin(), kUnsignedKeys.end(), key) != kUnsignedKeys.end() ? DumpFieldType::kUnsigned
+                                                                                           : DumpFieldType::kString;
+}
+
+/// The value typed by its key; one that does not read as its type stays the handler's text.
+json DumpFieldValue(std::string_view key, const std::string& text) {
+  switch (DumpFieldTypeOf(key)) {
+    case DumpFieldType::kUnsigned: {
+      uint64_t value = 0;
+      const auto* last = text.data() + text.size();
+      const auto [ptr, ec] = std::from_chars(text.data(), last, value);
+      if (ec == std::errc() && ptr == last && !text.empty()) {
+        return value;
+      }
+      assert(false && "a DUMP numeric field the handler wrote does not parse");
+      return text;
+    }
+    case DumpFieldType::kBoolean:
+      if (text == "true" || text == "false") {
+        return text == "true";
+      }
+      assert(false && "a DUMP boolean field the handler wrote does not parse");
+      return text;
+    case DumpFieldType::kString:
+      break;
+  }
+  return text;
 }
 
 /// Extract the resolved path the dump handlers append after their status
@@ -1944,6 +1965,33 @@ std::string ExtractDumpPath(const std::string& response, const std::string& fall
   return path.empty() ? fallback : path;
 }
 }  // namespace
+
+json DumpBlockToJson(const std::string& block) {
+  json fields = json::object();
+  std::istringstream iss(block);
+  std::string line;
+  while (std::getline(iss, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const auto sep = line.find(": ");
+    if (sep == std::string::npos) {
+      continue;
+    }
+    const std::string key = line.substr(0, sep);
+    fields[key] = DumpFieldValue(key, line.substr(sep + 2));
+  }
+  return fields;
+}
+
+utils::Expected<DumpReply, utils::Error> ReadDumpReply(const std::string& reply, const std::string& fallback) {
+  const std::string_view word = utils::ReplyWord(std::string_view(reply).substr(0, reply.find_first_of("\r\n")));
+  if (word != utils::kReplyDumpSaved && word != utils::kReplyDumpSaveStarted) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kInternalError, "DUMP SAVE returned an unrecognized reply"));
+  }
+  return DumpReply{ExtractDumpPath(reply, fallback), word == utils::kReplyDumpSaved};
+}
 
 void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& res) {
   if (RefuseWrite(res, CommandClass::kDumpSave)) {
@@ -1969,9 +2017,16 @@ void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& 
     return;
   }
 
+  auto reply = ReadDumpReply(*result, requested);
+  if (!reply) {
+    SendFailure(res, reply.error());
+    return;
+  }
+
   json response;
   response["status"] = "ok";
-  response["filepath"] = ExtractDumpPath(*result, requested);
+  response["filepath"] = reply->path;
+  response["completed"] = reply->completed;
   SendJson(res, kHttpOk, response);
 }
 
@@ -2049,7 +2104,7 @@ void HttpServer::HandleDumpInfo(const httplib::Request& req, httplib::Response& 
 
   // The structured handler returns a "key: value" block; surface the parsed
   // fields as JSON so callers get a typed shape rather than a raw text blob.
-  const json info = KeyValueBlockToJson(*result);
+  const json info = DumpBlockToJson(*result);
 
   json response;
   response["status"] = "ok";
@@ -2406,10 +2461,10 @@ void HttpServer::HandleDumpStatus(const httplib::Request& req, httplib::Response
     return;
   }
 
-  // Same fields and spelling as the TCP DUMP STATUS block.
+  // Same fields as the TCP DUMP STATUS block, typed by DumpBlockToJson.
   json response;
   response["status"] = "ok";
-  response["snapshot"] = KeyValueBlockToJson(*result);
+  response["snapshot"] = DumpBlockToJson(*result);
   SendJson(res, kHttpOk, response);
 }
 

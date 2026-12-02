@@ -183,7 +183,7 @@ OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/backup.nvec
 
 In lock mode the response comes back after the whole handshake has completed, as `OK DUMP_SAVED /var/lib/nvecd/snapshots/backup.nvec`.
 
-A fork-mode save is finished when `DUMP STATUS` (over HTTP, `POST /dump/save` followed by `GET /dump/status`) reports `completed` for the path that was requested. Poll it, then read `file_size`; `failed` carries the reason. Only after that is the file safe to copy or verify. `INFO` shows the same figures as `snapshot_last_size_bytes` and `snapshot_last_duration_ms`.
+A fork-mode save is finished when `DUMP STATUS` (over HTTP, `GET /dump/status` after a `POST /dump/save` that answered `"completed":false`) reports `completed` for the path that was requested. Poll it, then read `file_size`; `failed` carries the reason. Only after that is the file safe to copy or verify. `INFO` shows the same figures as `snapshot_last_size_bytes` and `snapshot_last_duration_ms`.
 
 One snapshot session runs at a time: a lock-mode save, a load, or a background save from its capture until its child has been reaped. A `DUMP SAVE` or `DUMP LOAD` that arrives while another session is running is refused rather than queued with `ERROR SNAPSHOT_BUSY Another snapshot is already in progress`, whichever operation is running; the process id and the kind of the running operation go to the `snapshot_refused` log line only. Once shutdown has begun both are refused with `ERROR SHUTDOWN Server is shutting down`.
 

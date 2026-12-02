@@ -1,6 +1,6 @@
 /**
  * @file response_words.h
- * @brief The words that make a TCP reply multi-line, and the line that ends one
+ * @brief The words of TCP success replies, which of them make a reply multi-line, and the line that ends one
  *
  * A reply is framed by its first line alone. "OK <WORD> ..." with WORD in
  * kMultiLineReplyWords, or the bare kMultiLineOkLine, runs up to the first line
@@ -33,6 +33,10 @@ inline constexpr std::string_view kReplyInfo = "INFO";
 inline constexpr std::string_view kReplyDumpInfo = "DUMP_INFO";
 inline constexpr std::string_view kReplyDumpStatus = "DUMP_STATUS";
 inline constexpr std::string_view kReplyReplicationStatus = "REPLICATION_STATUS";
+
+/// One-line DUMP SAVE replies: the file is complete, or a background writer was started.
+inline constexpr std::string_view kReplyDumpSaved = "DUMP_SAVED";
+inline constexpr std::string_view kReplyDumpSaveStarted = "DUMP_SAVE_STARTED";
 
 /// Words whose "OK <WORD>" first line opens a reply that ends at kEndLine.
 inline constexpr std::array<std::string_view, 8> kMultiLineReplyWords = {

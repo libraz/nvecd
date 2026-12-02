@@ -720,12 +720,12 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 `filepath` は省略できます。ボディが空、またはフィールドがない場合は `snapshot.default_filename` を使います。JSON オブジェクトでないボディや文字列でない `filepath` は `400` です。パスは `snapshot.dir` の内側で解決され、そこから逃げるパスは `400` です。
 
 ```json
-{"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
+{"completed":false,"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
 ```
 
-`filepath` はサーバーが使った解決済みの絶対パスです。既定の `snapshot.mode: fork` では、書き込みプロセスの子が生成された時点で応答が返り、ファイルはまだ読めません。応答のキーワードで 2 つのモードを区別する TCP の `DUMP SAVE` と違い、この本文はどちらのモードでも同一です。
+`filepath` はサーバーが使った解決済みの絶対パスです。`completed` はファイルの準備ができているかどうかを表します。既定の `snapshot.mode: fork` では、書き込みプロセスの子が生成された時点で応答が返り、ファイルはまだ読めないので `false` です。`snapshot.mode: lock` では、ファイルを書き終えてから応答が返るので `true` です。TCP の `DUMP SAVE` は同じ事実を `DUMP_SAVE_STARTED` と `DUMP_SAVED` で伝えます。
 
-バックグラウンドの保存が終わったことを知るには、`snapshot.status` が `completed` で `snapshot.filepath` がここで返ったパスになるまで、または `failed`（`error` に理由があります）になるまで `GET /dump/status` を呼びます。そのあと `snapshot.file_size` で公開されたファイルの大きさを読みます。ファイルのコピーや読み込みは、その後に行ってください。
+`completed` が `false` のときは、`snapshot.status` が `completed` で `snapshot.filepath` がここで返ったパスになるまで、または `failed`（`error` に理由があります）になるまで `GET /dump/status` を呼びます。そのあと `snapshot.file_size` で公開されたファイルの大きさを読みます。ファイルのコピーや読み込みは、その後に行ってください。`completed` が `true` ならポーリングは不要です。`/dump/status` が報告するのはバックグラウンドの保存だけで、lock モードの保存はそこに現れません。
 
 ### `POST /dump/load`
 
@@ -779,21 +779,21 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
   "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": "3",
-    "stores": "6",
-    "flags": "16",
-    "file_size": "465",
-    "timestamp": "1795872917",
-    "has_statistics": "false"
+    "version": 3,
+    "stores": 6,
+    "flags": 16,
+    "file_size": 465,
+    "timestamp": 1795872917,
+    "has_statistics": false
   }
 }
 ```
 
-`info` の下の値はすべて文字列です。このブロックは共通ハンドラのテキスト出力を解析して作られるためです。`filepath` は、`/dump/save`、`/dump/load`、`/dump/verify` と同じく、ハンドラが読んだ解決済みの絶対パスです。
+`version`、`stores`、`flags`、`file_size`、`timestamp` は数値で、`has_statistics` は真偽値です。`version` はサーバーのバージョンではなくスナップショットファイル形式のバージョンで、`timestamp` はスナップショットを書いた時刻を Unix 秒で表します。`filepath` は、`/dump/save`、`/dump/load`、`/dump/verify` と同じく、ハンドラが読んだ解決済みの絶対パスです。
 
 ### `GET /dump/status`
 
-ボディを取りません。`snapshot` が TCP の `DUMP STATUS` ブロックと同じフィールドを、同じ名前で運びます。`snapshot.status` の状態名も同じ小文字です。値はすべて文字列です。このブロックは共通ハンドラのテキスト出力を解析して作られるためです。
+ボディを取りません。`snapshot` が TCP の `DUMP STATUS` ブロックと同じフィールドを、同じ名前で運びます。`snapshot.status` の状態名も同じ小文字です。`pid`、`start_time`、`end_time`、`file_size` は数値です。`start_time` と `end_time` は Unix 秒、`file_size` はバイト数です。
 
 | `snapshot.status` | 追加フィールド |
 |---|---|
@@ -803,14 +803,14 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 | `failed` | `filepath`、`start_time`、`end_time`、`error` |
 
 ```json
-{"snapshot":{"end_time":"1788427643","file_size":"465","filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":"1788427643","status":"completed"},"status":"ok"}
+{"snapshot":{"end_time":1788427643,"file_size":465,"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":1788427643,"status":"completed"},"status":"ok"}
 ```
 
 ```json
 {"snapshot":{"status":"idle"},"status":"ok"}
 ```
 
-`file_size` はほかの値と同じく文字列です。数値のサイズは、`GET /info` の `snapshot_last_size_bytes` と `/metrics` の `nvecd_snapshot_last_size_bytes` にあります。`snapshot` はバックグラウンドの書き込みプロセスを表し、fork によるスナップショットはすべてここを通ります。`snapshot.mode: fork` での `/dump/save`、スナップショットスケジューラ、減衰保守のスナップショットがそれです。lock モードの保存はリクエストのスレッドで実行されるため表示されませんが、`snapshot.mode: lock` でもスケジューラと保守のスナップショットは表示されるので、常に `idle` になるわけではありません。最上位の `status` は、リクエスト自体が成功していれば常に `ok` です。
+最後に完了したスナップショットのサイズは、`GET /info` の `snapshot_last_size_bytes` と `/metrics` の `nvecd_snapshot_last_size_bytes` にもあります。`snapshot` が表すのはバックグラウンドの書き込みプロセスだけで、fork によるスナップショットはすべてここを通ります。`snapshot.mode: fork` での `/dump/save`、スナップショットスケジューラ、減衰保守のスナップショットがそれです。lock モードの保存はリクエストのスレッドで実行されるため表示されませんが、`snapshot.mode: lock` でもスケジューラと保守のスナップショットは表示されるので、常に `idle` になるわけではありません。最上位の `status` は、リクエスト自体が成功していれば常に `ok` です。
 
 ## ヘルスチェック
 

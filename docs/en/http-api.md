@@ -718,12 +718,12 @@ Neither takes a field: send an empty body or `{}`. Any field is `Unknown field: 
 `filepath` is optional; an empty body or an omitted field uses `snapshot.default_filename`. A body that is not a JSON object, or a `filepath` that is not a string, is `400`. The path is resolved inside `snapshot.dir` and one that escapes it is `400`.
 
 ```json
-{"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
+{"completed":false,"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
 ```
 
-`filepath` is the resolved absolute path the server used. Under the default `snapshot.mode: fork`, the response arrives as soon as the writer child exists and the file is not readable yet — unlike TCP `DUMP SAVE`, whose reply keyword distinguishes the two modes, this body is identical either way.
+`filepath` is the resolved absolute path the server used. `completed` says whether the file is ready. It is `false` under the default `snapshot.mode: fork`, where the response arrives as soon as the writer child exists and the file is not readable yet, and `true` under `snapshot.mode: lock`, where the response arrives after the file is written. TCP `DUMP SAVE` reports the same fact as `DUMP_SAVE_STARTED` or `DUMP_SAVED`.
 
-To know that a background save has finished, call `GET /dump/status` until `snapshot.status` is `completed` and `snapshot.filepath` is the path returned here, or `failed`, whose `error` says why. Then read `snapshot.file_size` for the size of the published file. Copy or load the file only after that.
+When `completed` is `false`, call `GET /dump/status` until `snapshot.status` is `completed` and `snapshot.filepath` is the path returned here, or `failed`, whose `error` says why. Then read `snapshot.file_size` for the size of the published file. Copy or load the file only after that. When `completed` is `true` there is nothing to poll: `/dump/status` reports background saves only, and a lock-mode save never appears there.
 
 ### `POST /dump/load`
 
@@ -777,21 +777,21 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
   "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": "3",
-    "stores": "6",
-    "flags": "16",
-    "file_size": "465",
-    "timestamp": "1795872917",
-    "has_statistics": "false"
+    "version": 3,
+    "stores": 6,
+    "flags": 16,
+    "file_size": 465,
+    "timestamp": 1795872917,
+    "has_statistics": false
   }
 }
 ```
 
-Every value under `info` is a string, because the block is parsed out of the shared handler's text output. `filepath` is the resolved absolute path the handler read, as on `/dump/save`, `/dump/load` and `/dump/verify`.
+`version`, `stores`, `flags`, `file_size` and `timestamp` are numbers, and `has_statistics` is a boolean. `version` is the snapshot file format version, not the server version, and `timestamp` is the time the snapshot was written, in Unix seconds. `filepath` is the resolved absolute path the handler read, as on `/dump/save`, `/dump/load` and `/dump/verify`.
 
 ### `GET /dump/status`
 
-Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, with the same names and the same lower-case state in `snapshot.status`; every value is a string, because the block is parsed out of the shared handler's text output.
+Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, with the same names and the same lower-case state in `snapshot.status`. `pid`, `start_time`, `end_time` and `file_size` are numbers; `start_time` and `end_time` are Unix seconds, and `file_size` is in bytes.
 
 | `snapshot.status` | Extra fields |
 |---|---|
@@ -801,14 +801,14 @@ Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, wit
 | `failed` | `filepath`, `start_time`, `end_time`, `error` |
 
 ```json
-{"snapshot":{"end_time":"1788427643","file_size":"465","filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":"1788427643","status":"completed"},"status":"ok"}
+{"snapshot":{"end_time":1788427643,"file_size":465,"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","start_time":1788427643,"status":"completed"},"status":"ok"}
 ```
 
 ```json
 {"snapshot":{"status":"idle"},"status":"ok"}
 ```
 
-`file_size` is a string here, like every other value. The size as a number is `snapshot_last_size_bytes` in `GET /info` and `nvecd_snapshot_last_size_bytes` in `/metrics`. `snapshot` describes the background writer, which every fork snapshot goes through: a `/dump/save` under `snapshot.mode: fork`, the snapshot scheduler's and the decay maintenance snapshot. A lock-mode save runs in the request thread and never appears here, but with `snapshot.mode: lock` the scheduler and maintenance snapshots still do, so the status is not always `idle`. The top-level `status` is `ok` whenever the request itself succeeded.
+The size of the last completed snapshot is also `snapshot_last_size_bytes` in `GET /info` and `nvecd_snapshot_last_size_bytes` in `/metrics`. `snapshot` describes the background writer only, which every fork snapshot goes through: a `/dump/save` under `snapshot.mode: fork`, the snapshot scheduler's and the decay maintenance snapshot. A lock-mode save runs in the request thread and never appears here, but with `snapshot.mode: lock` the scheduler and maintenance snapshots still do, so the status is not always `idle`. The top-level `status` is `ok` whenever the request itself succeeded.
 
 ## Health probes
 

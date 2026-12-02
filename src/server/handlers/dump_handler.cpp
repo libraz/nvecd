@@ -226,7 +226,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
     }
 
     utils::LogStorageInfo("dump_save", "Background snapshot started: " + resolved_path);
-    return std::string("OK DUMP_SAVE_STARTED " + resolved_path + "\r\n");
+    return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpSaveStarted) + " " + resolved_path + "\r\n";
 
   } else {
     // Lock mode: synchronous save. Store writes are refused and drained for
@@ -256,7 +256,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
 
     RecordCompletedSnapshot(ctx, write_result);
     utils::LogStorageInfo("dump_save", "Successfully saved snapshot to: " + resolved_path);
-    return std::string("OK DUMP_SAVED " + resolved_path + "\r\n");
+    return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpSaved) + " " + resolved_path + "\r\n";
   }
 }
 

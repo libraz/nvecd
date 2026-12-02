@@ -95,8 +95,9 @@ class HttpInfoParityTest : public ::testing::Test {
     return fields;
   }
 
-  /// Read DUMP STATUS over both surfaces and require the same keys and values.
-  /// Returns the shared field map for state-specific assertions.
+  /// Read DUMP STATUS over both surfaces and require the same keys, each HTTP value typed by
+  /// DumpBlockToJson and reading back as the TCP text. Returns the TCP field map; the HTTP
+  /// object is left in last_snapshot_.
   std::map<std::string, std::string> ExpectDumpStatusParity() {
     auto tcp = server::handlers::HandleDumpStatus(handler_ctx_);
     EXPECT_TRUE(tcp.has_value());
@@ -110,7 +111,17 @@ class HttpInfoParityTest : public ::testing::Test {
     EXPECT_EQ(body["status"], "ok");
     EXPECT_FALSE(body.contains("data"));
     const auto fields = TcpStatusFields(*tcp);
-    EXPECT_EQ(body["snapshot"], json(fields));
+    last_snapshot_ = body["snapshot"];
+    EXPECT_EQ(last_snapshot_, server::DumpBlockToJson(*tcp));
+    EXPECT_EQ(last_snapshot_.size(), fields.size());
+    for (const auto& [key, text] : fields) {
+      if (!last_snapshot_.contains(key)) {
+        ADD_FAILURE() << "HTTP snapshot lacks " << key;
+        continue;
+      }
+      const json& value = last_snapshot_[key];
+      EXPECT_EQ(value.is_string() ? value.get<std::string>() : value.dump(), text) << key;
+    }
     return fields;
   }
 
@@ -257,6 +268,7 @@ class HttpInfoParityTest : public ::testing::Test {
   std::mutex write_serialization_gate_;
   server::HandlerContext handler_ctx_{.stats = stats_, .loading = loading_, .read_only = read_only_};
   storage::ForkSnapshotWriter fork_writer_;
+  json last_snapshot_;
   std::filesystem::path snapshot_dir_;
   std::unique_ptr<server::HttpServer> http_server_;
   std::unique_ptr<httplib::Client> client_;
@@ -409,6 +421,10 @@ TEST_F(HttpInfoParityTest, DumpStatusCompletedUsesTheTcpFieldsAndSpelling) {
     keys.insert(key);
   }
   EXPECT_EQ(keys, (std::set<std::string>{"status", "filepath", "start_time", "end_time", "file_size"}));
+  for (const char* key : {"start_time", "end_time", "file_size"}) {
+    EXPECT_TRUE(last_snapshot_[key].is_number_unsigned()) << key;
+  }
+  EXPECT_TRUE(last_snapshot_["filepath"].is_string());
   EXPECT_GT(std::stoull(fields.at("file_size")), 0U);
   EXPECT_EQ(std::stoull(fields.at("file_size")), std::filesystem::file_size(path));
 }
@@ -537,6 +553,10 @@ TEST_F(HttpInfoParityTest, DumpStatusFailedUsesTheTcpFieldsAndSpelling) {
     keys.insert(key);
   }
   EXPECT_EQ(keys, (std::set<std::string>{"status", "filepath", "start_time", "end_time", "error"}));
+  for (const char* key : {"start_time", "end_time"}) {
+    EXPECT_TRUE(last_snapshot_[key].is_number_unsigned()) << key;
+  }
+  EXPECT_TRUE(last_snapshot_["error"].is_string());
 }
 
 /// Control that answers GetStatus with a preset status and accepts nothing else.

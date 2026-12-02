@@ -4005,6 +4005,116 @@ TEST_F(HttpServerTest, DumpInfoReportsTheResolvedPath) {
   fs::remove_all(dir);
 }
 
+/// Reply shapes of POST /dump/save, GET /dump/info and GET /dump/status, and the readers behind them.
+class DumpReplyShape : public HttpServerTest {};
+
+TEST_F(DumpReplyShape, SaveReportsCompletedInLockMode) {
+  const fs::path dir = MakeHttpDumpDir("shape_save");
+  handler_ctx_.dump_dir = dir.string();
+  config_->snapshot.mode = "lock";
+
+  json body = {{"filepath", "shape.nvec"}};
+  auto res = client_->Post("/dump/save", body.dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  const json expected = {
+      {"status", "ok"}, {"filepath", fs::weakly_canonical(dir / "shape.nvec").string()}, {"completed", true}};
+  EXPECT_EQ(json::parse(res->body), expected);
+  EXPECT_TRUE(json::parse(res->body)["completed"].is_boolean());
+
+  handler_ctx_.dump_dir = "";
+  fs::remove_all(dir);
+}
+
+TEST_F(DumpReplyShape, InfoFieldsAreTyped) {
+  const fs::path dir = MakeHttpDumpDir("shape_info");
+  handler_ctx_.dump_dir = dir.string();
+  config_->snapshot.mode = "lock";
+  vector_store_->SetVector("item", {1.0F, 0.0F, 0.0F, 0.0F});
+
+  json body = {{"filepath", "typed.nvec"}};
+  ASSERT_EQ(client_->Post("/dump/save", body.dump(), "application/json")->status, 200);
+  auto res = client_->Get("/dump/info?filepath=typed.nvec");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  json info = json::parse(res->body)["info"];
+  std::set<std::string> keys;
+  for (const auto& [key, value] : info.items()) {
+    keys.insert(key);
+  }
+  EXPECT_EQ(keys, (std::set<std::string>{"version", "stores", "flags", "file_size", "timestamp", "has_statistics"}));
+  for (const char* key : {"version", "stores", "flags", "file_size", "timestamp"}) {
+    EXPECT_TRUE(info[key].is_number_unsigned()) << key << " = " << info[key].dump();
+  }
+  EXPECT_EQ(info["file_size"], fs::file_size(dir / "typed.nvec"));
+  EXPECT_EQ(info["has_statistics"], false);
+  EXPECT_TRUE(info["has_statistics"].is_boolean());
+
+  handler_ctx_.dump_dir = "";
+  fs::remove_all(dir);
+}
+
+TEST_F(DumpReplyShape, StatusIdleShape) {
+  auto res = client_->Get("/dump/status");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(json::parse(res->body), json::parse(R"json({"status":"ok","snapshot":{"status":"idle"}})json"));
+}
+
+TEST_F(DumpReplyShape, SaveWordsReadAsCompletion) {
+  auto saved = server::ReadDumpReply("OK DUMP_SAVED /data/snap.nvec\r\n", "snap.nvec");
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(saved->path, "/data/snap.nvec");
+  EXPECT_TRUE(saved->completed);
+
+  auto started = server::ReadDumpReply("OK DUMP_SAVE_STARTED /data/snap.nvec\r\n", "snap.nvec");
+  ASSERT_TRUE(started);
+  EXPECT_EQ(started->path, "/data/snap.nvec");
+  EXPECT_FALSE(started->completed);
+}
+
+TEST_F(DumpReplyShape, ReplyWithoutASaveWordIsAnInternalError) {
+  for (const char* reply : {"OK DUMP_LOADED /data/snap.nvec\r\n", "OK\r\n", ""}) {
+    auto read = server::ReadDumpReply(reply, "snap.nvec");
+    ASSERT_FALSE(read) << reply;
+    EXPECT_EQ(read.error().code(), utils::ErrorCode::kInternalError) << reply;
+  }
+}
+
+TEST_F(DumpReplyShape, StatusBlockIsTypedInEveryState) {
+  struct Row {
+    const char* block;
+    const char* expected;
+  };
+  const std::vector<Row> rows = {
+      {"OK DUMP_STATUS\r\nstatus: idle\r\nEND\r\n", R"json({"status":"idle"})json"},
+      {"OK DUMP_STATUS\r\nstatus: in_progress\r\nfilepath: /data/snap.nvec\r\npid: 4242\r\n"
+       "start_time: 1788427643\r\nEND\r\n",
+       R"json({"status":"in_progress","filepath":"/data/snap.nvec","pid":4242,"start_time":1788427643})json"},
+      {"OK DUMP_STATUS\r\nstatus: completed\r\nfilepath: /data/snap.nvec\r\nstart_time: 1788427643\r\n"
+       "end_time: 1788427644\r\nfile_size: 465\r\nEND\r\n",
+       R"json({"status":"completed","filepath":"/data/snap.nvec","start_time":1788427643,"end_time":1788427644,"file_size":465})json"},
+      {"OK DUMP_STATUS\r\nstatus: failed\r\nfilepath: /data/snap.nvec\r\nstart_time: 1788427643\r\n"
+       "end_time: 1788427644\r\nerror: rename failed: No such file or directory\r\nEND\r\n",
+       R"json({"status":"failed","filepath":"/data/snap.nvec","start_time":1788427643,"end_time":1788427644,"error":"rename failed: No such file or directory"})json"},
+  };
+  for (const auto& row : rows) {
+    const json fields = server::DumpBlockToJson(row.block);
+    EXPECT_EQ(fields, json::parse(row.expected)) << row.block;
+    for (const auto& [key, value] : fields.items()) {
+      if (key != "status" && key != "filepath" && key != "error") {
+        EXPECT_TRUE(value.is_number_unsigned()) << key << " in " << row.block;
+      }
+    }
+  }
+}
+
+TEST_F(DumpReplyShape, DigitsUnderAStringKeyStayAString) {
+  json fields = server::DumpBlockToJson("OK DUMP_STATUS\r\nstatus: completed\r\nfilepath: 12345\r\nEND\r\n");
+  EXPECT_EQ(fields["filepath"], "12345");
+  EXPECT_TRUE(fields["filepath"].is_string());
+}
+
 TEST_F(HttpServerTest, EventTypeIsCaseInsensitive) {
   for (const char* type : {"add", "Add", "SET", "set"}) {
     json evt = {{"ctx", "ctx1"}, {"type", type}, {"id", "item"}, {"score", 10}};

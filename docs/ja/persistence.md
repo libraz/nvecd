@@ -183,7 +183,7 @@ OK DUMP_SAVE_STARTED /var/lib/nvecd/snapshots/backup.nvec
 
 lock モードではハンドシェイク全体が完了してから `OK DUMP_SAVED /var/lib/nvecd/snapshots/backup.nvec` が返ります。
 
-fork モードの保存が終わったことは、要求したパスについて `DUMP STATUS` が `completed` を報告した時点でわかります（HTTP では `POST /dump/save` のあとに `GET /dump/status` を呼びます）。ポーリングして、`file_size` を読んでください。`failed` なら理由が付きます。ファイルをコピーしたり検証したりしてよいのは、そのあとだけです。`INFO` も同じ値を `snapshot_last_size_bytes` と `snapshot_last_duration_ms` として報告します。
+fork モードの保存が終わったことは、要求したパスについて `DUMP STATUS` が `completed` を報告した時点でわかります（HTTP では、`"completed":false` を返した `POST /dump/save` のあとに `GET /dump/status` を呼びます）。ポーリングして、`file_size` を読んでください。`failed` なら理由が付きます。ファイルをコピーしたり検証したりしてよいのは、そのあとだけです。`INFO` も同じ値を `snapshot_last_size_bytes` と `snapshot_last_duration_ms` として報告します。
 
 スナップショットのセッションは一度に 1 つだけ実行されます。`lock` モードの保存、読み込み、そして捕捉から子プロセスの回収までのバックグラウンド保存がそれにあたります。別のセッションの実行中に届いた `DUMP SAVE` や `DUMP LOAD` は待たされずに、実行中の操作の種類を問わず `ERROR SNAPSHOT_BUSY Another snapshot is already in progress` で拒否されます。実行中の操作のプロセス ID と種別は `snapshot_refused` のログ行にだけ出ます。シャットダウンの開始後は、どちらも `ERROR SHUTDOWN Server is shutting down` で拒否されます。
 

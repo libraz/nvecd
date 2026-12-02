@@ -832,11 +832,11 @@ file_size: 465
 END
 ```
 
-The `in_progress` state adds `pid`, and the `failed` state adds `error`. `completed` adds `file_size`, the size of the published file in bytes, which for a fork save is read once the parent has seen the child exit.
+The `in_progress` state adds `pid`, and the `failed` state adds `error`. `completed` adds `file_size`, the size of the published file in bytes, which for a fork save is read once the parent has seen the child exit. `start_time` and `end_time` are Unix seconds.
 
 A fork-mode `DUMP SAVE` returns before the file exists, so the way to know that a background save finished is to poll `DUMP STATUS` until `status` is `completed` and `filepath` names the file that was requested, then read `file_size`; `failed` carries the reason in `error`. `INFO` reports the same size as `snapshot_last_size_bytes` once a snapshot has succeeded.
 
-`DUMP LOAD` replaces the live stores with the snapshot's contents, rebuilds the ANN index and clears the cache. With a WAL configured it also makes that snapshot the recovery base and discards the pre-load WAL tail; without one, restart recovery picks the newest snapshot by modification time as usual. `DUMP VERIFY` checks integrity without loading. `DUMP INFO` reads the header. Starting from an empty server:
+`DUMP LOAD` replaces the live stores with the snapshot's contents, rebuilds the ANN index and clears the cache. With a WAL configured it also makes that snapshot the recovery base and discards the pre-load WAL tail; without one, restart recovery picks the newest snapshot by modification time as usual. `DUMP VERIFY` checks integrity without loading. `DUMP INFO` reads the header: `version` is the snapshot file format version, not the server version, and `timestamp` is the time the snapshot was written, in Unix seconds. Starting from an empty server:
 
 ```text
 > VECSET item1 0.1 0.2 0.3 0.4
