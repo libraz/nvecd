@@ -68,7 +68,8 @@ def explain_rows(resp: str | None) -> list[str]:
     body = lines[start + 1 : start + 1 + count]
     assert len(body) == count, resp
     tail = lines[start + 1 + count :]
-    assert not tail or tail[0].startswith("# DEBUG "), resp
+    # REC with explore= puts its EXPLORE block between EXPLAIN and DEBUG.
+    assert not tail or tail[0].startswith(("# EXPLORE ", "# DEBUG ")), resp
     return body
 
 

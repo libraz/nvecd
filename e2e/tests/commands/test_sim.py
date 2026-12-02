@@ -81,3 +81,35 @@ class TestSim:
         for item, group in ((top, "x"), (second, "x"), (other, "y")):
             assert nvecd.metaset(item, {"group": group}) == "OK METASET"
         assert result_ids(nvecd.sim(query, 10, mode="events", diversify="group:1")) == [top, other]
+
+    def test_sim_ranking_options(self, nvecd, nvecd_http):
+        """Explicit defaults answer as the bare query; the other values keep the candidates."""
+        for mode in ("events", "vectors", "fusion"):
+            plain = nvecd.sim("sim_a", 100, mode=mode)
+            assert nvecd.sim("sim_a", 100, mode=mode, events_norm="none", fusion="linear") == plain
+            ranked = nvecd.sim("sim_a", 100, mode=mode, events_norm="popularity", fusion="rrf")
+            assert sorted(result_ids(ranked)) == sorted(result_ids(plain)), mode
+        # Reciprocal ranks with weights summing to one never exceed 1.
+        fused = parse_results(nvecd.sim("sim_a", 100, mode="fusion", fusion="rrf"))
+        assert all(0.0 < score <= 1.0 for _, score in fused), fused
+
+        # One bad value is refused with the same text on both surfaces.
+        for field, value, message in (
+            (
+                "events_norm",
+                "Popularity",
+                "Invalid events_norm value: Popularity (must be none or popularity)",
+            ),
+            ("fusion", "RRF", "Invalid fusion value: RRF (must be linear or rrf)"),
+        ):
+            assert_error(nvecd.tcp_command(f"SIM sim_a 10 {field}={value}"), message)
+            status, payload = nvecd_http.sim("sim_a", 10, **{field: value})
+            assert status == 400, payload
+            assert payload["error"] == message
+        assert_error(
+            nvecd.tcp_command("SIMV 10 events_norm=popularity 1 0 0"),
+            "Invalid SIMV option: events_norm=popularity",
+        )
+        assert_error(
+            nvecd.tcp_command("SIM sim_a 10 explore=0.1:5"), "Invalid SIM option: explore=0.1:5"
+        )

@@ -9,6 +9,13 @@ import urllib.request
 from typing import Any
 
 
+def explored_rows(payload: dict[str, Any]) -> list[tuple[str, float]] | None:
+    """The ``explored`` rows of a /rec response as ``(id, score)``; None when the key is absent."""
+    if "explored" not in payload:
+        return None
+    return [(row["id"], row["score"]) for row in payload["explored"]]
+
+
 class NvecdHttp:
     """One request per call; returns ``(status, parsed JSON body)`` for success and error alike."""
 
@@ -51,6 +58,19 @@ class NvecdHttp:
 
     def delete(self, path: str, body: dict[str, Any], **kwargs: Any) -> tuple[int, Any]:
         return self.request("DELETE", path, body, **kwargs)
+
+    def sim(self, item: str, top_k: int, **fields: Any) -> tuple[int, Any]:
+        """POST /sim; keyword fields (``mode``, ``events_norm``, ``fusion``, ...) go in the body."""
+        return self.post("/sim", {"id": item, "top_k": top_k, **fields})
+
+    def rec(
+        self, ctx: str, top_k: int, explore: tuple[float, float] | None = None, **fields: Any
+    ) -> tuple[int, Any]:
+        """POST /rec; ``explore`` is ``(ratio, max_popularity)``, sent as the ``explore`` object."""
+        body = {"ctx": ctx, "top_k": top_k, **fields}
+        if explore is not None:
+            body["explore"] = {"ratio": explore[0], "max_popularity": explore[1]}
+        return self.post("/rec", body)
 
     def ctxdel(self, ctx: str) -> tuple[int, Any]:
         return self.delete("/context", {"ctx": ctx})

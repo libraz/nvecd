@@ -1,6 +1,7 @@
 /**
  * @file feed_recovery_test.cpp
- * @brief Recovery tests for item and context deletion, decay and popularity across snapshots and WAL replay
+ * @brief Recovery tests for item and context deletion, decay, popularity and ranking options across snapshots and
+ *        WAL replay
  */
 
 #include <gtest/gtest.h>
@@ -581,6 +582,77 @@ TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
     // c-g and a-d, each in both rows; c, g, a and d.
     EXPECT_GE(edges_compared, 4U);
     EXPECT_GE(popularity_compared, 4U);
+  }
+
+  fs::remove_all(root);
+}
+
+TEST(FeedRecovery, RankingOptionsAnswerTheSameAfterRestart) {
+  const std::string root = MakeTempDir("ranking");
+  const std::string wal_dir = root + "/wal";
+  fs::create_directories(wal_dir);
+  const std::string snapshot_path = root + "/snap.nvec";
+  const std::vector<std::string> requests = {
+      "SIM s 5 using=events events_norm=popularity",
+      "SIM s 5 using=fusion events_norm=popularity fusion=rrf",
+      "REC c3 4 using=fusion events_norm=popularity fusion=rrf explore=0.5:0",
+      "REC c3 4 using=events events_norm=popularity explain=on explore=0.5:0",
+  };
+
+  {
+    FeedRecoveryInstance a(root);
+    a.OpenWal(wal_dir);
+    a.EnableWalForLiveWrites();
+    // s co-occurs with hub in c1 to c3 and with niche in c1 and c2.
+    for (const char* event :
+         {"EVENT c1 ADD s 1 timestamp=1000", "EVENT c1 ADD hub 1 timestamp=1001", "EVENT c1 ADD niche 1 timestamp=1002",
+          "EVENT c2 ADD s 1 timestamp=1003", "EVENT c2 ADD hub 1 timestamp=1004", "EVENT c2 ADD niche 1 timestamp=1005",
+          "EVENT c3 ADD s 1 timestamp=1006", "EVENT c3 ADD hub 1 timestamp=1007"}) {
+      ASSERT_EQ(a.Dispatch(event), "OK EVENT\r\n") << event;
+    }
+    for (const char* vector : {"VECSET s 1 0", "VECSET hub 0.6 0.8", "VECSET niche 0.8 0.6"}) {
+      ASSERT_EQ(a.Dispatch(vector), "OK VECSET\r\n") << vector;
+    }
+    const uint64_t captured = a.SaveSnapshot(snapshot_path);
+    ASSERT_GT(captured, 0U);
+    ASSERT_TRUE(storage::WriteWalCheckpoint(snapshot_path, captured).has_value());
+    ASSERT_TRUE(a.wal.Truncate(captured).has_value());
+
+    // Only the WAL raises hub's popularity to 8, and only the WAL holds the items with no popularity.
+    for (int i = 4; i <= 8; ++i) {
+      const std::string ctx = "c" + std::to_string(i);
+      const std::string timestamp = " timestamp=" + std::to_string(1100 + i);
+      ASSERT_EQ(a.Dispatch("EVENT " + ctx + " ADD hub 1" + timestamp), "OK EVENT\r\n") << ctx;
+      ASSERT_EQ(a.Dispatch("EVENT " + ctx + " ADD x" + std::to_string(i) + " 1" + timestamp), "OK EVENT\r\n") << ctx;
+    }
+    for (const char* vector : {"VECSET cold1 1 0.1", "VECSET cold2 1 0.2", "VECSET cold3 1 0.3", "VECSET cold4 1 0.4",
+                               "VECSET cold5 1 0.5"}) {
+      ASSERT_EQ(a.Dispatch(vector), "OK VECSET\r\n") << vector;
+    }
+
+    // Raw, hub (3) leads niche (2); normalized, niche 2 / sqrt(3 * 2) leads hub 3 / sqrt(3 * 8).
+    ASSERT_EQ(a.Dispatch(requests[0]), "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\n");
+    std::vector<std::string> live;
+    for (const auto& request : requests) {
+      live.push_back(a.Dispatch(request));
+      ASSERT_EQ(live.back().rfind("OK RESULTS ", 0), 0U) << request << ": " << live.back();
+    }
+    // niche is in both lists and outranks every cold item, so the main rows leave two cold items for the slots.
+    EXPECT_NE(live[2].find("\r\n# EXPLORE 2\r\ncold"), std::string::npos) << live[2];
+    a.wal.Close();
+
+    FeedRecoveryInstance b(root);
+    b.LoadSnapshot(snapshot_path);
+    b.OpenWal(wal_dir);
+    auto checkpoint = storage::ReadWalCheckpoint(snapshot_path);
+    ASSERT_TRUE(checkpoint.has_value()) << checkpoint.error().message();
+    // 10 events and 5 vectors.
+    EXPECT_EQ(b.Replay(/*from=*/*checkpoint + 1), 15U);
+    EXPECT_EQ(b.stats.wal_replay_records_skipped.load(), 0U);
+
+    for (size_t i = 0; i < requests.size(); ++i) {
+      EXPECT_EQ(b.Dispatch(requests[i]), live[i]) << requests[i];
+    }
   }
 
   fs::remove_all(root);

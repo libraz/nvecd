@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import socket
 from typing import Any
 
@@ -62,8 +63,12 @@ def _complete_value_length(data: bytes, start: int = 0, depth: int = 0) -> int |
 _SEARCH_OPERANDS = {"SIM": 2, "REC": 2, "SIMV": 1, "TOP": 1}
 
 _EXPLAIN_OPTION = "explain="
+_EXPLORE_OPTION = "explore="
 _EXPLAIN_PREFIX = b"# EXPLAIN "
+_EXPLORE_PREFIX = b"# EXPLORE "
 _DEBUG_PREFIX = b"# DEBUG "
+_EXPLORE_HEADER = re.compile(r"# EXPLORE (\d+)")
+_RESULT_ROW = re.compile(r"^(\S+) (-?\d+\.\d{4})$")
 
 
 def _on_off(flag: bool) -> str:
@@ -71,26 +76,44 @@ def _on_off(flag: bool) -> str:
     return "on" if flag else "off"
 
 
-def _explain_requested(command: str) -> bool:
-    """Whether the server will append an EXPLAIN block, read with the server's option rules.
+def _option_value(command: str, option: str) -> tuple[str | None, str | None]:
+    """A search command's verb and the last value of ``option``, read with the server's rules.
 
     Tokens split on the literal space the wire uses. The verb and its operands
-    are skipped, so an id spelled ``explain=on`` is not an option. The key is
-    case-sensitive and the last ``explain=`` wins; only the exact value ``on``
-    produces a block. Verbs that refuse ``explain=`` answer ERROR, which ends
-    the frame before any block.
+    are skipped, so an id spelled like an option is not one. The key is
+    case-sensitive and the last occurrence wins.
     """
     tokens = [token for token in command.strip().split(" ") if token]
     if not tokens:
-        return False
-    operands = _SEARCH_OPERANDS.get(tokens[0].upper())
+        return None, None
+    verb = tokens[0].upper()
+    operands = _SEARCH_OPERANDS.get(verb)
     if operands is None:
-        return False
+        return None, None
     value = None
     for token in tokens[1 + operands :]:
-        if token.startswith(_EXPLAIN_OPTION):
-            value = token[len(_EXPLAIN_OPTION) :]
-    return value == "on"
+        if token.startswith(option):
+            value = token[len(option) :]
+    return verb, value
+
+
+def _explain_requested(command: str) -> bool:
+    """Whether the server will append an EXPLAIN block.
+
+    Only the exact value ``on`` produces a block. Verbs that refuse
+    ``explain=`` answer ERROR, which ends the frame before any block.
+    """
+    return _option_value(command, _EXPLAIN_OPTION)[1] == "on"
+
+
+def _explore_requested(command: str) -> bool:
+    """Whether the server will append an EXPLORE block: any ``explore=`` on a REC.
+
+    The block follows every successful REC that carries the option, even with
+    no explored rows; a value the server refuses answers ERROR instead.
+    """
+    verb, value = _option_value(command, _EXPLORE_OPTION)
+    return verb == "REC" and value is not None
 
 
 def _counted_block_end(data: bytes, cursor: int, prefix: bytes) -> int | None:
@@ -117,6 +140,8 @@ def _search_options(
     exclude: list[str] | None = None,
     diversify: str | None = None,
     explain: bool | None = None,
+    events_norm: str | None = None,
+    fusion: str | None = None,
 ) -> str:
     """Render the search options SIM, SIMV, REC and TOP share, each with a leading space."""
     parts = []
@@ -128,7 +153,33 @@ def _search_options(
         parts.append(f"diversify={diversify}")
     if explain is not None:
         parts.append(f"{_EXPLAIN_OPTION}{_on_off(explain)}")
+    if events_norm is not None:
+        parts.append(f"events_norm={events_norm}")
+    if fusion is not None:
+        parts.append(f"fusion={fusion}")
     return "".join(f" {part}" for part in parts)
+
+
+def explore_rows(resp: str | None) -> list[tuple[str, float]] | None:
+    """Rows of the ``# EXPLORE <n>`` block of a REC reply, or None when it has no such block."""
+    assert resp is not None
+    lines = resp.replace("\r\n", "\n").split("\n")
+    for index, line in enumerate(lines):
+        header = _EXPLORE_HEADER.fullmatch(line)
+        if header is None:
+            continue
+        count = int(header.group(1))
+        body = lines[index + 1 : index + 1 + count]
+        assert len(body) == count, resp
+        rows = []
+        for row in body:
+            match = _RESULT_ROW.match(row)
+            assert match, f"malformed explore line {row!r} in {resp!r}"
+            rows.append((match.group(1), float(match.group(2))))
+        tail = lines[index + 1 + count :]
+        assert not tail or tail[0].startswith("# DEBUG "), resp
+        return rows
+    return None
 
 
 def _complete_response_length(data: bytes, command: str, debug_mode: bool = False) -> int | None:
@@ -158,6 +209,10 @@ def _complete_response_length(data: bytes, command: str, debug_mode: bool = Fals
                 return None
         if _explain_requested(command):
             cursor = _counted_block_end(data, cursor, _EXPLAIN_PREFIX)
+            if cursor is None:
+                return None
+        if _explore_requested(command):
+            cursor = _counted_block_end(data, cursor, _EXPLORE_PREFIX)
             if cursor is None:
                 return None
         if debug_mode:
@@ -278,8 +333,10 @@ class NvecdClient:
         exclude: list[str] | None = None,
         diversify: str | None = None,
         explain: bool | None = None,
+        events_norm: str | None = None,
+        fusion: str | None = None,
     ) -> str | None:
-        options = _search_options(filter_expr, exclude, diversify, explain)
+        options = _search_options(filter_expr, exclude, diversify, explain, events_norm, fusion)
         return self.tcp_command(f"SIM {item} {top_k} using={mode}{options}")
 
     def simv(
@@ -305,14 +362,20 @@ class NvecdClient:
         explain: bool | None = None,
         seeds: int | None = None,
         exclude_seen: bool | None = None,
+        events_norm: str | None = None,
+        fusion: str | None = None,
+        explore: tuple[float, float] | None = None,
     ) -> str | None:
+        """REC; ``explore`` is ``(ratio, max_popularity)``, sent as ``explore=<ratio>:<max>``."""
         command = f"REC {ctx} {top_k} using={mode}" + _search_options(
-            filter_expr, exclude, diversify, explain
+            filter_expr, exclude, diversify, explain, events_norm, fusion
         )
         if seeds is not None:
             command += f" seeds={seeds}"
         if exclude_seen is not None:
             command += f" exclude_seen={_on_off(exclude_seen)}"
+        if explore is not None:
+            command += f" {_EXPLORE_OPTION}{explore[0]}:{explore[1]}"
         return self.tcp_command(command)
 
     def top(

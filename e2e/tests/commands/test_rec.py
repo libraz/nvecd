@@ -4,6 +4,8 @@ import pytest
 
 from lib.assertions import assert_error, explain_rows, parse_results, result_ids
 from lib.ids import unique_id
+from lib.nvecd_client import explore_rows
+from lib.nvecd_http import explored_rows
 
 
 @pytest.fixture
@@ -129,3 +131,110 @@ class TestRec:
             nvecd.tcp_command(f"REC {ids['user']} 5 seeds=0"),
             "Invalid seeds value: 0 (must be between 1 and 10000)",
         )
+
+    def test_rec_ranking_options(self, nvecd, nvecd_http, ids):
+        """One seed answers as SIM on it in every using, events_norm and fusion combination."""
+        assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
+        for mode in ("events", "vectors", "fusion"):
+            for events_norm in ("none", "popularity"):
+                for fusion in ("linear", "rrf"):
+                    options = {"mode": mode, "events_norm": events_norm, "fusion": fusion}
+                    rec = nvecd.rec(ids["user"], 100, **options)
+                    assert rec == nvecd.sim(ids["a"], 100, **options), options
+
+        message = "Invalid fusion value: RRF (must be linear or rrf)"
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 fusion=RRF"), message)
+        status, payload = nvecd_http.rec(ids["user"], 5, fusion="RRF")
+        assert status == 400, payload
+        assert payload["error"] == message
+
+    def _cold_items(self, nvecd, new_item):
+        """Two vectors near the seed a with no events, so their popularity is 0."""
+        cold = [new_item("rec_cold1"), new_item("rec_cold2")]
+        assert nvecd.vecset(cold[0], [0.95, 0.05, 0.0]) == "OK VECSET"
+        assert nvecd.vecset(cold[1], [0.8, 0.2, 0.0]) == "OK VECSET"
+        return cold
+
+    def test_rec_explore_block(self, nvecd, ids, new_item):
+        self._cold_items(nvecd, new_item)
+        assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
+        top_k = 4
+        unexplored = parse_results(nvecd.rec(ids["user"], top_k, mode="events"))
+        assert explore_rows(nvecd.rec(ids["user"], top_k, mode="events")) is None
+
+        # ratio 0 reserves no slot: the block is present and empty, the results unchanged.
+        resp = nvecd.rec(ids["user"], top_k, mode="events", explore=(0, 0))
+        assert explore_rows(resp) == []
+        assert parse_results(resp) == unexplored
+
+        # ratio 0.5 of 4 reserves 2 slots, filled by items without popularity.
+        resp = nvecd.rec(ids["user"], top_k, mode="events", explore=(0.5, 0))
+        results = parse_results(resp)
+        explored = explore_rows(resp)
+        assert len(explored) == 2, resp
+        assert results == unexplored[: min(len(unexplored), top_k - len(explored))]
+        assert not {item for item, _ in explored} & {item for item, _ in unexplored}, resp
+        assert ids["a"] not in {item for item, _ in explored}, resp
+        scores = [score for _, score in explored]
+        assert scores == sorted(scores, reverse=True), resp
+
+        # A context without seeds still answers the block.
+        empty = nvecd.rec(unique_id("rec_unknown"), top_k, explore=(0.5, 0))
+        assert empty is not None
+        assert empty.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLORE 0", empty
+
+        message = "explore ratio 1.5 is out of range (0 to 1)"
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), message)
+        assert_error(
+            nvecd.tcp_command(f"REC {ids['user']} 5 explore=0.1"),
+            "Invalid explore value: 0.1 (expected <ratio>:<max_popularity>)",
+        )
+
+    def test_rec_explain_with_explore(self, nvecd, ids, new_item):
+        """EXPLAIN covers the kept main rows only, and the EXPLORE block follows it."""
+        self._cold_items(nvecd, new_item)
+        assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
+        top_k = 4
+        unexplained = nvecd.rec(ids["user"], top_k, mode="events", explore=(0.5, 0))
+        resp = nvecd.rec(ids["user"], top_k, mode="events", explain=True, explore=(0.5, 0))
+        rows = parse_results(resp)
+        assert rows == parse_results(unexplained)
+        explained = explain_rows(resp)
+        assert [line.split()[0] for line in explained] == [item for item, _ in rows], resp
+        explored = explore_rows(resp)
+        assert explored == explore_rows(unexplained), resp
+        assert len(explored) == 2, resp
+        lines = resp.replace("\r\n", "\n").split("\n")
+        assert lines.index(f"# EXPLAIN {len(rows)}") < lines.index("# EXPLORE 2"), resp
+
+    def test_rec_explore_block_http(self, nvecd, nvecd_http, ids, new_item):
+        self._cold_items(nvecd, new_item)
+        assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
+        top_k = 4
+        status, plain = nvecd_http.rec(ids["user"], top_k, mode="events")
+        assert status == 200, plain
+        assert explored_rows(plain) is None
+        unexplored = plain["results"]
+
+        status, payload = nvecd_http.rec(ids["user"], top_k, explore=(0, 0), mode="events")
+        assert status == 200, payload
+        assert explored_rows(payload) == []
+        assert payload["results"] == unexplored
+
+        status, payload = nvecd_http.rec(ids["user"], top_k, explore=(0.5, 0), mode="events")
+        assert status == 200, payload
+        explored = explored_rows(payload)
+        assert len(explored) == 2, payload
+        assert payload["count"] == len(payload["results"])
+        assert payload["results"] == unexplored[: min(len(unexplored), top_k - len(explored))]
+        assert not {item for item, _ in explored} & {row["id"] for row in unexplored}, payload
+
+        # The TCP answer for the same request carries the same explored rows.
+        tcp_explored = explore_rows(nvecd.rec(ids["user"], top_k, mode="events", explore=(0.5, 0)))
+        assert [item for item, _ in tcp_explored] == [item for item, _ in explored]
+
+        message = "explore ratio 1.5 is out of range (0 to 1)"
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), message)
+        status, payload = nvecd_http.rec(ids["user"], 5, explore=(1.5, 0))
+        assert status == 400, payload
+        assert payload["error"] == message

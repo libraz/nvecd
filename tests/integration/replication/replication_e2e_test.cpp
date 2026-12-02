@@ -4,12 +4,15 @@
  *
  * Covers convergence after a mixed write workload, the read and readiness
  * gate of a replica that has never synced, and decay epoch crossings that
- * reach the replica only as replicated records, before and after a promotion.
+ * reach the replica only as replicated records, before and after a promotion,
+ * and popularity-normalized scores read on the replica.
  */
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <string>
@@ -24,6 +27,8 @@ namespace {
 constexpr const char* kLoadingRefusal = "ERROR LOADING Snapshot load in progress\r\n";
 /// One decay at alpha 0.5 halves an edge; a score above this share of its pre-decay value did not decay.
 constexpr double kDecayedFraction = 0.9;
+/// Scores travel with four decimals; one display unit is 1e-4.
+constexpr double kDisplayUnitsPerScore = 1e4;
 
 bool StartsWith(const std::string& text, const std::string& prefix) {
   return text.rfind(prefix, 0) == 0;
@@ -214,6 +219,41 @@ TEST_F(ReplicationE2ETest, NodesStayEquivalentAcrossDecayAfterPromotion) {
 
   CrossDecayOn(1);
   ExpectEquivalentAtOneSequence(1, 0);
+}
+
+TEST_F(ReplicationE2ETest, NormalizedScoresMatchOnTheReplica) {
+  ASSERT_TRUE(StartPrimaryAndReplica());
+  // s co-occurs with hub in c1 to c3 and with niche in c1 and c2; hub alone fills c4 to c8.
+  for (const char* event :
+       {"EVENT c1 ADD s 1 timestamp=1000", "EVENT c1 ADD hub 1 timestamp=1001", "EVENT c1 ADD niche 1 timestamp=1002",
+        "EVENT c2 ADD s 1 timestamp=1003", "EVENT c2 ADD hub 1 timestamp=1004", "EVENT c2 ADD niche 1 timestamp=1005",
+        "EVENT c3 ADD s 1 timestamp=1006", "EVENT c3 ADD hub 1 timestamp=1007", "EVENT c4 ADD hub 1 timestamp=1008",
+        "EVENT c5 ADD hub 1 timestamp=1009", "EVENT c6 ADD hub 1 timestamp=1010", "EVENT c7 ADD hub 1 timestamp=1011",
+        "EVENT c8 ADD hub 1 timestamp=1012"}) {
+    ASSERT_EQ(Send(0, event), "OK EVENT\r\n") << event;
+  }
+  ASSERT_TRUE(WaitForCaughtUp(1, 0));
+
+  const std::string request = "SIM s 10 using=events events_norm=popularity";
+  // niche 2 / sqrt(3 * 2) leads hub 3 / sqrt(3 * 8), the reverse of the raw order.
+  const std::string primary_reply = Send(0, request);
+  ASSERT_EQ(primary_reply, "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\n");
+
+  std::map<std::string, float> primary_scores;
+  for (const auto& [id, score] : ParseSimResults(primary_reply)) {
+    primary_scores[id] = score;
+  }
+  std::map<std::string, float> replica_scores;
+  for (const auto& [id, score] : ParseSimResults(Send(1, request))) {
+    replica_scores[id] = score;
+  }
+  ASSERT_EQ(replica_scores.size(), primary_scores.size());
+  for (const auto& [id, score] : primary_scores) {
+    const auto it = replica_scores.find(id);
+    ASSERT_NE(it, replica_scores.end()) << id << " is missing on the replica";
+    const auto units = [](float value) { return std::lround(static_cast<double>(value) * kDisplayUnitsPerScore); };
+    EXPECT_LE(std::abs(units(it->second) - units(score)), 1L) << id;
+  }
 }
 
 }  // namespace

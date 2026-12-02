@@ -15,6 +15,7 @@
  * 6. End-to-end SearchByVector (SIMV)
  * 7. Cache hit vs miss latency
  * 8. Cache mutation cost vs resident entry count (insert / invalidate)
+ * 9. Context recommendation with exploration slots
  */
 
 #include <gtest/gtest.h>
@@ -24,8 +25,10 @@
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <random>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "cache/cache_key.h"
@@ -599,6 +602,140 @@ TEST_F(SimilarityBenchmark, DISABLED_CacheMutationCost) {
   }
 
   std::cout << std::string(52, '-') << "\n";
+}
+
+// ---------------------------------------------------------------------------
+// 9. Context recommendation with exploration slots
+// ---------------------------------------------------------------------------
+
+constexpr size_t kRecCorpusSize = 200'000;
+constexpr uint32_t kRecMaxTopK = 1000;
+constexpr int kRecTopK = 200;
+constexpr size_t kRecSeedCount = 10;
+constexpr size_t kRecNeighboursPerSeed = 100;
+constexpr size_t kRecExclusionCount = 1000;
+constexpr double kRecExploreRatio = 0.1;
+/// floor(200 * 0.1 + 0.5)
+constexpr size_t kRecExploreSlots = 20;
+constexpr size_t kRecWarmupRuns = 20;
+constexpr size_t kRecTimedRuns = 200;
+
+/// Longest of kRecTimedRuns calls of @p run after kRecWarmupRuns untimed ones; stops at the first fatal failure.
+template <typename Run>
+double MaxMs(const Run& run) {
+  for (size_t i = 0; i < kRecWarmupRuns && !::testing::Test::HasFatalFailure(); ++i) {
+    run();
+  }
+  double max_ms = 0.0;
+  for (size_t i = 0; i < kRecTimedRuns && !::testing::Test::HasFatalFailure(); ++i) {
+    auto start = std::chrono::high_resolution_clock::now();
+    run();
+    auto end = std::chrono::high_resolution_clock::now();
+    max_ms = std::max(max_ms, std::chrono::duration<double, std::milli>(end - start).count());
+  }
+  return max_ms;
+}
+
+/**
+ * @brief A flat, exactly scanned corpus of 200,000 random vectors and one context of ten seeds
+ *
+ * Seeds item_0 to item_9 sit in context "reader", each with 100 co-occurrence
+ * neighbours. Every item except each @c cold_stride-th one (none when 0) has
+ * popularity 1, and item_1000 to item_1999 are excluded from every query.
+ */
+class RecCorpus {
+ public:
+  RecCorpus() {
+    vcfg_.default_dimension = kDim;
+    vcfg_.distance_metric = "cosine";
+    scfg_.max_top_k = kRecMaxTopK;
+    scfg_.sample_size = 0;
+    scfg_.index_type = "flat";
+    vector_store_ = std::make_unique<vectors::VectorStore>(vcfg_);
+    event_store_ = std::make_unique<events::EventStore>(ecfg_);
+    engine_ = std::make_unique<similarity::SimilarityEngine>(event_store_.get(), &co_index_, vector_store_.get(), scfg_,
+                                                             vcfg_);
+    for (size_t i = 0; i < kRecExclusionCount; ++i) {
+      options_.excluded_ids.insert("item_" + std::to_string(kRecExclusionCount + i));
+    }
+  }
+
+  void Populate(size_t cold_stride) {
+    std::mt19937 rng(kSeed);
+    PopulateStore(*vector_store_, kRecCorpusSize, kDim, rng);
+    for (size_t i = 0; i < kRecCorpusSize; ++i) {
+      if (cold_stride == 0 || i % cold_stride != 0) {
+        co_index_.RestoreItemScore("item_" + std::to_string(i), 1.0);
+      }
+    }
+    for (size_t seed = 0; seed < kRecSeedCount; ++seed) {
+      const std::string seed_id = "item_" + std::to_string(seed);
+      const auto added =
+          event_store_->ApplyEvent("reader", seed_id, 10, events::EventType::ADD, 1000 + seed, co_index_.GetDecayLog());
+      ASSERT_TRUE(added.has_value()) << added.error().message();
+      for (size_t j = 0; j < kRecNeighboursPerSeed; ++j) {
+        const size_t neighbour = kRecCorpusSize / 2 + seed * kRecNeighboursPerSeed + j;
+        const auto edge =
+            co_index_.SetScore(seed_id, "item_" + std::to_string(neighbour), 1.0 + static_cast<double>(j));
+        ASSERT_TRUE(edge.has_value()) << edge.error().message();
+      }
+    }
+  }
+
+  utils::Expected<similarity::SearchResults, utils::Error> Recommend(bool explore) {
+    similarity::ContextQuery query;
+    query.mode = similarity::RecMode::kFusion;
+    if (explore) {
+      query.explore = similarity::ExploreSpec{kRecExploreRatio, 0.0F};
+    }
+    return engine_->SearchByContext("reader", kRecTopK, query, options_);
+  }
+
+ private:
+  config::VectorsConfig vcfg_;
+  config::SimilarityConfig scfg_;
+  config::EventsConfig ecfg_;
+  std::unique_ptr<vectors::VectorStore> vector_store_;
+  std::unique_ptr<events::EventStore> event_store_;
+  events::CoOccurrenceIndex co_index_;
+  std::unique_ptr<similarity::SimilarityEngine> engine_;
+  similarity::SearchOptions options_;
+};
+
+/// Recommend once with or without exploration and check the shape of the answer.
+void RecommendOnce(RecCorpus& corpus, bool explore, size_t expected_explored) {
+  const auto result = corpus.Recommend(explore);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  ASSERT_EQ(result->explored.size(), expected_explored);
+  ASSERT_EQ(result->results.size() + result->explored.size(), static_cast<size_t>(kRecTopK));
+}
+
+TEST_F(SimilarityBenchmark, DISABLED_RecWithExploreAtTwoHundredThousandVectors) {
+  // One item in ten has no popularity, so the slots fill from the nearest neighbours.
+  constexpr size_t kColdStride = 10;
+  RecCorpus corpus;
+  corpus.Populate(kColdStride);
+  ASSERT_FALSE(HasFatalFailure());
+
+  const double explore_ms = MaxMs([&] { RecommendOnce(corpus, true, kRecExploreSlots); });
+  ASSERT_FALSE(HasFatalFailure());
+  const double no_explore_ms = MaxMs([&] { RecommendOnce(corpus, false, 0); });
+  ASSERT_FALSE(HasFatalFailure());
+
+  std::cout << std::fixed << std::setprecision(3) << "rec_explore_max_ms=" << explore_ms << "\n"
+            << "rec_no_explore_max_ms=" << no_explore_ms << "\n";
+}
+
+TEST_F(SimilarityBenchmark, DISABLED_RecWithExploreAndNoColdItem) {
+  // Every item is popular, so each request widens the exploration fetch up to max_top_k and finds nothing.
+  RecCorpus corpus;
+  corpus.Populate(/*cold_stride=*/0);
+  ASSERT_FALSE(HasFatalFailure());
+
+  const double explore_ms = MaxMs([&] { RecommendOnce(corpus, true, 0); });
+  ASSERT_FALSE(HasFatalFailure());
+
+  std::cout << std::fixed << std::setprecision(3) << "rec_explore_no_cold_max_ms=" << explore_ms << "\n";
 }
 
 }  // namespace

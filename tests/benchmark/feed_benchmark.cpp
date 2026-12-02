@@ -37,6 +37,46 @@ double MedianMs(std::vector<double>& samples) {
   return (samples[lower] + samples[upper]) / 2.0;
 }
 
+constexpr size_t kSeedCount = 50;
+constexpr size_t kNeighboursPerSeed = 1'000;
+constexpr size_t kSharedNeighbours = kNeighboursPerSeed / 2;
+constexpr size_t kPrivateNeighbours = kNeighboursPerSeed - kSharedNeighbours;
+constexpr double kSeedWeight = 1.0 / static_cast<double>(kSeedCount);
+
+/// Fifty seeds of weight 1/50 whose rows share their first half and each carry a distinct tail.
+void AddFiftySeedRows(events::CoOccurrenceIndex& index, std::vector<events::SeedWeight>& seeds) {
+  seeds.reserve(kSeedCount);
+  for (size_t i = 0; i < kSeedCount; ++i) {
+    const std::string seed = "seed_" + std::to_string(i);
+    seeds.push_back({seed, kSeedWeight});
+    for (size_t j = 0; j < kNeighboursPerSeed; ++j) {
+      // Share the first half of each row and give every seed a distinct tail.
+      const size_t neighbour = j < kSharedNeighbours ? j : j + i * kPrivateNeighbours;
+      const auto added = index.SetScore(seed, "neighbour_" + std::to_string(neighbour), 1.0F);
+      ASSERT_TRUE(added) << added.error().message();
+    }
+  }
+}
+
+constexpr size_t kWarmupRuns = 20;
+constexpr size_t kTimedRuns = 200;
+
+/// Longest of kTimedRuns calls of @p run after kWarmupRuns untimed ones; stops at the first fatal failure.
+template <typename Run>
+double MaxMs(const Run& run) {
+  for (size_t i = 0; i < kWarmupRuns && !::testing::Test::HasFatalFailure(); ++i) {
+    run();
+  }
+  double max_ms = 0.0;
+  for (size_t i = 0; i < kTimedRuns && !::testing::Test::HasFatalFailure(); ++i) {
+    const auto start = Clock::now();
+    run();
+    const auto end = Clock::now();
+    max_ms = std::max(max_ms, Milliseconds(end - start).count());
+  }
+  return max_ms;
+}
+
 }  // namespace
 
 TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
@@ -115,24 +155,10 @@ TEST(FeedBenchmark, DISABLED_TopScanAtOneMillionItems) {
 }
 
 TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
-  constexpr size_t kSeedCount = 50;
-  constexpr size_t kNeighboursPerSeed = 1'000;
-  constexpr size_t kSharedNeighbours = kNeighboursPerSeed / 2;
-  constexpr size_t kPrivateNeighbours = kNeighboursPerSeed - kSharedNeighbours;
-  constexpr double kWeight = 1.0 / static_cast<double>(kSeedCount);
   events::CoOccurrenceIndex index;
   std::vector<events::SeedWeight> seeds;
-  seeds.reserve(kSeedCount);
-  for (size_t i = 0; i < kSeedCount; ++i) {
-    const std::string seed = "seed_" + std::to_string(i);
-    seeds.push_back({seed, kWeight});
-    for (size_t j = 0; j < kNeighboursPerSeed; ++j) {
-      // Share the first half of each row and give every seed a distinct tail.
-      const size_t neighbour = j < kSharedNeighbours ? j : j + i * kPrivateNeighbours;
-      const auto added = index.SetScore(seed, "neighbour_" + std::to_string(neighbour), 1.0F);
-      ASSERT_TRUE(added) << added.error().message();
-    }
-  }
+  AddFiftySeedRows(index, seeds);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
 
   std::vector<double> samples;
   samples.reserve(kRuns);
@@ -153,6 +179,44 @@ TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
   }
   std::cout << "DISABLED_RecWithFiftySeedsAndThousandNeighbours: " << std::fixed << std::setprecision(3)
             << MedianMs(samples) << " ms sums_size=" << sums_size << '\n';
+}
+
+TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) {
+  // Every seed and neighbour has popularity 4, so each normalized edge is 1 / sqrt(4 * 4).
+  constexpr double kPopularity = 4.0;
+  constexpr double kNormalizedEdge = 0.25;
+  constexpr size_t kNeighbourCount = kSharedNeighbours + kSeedCount * kPrivateNeighbours;
+  events::CoOccurrenceIndex index;
+  std::vector<events::SeedWeight> seeds;
+  AddFiftySeedRows(index, seeds);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  for (const auto& seed : seeds) {
+    index.RestoreItemScore(seed.item_id, kPopularity);
+  }
+  for (size_t i = 0; i < kNeighbourCount; ++i) {
+    index.RestoreItemScore("neighbour_" + std::to_string(i), kPopularity);
+  }
+  ASSERT_EQ(index.GetItemScoreCount(), kSeedCount + kNeighbourCount);
+
+  const std::string shared = "neighbour_0";
+  const std::string first_private = "neighbour_" + std::to_string(kSharedNeighbours);
+  const auto norm_ms = MaxMs([&] {
+    const auto result = index.GetWeightedNeighborSums(seeds, false, events::EdgeNorm::kPopularity);
+    ASSERT_EQ(result.sums.size(), kNeighbourCount);
+    // Fifty additions of 0.25/50 drift a few ulps from 0.25; a private neighbour has one seed.
+    ASSERT_NEAR(result.sums.at(shared), kNormalizedEdge, 1e-9);
+    ASSERT_NEAR(result.sums.at(first_private), kSeedWeight * kNormalizedEdge, 1e-12);
+  });
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  const auto raw_ms = MaxMs([&] {
+    const auto result = index.GetWeightedNeighborSums(seeds, false);
+    ASSERT_EQ(result.sums.size(), kNeighbourCount);
+    ASSERT_NEAR(result.sums.at(shared), 1.0, 1e-9);
+  });
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+
+  std::cout << std::fixed << std::setprecision(3) << "norm_sums_max_ms=" << norm_ms << '\n'
+            << "raw_sums_max_ms=" << raw_ms << '\n';
 }
 
 }  // namespace nvecd::benchmark
