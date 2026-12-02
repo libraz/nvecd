@@ -555,6 +555,23 @@ target_link_libraries(resync_decision_test
 )
 gtest_discover_tests(resync_decision_test)
 
+add_executable(replication_socket_io_test
+  server/replication/socket_io_test.cpp
+)
+target_link_libraries(replication_socket_io_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(replication_socket_io_test)
+
 add_executable(replication_source_test
   server/replication/source_test.cpp
 )

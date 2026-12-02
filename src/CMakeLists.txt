@@ -57,6 +57,7 @@ add_library(nvecd_server STATIC
   server/replication/protocol.cpp
   server/replication/state_file.cpp
   server/replication/resync_decision.cpp
+  server/replication/socket_io.cpp
   server/replication/source.cpp
   server/replication/replica_link.cpp
   server/replication/manager.cpp
