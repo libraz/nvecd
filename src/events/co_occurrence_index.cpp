@@ -514,7 +514,7 @@ bool CoOccurrenceIndex::PruneAffectedLocked(std::vector<uint32_t> affected_ids) 
     return false;
   }
   std::sort(affected_ids.begin(), affected_ids.end(),
-            [this](uint32_t lhs, uint32_t rhs) { return ids_.Name(lhs) < ids_.Name(rhs); });
+            [this](uint32_t lhs, uint32_t rhs) { return NameLess(lhs, rhs); });
   affected_ids.erase(std::unique(affected_ids.begin(), affected_ids.end()), affected_ids.end());
   bool changed = false;
   for (const uint32_t id : affected_ids) {
@@ -577,7 +577,7 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const s
                       if (lhs.first != rhs.first) {
                         return lhs.first > rhs.first;
                       }
-                      return ids_.Name(lhs.second) < ids_.Name(rhs.second);
+                      return NameLess(lhs.second, rhs.second);
                     });
 
   std::vector<std::pair<std::string, float>> results;
@@ -968,7 +968,7 @@ void CoOccurrenceIndex::Prune() {
       items.push_back(id);
     }
   }
-  std::sort(items.begin(), items.end(), [this](uint32_t lhs, uint32_t rhs) { return ids_.Name(lhs) < ids_.Name(rhs); });
+  std::sort(items.begin(), items.end(), [this](uint32_t lhs, uint32_t rhs) { return NameLess(lhs, rhs); });
 
   bool state_changed = false;
   for (const uint32_t id : items) {
@@ -1006,7 +1006,7 @@ bool CoOccurrenceIndex::PruneItemLocked(uint32_t id) {
       if (score_lhs != score_rhs) {
         return score_lhs > score_rhs;
       }
-      return ids_.Name(lhs.first) < ids_.Name(rhs.first);
+      return NameLess(lhs.first, rhs.first);
     };
     const auto keep_end = sorted_neighbors.begin() + static_cast<ptrdiff_t>(max_neighbors);
     std::partial_sort(sorted_neighbors.begin(), keep_end, sorted_neighbors.end(), ranks_before);

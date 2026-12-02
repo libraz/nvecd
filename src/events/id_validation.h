@@ -9,6 +9,7 @@
 
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/wire_limits.h"
 
 namespace nvecd::events {
 
@@ -29,14 +30,9 @@ inline utils::Expected<void, utils::Error> ValidateIdentifier(const std::string&
   if (value.empty()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventStoreError, label + " cannot be empty"));
   }
-  for (const char raw : value) {
-    const auto byte = static_cast<unsigned char>(raw);
-    constexpr unsigned char kSpace = 0x20;
-    constexpr unsigned char kDelete = 0x7F;
-    if (byte <= kSpace || byte == kDelete) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventStoreError,
-                                                    label + " must not contain whitespace or control characters"));
-    }
+  if (!utils::IsSingleToken(value)) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventStoreError,
+                                                  label + " must not contain whitespace or control characters"));
   }
   return {};
 }

@@ -26,6 +26,10 @@ constexpr size_t kMaxTopKSchemaMax = 10000;
 /// Largest seed count a recommendation accepts; matches the ctx_buffer_size schema maximum.
 constexpr int kMaxRecSeeds = 10000;
 
+/// Inclusive bounds of an event score.
+constexpr int kMinEventScore = 0;
+constexpr int kMaxEventScore = 100;
+
 /// Most events one HTTP batch may carry.
 constexpr size_t kMaxEventBatch = 1000;
 

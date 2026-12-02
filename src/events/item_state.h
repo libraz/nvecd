@@ -19,13 +19,14 @@
 #include "events/id_validation.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/wire_limits.h"
 
 namespace nvecd::events {
 
 /// @brief Lowest score a state can hold (inclusive); "seen, no signal".
-inline constexpr int kMinStateScore = 0;
+inline constexpr int kMinStateScore = utils::kMinEventScore;
 /// @brief Highest score a state can hold (inclusive); ADD saturates here.
-inline constexpr int kMaxStateScore = 100;
+inline constexpr int kMaxStateScore = utils::kMaxEventScore;
 
 /**
  * @brief One item's current state within a context

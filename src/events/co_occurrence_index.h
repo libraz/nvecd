@@ -652,6 +652,9 @@ class CoOccurrenceIndex {
   /// @return true if an edge at or above the threshold was removed
   bool PruneAffectedLocked(std::vector<uint32_t> affected_ids);
 
+  /// @brief Order two ids by item name
+  bool NameLess(uint32_t lhs, uint32_t rhs) const { return ids_.Name(lhs) < ids_.Name(rhs); }
+
   /// @brief Prune a single item's neighbor list without rewriting values (caller must hold write lock)
   /// @return true if an edge at or above the threshold was removed
   bool PruneItemLocked(uint32_t id);
