@@ -375,6 +375,17 @@ class CoOccurrenceIndex {
   std::vector<std::pair<std::string, float>> GetAllNeighbors(const std::string& item_id) const;
 
   /**
+   * @brief Effective edges of a row at full precision, the same set GetAllNeighbors() returns
+   *
+   * @param item_id Item ID whose row to read
+   * @return (neighbor_id, effective score) pairs sorted by neighbor name; empty when the row is absent
+   */
+  std::vector<std::pair<std::string, double>> GetEffectiveEdges(const std::string& item_id) const;
+
+  /// @brief Magnitude below which an edge counts as absent
+  double EdgeThreshold() const;
+
+  /**
    * @brief Directly set co-occurrence score between two items
    *
    * Sets the score in both directions (symmetric), as an effective value at
@@ -527,11 +538,20 @@ class CoOccurrenceIndex {
   uint64_t sweep_passes_{0};            ///< Full sweeper passes
   uint64_t sweep_removed_{0};           ///< Directed edges the sweeper removed
 
-  /// @brief Magnitude below which an edge counts as absent
-  double EdgeThreshold() const;
-
   /// @brief Factor that turns @p row's stored values into effective ones
   double RowFactorLocked(const Row& row) const;
+
+  /// @brief Calls @p func(neighbor_id, effective) for each of @p row's edges at or above the threshold
+  template <typename Fn>
+  void ForEachEffectiveEdgeLocked(const Row& row, Fn&& func) const {
+    const double factor = RowFactorLocked(row);
+    row.neighbors.ForEach([&](uint32_t other_id, double stored) {
+      double effective = 0.0;
+      if (EffectiveEdge(stored, factor, &effective)) {
+        func(other_id, effective);
+      }
+    });
+  }
 
   /**
    * @brief Effective value of a stored edge

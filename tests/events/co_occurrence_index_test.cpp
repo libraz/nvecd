@@ -290,6 +290,37 @@ TEST(CoOccurrenceIndexTest, DecayedAwayEntriesReadAsAbsentAndAreSwept) {
   EXPECT_EQ(feed.index.GetItemScoreCount(), 0U);
 }
 
+TEST(CoOccurrenceIndexTest, EffectiveEdgesAreFullPrecisionAndNameSorted) {
+  CoOccurrenceIndex::Config config;
+  config.min_support = 0.25F;
+  CoOccurrenceIndex index(config);
+  EXPECT_EQ(index.EdgeThreshold(), 0.25);
+  EXPECT_EQ(CoOccurrenceIndex().EdgeThreshold(), kMinEdgeMagnitude);
+
+  ASSERT_TRUE(index.SetScore("a", "c", 3.0000001).has_value());
+  ASSERT_TRUE(index.SetScore("a", "b", -2.0).has_value());
+  ASSERT_TRUE(index.SetScore("a", "d", 0.4).has_value());
+  index.ApplyDecay(0.5, 1);
+
+  // "d" decays to 0.2, below the threshold, so both reads drop it.
+  const auto edges = index.GetEffectiveEdges("a");
+  ASSERT_EQ(edges.size(), 2U);
+  EXPECT_EQ(edges[0].first, "b");
+  ExpectRelativelyNear(edges[0].second, -1.0, "a-b");
+  EXPECT_EQ(edges[1].first, "c");
+  ExpectRelativelyNear(edges[1].second, 1.50000005, "a-c");
+
+  auto neighbors = index.GetAllNeighbors("a");
+  std::sort(neighbors.begin(), neighbors.end());
+  ASSERT_EQ(neighbors.size(), edges.size());
+  for (size_t i = 0; i < edges.size(); ++i) {
+    EXPECT_EQ(neighbors[i].first, edges[i].first);
+    EXPECT_EQ(neighbors[i].second, static_cast<float>(edges[i].second));
+  }
+
+  EXPECT_TRUE(index.GetEffectiveEdges("missing").empty());
+}
+
 // ============================================================================
 // Clear
 // ============================================================================

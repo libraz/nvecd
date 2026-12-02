@@ -908,15 +908,25 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetAllNeighbors(co
     return {};
   }
 
-  const double factor = RowFactorLocked(*row);
   std::vector<std::pair<std::string, float>> results;
   results.reserve(row->neighbors.Size());
-  row->neighbors.ForEach([&](uint32_t other_id, double stored) {
-    double effective = 0.0;
-    if (EffectiveEdge(stored, factor, &effective)) {
-      results.emplace_back(ids_.Name(other_id), static_cast<float>(effective));
-    }
+  ForEachEffectiveEdgeLocked(*row, [&](uint32_t other_id, double effective) {
+    results.emplace_back(ids_.Name(other_id), static_cast<float>(effective));
   });
+  return results;
+}
+
+std::vector<std::pair<std::string, double>> CoOccurrenceIndex::GetEffectiveEdges(const std::string& item_id) const {
+  std::shared_lock lock(mutex_);
+  const Row* row = FindRowLocked(item_id);
+  if (row == nullptr) {
+    return {};
+  }
+  std::vector<std::pair<std::string, double>> results;
+  results.reserve(row->neighbors.Size());
+  ForEachEffectiveEdgeLocked(
+      *row, [&](uint32_t other_id, double effective) { results.emplace_back(ids_.Name(other_id), effective); });
+  std::sort(results.begin(), results.end(), [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
   return results;
 }
 
