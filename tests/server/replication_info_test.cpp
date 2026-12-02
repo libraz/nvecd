@@ -332,6 +332,22 @@ TEST_F(ReplicationControlShape, StandaloneRoleChangesStayConflict) {
   }
 }
 
+TEST_F(ReplicationControlShape, ConfigMismatchIsAJsonBooleanAndZeroOrOneInText) {
+  StatusControl control;
+  control.status = BusyReplicaStatus();
+  ctx_.replication = &control;
+
+  const auto http = HandleReplicationStatusHttp(ctx_);
+  ASSERT_TRUE(http.body["replication_config_mismatch"].is_boolean());
+  EXPECT_EQ(http.body["replication_config_mismatch"], true);
+  auto status = HandleReplicationStatus(ctx_);
+  ASSERT_TRUE(status.has_value()) << status.error().message();
+  EXPECT_NE(status->find("\nreplication_config_mismatch: 1\n"), std::string::npos) << *status;
+
+  control.status.replication_config_mismatch = 0;
+  EXPECT_EQ(HandleReplicationStatusHttp(ctx_).body["replication_config_mismatch"], false);
+}
+
 TEST_F(ReplicationControlShape, ReplicaLineIsKeyColonSpaceValue) {
   auto status = BusyReplicaStatus();
   status.replicas.push_back({"10.0.0.3:7002", "syncing", 0, 42, 900});

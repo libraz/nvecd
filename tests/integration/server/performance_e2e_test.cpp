@@ -159,7 +159,7 @@ TEST_F(PerformanceE2ETest, DISABLED_EventIngestionThroughput) {
 
   // Verify data was ingested
   auto info = client.SendCommand("INFO");
-  std::string event_count = ParseResponseField(info, "event_count");
+  std::string event_count = ParseResponseField(info, "total_events");
   std::cout << "  Events stored: " << event_count << "\n";
 }
 
@@ -178,7 +178,7 @@ TEST_F(PerformanceE2ETest, DISABLED_VecsetIngestionThroughput) {
 
   // Verify
   auto info = client.SendCommand("INFO");
-  std::string vec_count = ParseResponseField(info, "vector_count");
+  std::string vec_count = ParseResponseField(info, "vectors");
   std::string mem = ParseResponseField(info, "used_memory_bytes");
   std::cout << "  Vectors stored: " << vec_count << "\n";
   std::cout << "  Memory used: " << mem << " bytes\n";

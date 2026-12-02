@@ -22,6 +22,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -53,6 +54,7 @@
 #include "utils/wire_limits.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
+#include "version.h"
 
 using json = nlohmann::json;
 using namespace nvecd;
@@ -295,7 +297,8 @@ TEST_F(HttpServerTest, HealthDetail) {
   EXPECT_TRUE(body.contains("components"));
   EXPECT_TRUE(body["components"].contains("event_store"));
   EXPECT_TRUE(body["components"].contains("vector_store"));
-  EXPECT_TRUE(body["components"].contains("co_index"));
+  EXPECT_TRUE(body["components"].contains("cooccurrence_index"));
+  EXPECT_FALSE(body["components"].contains("co_index"));
 }
 
 TEST_F(HttpServerTest, HealthDetail_ReturnsRealUptime) {
@@ -313,10 +316,12 @@ TEST_F(HttpServerTest, Info) {
   EXPECT_EQ(res->status, 200);
 
   auto body = json::parse(res->body);
-  EXPECT_EQ(body["server"], "nvecd");
-  EXPECT_TRUE(body.contains("version"));
+  EXPECT_EQ(body["server"]["version"], nvecd::Version::String());
   EXPECT_TRUE(body.contains("memory"));
-  EXPECT_TRUE(body.contains("stores"));
+  EXPECT_TRUE(body.contains("data"));
+  for (const char* removed : {"status", "stores", "version", "uptime_seconds", "total_requests"}) {
+    EXPECT_FALSE(body.contains(removed)) << removed;
+  }
 }
 
 TEST_F(HttpServerTest, Info_ReturnsRealUptime) {
@@ -327,14 +332,14 @@ TEST_F(HttpServerTest, Info_ReturnsRealUptime) {
   auto res = client_->Get("/info");
   ASSERT_TRUE(res);
   auto body = json::parse(res->body);
-  EXPECT_GT(body["uptime_seconds"].get<uint64_t>(), 0);
+  EXPECT_GT(body["server"]["uptime_seconds"].get<uint64_t>(), 0);
 }
 
-TEST_F(HttpServerTest, Info_ReturnsRealPeakMemory) {
+TEST_F(HttpServerTest, Info_ReturnsRealPeakProcessMemory) {
   auto res = client_->Get("/info");
   ASSERT_TRUE(res);
   auto body = json::parse(res->body);
-  EXPECT_GT(body["memory"]["peak_memory_bytes"].get<uint64_t>(), 0);
+  EXPECT_GT(body["memory"]["process_rss_peak_bytes"].get<uint64_t>(), 0);
 }
 
 TEST_F(HttpServerTest, Config) {
@@ -377,17 +382,23 @@ TEST_F(HttpServerTest, Metrics) {
   EXPECT_EQ(res->get_header_value("Content-Type"), "text/plain; version=0.0.4; charset=utf-8");
 
   // Check for Prometheus format
-  EXPECT_TRUE(res->body.find("# HELP nvecd_uptime_seconds") != std::string::npos);
-  EXPECT_TRUE(res->body.find("# TYPE nvecd_uptime_seconds counter") != std::string::npos);
+  EXPECT_TRUE(res->body.find("# HELP nvecd_start_time_seconds Unix time the server started\n") != std::string::npos);
+  EXPECT_TRUE(res->body.find("# TYPE nvecd_start_time_seconds gauge") != std::string::npos);
+  EXPECT_EQ(res->body.find("nvecd_uptime_seconds"), std::string::npos);
   EXPECT_TRUE(res->body.find("nvecd_commands_total") != std::string::npos);
   EXPECT_TRUE(res->body.find("nvecd_memory_bytes") != std::string::npos);
 }
 
-TEST_F(HttpServerTest, Metrics_ReturnsRealUptime) {
-  std::this_thread::sleep_for(std::chrono::seconds(1));
+TEST_F(HttpServerTest, Metrics_ReportsTheStartAsUnixTime) {
+  const auto before = static_cast<uint64_t>(std::time(nullptr));
   auto res = client_->Get("/metrics");
   ASSERT_TRUE(res);
-  EXPECT_EQ(res->body.find("nvecd_uptime_seconds 0"), std::string::npos);
+  const std::string marker = "\nnvecd_start_time_seconds ";
+  const auto pos = res->body.find(marker);
+  ASSERT_NE(pos, std::string::npos);
+  const uint64_t start = std::stoull(res->body.substr(pos + marker.size()));
+  EXPECT_GT(start, 1'600'000'000U);
+  EXPECT_LE(start, before + 1);
 }
 
 // Vector operations tests
@@ -983,13 +994,14 @@ TEST_F(HttpServerTest, CacheStats) {
   EXPECT_EQ(res->status, 200);
 
   auto body = json::parse(res->body);
-  EXPECT_EQ(body["enabled"], true);
+  EXPECT_EQ(body["cache_enabled"], true);
   EXPECT_TRUE(body.contains("total_queries"));
   EXPECT_TRUE(body.contains("cache_hits"));
   EXPECT_TRUE(body.contains("cache_misses"));
-  EXPECT_TRUE(body.contains("hit_rate"));
-  EXPECT_TRUE(body.contains("current_entries"));
-  EXPECT_TRUE(body.contains("current_memory_bytes"));
+  EXPECT_TRUE(body.contains("cache_hit_rate"));
+  EXPECT_TRUE(body.contains("cache_entries"));
+  EXPECT_TRUE(body.contains("cache_memory_bytes"));
+  EXPECT_TRUE(body.contains("max_memory_mb"));
 }
 
 TEST_F(HttpServerTest, CacheClear) {
@@ -1081,7 +1093,7 @@ TEST_F(HttpServerTest, CacheControlSurfacesShareEffectiveStateAndTuning) {
   ASSERT_TRUE(stats_response);
   ASSERT_EQ(stats_response->status, 200);
   const auto stats = json::parse(stats_response->body);
-  EXPECT_TRUE(stats["enabled"].get<bool>());
+  EXPECT_TRUE(stats["cache_enabled"].get<bool>());
   EXPECT_EQ(stats["ttl_seconds"], 19);
   EXPECT_DOUBLE_EQ(stats["min_query_cost_ms"].get<double>(), 2.5);
 }
@@ -1158,7 +1170,7 @@ TEST_F(HttpServerTest, InfoIncludesCacheBlock) {
   ASSERT_EQ(res->status, 200);
   auto body = json::parse(res->body);
   ASSERT_TRUE(body.contains("cache"));
-  EXPECT_TRUE(body["cache"].contains("hit_rate"));
+  EXPECT_TRUE(body["cache"].contains("cache_hit_rate"));
   EXPECT_TRUE(body["cache"].contains("total_queries"));
   EXPECT_TRUE(body["cache"].contains("cache_hits"));
 }
@@ -1338,7 +1350,7 @@ TEST_F(HttpServerTest, FullWorkflow) {
   // 5. Check metrics
   auto res7 = client_->Get("/metrics");
   ASSERT_EQ(res7->status, 200);
-  EXPECT_TRUE(res7->body.find("nvecd_vectors_total 2") != std::string::npos);
+  EXPECT_TRUE(res7->body.find("\nnvecd_vectors 2\n") != std::string::npos);
   EXPECT_TRUE(res7->body.find("nvecd_events_total 2") != std::string::npos);
   EXPECT_NE(res7->body.find("# TYPE nvecd_events_total counter\n"), std::string::npos);
   EXPECT_EQ(event_store_->GetTotalEventCount(), 2U);
@@ -1347,8 +1359,8 @@ TEST_F(HttpServerTest, FullWorkflow) {
   auto res8 = client_->Get("/info");
   ASSERT_EQ(res8->status, 200);
   auto info = json::parse(res8->body);
-  EXPECT_EQ(info["stores"]["vector_store"]["vectors"], 2);
-  EXPECT_EQ(info["stores"]["event_store"]["total_events"], 2);
+  EXPECT_EQ(info["data"]["vectors"], 2);
+  EXPECT_EQ(info["data"]["total_events"], 2);
 }
 
 TEST_F(HttpServerTest, SimScoresUseFixedFourDecimalPrecision) {
@@ -4651,8 +4663,8 @@ TEST_F(HttpEnvelope, CacheStatsCarriesStatusOk) {
   ASSERT_EQ(res->status, 200) << res->body;
   const auto body = json::parse(res->body);
   EXPECT_EQ(body["status"], "ok");
-  for (const char* key : {"enabled", "total_queries", "cache_hits", "cache_misses", "hit_rate", "current_entries",
-                          "current_memory_bytes", "ttl_expirations"}) {
+  for (const char* key : {"cache_enabled", "total_queries", "cache_hits", "cache_misses", "cache_hit_rate",
+                          "cache_entries", "cache_memory_bytes", "ttl_expirations"}) {
     EXPECT_TRUE(body.contains(key)) << key;
   }
 }

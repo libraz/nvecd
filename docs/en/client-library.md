@@ -218,7 +218,7 @@ An empty query vector is rejected locally with `kClientInvalidArgument`.
 | `Expected<void, Error> DisableDebug() const` | success or error |
 | `Expected<std::string, Error> SendCommand(const std::string& command) const` | the raw response line or block |
 
-`ServerInfo` mirrors the `INFO` keys:
+`ServerInfo` members carry the `INFO` key names:
 
 ```cpp
 struct ServerInfo {
@@ -226,12 +226,12 @@ struct ServerInfo {
   uint64_t uptime_seconds;
   uint64_t total_commands_processed;
   uint64_t failed_commands;
-  uint64_t total_connections;      // INFO key: total_connections_received
+  uint64_t total_connections_received;
   uint64_t active_connections;
-  uint64_t event_count;
-  uint64_t vector_count;
-  uint64_t id_count;
-  uint64_t ctx_count;
+  uint64_t total_events;   // events that changed a context's state, not deduplicated or no-op ones
+  uint64_t vectors;        // vectors stored
+  uint64_t tracked_ids;    // IDs known to the co-occurrence index
+  uint64_t contexts;       // contexts holding at least one state
   uint64_t deleted_items;                 // number of IDs on the deleted list
   uint64_t deleted_item_events_dropped;   // number of events dropped because their item was on the deleted list
 };

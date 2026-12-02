@@ -20,6 +20,7 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "config/config.h"
@@ -188,9 +189,14 @@ class Release070RecoveryTest : public ::testing::Test {
     rendered += "> INFO (counts)\n";
     std::istringstream info(RunCli(port, "INFO"));
     for (std::string line; std::getline(info, line);) {
-      for (const char* key : {"id_count:", "ctx_count:", "vector_count:", "event_count:"}) {
+      // expected.txt was recorded by release 0.7.0, which named these counts differently.
+      static const std::pair<const char*, const char*> kRenamed[] = {{"tracked_ids:", "id_count:"},
+                                                                     {"contexts:", "ctx_count:"},
+                                                                     {"vectors:", "vector_count:"},
+                                                                     {"total_events:", "event_count:"}};
+      for (const auto& [key, recorded] : kRenamed) {
         if (line.rfind(key, 0) == 0) {
-          rendered += line + "\n";
+          rendered += recorded + line.substr(std::string(key).size()) + "\n";
         }
       }
     }
@@ -236,7 +242,7 @@ TEST_F(Release070RecoveryTest, SnapshotAndWalDirectoryWrittenByRelease070Recover
   };
   EXPECT_EQ(RecordCounts("snapshot_and_wal"), expected_counts);
 
-  // event_count counts events accepted since start; a restart from a snapshot does not restore it.
+  // total_events counts events accepted since start; a restart from a snapshot does not restore it.
   EXPECT_EQ(WithoutLine(RecoverAndRead("snapshot_and_wal"), "event_count:"),
             WithoutLine(ReadText(kFixtureRoot / "snapshot_and_wal" / "expected.txt"), "event_count:"));
 }

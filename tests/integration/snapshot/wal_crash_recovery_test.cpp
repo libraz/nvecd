@@ -112,9 +112,9 @@ TEST(WalCrashRecoveryTest, AcknowledgedWritesSurviveSigkillAtAllWalBoundaries) {
         EXPECT_NE(results.find(id + " "), std::string::npos) << id << " missing: " << results;
       }
       const std::string info = client.SendCommand("INFO");
-      const auto pos = info.find("vector_count: ");
+      const auto pos = info.find("vectors: ");
       ASSERT_NE(pos, std::string::npos) << info;
-      EXPECT_EQ(std::stoul(info.substr(pos + 14)), 12U);
+      EXPECT_EQ(std::stoul(info.substr(pos + 9)), 12U);
     } else {
       EXPECT_NE(results.find("checkpoint-before"), std::string::npos);
       EXPECT_NE(results.find("checkpoint-after"), std::string::npos);

@@ -123,7 +123,7 @@ TEST(SnapshotRecoveryBase, CrashBetweenOverwriteAndSidecarRecoversThePreviousGen
     const std::string results = client.SendCommand("SIMV 10 1 0");
     EXPECT_NE(results.find("kept"), std::string::npos) << results;
     EXPECT_NE(results.find("tail"), std::string::npos) << results;
-    EXPECT_NE(client.SendCommand("INFO").find("vector_count: 2"), std::string::npos);
+    EXPECT_NE(client.SendCommand("INFO").find("vectors: 2"), std::string::npos);
 
     // A completed save to the same path validates on its own again, so the
     // preserved generation is released.
@@ -214,9 +214,9 @@ TEST(SnapshotRecoveryBase, AutoSnapshotsUnderConcurrentWritesLoseNoAcknowledgedW
   {
     TcpClient client("127.0.0.1", recovered.GetPort());
     const std::string info = client.SendCommand("INFO");
-    const auto pos = info.find("vector_count: ");
+    const auto pos = info.find("vectors: ");
     ASSERT_NE(pos, std::string::npos) << info;
-    EXPECT_EQ(std::stoul(info.substr(pos + 14)), acknowledged);
+    EXPECT_EQ(std::stoul(info.substr(pos + 9)), acknowledged);
   }
   recovered.Stop();
   fs::remove_all(root);
@@ -261,7 +261,7 @@ TEST(SnapshotRecoveryBase, FailedDumpLoadHandshakeLeavesThePreviousBaseSelected)
   ASSERT_TRUE(started) << started.error().message();
   {
     TcpClient client("127.0.0.1", recovered.GetPort());
-    EXPECT_NE(client.SendCommand("INFO").find("vector_count: 4"), std::string::npos);
+    EXPECT_NE(client.SendCommand("INFO").find("vectors: 4"), std::string::npos);
   }
   recovered.Stop();
   fs::remove_all(root);

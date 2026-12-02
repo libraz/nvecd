@@ -243,42 +243,83 @@ cmdstat_info: calls=1,failed=0
 cmdstat_config: calls=0,failed=0
 cmdstat_dump: calls=0,failed=0
 cmdstat_cache: calls=0,failed=0
+cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 64
-used_memory_human: 0.00 MB
+used_memory_bytes: 3256
+used_memory_human: 3.18KB
+vector_matrix_bytes: 64
+events_bytes: 1480
+vectors_bytes: 640
+cooccurrence_bytes: 1136
+ann_index_bytes: 0
+ann_stash_bytes: 0
+memory_limit_bytes: 0
+memory_limited: 0
 memory_health: HEALTHY
+process_rss_bytes: 12189696
+process_rss_human: 11.6MB
+process_rss_peak_bytes: 12189696
+process_rss_peak_human: 11.6MB
+total_system_memory_bytes: 137438953472
+total_system_memory_human: 128GB
+available_system_memory_bytes: 76718260224
+available_system_memory_human: 71.4GB
+system_memory_usage_ratio: 0.4418
 
 # Cache
+cache_enabled: 1
 cache_entries: 0
+cache_memory_bytes: 0
+total_queries: 8
 cache_hits: 0
 cache_misses: 8
 cache_hit_rate: 0.0000
+evictions: 0
+total_time_saved_ms: 0.00
 
 # Data
-id_count: 3
-ctx_count: 3
-vector_count: 4
-event_count: 6
+tracked_ids: 3
+contexts: 3
+vectors: 4
+dimension: 4
+total_events: 6
 deleted_items: 0
 deleted_item_events_dropped: 0
 
 # Maintenance
 decay_runs: 0
 decay_last_duration_ms: 0
-decay_last_time: 1788427790
-co_pairs: 6
-sweep_passes: 3
-sweep_removed: 0
+decay_last_timestamp: 1788427790
+cooccurrence_pairs: 6
+cooccurrence_sweep_passes: 3
+cooccurrence_sweep_removed: 0
 contexts_evicted: 0
 context_states_evicted: 0
 snapshot_last_size_bytes: 0
 snapshot_last_duration_ms: 0
+
+# Replication
+role: primary
+replication_history_id: 
+wal_sequence: 0
+wal_durable_sequence: 0
+replication_source: 
+replication_link_state: none
+replication_applied_sequence: 0
+replication_lag_records: 0
+replication_lag_ms: 0
+replication_replicas: 0
+replication_config_mismatch: 0
+replication_records_skipped: 0
+replication_full_syncs: 0
+replication_handover_state: none
+replication_last_handover_result: 
 END
 ```
 
-`id_count` が 4 ではなく 3 なのは、これが共起索引の知っているアイテムを数えていて、`bolt` はベクトルしか持たないからです。`co_pairs` が 6 なのは、3 つのペアがそれぞれ両方向に保存されているためです。`# Maintenance` セクションは、減衰、バックグラウンドの掃除、追い出しのカウンタ、直近のスナップショットを報告します。まだ何も減衰していないので、`decay_last_time` は減衰スケジュールが始まった時刻です。`used_memory_bytes` はベクトル行列だけを対象にした値で、4 次元のベクトル 4 本ぶんです。
+`tracked_ids` が 4 ではなく 3 なのは、これが共起索引の知っているアイテムを数えていて、`bolt` はベクトルしか持たないからです。`cooccurrence_pairs` が 6 なのは、3 つのペアがそれぞれ両方向に保存されているためです。`# Maintenance` セクションは、減衰、バックグラウンドの掃除、追い出しのカウンタ、直近のスナップショットを報告します。まだ何も減衰していないので、`decay_last_timestamp` は減衰スケジュールが始まった時刻です。`vector_matrix_bytes` はベクトル行列だけの大きさで、4 次元のベクトル 4 本ぶんの 64 バイトです。`used_memory_bytes` はイベント、ベクトル、共起索引の各ストアの合計です。
 
 キャッシュには何も入っていません。ここまでのクエリはいずれも `cache.min_query_cost_ms` の 10 ミリ秒をはるかに下回っており、それより安いクエリは保存する価値がないと判断されます。ミス 8 件は `SIM` の照会 8 件で、絞り込みのない `SIMV` は既定の方針ではキャッシュ対象になりません。方針と無効化の規則は [キャッシュ](./caching.md) で扱います。
 

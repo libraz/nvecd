@@ -460,7 +460,8 @@ class HttpMethodContentTypeE2E : public NvecdTestFixture, public ::testing::With
 
   uint64_t FailedCommands() {
     const json info = json::parse(Request("GET", "/info").body, nullptr, false);
-    return info.is_object() ? info.value("failed_commands", uint64_t{0}) : 0;
+    EXPECT_TRUE(info.is_object() && info.contains("stats"));
+    return info.is_object() && info.contains("stats") ? info["stats"].value("failed_commands", uint64_t{0}) : 0;
   }
 };
 

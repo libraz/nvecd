@@ -148,8 +148,8 @@ class SnapshotIntegrationTest : public ::testing::Test {
 
     // INFO reports the seeded counts
     std::string info = client.SendCommand("INFO");
-    EXPECT_EQ(ParseResponseField(info, "vector_count"), "3");
-    EXPECT_EQ(ParseResponseField(info, "event_count"), "5");
+    EXPECT_EQ(ParseResponseField(info, "vectors"), "3");
+    EXPECT_EQ(ParseResponseField(info, "total_events"), "5");
   }
 
   /**

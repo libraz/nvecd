@@ -112,14 +112,15 @@ CACHE DISABLE
 
 ```text
 OK CACHE_STATS
-cache_enabled: true
+cache_enabled: 1
 cache_entries: 1284
 cache_memory_bytes: 6291456
-current_memory_mb: 6.00
+cache_memory_mb: 6.00
 min_query_cost_ms: 10.00
 ttl_seconds: 3600
-compression_enabled: true
+compression_enabled: 1
 eviction_batch_size: 10
+max_memory_mb: 32
 total_queries: 48210
 cache_hits: 31877
 cache_misses: 16333
@@ -134,7 +135,7 @@ total_time_saved_ms: 402118.55
 END
 ```
 
-`GET /cache/stats` は同じ数値を JSON で返します。フィールド名は `enabled`、`total_queries`、`cache_hits`、`cache_misses`、`cache_misses_invalidated`、`cache_misses_not_found`、`hit_rate`、`current_entries`、`current_memory_bytes`、`current_memory_mb`、`min_query_cost_ms`、`ttl_seconds`、`compression_enabled`、`eviction_batch_size`、`evictions`、`ttl_expirations`、`avg_hit_latency_ms`、`avg_miss_latency_ms`、`time_saved_ms` です。
+`GET /cache/stats` は同じ数値を同じキーで JSON として返し、`cache_enabled` と `compression_enabled` は真偽値です。`INFO` の `# Cache` セクションには、これらのうち同名のキーの一部が載ります。キャッシュが接続されていないとき、その行はすべて 0 です。
 
 キャッシュがメモリに見合っているかは、1 つの比較で判断できます。`total_time_saved_ms` はヒットが肩代わりしたクエリの元のコストの総和で、これがキャッシュで得られた分です。これを `cache_memory_bytes` と比べてください。32 MB を保持して 1 時間あたり数分のクエリ時間を節約しているなら見合っています。数ミリ秒なら見合っていません。
 

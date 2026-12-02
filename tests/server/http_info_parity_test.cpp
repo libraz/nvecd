@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -174,9 +176,21 @@ class HttpInfoParityTest : public ::testing::Test {
     return samples;
   }
 
-  /// A JSON scalar as INFO prints it.
+  /// A JSON scalar as INFO prints it; booleans are 0/1 in text.
   static std::string AsInfoText(const json& value) {
+    if (value.is_boolean()) {
+      return value.get<bool>() ? "1" : "0";
+    }
     return value.is_string() ? value.get<std::string>() : value.dump();
+  }
+
+  /// True when the JSON scalar and the INFO text carry the same figure; numbers compare as numbers
+  /// because the text may be fixed-point.
+  static bool SameFigure(const json& value, const std::string& text) {
+    if (value.is_number()) {
+      return std::abs(value.get<double>() - std::stod(text)) <= 5e-5;
+    }
+    return AsInfoText(value) == text;
   }
 
   /// Read TCP INFO, /info and /metrics and require the Replication and Memory figures to agree key by key.
@@ -225,7 +239,6 @@ class HttpInfoParityTest : public ::testing::Test {
         {"nvecd_wal_durable_sequence", field("wal_durable_sequence")},
         {"nvecd_replication_applied_sequence", field("replication_applied_sequence")},
         {"nvecd_replication_lag_records", field("replication_lag_records")},
-        {"nvecd_replication_lag_ms", field("replication_lag_ms")},
         {"nvecd_replication_replicas", field("replication_replicas")},
         {"nvecd_replication_link_up", field("replication_link_state") == "streaming" ? "1" : "0"},
         {"nvecd_replication_config_mismatch", field("replication_config_mismatch")},
@@ -240,6 +253,12 @@ class HttpInfoParityTest : public ::testing::Test {
         EXPECT_EQ(sample->second, value) << name;
       }
     }
+    const auto lag = samples.find("nvecd_replication_lag_seconds");
+    EXPECT_NE(lag, samples.end());
+    if (lag != samples.end()) {
+      EXPECT_NEAR(std::stod(lag->second), std::stod(field("replication_lag_ms")) / 1000.0, 1e-9);
+    }
+    EXPECT_EQ(samples.count("nvecd_replication_lag_ms"), 0U);
 
     // Memory limit and ANN figures: the same value on all three surfaces.
     for (const std::string key : {"ann_index_bytes", "ann_stash_bytes", "memory_limit_bytes", "memory_limited"}) {
@@ -274,7 +293,7 @@ class HttpInfoParityTest : public ::testing::Test {
   std::unique_ptr<httplib::Client> client_;
 };
 
-TEST_F(HttpInfoParityTest, UsedMemoryBytesMatchesTcpInfo) {
+TEST_F(HttpInfoParityTest, UsedMemoryBytesIsTheStoreTotalOnBothSurfaces) {
   ASSERT_TRUE(vector_store_->SetVector("a", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("b", {0.0F, 1.0F, 0.0F, 0.0F}).has_value());
 
@@ -285,9 +304,110 @@ TEST_F(HttpInfoParityTest, UsedMemoryBytesMatchesTcpInfo) {
   ASSERT_EQ(http->status, 200);
 
   const auto body = json::parse(http->body);
-  EXPECT_EQ(std::to_string(body["memory"]["used_memory_bytes"].get<uint64_t>()), InfoField(*tcp, "used_memory_bytes"));
-  EXPECT_GE(body["memory"]["used_memory_stores_bytes"].get<uint64_t>(),
-            body["memory"]["used_memory_bytes"].get<uint64_t>());
+  const auto& memory = body["memory"];
+  EXPECT_EQ(std::to_string(memory["used_memory_bytes"].get<uint64_t>()), InfoField(*tcp, "used_memory_bytes"));
+  EXPECT_EQ(memory["used_memory_bytes"].get<uint64_t>(), memory["events_bytes"].get<uint64_t>() +
+                                                             memory["vectors_bytes"].get<uint64_t>() +
+                                                             memory["cooccurrence_bytes"].get<uint64_t>());
+  EXPECT_EQ(memory["vector_matrix_bytes"], 2U * 4U * sizeof(float));
+  EXPECT_EQ(InfoField(*tcp, "vector_matrix_bytes"), "32");
+  EXPECT_EQ(memory["used_memory_human"].get<std::string>(), InfoField(*tcp, "used_memory_human"));
+  for (const char* removed : {"used_memory_stores_bytes", "peak_memory_bytes", "peak_memory_human", "process_rss",
+                              "used_memory_events", "used_memory_vectors", "used_memory_co_occurrence"}) {
+    EXPECT_FALSE(memory.contains(removed)) << removed;
+  }
+
+  auto metrics = client_->Get("/metrics");
+  ASSERT_TRUE(metrics);
+  const auto samples = MetricSamples(metrics->body);
+  ASSERT_TRUE(samples.count("nvecd_memory_bytes"));
+  EXPECT_EQ(samples.at("nvecd_memory_bytes"), InfoField(*tcp, "used_memory_bytes"));
+}
+
+TEST_F(HttpInfoParityTest, InfoSectionsHoldTheRowsTcpInfoPrintsUnderTheSameHeading) {
+  ASSERT_TRUE(vector_store_->SetVector("a", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
+  json event = {{"ctx", "c"}, {"type", "ADD"}, {"id", "a"}, {"score", 1}};
+  ASSERT_EQ(client_->Post("/event", event.dump(), "application/json")->status, 200);
+
+  auto tcp = server::handlers::HandleInfo(handler_ctx_);
+  ASSERT_TRUE(tcp.has_value());
+  auto http = client_->Get("/info");
+  ASSERT_TRUE(http);
+  ASSERT_EQ(http->status, 200);
+  const auto body = json::parse(http->body);
+
+  // Figures that move between the two reads or depend on the host.
+  const std::set<std::string> volatile_keys = {"uptime_seconds",
+                                               "total_commands_processed",
+                                               "failed_commands",
+                                               "memory_health",
+                                               "process_rss_bytes",
+                                               "process_rss_human",
+                                               "process_rss_peak_bytes",
+                                               "process_rss_peak_human",
+                                               "total_system_memory_bytes",
+                                               "total_system_memory_human",
+                                               "available_system_memory_bytes",
+                                               "available_system_memory_human",
+                                               "system_memory_usage_ratio"};
+  std::set<std::string> sections;
+  for (const char* name : {"Server", "Stats", "Memory", "Cache", "Data", "Maintenance", "Replication"}) {
+    SCOPED_TRACE(name);
+    std::string lower = name;
+    lower[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(lower[0])));
+    auto rows = InfoSection(*tcp, std::string("# ") + name);
+    ASSERT_FALSE(rows.empty());
+    ASSERT_TRUE(body.contains(lower));
+    const json& section = body[lower];
+    for (auto it = rows.begin(); it != rows.end();) {
+      it = it->first.rfind("replica", 0) == 0 && it->first.rfind("replication_", 0) != 0 ? rows.erase(it)
+                                                                                         : std::next(it);
+    }
+    std::set<std::string> json_keys;
+    for (const auto& [key, value] : section.items()) {
+      if (key != "replicas") {
+        json_keys.insert(key);
+      }
+    }
+    std::set<std::string> tcp_keys;
+    for (const auto& [key, text] : rows) {
+      tcp_keys.insert(key);
+    }
+    EXPECT_EQ(json_keys, tcp_keys);
+    for (const auto& [key, text] : rows) {
+      if (volatile_keys.count(key) == 0 && section.contains(key)) {
+        EXPECT_TRUE(SameFigure(section[key], text)) << key << ": " << section[key].dump() << " vs " << text;
+      }
+    }
+    sections.insert(lower);
+  }
+  std::set<std::string> top_level;
+  for (const auto& [key, value] : body.items()) {
+    top_level.insert(key);
+  }
+  sections.insert("commandstats");
+  EXPECT_EQ(top_level, sections);
+}
+
+TEST_F(HttpInfoParityTest, InfoHasTypedBooleansAndNoCacheMeansZeroRows) {
+  auto http = client_->Get("/info");
+  ASSERT_TRUE(http);
+  const auto body = json::parse(http->body);
+  EXPECT_TRUE(body["cache"]["cache_enabled"].is_boolean());
+  EXPECT_FALSE(body["cache"]["cache_enabled"].get<bool>());
+  EXPECT_EQ(body["cache"]["cache_entries"], 0);
+  EXPECT_EQ(body["cache"]["total_queries"], 0);
+  EXPECT_TRUE(body["memory"]["memory_limited"].is_boolean());
+  EXPECT_TRUE(body["replication"]["replication_config_mismatch"].is_boolean());
+
+  auto metrics = client_->Get("/metrics");
+  ASSERT_TRUE(metrics);
+  const auto samples = MetricSamples(metrics->body);
+  for (const char* name : {"nvecd_cache_entries", "nvecd_cache_queries_total", "nvecd_cache_hit_ratio", "nvecd_vectors",
+                           "nvecd_contexts"}) {
+    ASSERT_TRUE(samples.count(name)) << name;
+    EXPECT_EQ(samples.at(name), "0") << name;
+  }
 }
 
 TEST_F(HttpInfoParityTest, InfoReportsWalReplayGapAndCommandStats) {
@@ -299,7 +419,8 @@ TEST_F(HttpInfoParityTest, InfoReportsWalReplayGapAndCommandStats) {
   auto http = client_->Get("/info");
   ASSERT_TRUE(http);
   const auto body = json::parse(http->body);
-  EXPECT_EQ(body["wal_replay_records_skipped"], 3);
+  EXPECT_EQ(body["stats"]["wal_replay_records_skipped"], 3);
+  EXPECT_FALSE(body.contains("wal_replay_records_skipped"));
   EXPECT_EQ(body["commandstats"]["event"]["calls"], 1);
   EXPECT_EQ(body["commandstats"]["event"]["failed"], 0);
   EXPECT_EQ(body["commandstats"]["vecset"]["calls"], 1);
@@ -383,9 +504,8 @@ TEST_F(HttpInfoParityTest, DeletedItemCountersMatchTcpInfo) {
   ASSERT_TRUE(http);
   ASSERT_EQ(http->status, 200);
   const auto body = json::parse(http->body);
-  EXPECT_EQ(std::to_string(body["stores"]["event_store"]["deleted_items"].get<uint64_t>()),
-            InfoField(*tcp, "deleted_items"));
-  EXPECT_EQ(std::to_string(body["stores"]["event_store"]["deleted_item_events_dropped"].get<uint64_t>()),
+  EXPECT_EQ(std::to_string(body["data"]["deleted_items"].get<uint64_t>()), InfoField(*tcp, "deleted_items"));
+  EXPECT_EQ(std::to_string(body["data"]["deleted_item_events_dropped"].get<uint64_t>()),
             InfoField(*tcp, "deleted_item_events_dropped"));
 
   auto metrics = client_->Get("/metrics");
@@ -490,10 +610,10 @@ TEST_F(HttpInfoParityTest, MaintenanceFiguresMatchAcrossSurfaces) {
   };
   const Figure counters[] = {
       {"decay_runs", "nvecd_decay_runs_total", 1.0},
-      {"decay_last_time", "nvecd_decay_last_timestamp_seconds", 1.0},
-      {"co_pairs", "nvecd_cooccurrence_pairs", 1.0},
-      {"sweep_passes", "nvecd_cooccurrence_sweep_passes_total", 1.0},
-      {"sweep_removed", "nvecd_cooccurrence_sweep_removed_total", 1.0},
+      {"decay_last_timestamp", "nvecd_decay_last_timestamp_seconds", 1.0},
+      {"cooccurrence_pairs", "nvecd_cooccurrence_pairs", 1.0},
+      {"cooccurrence_sweep_passes", "nvecd_cooccurrence_sweep_passes_total", 1.0},
+      {"cooccurrence_sweep_removed", "nvecd_cooccurrence_sweep_removed_total", 1.0},
       {"contexts_evicted", "nvecd_contexts_evicted_total", 1.0},
       {"context_states_evicted", "nvecd_context_states_evicted_total", 1.0},
       {"snapshot_last_size_bytes", "nvecd_snapshot_last_size_bytes", 1.0},

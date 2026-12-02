@@ -14,9 +14,9 @@ class TestVecset:
         first = [1.0, 0.0, 0.0]
         second = [0.5, 0.5, 0.707]
         assert nvecd.vecset("vec_overwrite", first) == "OK VECSET"
-        count_before = nvecd.info()["vector_count"]
+        count_before = nvecd.info()["vectors"]
         assert nvecd.vecset("vec_overwrite", second) == "OK VECSET"
-        assert nvecd.info()["vector_count"] == count_before
+        assert nvecd.info()["vectors"] == count_before
 
         # The stored vector is the second one: it matches itself exactly and
         # sits at cos = 0.5 from the first.

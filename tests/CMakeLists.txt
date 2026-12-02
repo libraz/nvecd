@@ -284,6 +284,24 @@ gtest_discover_tests(http_info_parity_test
   DISCOVERY_TIMEOUT 30
 )
 
+add_executable(introspection_parity_test
+  server/introspection_parity_test.cpp
+)
+target_link_libraries(introspection_parity_test
+  nvecd_server
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(introspection_parity_test
+  DISCOVERY_TIMEOUT 30
+)
+
 add_executable(http_server_test
   server/http_server_test.cpp
 )

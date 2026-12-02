@@ -135,7 +135,7 @@ TEST_F(MetricsMemoryE2ETest, MemoryTrackingAfterVecset) {
 
   // Get baseline memory
   auto baseline_resp = client.SendCommand("INFO");
-  std::string baseline_mem_str = ParseResponseField(baseline_resp, "used_memory_bytes");
+  std::string baseline_mem_str = ParseResponseField(baseline_resp, "vector_matrix_bytes");
   uint64_t baseline_mem = baseline_mem_str.empty() ? 0 : std::stoull(baseline_mem_str);
 
   // VECSET 50 vectors of dimension 128
@@ -147,10 +147,15 @@ TEST_F(MetricsMemoryE2ETest, MemoryTrackingAfterVecset) {
 
   // Get memory after insertions
   auto resp = client.SendCommand("INFO");
-  std::string mem_str = ParseResponseField(resp, "used_memory_bytes");
-  ASSERT_FALSE(mem_str.empty()) << "used_memory_bytes should be present in INFO";
+  std::string mem_str = ParseResponseField(resp, "vector_matrix_bytes");
+  ASSERT_FALSE(mem_str.empty()) << "vector_matrix_bytes should be present in INFO";
 
   uint64_t current_mem = std::stoull(mem_str);
+
+  // used_memory_bytes is the store total, so it covers the vector matrix.
+  const std::string total_str = ParseResponseField(resp, "used_memory_bytes");
+  ASSERT_FALSE(total_str.empty());
+  EXPECT_GE(std::stoull(total_str), current_mem);
 
   // Expected: 50 vectors * 128 floats * 4 bytes = 25600 bytes
   uint64_t expected_increase = 50ULL * 128ULL * sizeof(float);
@@ -181,8 +186,8 @@ TEST_F(MetricsMemoryE2ETest, MemoryTrackingAfterOverwrite) {
 
   // Get memory after first set
   auto resp1 = client.SendCommand("INFO");
-  std::string mem_str1 = ParseResponseField(resp1, "used_memory_bytes");
-  ASSERT_FALSE(mem_str1.empty()) << "used_memory_bytes should be present";
+  std::string mem_str1 = ParseResponseField(resp1, "vector_matrix_bytes");
+  ASSERT_FALSE(mem_str1.empty()) << "vector_matrix_bytes should be present";
   uint64_t mem_after_first = std::stoull(mem_str1);
   EXPECT_GT(mem_after_first, 0u) << "Memory should be non-zero after VECSET";
 
@@ -195,8 +200,8 @@ TEST_F(MetricsMemoryE2ETest, MemoryTrackingAfterOverwrite) {
 
   // Get memory after overwrite
   auto resp2 = client.SendCommand("INFO");
-  std::string mem_str2 = ParseResponseField(resp2, "used_memory_bytes");
-  ASSERT_FALSE(mem_str2.empty()) << "used_memory_bytes should be present";
+  std::string mem_str2 = ParseResponseField(resp2, "vector_matrix_bytes");
+  ASSERT_FALSE(mem_str2.empty()) << "vector_matrix_bytes should be present";
   uint64_t mem_after_overwrite = std::stoull(mem_str2);
 
   // Memory should NOT have doubled — it should be roughly the same
@@ -317,14 +322,14 @@ TEST_F(MetricsE2ETest, DataCountsAccuracy) {
   auto resp = client.SendCommand("INFO");
   ASSERT_TRUE(resp.find("OK INFO") != std::string::npos);
 
-  std::string vec_count_str = ParseResponseField(resp, "vector_count");
-  std::string ctx_count_str = ParseResponseField(resp, "ctx_count");
+  std::string vec_count_str = ParseResponseField(resp, "vectors");
+  std::string ctx_count_str = ParseResponseField(resp, "contexts");
 
-  ASSERT_FALSE(vec_count_str.empty()) << "vector_count should be in INFO response";
-  ASSERT_FALSE(ctx_count_str.empty()) << "ctx_count should be in INFO response";
+  ASSERT_FALSE(vec_count_str.empty()) << "vectors should be in INFO response";
+  ASSERT_FALSE(ctx_count_str.empty()) << "contexts should be in INFO response";
 
-  EXPECT_EQ(std::stoi(vec_count_str), 10) << "vector_count should be 10 after 10 VECSET commands";
-  EXPECT_EQ(std::stoi(ctx_count_str), 3) << "ctx_count should be 3 after events in 3 contexts";
+  EXPECT_EQ(std::stoi(vec_count_str), 10) << "vectors should be 10 after 10 VECSET commands";
+  EXPECT_EQ(std::stoi(ctx_count_str), 3) << "contexts should be 3 after events in 3 contexts";
 
   // VECSET 5 more unique items
   for (int i = 10; i < 15; ++i) {
@@ -335,9 +340,9 @@ TEST_F(MetricsE2ETest, DataCountsAccuracy) {
 
   // Check INFO again
   resp = client.SendCommand("INFO");
-  vec_count_str = ParseResponseField(resp, "vector_count");
-  ASSERT_FALSE(vec_count_str.empty()) << "vector_count should be in INFO response";
-  EXPECT_EQ(std::stoi(vec_count_str), 15) << "vector_count should be 15 after 15 total VECSET commands";
+  vec_count_str = ParseResponseField(resp, "vectors");
+  ASSERT_FALSE(vec_count_str.empty()) << "vectors should be in INFO response";
+  EXPECT_EQ(std::stoi(vec_count_str), 15) << "vectors should be 15 after 15 total VECSET commands";
 }
 
 // ---------------------------------------------------------------------------

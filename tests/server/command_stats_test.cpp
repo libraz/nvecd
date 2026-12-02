@@ -90,7 +90,7 @@ TEST(CommandStatsTest, InfoReportsEveryGroupAndWalReplayGap) {
   EXPECT_NE(info->find("wal_replay_records_skipped: 7"), std::string::npos);
 }
 
-TEST(CommandStatsTest, UsedMemoryBytesCountsTheVectorMatrixOnly) {
+TEST(CommandStatsTest, VectorMatrixBytesCountsTheVectorMatrixOnly) {
   ServerStats stats;
   std::atomic<bool> loading{false};
   std::atomic<bool> read_only{false};
@@ -108,7 +108,7 @@ TEST(CommandStatsTest, UsedMemoryBytesCountsTheVectorMatrixOnly) {
 
   auto info = handlers::HandleInfo(ctx);
   ASSERT_TRUE(info.has_value());
-  EXPECT_NE(info->find("used_memory_bytes: 32\n"), std::string::npos);
+  EXPECT_NE(info->find("vector_matrix_bytes: 32\n"), std::string::npos);
 }
 
 }  // namespace

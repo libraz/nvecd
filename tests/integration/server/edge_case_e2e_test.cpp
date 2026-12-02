@@ -83,7 +83,7 @@ TEST_F(EdgeCaseE2ETest, NaNVectorValues) {
   TcpClient client("127.0.0.1", port_);
 
   EXPECT_EQ(client.SendCommand("VECSET item_nan NaN 0.0 0.0"), "ERROR ARG Invalid float: NaN\r\n");
-  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "vector_count"), "0");
+  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "vectors"), "0");
 }
 
 // ---------------------------------------------------------------------------
@@ -94,7 +94,7 @@ TEST_F(EdgeCaseE2ETest, InfVectorValues) {
   TcpClient client("127.0.0.1", port_);
 
   EXPECT_EQ(client.SendCommand("VECSET item_inf Inf 0.0 0.0"), "ERROR ARG Invalid float: Inf\r\n");
-  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "vector_count"), "0");
+  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "vectors"), "0");
 }
 
 // ---------------------------------------------------------------------------
@@ -105,7 +105,7 @@ TEST_F(EdgeCaseE2ETest, NegativeScores) {
   TcpClient client("127.0.0.1", port_);
 
   EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 -100"), "ERROR ARG Score must be in range [0, 100], got -100\r\n");
-  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "event_count"), "0");
+  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "total_events"), "0");
 }
 
 // ---------------------------------------------------------------------------

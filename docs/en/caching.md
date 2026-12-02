@@ -232,14 +232,15 @@ statistic, and `END`:
 
 ```text
 OK CACHE_STATS
-cache_enabled: true
+cache_enabled: 1
 cache_entries: 1284
 cache_memory_bytes: 6291456
-current_memory_mb: 6.00
+cache_memory_mb: 6.00
 min_query_cost_ms: 10.00
 ttl_seconds: 3600
-compression_enabled: true
+compression_enabled: 1
 eviction_batch_size: 10
+max_memory_mb: 32
 total_queries: 48210
 cache_hits: 31877
 cache_misses: 16333
@@ -254,12 +255,7 @@ total_time_saved_ms: 402118.55
 END
 ```
 
-`GET /cache/stats` returns the same figures as JSON, under `enabled`,
-`total_queries`, `cache_hits`, `cache_misses`, `cache_misses_invalidated`,
-`cache_misses_not_found`, `hit_rate`, `current_entries`, `current_memory_bytes`,
-`current_memory_mb`, `min_query_cost_ms`, `ttl_seconds`, `compression_enabled`,
-`eviction_batch_size`, `evictions`, `ttl_expirations`, `avg_hit_latency_ms`,
-`avg_miss_latency_ms` and `time_saved_ms`.
+`GET /cache/stats` returns the same figures as JSON under the same keys, with `cache_enabled` and `compression_enabled` as booleans. The `# Cache` section of `INFO` carries the subset of them that shares these names. With no cache attached, those rows are all 0.
 
 Whether the cache is earning its memory is one comparison: `total_time_saved_ms`
 is the sum of the original cost of every query a hit replaced, and it is what the

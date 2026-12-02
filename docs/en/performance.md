@@ -103,14 +103,15 @@ The server's reply opens with `OK CACHE_STATS`; `nvecd-cli` drops the `OK ` pref
 
 ```text
 CACHE_STATS
-cache_enabled: true
+cache_enabled: 1
 cache_entries: 2450
 cache_memory_bytes: 13056921
-current_memory_mb: 12.45
+cache_memory_mb: 12.45
 min_query_cost_ms: 10.00
 ttl_seconds: 3600
-compression_enabled: true
+compression_enabled: 1
 eviction_batch_size: 10
+max_memory_mb: 32
 total_queries: 10000
 cache_hits: 8500
 cache_misses: 1500
@@ -172,7 +173,7 @@ Event memory has no comparable formula, because the co-occurrence index is a map
 
 Cache memory is bounded by `max_memory_mb` and reported exactly by `CACHE STATS`.
 
-Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, but that figure counts only the vector matrix — vectors times dimension times four — so it understates the process. The HTTP metrics endpoint reports `nvecd_memory_bytes`, which sums the event store, the vector store and the co-occurrence index, and excludes the cache and the ANN index. Neither includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
+Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, with `vector_matrix_bytes` (vectors times dimension times four) as the vector matrix alone; the HTTP metrics endpoint reports the same total as `nvecd_memory_bytes`. Both exclude the cache and the ANN index, which `cache_memory_bytes` and `ann_index_bytes` report. `process_rss_bytes` is what the operating system holds for the process, where the platform can tell. None of these includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
 
 ### Memory limit
 
@@ -188,7 +189,7 @@ The check is a sample, so writes in the second before it can take RSS past the l
 nvecd-cli INFO
 ```
 
-The response is grouped into sections and ends with `END`. `total_commands_processed` and `failed_commands` give the error rate; `active_connections` against `performance.max_connections` gives connection headroom; `event_commands`, `sim_commands` and `vecset_commands` give the read-write mix; `memory_health` is the server's own assessment of memory pressure; `cache_hit_rate` repeats the cache's headline number; the `cmdstat_*` lines give calls and failures per command group, and `id_count`, `ctx_count`, `vector_count` and `event_count` give the data volume the rest of the numbers apply to.
+The response is grouped into sections and ends with `END`. `total_commands_processed` and `failed_commands` give the error rate; `active_connections` against `performance.max_connections` gives connection headroom; `event_commands`, `sim_commands` and `vecset_commands` give the read-write mix; `memory_health` is the server's own assessment of memory pressure; `cache_hit_rate` repeats the cache's headline number; the `cmdstat_*` lines give calls and failures per command group, and `tracked_ids`, `contexts`, `vectors` and `total_events` give the data volume the rest of the numbers apply to.
 
 ### The metrics endpoint
 
@@ -198,9 +199,9 @@ With `api.http.enable` set, the server exposes Prometheus text format:
 curl http://localhost:8080/metrics
 ```
 
-It publishes `nvecd_uptime_seconds`, `nvecd_commands_total` and `nvecd_commands_failed_total` broken down by command group, `nvecd_memory_bytes`, `nvecd_vectors_total`, `nvecd_events_total`, `nvecd_contexts_total`, and the cache series `nvecd_cache_queries_total`, `nvecd_cache_hits_total`, `nvecd_cache_misses_total`, `nvecd_cache_hit_rate` and `nvecd_cache_entries`.
+It publishes `nvecd_start_time_seconds`, `nvecd_commands_total` and `nvecd_commands_failed_total` broken down by command group, `nvecd_memory_bytes`, `nvecd_vectors`, `nvecd_events_total`, `nvecd_contexts`, and the cache series `nvecd_cache_queries_total`, `nvecd_cache_hits_total`, `nvecd_cache_misses_total`, `nvecd_cache_hit_ratio` and `nvecd_cache_entries`, among the others that [http-api.md](./http-api.md#metrics) lists against their `INFO` keys.
 
-Rate of change is what to alert on. A `nvecd_cache_hit_rate` that falls while `nvecd_commands_total` for `vecset` rises means writes are invalidating faster than reads can repopulate; `nvecd_memory_bytes` rising while `nvecd_vectors_total` is flat means the growth is on the event side.
+Rate of change is what to alert on. A `nvecd_cache_hit_ratio` that falls while `nvecd_commands_total` for `vecset` rises means writes are invalidating faster than reads can repopulate; `nvecd_memory_bytes` rising while `nvecd_vectors` is flat means the growth is on the event side.
 
 ### Health endpoints
 
@@ -219,7 +220,7 @@ Four endpoints, all uncounted, so probing them does not move the command counter
 curl -s http://localhost:8080/health/detail
 ```
 
-The response carries `status`, `uptime_seconds` and a `components` object, whose `vector_store` names the vector count and dimension, `event_store` the context and event counts, and `co_index` the number of items with neighbours.
+The response carries `status`, `uptime_seconds` and a `components` object, whose `vector_store` names the vector count and dimension, `event_store` the context and event counts, and `cooccurrence_index` the number of items with neighbours.
 
 ## Diagnosing a slow query
 

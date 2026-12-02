@@ -5,9 +5,12 @@
 
 #include "server/handlers/info_handler.h"
 
-#include <chrono>
-#include <iomanip>
-#include <sstream>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <variant>
 
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
@@ -15,6 +18,7 @@
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/handlers/info_fields.h"
 #include "server/handlers/replication_handler.h"
 #include "server/replication/replica_link.h"
 #include "similarity/similarity_engine.h"
@@ -23,6 +27,7 @@
 #include "utils/memory_utils.h"
 #include "utils/number_format.h"
 #include "utils/response_words.h"
+#include "utils/string_utils.h"
 #include "vectors/vector_store.h"
 #include "version.h"
 
@@ -132,96 +137,277 @@ void RecordCompletedSnapshot(const HandlerContext& ctx, const storage::SnapshotR
   ctx.snapshot_last_duration_ms.store(result.duration_ms, std::memory_order_relaxed);
 }
 
+IntrospectionInputs GatherIntrospectionInputs(const HandlerContext* ctx, const ServerStats& stats) {
+  IntrospectionInputs inputs;
+  inputs.version = nvecd::Version::String();
+  inputs.uptime_seconds = stats.GetUptimeSeconds();
+  inputs.total_commands = stats.total_commands.load(std::memory_order_relaxed);
+  inputs.failed_commands = stats.failed_commands.load(std::memory_order_relaxed);
+  inputs.total_connections = stats.total_connections.load(std::memory_order_relaxed);
+  inputs.active_connections = stats.active_connections.load(std::memory_order_relaxed);
+  inputs.event_calls = stats.calls_by_group[GroupIndex(CommandGroup::kEvent)].load(std::memory_order_relaxed);
+  inputs.sim_calls = stats.calls_by_group[GroupIndex(CommandGroup::kSim)].load(std::memory_order_relaxed);
+  inputs.vecset_calls = stats.calls_by_group[GroupIndex(CommandGroup::kVecset)].load(std::memory_order_relaxed);
+  inputs.wal_replay_records_skipped = stats.wal_replay_records_skipped.load(std::memory_order_relaxed);
+
+  inputs.process = utils::GetProcessMemoryInfo();
+  inputs.system = utils::GetSystemMemoryInfo();
+  inputs.memory_health = utils::MemoryHealthStatusToString(inputs.system ? utils::GetMemoryHealthStatus(*inputs.system)
+                                                                         : utils::MemoryHealthStatus::UNKNOWN);
+  if (ctx == nullptr) {
+    return inputs;
+  }
+
+  inputs.memory = GatherMemoryFigures(*ctx);
+  inputs.maintenance = GatherMaintenanceFigures(*ctx);
+  inputs.replication = GatherReplicationStatus(*ctx);
+
+  if (const auto* cache = ReportedCache(*ctx); cache != nullptr) {
+    const auto cache_stats = cache->GetStatistics();
+    inputs.cache_enabled = ctx->cache_controller != nullptr ? ctx->cache_controller->IsEnabled() : cache->IsEnabled();
+    inputs.cache_total_queries = cache_stats.total_queries;
+    inputs.cache_hits = cache_stats.cache_hits;
+    inputs.cache_misses = cache_stats.cache_misses;
+    inputs.cache_misses_invalidated = cache_stats.cache_misses_invalidated;
+    inputs.cache_misses_not_found = cache_stats.cache_misses_not_found;
+    inputs.cache_hit_rate = cache_stats.HitRate();
+    inputs.cache_entries = cache_stats.current_entries;
+    inputs.cache_memory_bytes = cache_stats.current_memory_bytes;
+    inputs.cache_evictions = cache_stats.evictions;
+    inputs.cache_ttl_expirations = cache_stats.ttl_expirations;
+    inputs.cache_avg_hit_latency_ms = cache_stats.AverageCacheHitLatency();
+    inputs.cache_avg_miss_latency_ms = cache_stats.AverageCacheMissLatency();
+    inputs.cache_total_time_saved_ms = cache_stats.TotalTimeSaved();
+    inputs.cache_min_query_cost_ms = cache->GetMinQueryCost();
+    inputs.cache_ttl_seconds = static_cast<uint64_t>(cache->GetTtl());
+    inputs.cache_compression_enabled = cache->CompressionEnabled();
+    inputs.cache_eviction_batch_size = cache->EvictionBatchSize();
+    inputs.cache_max_memory_bytes = cache->MaxMemoryBytes();
+  }
+
+  if (ctx->co_index != nullptr) {
+    inputs.tracked_ids = ctx->co_index->GetItemCount();
+  }
+  if (ctx->event_store != nullptr) {
+    const auto event_stats = ctx->event_store->GetStatistics();
+    inputs.contexts = event_stats.active_contexts;
+    inputs.total_events = event_stats.total_events;
+    inputs.deleted_items = event_stats.deleted_items;
+    inputs.deleted_item_events_dropped = event_stats.deleted_item_events_dropped;
+  }
+  if (ctx->vector_store != nullptr) {
+    const auto vector_stats = ctx->vector_store->GetStatistics();
+    inputs.vectors = vector_stats.vector_count;
+    inputs.dimension = vector_stats.dimension;
+  }
+  return inputs;
+}
+
+namespace info_value {
+InfoReading HumanBytes(uint64_t bytes) {
+  return AsText(utils::FormatBytes(static_cast<size_t>(bytes)));
+}
+}  // namespace info_value
+
+namespace {
+
+constexpr double kMillisPerSecond = 1000.0;
+constexpr double kMicrosPerSecond = 1e6;
+constexpr size_t kFixedBufferSize = 64;
+
+std::string FormatFixed(double value, int digits) {
+  std::array<char, kFixedBufferSize> buffer{};
+  const int written =
+      std::snprintf(buffer.data(), buffer.size(), "%.*f", digits, value);  // NOLINT(cppcoreguidelines-pro-type-vararg)
+  return std::string(buffer.data(), written > 0 ? std::min(static_cast<size_t>(written), buffer.size() - 1) : 0);
+}
+
+/// A row's value as a TCP INFO-family block prints it; booleans are 0/1.
+std::string FormatInfoValue(const InfoValue& value, TextFormat format) {
+  if (const auto* number = std::get_if<uint64_t>(&value)) {
+    return std::to_string(*number);
+  }
+  if (const auto* flag = std::get_if<bool>(&value)) {
+    return *flag ? "1" : "0";
+  }
+  if (const auto* text = std::get_if<std::string>(&value)) {
+    return *text;
+  }
+  const double real = std::get<double>(value);
+  switch (format) {
+    case TextFormat::kFixed2:
+      return FormatFixed(real, 2);
+    case TextFormat::kFixed3:
+      return FormatFixed(real, 3);
+    case TextFormat::kFixed4:
+      return FormatFixed(real, 4);
+    case TextFormat::kPlain:
+    case TextFormat::kShortest:
+      break;
+  }
+  return utils::FormatShortestDouble(real);
+}
+
+nlohmann::json InfoValueJson(const InfoValue& value) {
+  return std::visit([](const auto& held) { return nlohmann::json(held); }, value);
+}
+
+double AsDouble(const InfoValue& value) {
+  if (const auto* number = std::get_if<uint64_t>(&value)) {
+    return static_cast<double>(*number);
+  }
+  if (const auto* flag = std::get_if<bool>(&value)) {
+    return *flag ? 1.0 : 0.0;
+  }
+  return std::get<double>(value);
+}
+
+/// A row's metric sample text.
+std::string MetricSample(const InfoField& field, const InfoValue& value) {
+  const auto* text = std::get_if<std::string>(&value);
+  switch (field.metric_value) {
+    case MetricValue::kSame:
+      if (const auto* number = std::get_if<uint64_t>(&value)) {
+        return std::to_string(*number);
+      }
+      return utils::FormatShortestDouble(AsDouble(value));
+    case MetricValue::kMsToSeconds:
+      if (const auto* number = std::get_if<uint64_t>(&value)) {
+        return utils::FormatShortestDouble(static_cast<double>(*number) / kMillisPerSecond);
+      }
+      // Whole microseconds first, so one division gives the nearest double to the decimal.
+      return utils::FormatShortestDouble(std::round(AsDouble(value) * kMillisPerSecond) / kMicrosPerSecond);
+    case MetricValue::kStartTime: {
+      const auto now = static_cast<uint64_t>(std::time(nullptr));
+      const uint64_t uptime = std::get<uint64_t>(value);
+      return std::to_string(now >= uptime ? now - uptime : 0);
+    }
+    case MetricValue::kIsPrimary:
+      return *text == replication::kRoleReplica ? "0" : "1";
+    case MetricValue::kIsStreaming:
+      return *text == replication::kLinkStateStreaming ? "1" : "0";
+    case MetricValue::kIsHandoverUnresolved:
+      return *text == replication::kHandoverUnresolved ? "1" : "0";
+  }
+  return {};
+}
+
+}  // namespace
+
+std::string_view InfoSectionName(InfoSection section) {
+  switch (section) {
+    case InfoSection::kServer:
+      return "Server";
+    case InfoSection::kStats:
+      return "Stats";
+    case InfoSection::kMemory:
+      return "Memory";
+    case InfoSection::kCache:
+      return "Cache";
+    case InfoSection::kData:
+      return "Data";
+    case InfoSection::kMaintenance:
+      return "Maintenance";
+    case InfoSection::kReplication:
+      return "Replication";
+  }
+  return {};
+}
+
+const InfoField* FindInfoField(std::string_view key) {
+  for (const auto& field : kInfoFields) {
+    if (field.key == key) {
+      return &field;
+    }
+  }
+  return nullptr;
+}
+
+std::string FormatInfoRows(InfoSection section, uint8_t surface, const IntrospectionInputs& inputs) {
+  std::string out;
+  for (const auto& field : kInfoFields) {
+    if (field.section != section || (field.surfaces & surface) == 0) {
+      continue;
+    }
+    if (auto value = field.get(inputs)) {
+      out.append(field.key).append(": ").append(FormatInfoValue(*value, field.text)).append("\n");
+    }
+  }
+  return out;
+}
+
+nlohmann::json InfoRowsJson(InfoSection section, uint8_t surface, const IntrospectionInputs& inputs) {
+  nlohmann::json out = nlohmann::json::object();
+  for (const auto& field : kInfoFields) {
+    if (field.section != section || (field.surfaces & surface) == 0) {
+      continue;
+    }
+    if (auto value = field.get(inputs)) {
+      out[std::string(field.key)] = InfoValueJson(*value);
+    }
+  }
+  return out;
+}
+
+nlohmann::json InfoFieldJson(std::string_view key, const IntrospectionInputs& inputs) {
+  const InfoField* field = FindInfoField(key);
+  if (field == nullptr) {
+    return nullptr;
+  }
+  auto value = field->get(inputs);
+  return value ? InfoValueJson(*value) : nlohmann::json(nullptr);
+}
+
+std::string FormatInfoMetrics(const IntrospectionInputs& inputs) {
+  std::string out;
+  for (const auto& field : kInfoFields) {
+    if (field.metric.empty()) {
+      continue;
+    }
+    auto value = field.get(inputs);
+    if (!value) {
+      continue;
+    }
+    const std::string_view type = field.kind == InfoKind::kCounter ? "counter" : "gauge";
+    out.append("# HELP ").append(field.metric).append(" ").append(field.help).append("\n");
+    out.append("# TYPE ").append(field.metric).append(" ").append(type).append("\n");
+    out.append(field.metric).append(" ").append(MetricSample(field, *value)).append("\n\n");
+  }
+  return out;
+}
+
 utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx) {
-  std::ostringstream oss;
+  const auto inputs = GatherIntrospectionInputs(&ctx, ctx.stats);
+  std::string out;
+  out.append(utils::kOkPrefix).append(utils::kReplyInfo).append("\n\n");
 
-  oss << utils::kOkPrefix << utils::kReplyInfo << "\n\n";
+  const auto append_section = [&](InfoSection section) {
+    out.append("# ").append(InfoSectionName(section)).append("\n");
+    out.append(FormatInfoRows(section, kOnInfo, inputs));
+    out.append("\n");
+  };
+  append_section(InfoSection::kServer);
+  append_section(InfoSection::kStats);
 
-  // Server section
-  oss << "# Server\n";
-  oss << "version: " << nvecd::Version::String() << "\n";
-  oss << "uptime_seconds: " << ctx.stats.GetUptimeSeconds() << "\n";
-  oss << "\n";
-
-  // Stats section
-  oss << "# Stats\n";
-  oss << "total_commands_processed: " << ctx.stats.total_commands.load() << "\n";
-  oss << "failed_commands: " << ctx.stats.failed_commands.load() << "\n";
-  oss << "total_connections_received: " << ctx.stats.total_connections.load() << "\n";
-  oss << "active_connections: " << ctx.stats.active_connections.load() << "\n";
-  for (const auto group : {CommandGroup::kEvent, CommandGroup::kSim, CommandGroup::kVecset}) {
-    oss << CommandGroupName(group)
-        << "_commands: " << ctx.stats.calls_by_group[GroupIndex(group)].load(std::memory_order_relaxed) << "\n";
-  }
-  oss << "wal_replay_records_skipped: " << ctx.stats.wal_replay_records_skipped.load() << "\n";
-  oss << "\n";
-
-  // Commandstats section
-  oss << "# Commandstats\n";
+  out.append("# Commandstats\n");
   for (const auto& stat : ctx.stats.CommandGroupStats()) {
-    oss << "cmdstat_" << CommandGroupName(stat.group) << ": calls=" << stat.calls << ",failed=" << stat.failed << "\n";
+    out.append("cmdstat_")
+        .append(CommandGroupName(stat.group))
+        .append(": calls=")
+        .append(std::to_string(stat.calls))
+        .append(",failed=")
+        .append(std::to_string(stat.failed))
+        .append("\n");
   }
-  oss << "\n";
+  out.append("\n");
 
-  // Memory section
-  const auto memory = GatherMemoryFigures(ctx);
-  const uint64_t used_memory_bytes = memory.vector_matrix_bytes;
-  double used_memory_mb = static_cast<double>(used_memory_bytes) / config::defaults::kBytesPerMBDouble;
-  oss << "# Memory\n";
-  oss << "used_memory_bytes: " << used_memory_bytes << "\n";
-  oss << "used_memory_human: " << std::fixed << std::setprecision(2) << used_memory_mb << " MB\n";
-  oss << "memory_health: " << utils::MemoryHealthStatusToString(utils::GetMemoryHealthStatus()) << "\n";
-  oss << "ann_index_bytes: " << memory.ann_index_bytes << "\n";
-  oss << "ann_stash_bytes: " << memory.ann_stash_bytes << "\n";
-  oss << "memory_limit_bytes: " << memory.memory_limit_bytes << "\n";
-  oss << "memory_limited: " << (memory.memory_limited ? 1 : 0) << "\n";
-
-  // Cache section
-  oss << "\n";
-  oss << "# Cache\n";
-  const auto* info_cache_ptr = ReportedCache(ctx);
-  const auto cache_stats =
-      info_cache_ptr != nullptr ? info_cache_ptr->GetStatistics() : cache::CacheStatisticsSnapshot{};
-  oss << "cache_entries: " << cache_stats.current_entries << "\n";
-  oss << "cache_hits: " << cache_stats.cache_hits << "\n";
-  oss << "cache_misses: " << cache_stats.cache_misses << "\n";
-  oss << "cache_hit_rate: " << std::fixed << std::setprecision(4) << cache_stats.HitRate() << "\n";
-  oss << "\n";
-
-  // Data section
-  oss << "# Data\n";
-  uint64_t id_count = ctx.co_index != nullptr ? ctx.co_index->GetItemCount() : 0;
-  const auto event_stats =
-      ctx.event_store != nullptr ? ctx.event_store->GetStatistics() : events::EventStoreStatistics{};
-  uint64_t ctx_count = event_stats.active_contexts;
-  uint64_t vector_count = ctx.vector_store != nullptr ? ctx.vector_store->GetVectorCount() : 0;
-  uint64_t event_count = event_stats.total_events;
-  oss << "id_count: " << id_count << "\n";
-  oss << "ctx_count: " << ctx_count << "\n";
-  oss << "vector_count: " << vector_count << "\n";
-  oss << "event_count: " << event_count << "\n";
-  oss << "deleted_items: " << event_stats.deleted_items << "\n";
-  oss << "deleted_item_events_dropped: " << event_stats.deleted_item_events_dropped << "\n";
-  oss << "\n";
-
-  // Maintenance section
-  const auto maintenance = GatherMaintenanceFigures(ctx);
-  oss << "# Maintenance\n";
-  oss << "decay_runs: " << maintenance.decay_runs << "\n";
-  oss << "decay_last_duration_ms: " << utils::FormatShortestDouble(DecayLastDurationMs(maintenance)) << "\n";
-  oss << "decay_last_time: " << maintenance.decay_last_time << "\n";
-  oss << "co_pairs: " << maintenance.co_pairs << "\n";
-  oss << "sweep_passes: " << maintenance.sweep_passes << "\n";
-  oss << "sweep_removed: " << maintenance.sweep_removed << "\n";
-  oss << "contexts_evicted: " << maintenance.contexts_evicted << "\n";
-  oss << "context_states_evicted: " << maintenance.context_states_evicted << "\n";
-  oss << "snapshot_last_size_bytes: " << maintenance.snapshot_last_size_bytes << "\n";
-  oss << "snapshot_last_duration_ms: " << maintenance.snapshot_last_duration_ms << "\n";
-  oss << "\n";
-  oss << FormatReplicationSection(GatherReplicationStatus(ctx));
-  oss << utils::kEndLine << "\r\n";
-
-  return oss.str();
+  append_section(InfoSection::kMemory);
+  append_section(InfoSection::kCache);
+  append_section(InfoSection::kData);
+  append_section(InfoSection::kMaintenance);
+  out.append(FormatReplicationSection(inputs.replication));
+  out.append(utils::kEndLine).append("\r\n");
+  return out;
 }
 
 }  // namespace nvecd::server::handlers

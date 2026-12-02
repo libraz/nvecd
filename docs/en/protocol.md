@@ -152,7 +152,7 @@ An event that leaves the state as it is, with the same score and a timestamp no 
 
 Both identifiers are validated: neither may be empty, and neither may carry a byte at or below `0x20` or the `0x7F` delete byte, because such a byte in an ID lets one ingestion surface corrupt another's framing. Bytes at or above `0x80` are left alone, so multi-byte UTF-8 identifiers work. A space-delimited command cannot carry either violation, so these rejections are reached through the JSON surface rather than from here.
 
-An event for an item that `ITEMDEL` deleted is answered `OK EVENT` and then dropped: nothing is stored, nothing is written to the WAL, and `INFO` counts it in `deleted_item_events_dropped` rather than in `event_count`. A late view beacon for a removed item is therefore not an error for the client that sent it.
+An event for an item that `ITEMDEL` deleted is answered `OK EVENT` and then dropped: nothing is stored, nothing is written to the WAL, and `INFO` counts it in `deleted_item_events_dropped` rather than in `total_events`. A late view beacon for a removed item is therefore not an error for the client that sent it.
 
 ### `VECSET`
 
@@ -671,35 +671,54 @@ cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 0
-used_memory_human: 0.00 MB
-memory_health: HEALTHY
+used_memory_bytes: 1672
+used_memory_human: 1.63KB
+vector_matrix_bytes: 0
+events_bytes: 960
+vectors_bytes: 416
+cooccurrence_bytes: 296
 ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
 memory_limited: 0
+memory_health: HEALTHY
+process_rss_bytes: 12189696
+process_rss_human: 11.6MB
+process_rss_peak_bytes: 12189696
+process_rss_peak_human: 11.6MB
+total_system_memory_bytes: 137438953472
+total_system_memory_human: 128GB
+available_system_memory_bytes: 76718260224
+available_system_memory_human: 71.4GB
+system_memory_usage_ratio: 0.4418
 
 # Cache
+cache_enabled: 1
 cache_entries: 0
+cache_memory_bytes: 0
+total_queries: 0
 cache_hits: 0
 cache_misses: 0
 cache_hit_rate: 0.0000
+evictions: 0
+total_time_saved_ms: 0.00
 
 # Data
-id_count: 0
-ctx_count: 0
-vector_count: 0
-event_count: 0
+tracked_ids: 0
+contexts: 0
+vectors: 0
+dimension: 0
+total_events: 0
 deleted_items: 0
 deleted_item_events_dropped: 0
 
 # Maintenance
 decay_runs: 0
 decay_last_duration_ms: 0
-decay_last_time: 0
-co_pairs: 0
-sweep_passes: 0
-sweep_removed: 0
+decay_last_timestamp: 0
+cooccurrence_pairs: 0
+cooccurrence_sweep_passes: 0
+cooccurrence_sweep_removed: 0
 contexts_evicted: 0
 context_states_evicted: 0
 snapshot_last_size_bytes: 0
@@ -724,24 +743,24 @@ replication_last_handover_result:
 END
 ```
 
-`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `ann_index_bytes` is the ANN index's own memory and `ann_stash_bytes` the part of it holding the old rows of replaced vectors until the next rebuild, both 0 without an index. `memory_limit_bytes` is `memory.limit_mb` in bytes, 0 when no limit is set, and `memory_limited` is 1 while growth writes are refused at that limit. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot. `event_count` is the number of events that changed a context's state; an event that changed nothing, and one the deduplication window dropped, is not in it.
+`used_memory_bytes` is the memory held by the event, vector and co-occurrence stores, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, and `used_memory_human` shows it with the unit and precision of a byte count (`1.63KB`, `0B`). `vector_matrix_bytes` is the vector matrix alone (`vectors × dimension × 4`). The `process_rss_*` rows are the process's resident memory and its peak, and the `*_system_memory_*` rows and `system_memory_usage_ratio` describe the machine; each group is omitted when the platform query fails, never printed as 0. Flags print as `0` or `1`. The `# Cache` section always has its rows, all 0 when no cache is attached, and carries the `CACHE STATS` rows of the same names, so `cache_enabled` tells the two cases apart. HTTP `/info` uses the same key names. `ann_index_bytes` is the ANN index's own memory and `ann_stash_bytes` the part of it holding the old rows of replaced vectors until the next rebuild, both 0 without an index. `memory_limit_bytes` is `memory.limit_mb` in bytes, 0 when no limit is set, and `memory_limited` is 1 while growth writes are refused at that limit. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot. `total_events` is the number of events that changed a context's state; an event that changed nothing, and one the deduplication window dropped, is not in it.
 
-The `# Maintenance` section reports the background work on the co-occurrence index and the snapshots. HTTP `/info` carries the same figures in its `maintenance` object and `/metrics` as the `nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*` series; [http-api.md](./http-api.md) maps each name.
+The `# Maintenance` section reports the background work on the co-occurrence index and the snapshots. HTTP `/info` carries the same figures in its `maintenance` object and `/metrics` as the `nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*` series; the table in [http-api.md](./http-api.md#metrics) maps each INFO key to its metric.
 
 | Line | Meaning |
 |---|---|
 | `decay_runs` | decays applied with a factor below 1 since start; a catch-up after downtime counts once, and decays replayed from the WAL count |
 | `decay_last_duration_ms` | how long the newest decay held the index exclusively, which is the longest a reader waited on it |
-| `decay_last_time` | Unix time of the newest decay, 0 when none was applied |
-| `co_pairs` | directed edges stored, including those below the threshold that the sweep has not removed yet, so each pair counts twice |
-| `sweep_passes` | complete passes of the background sweep over the index |
-| `sweep_removed` | edges the sweep removed |
+| `decay_last_timestamp` | Unix time of the newest decay, 0 when none was applied |
+| `cooccurrence_pairs` | directed edges stored, including those below the threshold that the sweep has not removed yet, so each pair counts twice |
+| `cooccurrence_sweep_passes` | complete passes of the background sweep over the index |
+| `cooccurrence_sweep_removed` | edges the sweep removed |
 | `contexts_evicted` | contexts evicted by `events.max_contexts` |
 | `context_states_evicted` | states dropped by `events.ctx_buffer_size` |
 | `snapshot_last_size_bytes` | size of the newest successful snapshot, 0 before the first |
 | `snapshot_last_duration_ms` | how long that snapshot took |
 
-A `co_pairs` that keeps growing while `sweep_passes` does not move means the sweep cannot finish a pass between writes; search results are unaffected, because values under the threshold are never returned, and only memory reclamation is late.
+A `cooccurrence_pairs` that keeps growing while `cooccurrence_sweep_passes` does not move means the sweep cannot finish a pass between writes; search results are unaffected, because values under the threshold are never returned, and only memory reclamation is late.
 
 The `# Replication` section is the same block `REPLICATION STATUS` returns, with one `replica<N>:` line per connected replica on a primary. A server without replication reports itself as a primary with no link and its WAL sequences, or 0 without a WAL. [replication.md](./replication.md#monitoring) describes each key.
 
@@ -918,14 +937,15 @@ OK CACHE_ENABLED
 ```text
 > CACHE STATS
 OK CACHE_STATS
-cache_enabled: true
+cache_enabled: 1
 cache_entries: 0
 cache_memory_bytes: 0
-current_memory_mb: 0.00
+cache_memory_mb: 0.00
 min_query_cost_ms: 10.00
 ttl_seconds: 3600
-compression_enabled: true
+compression_enabled: 1
 eviction_batch_size: 10
+max_memory_mb: 32
 total_queries: 9
 cache_hits: 0
 cache_misses: 9
@@ -940,7 +960,7 @@ total_time_saved_ms: 0.00
 END
 ```
 
-[caching.md](./caching.md) explains what the counters mean.
+Flags print as `0` or `1`. `cache_memory_mb` is `cache_memory_bytes` in megabytes and `max_memory_mb` is the configured bound, `cache.max_memory_mb`. The rows of `INFO`'s `# Cache` section are the ones of these with the same names, and `GET /cache/stats` carries all of them under the same keys. [caching.md](./caching.md) explains what the counters mean.
 
 ### `DEBUG`
 

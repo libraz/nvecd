@@ -805,9 +805,9 @@ TEST_F(TikTok1MScaleTest, DISABLED_MemoryProfile1M) {
     if (memory_str.empty()) {
       memory_str = ParseResponseField(info_resp, "used_memory");
     }
-    std::string vector_count_str = ParseResponseField(info_resp, "vector_count");
-    std::string event_count_str = ParseResponseField(info_resp, "event_count");
-    std::string context_count_str = ParseResponseField(info_resp, "context_count");
+    std::string vector_count_str = ParseResponseField(info_resp, "vectors");
+    std::string event_count_str = ParseResponseField(info_resp, "total_events");
+    std::string context_count_str = ParseResponseField(info_resp, "contexts");
 
     // Calculate bytes per video.
     long long memory_bytes = 0;
@@ -851,7 +851,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_TikTokLive10MWith500Viewers) {
     TcpClient info_client("127.0.0.1", port_);
     auto info = info_client.SendCommand("INFO");
     std::string mem = ParseResponseField(info, "used_memory_bytes");
-    std::string vecs = ParseResponseField(info, "vector_count");
+    std::string vecs = ParseResponseField(info, "vectors");
     std::cout << "  Loaded vectors: " << vecs << ", Memory: " << mem << " bytes ("
               << (mem.empty() ? 0.0 : std::stod(mem) / 1024.0 / 1024.0) << " MB)\n";
   }
@@ -1016,7 +1016,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_MemoryProfile10M) {
     TcpClient info_client("127.0.0.1", port_);
     auto info_resp = info_client.SendCommand("INFO");
     std::string memory_str = ParseResponseField(info_resp, "used_memory_bytes");
-    std::string vector_count_str = ParseResponseField(info_resp, "vector_count");
+    std::string vector_count_str = ParseResponseField(info_resp, "vectors");
 
     long long memory_bytes = 0;
     if (!memory_str.empty()) {
@@ -1238,7 +1238,7 @@ TEST_F(TikTok1MScaleIvfTest, DISABLED_IvfTikTokLive10MWith500Viewers) {
   {
     TcpClient info_client("127.0.0.1", port_);
     auto info = info_client.SendCommand("INFO");
-    std::string vecs = ParseResponseField(info, "vector_count");
+    std::string vecs = ParseResponseField(info, "vectors");
     std::string mem = ParseResponseField(info, "used_memory_bytes");
     std::cout << "  Vectors: " << vecs << ", Memory: " << (mem.empty() ? 0.0 : std::stod(mem) / 1024.0 / 1024.0)
               << " MB\n";

@@ -156,9 +156,9 @@ TEST(GracefulShutdown, EveryExecutedRequestIsAnsweredBeforeConnectionsClose) {
   {
     TcpClient client("127.0.0.1", recovered.GetPort());
     const std::string info = client.SendCommand("INFO");
-    const auto pos = info.find("vector_count: ");
+    const auto pos = info.find("vectors: ");
     ASSERT_NE(pos, std::string::npos) << info;
-    EXPECT_EQ(std::stoul(info.substr(pos + 14)), answered);
+    EXPECT_EQ(std::stoul(info.substr(pos + 9)), answered);
   }
   recovered.Stop();
   fs::remove_all(root);

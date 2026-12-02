@@ -243,42 +243,83 @@ cmdstat_info: calls=1,failed=0
 cmdstat_config: calls=0,failed=0
 cmdstat_dump: calls=0,failed=0
 cmdstat_cache: calls=0,failed=0
+cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 64
-used_memory_human: 0.00 MB
+used_memory_bytes: 3256
+used_memory_human: 3.18KB
+vector_matrix_bytes: 64
+events_bytes: 1480
+vectors_bytes: 640
+cooccurrence_bytes: 1136
+ann_index_bytes: 0
+ann_stash_bytes: 0
+memory_limit_bytes: 0
+memory_limited: 0
 memory_health: HEALTHY
+process_rss_bytes: 12189696
+process_rss_human: 11.6MB
+process_rss_peak_bytes: 12189696
+process_rss_peak_human: 11.6MB
+total_system_memory_bytes: 137438953472
+total_system_memory_human: 128GB
+available_system_memory_bytes: 76718260224
+available_system_memory_human: 71.4GB
+system_memory_usage_ratio: 0.4418
 
 # Cache
+cache_enabled: 1
 cache_entries: 0
+cache_memory_bytes: 0
+total_queries: 8
 cache_hits: 0
 cache_misses: 8
 cache_hit_rate: 0.0000
+evictions: 0
+total_time_saved_ms: 0.00
 
 # Data
-id_count: 3
-ctx_count: 3
-vector_count: 4
-event_count: 6
+tracked_ids: 3
+contexts: 3
+vectors: 4
+dimension: 4
+total_events: 6
 deleted_items: 0
 deleted_item_events_dropped: 0
 
 # Maintenance
 decay_runs: 0
 decay_last_duration_ms: 0
-decay_last_time: 1788427790
-co_pairs: 6
-sweep_passes: 3
-sweep_removed: 0
+decay_last_timestamp: 1788427790
+cooccurrence_pairs: 6
+cooccurrence_sweep_passes: 3
+cooccurrence_sweep_removed: 0
 contexts_evicted: 0
 context_states_evicted: 0
 snapshot_last_size_bytes: 0
 snapshot_last_duration_ms: 0
+
+# Replication
+role: primary
+replication_history_id: 
+wal_sequence: 0
+wal_durable_sequence: 0
+replication_source: 
+replication_link_state: none
+replication_applied_sequence: 0
+replication_lag_records: 0
+replication_lag_ms: 0
+replication_replicas: 0
+replication_config_mismatch: 0
+replication_records_skipped: 0
+replication_full_syncs: 0
+replication_handover_state: none
+replication_last_handover_result: 
 END
 ```
 
-`id_count` is 3, not 4: it counts items known to the co-occurrence index, and `bolt` has only a vector. `co_pairs` is 6 because each of the three pairs is stored in both directions. The `# Maintenance` section reports the decay, the background sweep, the eviction counters and the newest snapshot; `decay_last_time` is the moment the decay schedule started, because nothing has decayed yet. `used_memory_bytes` covers the vector matrix alone — four vectors of four floats.
+`tracked_ids` is 3, not 4: it counts items known to the co-occurrence index, and `bolt` has only a vector. `cooccurrence_pairs` is 6 because each of the three pairs is stored in both directions. The `# Maintenance` section reports the decay, the background sweep, the eviction counters and the newest snapshot; `decay_last_timestamp` is the moment the decay schedule started, because nothing has decayed yet. `vector_matrix_bytes` is the vector matrix alone — four vectors of four floats, 64 bytes — while `used_memory_bytes` totals the event, vector and co-occurrence stores.
 
 The cache stored nothing. Every query above ran far below `cache.min_query_cost_ms`, which is 10 ms, and a query cheaper than that is not worth caching. The eight misses are the eight `SIM` lookups; an unfiltered `SIMV` is not cached at all under the default policy. [Caching](./caching.md) covers the policies and the invalidation rules.
 

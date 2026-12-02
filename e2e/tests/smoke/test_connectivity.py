@@ -28,3 +28,6 @@ class TestConnectivity:
         assert "# Stats" in resp
         assert "# Memory" in resp
         assert "# Data" in resp
+        assert "# Cache" in resp
+        assert "# Maintenance" in resp
+        assert "# Replication" in resp

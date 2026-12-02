@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "config/config.h"
+#include "server/handlers/info_fields.h"
 #include "server/handlers/info_handler.h"
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
@@ -199,24 +200,18 @@ utils::Expected<uint32_t, utils::Error> ParseReplicationTimeout(const std::strin
   return TimeoutFrom(ParseDecimal(text), text);
 }
 
+namespace {
+IntrospectionInputs ReplicationInputs(const replication::ReplicationStatus& status) {
+  IntrospectionInputs inputs;
+  inputs.replication = status;
+  return inputs;
+}
+}  // namespace
+
 std::string FormatReplicationSection(const replication::ReplicationStatus& status) {
   std::ostringstream oss;
-  oss << "# Replication\n";
-  oss << "role: " << status.role << "\n";
-  oss << "replication_history_id: " << status.replication_history_id << "\n";
-  oss << "wal_sequence: " << status.wal_sequence << "\n";
-  oss << "wal_durable_sequence: " << status.wal_durable_sequence << "\n";
-  oss << "replication_source: " << status.replication_source << "\n";
-  oss << "replication_link_state: " << status.replication_link_state << "\n";
-  oss << "replication_applied_sequence: " << status.replication_applied_sequence << "\n";
-  oss << "replication_lag_records: " << status.replication_lag_records << "\n";
-  oss << "replication_lag_ms: " << status.replication_lag_ms << "\n";
-  oss << "replication_replicas: " << status.replication_replicas << "\n";
-  oss << "replication_config_mismatch: " << status.replication_config_mismatch << "\n";
-  oss << "replication_records_skipped: " << status.replication_records_skipped << "\n";
-  oss << "replication_full_syncs: " << status.replication_full_syncs << "\n";
-  oss << "replication_handover_state: " << status.replication_handover_state << "\n";
-  oss << "replication_last_handover_result: " << status.replication_last_handover_result << "\n";
+  oss << "# " << InfoSectionName(InfoSection::kReplication) << "\n";
+  oss << FormatInfoRows(InfoSection::kReplication, kOnInfo, ReplicationInputs(status));
   for (size_t i = 0; i < status.replicas.size(); ++i) {
     const auto& replica = status.replicas[i];
     oss << "replica" << i << ": addr=" << replica.addr << ",state=" << replica.state
@@ -227,22 +222,7 @@ std::string FormatReplicationSection(const replication::ReplicationStatus& statu
 }
 
 json ReplicationStatusJson(const replication::ReplicationStatus& status) {
-  json body;
-  body["role"] = status.role;
-  body["replication_history_id"] = status.replication_history_id;
-  body["wal_sequence"] = status.wal_sequence;
-  body["wal_durable_sequence"] = status.wal_durable_sequence;
-  body["replication_source"] = status.replication_source;
-  body["replication_link_state"] = status.replication_link_state;
-  body["replication_applied_sequence"] = status.replication_applied_sequence;
-  body["replication_lag_records"] = status.replication_lag_records;
-  body["replication_lag_ms"] = status.replication_lag_ms;
-  body["replication_replicas"] = status.replication_replicas;
-  body["replication_config_mismatch"] = status.replication_config_mismatch;
-  body["replication_records_skipped"] = status.replication_records_skipped;
-  body["replication_full_syncs"] = status.replication_full_syncs;
-  body["replication_handover_state"] = status.replication_handover_state;
-  body["replication_last_handover_result"] = status.replication_last_handover_result;
+  json body = InfoRowsJson(InfoSection::kReplication, kOnInfo, ReplicationInputs(status));
   body["replicas"] = json::array();
   for (const auto& replica : status.replicas) {
     body["replicas"].push_back({{"addr", replica.addr},

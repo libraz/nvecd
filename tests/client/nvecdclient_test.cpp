@@ -2028,11 +2028,11 @@ TEST_F(NvecdClientTest, InfoParsesRealKeysToNonZero) {
   NvecdClient client(config);
   ASSERT_TRUE(client.Connect());
 
-  // Generate commands and an indexed item so id_count/command counters move.
+  // Generate commands and an indexed item so tracked_ids/command counters move.
   std::vector<float> vec = {0.5F, 0.5F, 0.5F};
   ASSERT_TRUE(client.Vecset("metric_item", vec));
   // Two distinct items in one context register a co-occurrence pair, so
-  // id_count becomes non-zero.
+  // tracked_ids becomes non-zero.
   ASSERT_TRUE(client.Event("ctxA", "ADD", "metric_item", 50));   // NOLINT
   ASSERT_TRUE(client.Event("ctxA", "ADD", "metric_item2", 60));  // NOLINT
   // A deleted item, and one event the server drops because of it.
@@ -2044,8 +2044,8 @@ TEST_F(NvecdClientTest, InfoParsesRealKeysToNonZero) {
   ASSERT_TRUE(result) << "Info failed: " << result.error().message();
 
   EXPECT_GT(result->total_commands_processed, 0U) << "total_commands_processed should be parsed from INFO";
-  EXPECT_GT(result->vector_count, 0U) << "vector_count should reflect the registered vector";
-  EXPECT_GT(result->id_count, 0U) << "id_count should reflect co-occurrence IDs";
+  EXPECT_GT(result->vectors, 0U) << "vectors should reflect the registered vector";
+  EXPECT_GT(result->tracked_ids, 0U) << "tracked_ids should reflect co-occurrence IDs";
   EXPECT_EQ(result->deleted_items, 1U) << "deleted_items should be parsed from INFO";
   EXPECT_EQ(result->deleted_item_events_dropped, 1U) << "deleted_item_events_dropped should be parsed from INFO";
 }

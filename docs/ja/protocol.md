@@ -152,7 +152,7 @@ OK EVENT
 
 2 つの識別子はどちらも検証されます。空であってはならず、`0x20` 以下のバイトと `0x7F` の削除バイトを含んでもなりません。ID にそうしたバイトが入ると、ある取り込み面が別の面のフレーミングを壊せてしまうためです。`0x80` 以上のバイトはそのまま通すので、マルチバイトの UTF-8 識別子は使えます。空白区切りのコマンドではどちらの違反も送れないため、これらの拒否に届くのは JSON 面からです。
 
-`ITEMDEL` で削除したアイテムへのイベントは `OK EVENT` を返したうえで捨てられます。何も保存されず WAL にも書かれず、`INFO` では `event_count` ではなく `deleted_item_events_dropped` に数えられます。削除済みアイテムの閲覧通知が遅れて届いても、送ったクライアントにとってはエラーになりません。
+`ITEMDEL` で削除したアイテムへのイベントは `OK EVENT` を返したうえで捨てられます。何も保存されず WAL にも書かれず、`INFO` では `total_events` ではなく `deleted_item_events_dropped` に数えられます。削除済みアイテムの閲覧通知が遅れて届いても、送ったクライアントにとってはエラーになりません。
 
 ### `VECSET`
 
@@ -671,35 +671,54 @@ cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 0
-used_memory_human: 0.00 MB
-memory_health: HEALTHY
+used_memory_bytes: 1672
+used_memory_human: 1.63KB
+vector_matrix_bytes: 0
+events_bytes: 960
+vectors_bytes: 416
+cooccurrence_bytes: 296
 ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
 memory_limited: 0
+memory_health: HEALTHY
+process_rss_bytes: 12189696
+process_rss_human: 11.6MB
+process_rss_peak_bytes: 12189696
+process_rss_peak_human: 11.6MB
+total_system_memory_bytes: 137438953472
+total_system_memory_human: 128GB
+available_system_memory_bytes: 76718260224
+available_system_memory_human: 71.4GB
+system_memory_usage_ratio: 0.4418
 
 # Cache
+cache_enabled: 1
 cache_entries: 0
+cache_memory_bytes: 0
+total_queries: 0
 cache_hits: 0
 cache_misses: 0
 cache_hit_rate: 0.0000
+evictions: 0
+total_time_saved_ms: 0.00
 
 # Data
-id_count: 0
-ctx_count: 0
-vector_count: 0
-event_count: 0
+tracked_ids: 0
+contexts: 0
+vectors: 0
+dimension: 0
+total_events: 0
 deleted_items: 0
 deleted_item_events_dropped: 0
 
 # Maintenance
 decay_runs: 0
 decay_last_duration_ms: 0
-decay_last_time: 0
-co_pairs: 0
-sweep_passes: 0
-sweep_removed: 0
+decay_last_timestamp: 0
+cooccurrence_pairs: 0
+cooccurrence_sweep_passes: 0
+cooccurrence_sweep_removed: 0
 contexts_evicted: 0
 context_states_evicted: 0
 snapshot_last_size_bytes: 0
@@ -724,24 +743,24 @@ replication_last_handover_result:
 END
 ```
 
-`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`ann_index_bytes` は ANN 索引自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、索引が無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`event_count` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。
+`used_memory_bytes` は、イベント、ベクトル、共起索引の各ストアが保持するメモリで、`events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計です。`used_memory_human` は同じ値を単位付きのバイト数表記（`1.63KB`、`0B`）で示します。`vector_matrix_bytes` はベクトル行列だけの大きさです（`vectors × dimension × 4`）。`process_rss_*` の行はプロセスの常駐メモリとそのピーク、`*_system_memory_*` の行と `system_memory_usage_ratio` はマシン全体の値で、どちらのグループもプラットフォームへの問い合わせが失敗したときは行ごと省かれ、0 として出力されることはありません。フラグは `0` または `1` で出力します。`# Cache` セクションの行は常にそろっていて、キャッシュが付いていなければすべて 0 です。同名の行は `CACHE STATS` にもあるので、2 つの場合は `cache_enabled` で見分けます。HTTP の `/info` も同じキー名を使います。`ann_index_bytes` は ANN 索引自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、索引が無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`total_events` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。
 
-`# Maintenance` セクションは、共起索引とスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。名前の対応は [http-api.md](./http-api.md) にあります。
+`# Maintenance` セクションは、共起索引とスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。INFO のキーとメトリクスの対応は [http-api.md](./http-api.md#メトリクス) の表にあります。
 
 | 行 | 意味 |
 |---|---|
 | `decay_runs` | 起動以降に適用した、係数が 1 未満の減衰の回数。停止後の追い付きは 1 回と数え、WAL から再生した減衰も数えます |
 | `decay_last_duration_ms` | 直近の減衰が索引を排他的に握っていた時間。読み手が待たされた最長の時間にあたります |
-| `decay_last_time` | 直近の減衰の Unix 時刻。一度も減衰していなければ 0 |
-| `co_pairs` | 保存されている有向の辺の数。掃除がまだ消していない閾値未満の辺も含むので、ペア 1 組は 2 と数えます |
-| `sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
-| `sweep_removed` | 掃除が消した辺の数 |
+| `decay_last_timestamp` | 直近の減衰の Unix 時刻。一度も減衰していなければ 0 |
+| `cooccurrence_pairs` | 保存されている有向の辺の数。掃除がまだ消していない閾値未満の辺も含むので、ペア 1 組は 2 と数えます |
+| `cooccurrence_sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
+| `cooccurrence_sweep_removed` | 掃除が消した辺の数 |
 | `contexts_evicted` | `events.max_contexts` で追い出したコンテキストの数 |
 | `context_states_evicted` | `events.ctx_buffer_size` で捨てた状態の数 |
 | `snapshot_last_size_bytes` | 直近に成功したスナップショットの大きさ。まだなければ 0 |
 | `snapshot_last_duration_ms` | そのスナップショットにかかった時間 |
 
-書き込みの合間に掃除が 1 周を終えられないと、`sweep_passes` が進まないまま `co_pairs` が増え続けます。閾値未満の値は結果に返らないので、検索結果には影響せず、遅れるのはメモリの回収だけです。
+書き込みの合間に掃除が 1 周を終えられないと、`cooccurrence_sweep_passes` が進まないまま `cooccurrence_pairs` が増え続けます。閾値未満の値は結果に返らないので、検索結果には影響せず、遅れるのはメモリの回収だけです。
 
 `# Replication` セクションは `REPLICATION STATUS` が返すものと同じ内容で、プライマリでは接続中のレプリカごとに `replica<N>:` の行が付きます。レプリケーションの無いサーバーは、リンクの無いプライマリとして、WAL のシーケンス（WAL が無ければ 0）とともに報告します。各キーは [replication.md](./replication.md#監視) で説明します。
 
@@ -918,14 +937,15 @@ OK CACHE_ENABLED
 ```text
 > CACHE STATS
 OK CACHE_STATS
-cache_enabled: true
+cache_enabled: 1
 cache_entries: 0
 cache_memory_bytes: 0
-current_memory_mb: 0.00
+cache_memory_mb: 0.00
 min_query_cost_ms: 10.00
 ttl_seconds: 3600
-compression_enabled: true
+compression_enabled: 1
 eviction_batch_size: 10
+max_memory_mb: 32
 total_queries: 9
 cache_hits: 0
 cache_misses: 9
@@ -940,7 +960,7 @@ total_time_saved_ms: 0.00
 END
 ```
 
-各カウンタの意味は [caching.md](./caching.md) で説明します。
+フラグは `0` または `1` で出力します。`cache_memory_mb` は `cache_memory_bytes` をメガバイトにした値、`max_memory_mb` は設定された上限 `cache.max_memory_mb` です。`INFO` の `# Cache` セクションの行は、これらのうち同名のもので、`GET /cache/stats` は全部を同じキーで返します。各カウンタの意味は [caching.md](./caching.md) で説明します。
 
 ### `DEBUG`
 

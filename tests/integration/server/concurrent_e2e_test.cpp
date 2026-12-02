@@ -88,8 +88,8 @@ TEST_F(ConcurrentE2ETest, ConcurrentWrites) {
 
   TcpClient check_client("127.0.0.1", port_);
   std::string info_response = check_client.SendCommand("INFO");
-  std::string vector_count_str = ParseResponseField(info_response, "vector_count");
-  ASSERT_FALSE(vector_count_str.empty()) << "Failed to parse vector_count from INFO response";
+  std::string vector_count_str = ParseResponseField(info_response, "vectors");
+  ASSERT_FALSE(vector_count_str.empty()) << "Failed to parse vectors from INFO response";
 
   int vector_count = std::stoi(vector_count_str);
   int expected = kThreads * kOpsPerThread;
@@ -164,7 +164,7 @@ TEST_F(ConcurrentE2ETest, MemoryStabilityUnderLoad) {
     for (int j = 0; j < kEventsPerCycle; ++j) {
       std::string item = "mem_item_" + std::to_string(cycle) + "_" + std::to_string(j);
       client.SendCommand("EVENT " + ctx + " ADD " + item + " 100");
-      // Add vectors so used_memory_bytes reflects actual data
+      // Add vectors so vector_matrix_bytes reflects actual data
       float v1 = static_cast<float>(cycle) / 5.0F;
       float v2 = static_cast<float>(j) / 100.0F;
       float v3 = 1.0F - v1;
@@ -173,8 +173,8 @@ TEST_F(ConcurrentE2ETest, MemoryStabilityUnderLoad) {
     }
 
     std::string info = client.SendCommand("INFO");
-    std::string memory_str = ParseResponseField(info, "used_memory_bytes");
-    ASSERT_FALSE(memory_str.empty()) << "Failed to parse used_memory_bytes from INFO at cycle " << cycle;
+    std::string memory_str = ParseResponseField(info, "vector_matrix_bytes");
+    ASSERT_FALSE(memory_str.empty()) << "Failed to parse vector_matrix_bytes from INFO at cycle " << cycle;
 
     int64_t memory = std::stoll(memory_str);
     if (cycle == 0) {

@@ -26,7 +26,7 @@ namespace nvecd::server::handlers {
  * Computed in one place so the surfaces cannot disagree on what a name means.
  */
 struct MemoryFigures {
-  /// Vector matrix only: vector_count x dimension x sizeof(float). Reported as used_memory_bytes.
+  /// Vector matrix only: vector_count x dimension x sizeof(float).
   uint64_t vector_matrix_bytes = 0;
   /// Allocated bytes of each store, including indexes and bookkeeping.
   size_t events_bytes = 0;
@@ -69,11 +69,6 @@ inline double DecayLastDurationMs(const MaintenanceFigures& figures) {
   return static_cast<double>(figures.decay_last_duration_us) / 1000.0;
 }
 
-/// decay_last_duration_us in seconds, as /metrics reports it.
-inline double DecayLastDurationSeconds(const MaintenanceFigures& figures) {
-  return static_cast<double>(figures.decay_last_duration_us) / 1e6;
-}
-
 /**
  * @brief Remember @p result as the newest successful snapshot
  *
@@ -99,11 +94,8 @@ replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx
 /**
  * @brief Handle INFO command
  *
- * Returns Redis-style server statistics:
- * - Server info (version, uptime)
- * - Stats (commands processed, connections) and per-group command stats
- * - Memory usage
- * - Data counts (events, vectors, contexts)
+ * Renders the kInfoFields rows shown on INFO, section by section, with the
+ * Commandstats section after Stats and the per-replica lines after Replication.
  *
  * @param ctx Handler context
  * @return INFO response string or error

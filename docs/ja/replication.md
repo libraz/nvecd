@@ -287,7 +287,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 遅延は各ノード自身の単調時計で測り、ノード間で時計を比べることはありません。レプリカの `replication_lag_ms` はリンクが切れている間も増え続けるので、どれだけ遅れているかだけでなく、どれだけの間遅れているかも示します。プライマリでは、各レプリカの `lag_ms` は、そのレプリカが永続化済みのレコードをすべて確認応答した最後の時点から数えます。
 
-`/metrics` エンドポイントは、同じ状態を `nvecd_replication_role`（1 = プライマリ）、`nvecd_replication_link_up`（streaming の間は 1）、`nvecd_replication_lag_records`、`nvecd_replication_lag_ms`、`nvecd_replication_applied_sequence`、`nvecd_replication_replicas`、`nvecd_replication_config_mismatch`、`nvecd_replication_handover_unresolved`、`nvecd_replication_records_skipped_total`、`nvecd_replication_full_syncs_total` として出し、あわせて `nvecd_wal_sequence` と `nvecd_wal_durable_sequence` も出します。[HTTP API](./http-api.md) を参照してください。
+`/metrics` エンドポイントは、同じ状態を `nvecd_replication_role`（1 = プライマリ）、`nvecd_replication_link_up`（streaming の間は 1）、`nvecd_replication_lag_records`、`nvecd_replication_lag_seconds`、`nvecd_replication_applied_sequence`、`nvecd_replication_replicas`、`nvecd_replication_config_mismatch`、`nvecd_replication_handover_unresolved`、`nvecd_replication_records_skipped_total`、`nvecd_replication_full_syncs_total` として出し、あわせて `nvecd_wal_sequence` と `nvecd_wal_durable_sequence` も出します。[HTTP API](./http-api.md) を参照してください。
 
 振り分けには 2 つのヘルスエンドポイントを使います。
 
@@ -342,7 +342,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 `GET /replication/status` は `"status":"ok"` と、`GET /info` の `replication` と同じキーを返し、レプリケーションの無いノードでも `200` を返します。
 
 ```json
-{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":0,"replication_records_skipped":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
 ```
 
 エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（follow、promote、handover での `replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。

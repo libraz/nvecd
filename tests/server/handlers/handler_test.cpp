@@ -329,7 +329,7 @@ class HandlerNullTest : public ::testing::Test {
 TEST_F(HandlerTest, CacheStats_WithCache_ReturnsStats) {
   auto result = HandleCacheStats(*ctx_);
   ASSERT_TRUE(result.has_value());
-  EXPECT_THAT(*result, HasSubstr("cache_enabled: true"));
+  EXPECT_THAT(*result, HasSubstr("cache_enabled: 1"));
   EXPECT_THAT(*result, HasSubstr("cache_entries:"));
   EXPECT_THAT(*result, HasSubstr("cache_hits:"));
   EXPECT_THAT(*result, HasSubstr("cache_misses:"));
@@ -466,7 +466,7 @@ TEST_F(HandlerTest, Info_DisabledCacheReportsTheFiguresCacheStatsReports) {
   }
 }
 
-TEST_F(HandlerTest, Info_UsedMemoryIsTheVectorMatrixFigure) {
+TEST_F(HandlerTest, Info_VectorMatrixBytesIsTheVectorMatrixFigure) {
   ASSERT_TRUE(vector_store_->SetVector("item1", {1.0F, 0.0F, 0.0F}).has_value());
   const uint64_t expected = vector_store_->GetVectorCount() * vector_store_->GetDimension() * sizeof(float);
   ASSERT_GT(expected, 0U);
@@ -474,7 +474,9 @@ TEST_F(HandlerTest, Info_UsedMemoryIsTheVectorMatrixFigure) {
   EXPECT_EQ(GatherMemoryFigures(*ctx_).vector_matrix_bytes, expected);
   auto info = HandleInfo(*ctx_);
   ASSERT_TRUE(info.has_value());
-  EXPECT_THAT(*info, HasSubstr("used_memory_bytes: " + std::to_string(expected) + "\n"));
+  EXPECT_THAT(*info, HasSubstr("vector_matrix_bytes: " + std::to_string(expected) + "\n"));
+  EXPECT_THAT(*info,
+              HasSubstr("used_memory_bytes: " + std::to_string(GatherMemoryFigures(*ctx_).StoresTotal()) + "\n"));
 }
 
 TEST_F(HandlerTest, Info_ContainsDynamicMemoryHealth) {

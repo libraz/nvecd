@@ -299,7 +299,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
     ASSERT_EQ(tcp.SendCommand("SIM " + side + "_a 10 mode=events"),
               "OK RESULTS 1\r\n" + side + "_b 212.0000\r\nEND\r\n");
   }
-  ASSERT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "4");
+  ASSERT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "contexts"), "4");
 
   EXPECT_EQ(tcp.SendCommand("CTXDEL gone_tcp"), "OK CTXDEL\r\n");
   auto removed = http.Post("/ctxdel", R"({"ctx":"gone_http"})", "application/json");
@@ -308,7 +308,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   EXPECT_EQ(nlohmann::json::parse(removed->body), nlohmann::json({{"status", "ok"}}));
 
   // Each side keeps exactly what its other context contributed: 3 * 4, and scores 3 and 4.
-  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "2");
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "contexts"), "2");
   for (const std::string side : {"tcp", "http"}) {
     EXPECT_EQ(tcp.SendCommand("SIM " + side + "_a 10 mode=events"),
               "OK RESULTS 1\r\n" + side + "_b 12.0000\r\nEND\r\n");
@@ -322,7 +322,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   auto repeated = http.Post("/ctxdel", R"({"ctx":"gone_http"})", "application/json");
   ASSERT_TRUE(repeated);
   EXPECT_EQ(repeated->status, 200);
-  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "2");
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "contexts"), "2");
 
   // The same context id rule refuses the request on both surfaces.
   const std::string tcp_error = tcp.SendCommand("CTXDEL bad\x01id");
@@ -393,7 +393,7 @@ TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
   EXPECT_EQ("ERROR ARG " + refused_body["error"].get<std::string>() + "\r\n", tcp_error);
 
   // Reading wrote nothing: the context still holds the same three states.
-  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "1");
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "contexts"), "1");
   EXPECT_EQ(tcp.SendCommand("CTXGET u"), block);
 }
 
@@ -762,7 +762,7 @@ TEST_F(VocabularyE2E, VecdelOfAnUnknownIdSucceedsOnBothSurfaces) {
   ASSERT_EQ(removed->status, 200) << removed->body;
   EXPECT_EQ(json::parse(removed->body), json({{"status", "ok"}}));
 
-  EXPECT_EQ(ParseResponseField(tcp_->SendCommand("INFO"), "vector_count"), "1");
+  EXPECT_EQ(ParseResponseField(tcp_->SendCommand("INFO"), "vectors"), "1");
 }
 
 // --- HTTP surface through the real NvecdServer wiring ---
@@ -821,9 +821,9 @@ TEST_F(HttpWiringE2ETest, WritesRequireCredentialsAndMatchTcpState) {
   ASSERT_TRUE(info);
   ASSERT_EQ(info->status, 200);
   const auto body = nlohmann::json::parse(info->body);
-  EXPECT_EQ(body["stores"]["vector_store"]["vectors"].get<uint64_t>(), 1U);
+  EXPECT_EQ(body["data"]["vectors"].get<uint64_t>(), 1U);
 
   TcpClient tcp("127.0.0.1", port_);
-  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "vector_count"), "1");
+  EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "vectors"), "1");
   EXPECT_NE(tcp.SendCommand("SIMV 5 1.0 0.0 0.0").find("http_item"), std::string::npos);
 }

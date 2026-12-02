@@ -19,12 +19,12 @@ class TestCache:
     def test_cache_enable(self, nvecd):
         assert nvecd.tcp_command("CACHE ENABLE") == "OK CACHE_ENABLED"
         resp = nvecd.cache_stats()
-        assert "cache_enabled: true" in resp
+        assert "cache_enabled: 1" in resp
 
     def test_cache_disable(self, nvecd):
         assert nvecd.tcp_command("CACHE DISABLE") == "OK CACHE_DISABLED"
         resp = nvecd.cache_stats()
-        assert "cache_enabled: false" in resp
+        assert "cache_enabled: 0" in resp
         # Re-enable for other tests
         assert nvecd.tcp_command("CACHE ENABLE") == "OK CACHE_ENABLED"
 

@@ -91,7 +91,7 @@ zero states. The HTTP form is `GET /ctxget?ctx=<ctx>`. Both forms are described 
 An event that leaves the item's state exactly as it is — the same score and a
 timestamp no later than the stored one — is not stored, not written to the
 write-ahead log and answered `OK EVENT`, like any other deduplicated event. It
-is counted in `deduped_events` rather than in the `event_count` that `INFO`
+is counted in `deduped_events` rather than in the `total_events` that `INFO`
 reports. Re-sending a `SET` or a `DEL` with the same `timestamp=` is therefore
 idempotent whatever the time between the two, and replaying a seeding run that
 carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
@@ -341,7 +341,7 @@ entries that fell to `1e-6` or below, and drops items left with no neighbours.
 The sweep pauses while a background snapshot is being written and while writes are
 refused. Search results never include a value below the threshold,
 so the sweep affects memory use and not answers. `INFO` reports its progress as
-`sweep_passes` and `sweep_removed`.
+`cooccurrence_sweep_passes` and `cooccurrence_sweep_removed`.
 
 The size-based bound `max_neighbors_per_item` is applied to the rows a write
 touches, and once more after a snapshot is loaded. It is not part of the decay
@@ -507,10 +507,10 @@ the oldest contexts and then the oldest states of each, and with `retract_on_evi
 subtracts what they contributed, so that the table and the index agree after the load. With
 it off the load only drops them.
 
-`INFO` reports `id_count`, the number of items holding at least one neighbour,
-and `ctx_count`, the number of contexts holding states, and its `# Maintenance`
+`INFO` reports `tracked_ids`, the number of items holding at least one neighbour,
+and `contexts`, the number of contexts holding states, and its `# Maintenance`
 section reports `contexts_evicted` and `context_states_evicted`, the contexts
 evicted by `max_contexts` and the states dropped by `ctx_buffer_size`. Watching
 those against the configured bounds is how a bound is observed to be biting. The
-`used_memory_bytes` that `INFO` reports covers the vector matrix only, so it does
-not account for the co-occurrence matrix.
+`cooccurrence_bytes` that `INFO` reports is the memory of the co-occurrence index,
+and `used_memory_bytes` includes it.

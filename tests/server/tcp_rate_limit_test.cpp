@@ -71,9 +71,9 @@ TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
   // One token refills per second; spend it on reading back the store.
   std::this_thread::sleep_for(std::chrono::milliseconds(1200));
   const std::string info = SendTcpCommand(port, "INFO");
-  const auto pos = info.find("vector_count: ");
+  const auto pos = info.find("vectors: ");
   ASSERT_NE(pos, std::string::npos) << info;
-  EXPECT_EQ(std::stoul(info.substr(pos + 14)), 1U);
+  EXPECT_EQ(std::stoul(info.substr(pos + 9)), 1U);
 
   server.Stop();
 }

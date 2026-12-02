@@ -408,7 +408,7 @@ TEST_F(AdversarialE2ETest, DeleteAllItemsThenSearch) {
 
   // Verify we have data
   auto info = client.SendCommand("INFO");
-  EXPECT_TRUE(info.find("vector_count: 5") != std::string::npos) << "Should have 5 vectors before deletion";
+  EXPECT_TRUE(info.find("vectors: 5") != std::string::npos) << "Should have 5 vectors before deletion";
 
   // Overwrite all vectors to zero vectors (effectively "delete" by replacing)
   for (int i = 1; i <= 5; ++i) {

@@ -91,16 +91,17 @@ typedef struct {
  * Field names mirror the keys emitted by the server's INFO command.
  */
 typedef struct {
-  char* version;                         ///< Caller frees via nvecdclient_free_server_info
-  uint64_t uptime_seconds;               ///< INFO key: uptime_seconds
-  uint64_t total_commands_processed;     ///< INFO key: total_commands_processed
-  uint64_t failed_commands;              ///< INFO key: failed_commands
-  uint64_t total_connections;            ///< INFO key: total_connections_received
-  uint64_t active_connections;           ///< INFO key: active_connections
-  uint64_t event_count;                  ///< INFO key: event_count
-  uint64_t vector_count;                 ///< INFO key: vector_count
-  uint64_t id_count;                     ///< INFO key: id_count
-  uint64_t ctx_count;                    ///< INFO key: ctx_count
+  char* version;                        ///< Caller frees via nvecdclient_free_server_info
+  uint64_t uptime_seconds;              ///< INFO key: uptime_seconds
+  uint64_t total_commands_processed;    ///< INFO key: total_commands_processed
+  uint64_t failed_commands;             ///< INFO key: failed_commands
+  uint64_t total_connections_received;  ///< INFO key: total_connections_received
+  uint64_t active_connections;          ///< INFO key: active_connections
+  /// Events that changed a context's state since start, deduplicated and no-op events excluded (INFO key: total_events)
+  uint64_t total_events;
+  uint64_t vectors;                      ///< INFO key: vectors
+  uint64_t tracked_ids;                  ///< INFO key: tracked_ids
+  uint64_t contexts;                     ///< INFO key: contexts
   uint64_t deleted_items;                ///< INFO key: deleted_items
   uint64_t deleted_item_events_dropped;  ///< INFO key: deleted_item_events_dropped
 } NvecdServerInfo_C;

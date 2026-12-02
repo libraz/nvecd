@@ -524,15 +524,15 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
 ```json
 {
   "cache": {
+    "cache_enabled": true,
+    "cache_entries": 0,
+    "cache_hit_rate": 0.0,
     "cache_hits": 0,
+    "cache_memory_bytes": 0,
     "cache_misses": 0,
-    "current_entries": 0,
-    "current_memory_bytes": 0,
-    "enabled": true,
     "evictions": 0,
-    "hit_rate": 0.0,
-    "time_saved_ms": 0.0,
-    "total_queries": 0
+    "total_queries": 0,
+    "total_time_saved_ms": 0.0
   },
   "commandstats": {
     "cache": {"calls": 0, "failed": 0},
@@ -552,47 +552,53 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "vecdel": {"calls": 0, "failed": 0},
     "vecset": {"calls": 0, "failed": 0}
   },
-  "failed_commands": 0,
+  "data": {
+    "contexts": 0,
+    "deleted_item_events_dropped": 0,
+    "deleted_items": 0,
+    "dimension": 0,
+    "total_events": 0,
+    "tracked_ids": 0,
+    "vectors": 0
+  },
   "maintenance": {
-    "co_pairs": 0,
     "context_states_evicted": 0,
     "contexts_evicted": 0,
+    "cooccurrence_pairs": 0,
+    "cooccurrence_sweep_passes": 0,
+    "cooccurrence_sweep_removed": 0,
     "decay_last_duration_ms": 0.0,
-    "decay_last_time": 0,
+    "decay_last_timestamp": 0,
     "decay_runs": 0,
     "snapshot_last_duration_ms": 0,
-    "snapshot_last_size_bytes": 0,
-    "sweep_passes": 0,
-    "sweep_removed": 0
+    "snapshot_last_size_bytes": 0
   },
   "memory": {
     "ann_index_bytes": 0,
     "ann_stash_bytes": 0,
-    "available_system_memory": 76718260224,
+    "available_system_memory_bytes": 76718260224,
     "available_system_memory_human": "71.4GB",
+    "cooccurrence_bytes": 296,
+    "events_bytes": 960,
     "memory_health": "HEALTHY",
     "memory_limit_bytes": 0,
-    "memory_limited": 0,
-    "peak_memory_bytes": 12189696,
-    "peak_memory_human": "11.6MB",
-    "process_rss": 12189696,
+    "memory_limited": false,
+    "process_rss_bytes": 12189696,
     "process_rss_human": "11.6MB",
-    "process_rss_peak": 12189696,
+    "process_rss_peak_bytes": 12189696,
     "process_rss_peak_human": "11.6MB",
-    "system_memory_usage_ratio": 0.44180119037628174,
-    "total_system_memory": 137438953472,
+    "system_memory_usage_ratio": 0.4418,
+    "total_system_memory_bytes": 137438953472,
     "total_system_memory_human": "128GB",
-    "used_memory_bytes": 0,
-    "used_memory_co_occurrence": "296B",
-    "used_memory_events": "952B",
-    "used_memory_human": "0B",
-    "used_memory_stores_bytes": 1664,
-    "used_memory_vectors": "416B"
+    "used_memory_bytes": 1672,
+    "used_memory_human": "1.63KB",
+    "vector_matrix_bytes": 0,
+    "vectors_bytes": 416
   },
   "replication": {
     "replicas": [],
     "replication_applied_sequence": 0,
-    "replication_config_mismatch": 0,
+    "replication_config_mismatch": false,
     "replication_full_syncs": 0,
     "replication_handover_state": "none",
     "replication_history_id": "",
@@ -607,21 +613,24 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "wal_durable_sequence": 0,
     "wal_sequence": 0
   },
-  "server": "nvecd",
-  "stores": {
-    "co_index": {"tracked_ids": 0},
-    "event_store": {"contexts": 0, "deleted_item_events_dropped": 0, "deleted_items": 0, "total_events": 0},
-    "vector_store": {"dimension": 0, "vectors": 0}
+  "server": {
+    "uptime_seconds": 0,
+    "version": "0.7.0"
   },
-  "total_commands_processed": 1,
-  "total_requests": 1,
-  "uptime_seconds": 0,
-  "version": "0.7.0",
-  "wal_replay_records_skipped": 0
+  "stats": {
+    "active_connections": 1,
+    "event_commands": 0,
+    "failed_commands": 0,
+    "sim_commands": 0,
+    "total_commands_processed": 1,
+    "total_connections_received": 1,
+    "vecset_commands": 0,
+    "wal_replay_records_skipped": 0
+  }
 }
 ```
 
-`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone. `maintenance` carries the figures of the `# Maintenance` section of TCP `INFO` under the same names, explained in [protocol.md](./protocol.md): `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `co_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `stores.event_store.total_events` counts the events that changed a state. `memory.ann_index_bytes`, `ann_stash_bytes`, `memory_limit_bytes` and `memory_limited` are the TCP `INFO` lines of the same names. `replication` carries the keys of the `# Replication` section, with the per-replica lines as the `replicas` array; see [Replication](./replication.md#monitoring).
+`server` carries `version` and `uptime_seconds`, `stats` the counters of the `# Stats` section, and `commandstats` the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`. `memory`, `cache`, `data`, `maintenance` and `replication` carry the rows of the sections of the same names under the TCP key names, explained in [protocol.md](./protocol.md); flags are JSON booleans, and counts, sizes and ratios are numbers. `memory.used_memory_bytes` is the memory held by the three stores, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, and `vector_matrix_bytes` is the vector matrix alone. The `process_rss*` rows appear only when process memory information is readable, and the `*_system_memory*` rows and `system_memory_usage_ratio` only when system memory information is. `memory.ann_index_bytes`, `ann_stash_bytes`, `memory_limit_bytes` and `memory_limited` are the TCP `INFO` rows of the same names. `cache` always has its rows; with no cache attached they are all zero and `cache_enabled` is `false`. `data` holds the store figures: `total_events` counts the events that changed a state, `tracked_ids` the items known to the co-occurrence index, and `deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` rows of the same names. In `maintenance`, `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `cooccurrence_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `replication` is the body of `GET /replication/status` without its `status` member: the keys of the `# Replication` section, with the per-replica lines as the `replicas` array; see [Replication](./replication.md#monitoring). `GET /info` has no `status` member.
 
 ### `GET /config`
 
@@ -655,31 +664,32 @@ This is a deliberately narrow summary: bind addresses, ports, the password and t
 ```json
 {
   "status": "ok",
-  "enabled": true,
+  "cache_enabled": true,
+  "cache_entries": 0,
+  "cache_memory_bytes": 0,
+  "cache_memory_mb": 0.0,
+  "min_query_cost_ms": 10.0,
+  "ttl_seconds": 600,
+  "compression_enabled": true,
+  "eviction_batch_size": 10,
+  "max_memory_mb": 32,
   "total_queries": 10,
   "cache_hits": 0,
   "cache_misses": 10,
   "cache_misses_invalidated": 0,
   "cache_misses_not_found": 10,
-  "hit_rate": 0.0,
-  "current_entries": 0,
-  "current_memory_bytes": 0,
-  "current_memory_mb": 0.0,
-  "min_query_cost_ms": 10.0,
-  "ttl_seconds": 600,
-  "compression_enabled": true,
-  "eviction_batch_size": 10,
+  "cache_hit_rate": 0.0,
   "evictions": 0,
+  "ttl_expirations": 0,
   "avg_hit_latency_ms": 0.0,
   "avg_miss_latency_ms": 8.329999999999999e-05,
-  "time_saved_ms": 0.0,
-  "ttl_expirations": 0
+  "total_time_saved_ms": 0.0
 }
 ```
 
 `ttl_seconds` and `min_query_cost_ms` reflect the live values, which the `cache.ttl_seconds` and `cache.min_query_cost_ms` runtime variables can change. When no cache controller is wired the route answers `500`.
 
-The field set is the same as TCP `CACHE STATS`, but five fields are named differently. TCP `cache_enabled` is `enabled` here, `cache_entries` is `current_entries`, `cache_memory_bytes` is `current_memory_bytes`, `cache_hit_rate` is `hit_rate`, and `total_time_saved_ms` is `time_saved_ms`.
+The keys are those of TCP `CACHE STATS`, in the same order after `status`: `cache_enabled` and `compression_enabled` are JSON booleans (`0` and `1` over TCP) and the rest are numbers.
 
 ## Cache management
 
@@ -842,19 +852,19 @@ and `503` while it is:
 
 ```json
 {
+  "components": {
+    "cooccurrence_index": {"status": "ok", "tracked_ids": 2},
+    "event_store": {"contexts": 1, "status": "ok", "total_events": 4},
+    "server": {"loading": false, "status": "ready"},
+    "vector_store": {"dimension": 4, "status": "ok", "vectors": 1}
+  },
   "status": "healthy",
   "timestamp": 1788427653,
-  "uptime_seconds": 44,
-  "components": {
-    "server": {"status": "ready", "loading": false},
-    "event_store": {"status": "ok", "contexts": 1, "total_events": 4},
-    "vector_store": {"status": "ok", "vectors": 1, "dimension": 4},
-    "co_index": {"status": "ok", "tracked_ids": 2}
-  }
+  "uptime_seconds": 44
 }
 ```
 
-The top-level `status` is `degraded` while a snapshot is loading and `healthy` otherwise; `components.server.status` is `loading` or `ready` for the same condition. A component whose store is not wired is omitted from `components`.
+The top-level `status` is `degraded` while a snapshot is loading and `healthy` otherwise; `components.server.status` is `loading` or `ready` for the same condition. A component whose store is not wired is omitted from `components`. Each component carries the `INFO` keys of its store under the same names: `event_store` has `contexts` and `total_events`, `vector_store` has `vectors` and `dimension`, and `cooccurrence_index` has `tracked_ids`.
 
 `GET /health/primary` — the write-routing probe. `200` on the node that takes writes:
 
@@ -885,10 +895,6 @@ network:
 ```
 
 ```text
-# HELP nvecd_uptime_seconds Server uptime in seconds
-# TYPE nvecd_uptime_seconds counter
-nvecd_uptime_seconds 0
-
 # HELP nvecd_commands_total Total commands processed
 # TYPE nvecd_commands_total counter
 nvecd_commands_total{command="event"} 0
@@ -905,6 +911,7 @@ nvecd_commands_total{command="info"} 0
 nvecd_commands_total{command="config"} 0
 nvecd_commands_total{command="dump"} 0
 nvecd_commands_total{command="cache"} 0
+nvecd_commands_total{command="replication"} 0
 nvecd_commands_total{command="other"} 0
 
 # HELP nvecd_commands_failed_total Commands that did not succeed
@@ -923,23 +930,80 @@ nvecd_commands_failed_total{command="info"} 0
 nvecd_commands_failed_total{command="config"} 0
 nvecd_commands_failed_total{command="dump"} 0
 nvecd_commands_failed_total{command="cache"} 0
+nvecd_commands_failed_total{command="replication"} 0
 nvecd_commands_failed_total{command="other"} 0
 
-# HELP nvecd_memory_bytes Current memory usage in bytes
+# HELP nvecd_start_time_seconds Unix time the server started
+# TYPE nvecd_start_time_seconds gauge
+nvecd_start_time_seconds 1788427609
+
+# HELP nvecd_connections_received_total Connections accepted since start
+# TYPE nvecd_connections_received_total counter
+nvecd_connections_received_total 1
+
+# HELP nvecd_active_connections Connections currently open
+# TYPE nvecd_active_connections gauge
+nvecd_active_connections 1
+
+# HELP nvecd_wal_replay_records_skipped_total WAL records startup replay skipped as an intended gap
+# TYPE nvecd_wal_replay_records_skipped_total counter
+nvecd_wal_replay_records_skipped_total 0
+
+# HELP nvecd_memory_bytes Memory held by the event, vector and co-occurrence stores in bytes
 # TYPE nvecd_memory_bytes gauge
-nvecd_memory_bytes 1664
+nvecd_memory_bytes 1672
 
-# HELP nvecd_vectors_total Total vectors stored
-# TYPE nvecd_vectors_total gauge
-nvecd_vectors_total 0
+# HELP nvecd_ann_index_bytes Memory held by the ANN index structure
+# TYPE nvecd_ann_index_bytes gauge
+nvecd_ann_index_bytes 0
 
-# HELP nvecd_events_total Events accepted since start
+# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors
+# TYPE nvecd_ann_stash_bytes gauge
+nvecd_ann_stash_bytes 0
+
+# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)
+# TYPE nvecd_memory_limit_bytes gauge
+nvecd_memory_limit_bytes 0
+
+# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)
+# TYPE nvecd_memory_limited gauge
+nvecd_memory_limited 0
+
+# HELP nvecd_cache_entries Current cache entries
+# TYPE nvecd_cache_entries gauge
+nvecd_cache_entries 0
+
+# HELP nvecd_cache_memory_bytes Current cache memory usage
+# TYPE nvecd_cache_memory_bytes gauge
+nvecd_cache_memory_bytes 0
+
+# HELP nvecd_cache_queries_total Total cache queries
+# TYPE nvecd_cache_queries_total counter
+nvecd_cache_queries_total 0
+
+# HELP nvecd_cache_hits_total Total cache hits
+# TYPE nvecd_cache_hits_total counter
+nvecd_cache_hits_total 0
+
+# HELP nvecd_cache_misses_total Total cache misses
+# TYPE nvecd_cache_misses_total counter
+nvecd_cache_misses_total 0
+
+# HELP nvecd_cache_hit_ratio Cache hit ratio (0 to 1)
+# TYPE nvecd_cache_hit_ratio gauge
+nvecd_cache_hit_ratio 0
+
+# HELP nvecd_contexts Contexts stored
+# TYPE nvecd_contexts gauge
+nvecd_contexts 0
+
+# HELP nvecd_vectors Vectors stored
+# TYPE nvecd_vectors gauge
+nvecd_vectors 0
+
+# HELP nvecd_events_total Events that changed a context's state since start (deduplicated and no-op events excluded)
 # TYPE nvecd_events_total counter
 nvecd_events_total 0
-
-# HELP nvecd_contexts_total Total contexts stored
-# TYPE nvecd_contexts_total gauge
-nvecd_contexts_total 0
 
 # HELP nvecd_deleted_items Number of permanently deleted item ids
 # TYPE nvecd_deleted_items gauge
@@ -989,22 +1053,6 @@ nvecd_snapshot_last_size_bytes 0
 # TYPE nvecd_snapshot_last_duration_seconds gauge
 nvecd_snapshot_last_duration_seconds 0
 
-# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)
-# TYPE nvecd_memory_limit_bytes gauge
-nvecd_memory_limit_bytes 0
-
-# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)
-# TYPE nvecd_memory_limited gauge
-nvecd_memory_limited 0
-
-# HELP nvecd_ann_index_bytes Memory held by the ANN index structure
-# TYPE nvecd_ann_index_bytes gauge
-nvecd_ann_index_bytes 0
-
-# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors
-# TYPE nvecd_ann_stash_bytes gauge
-nvecd_ann_stash_bytes 0
-
 # HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)
 # TYPE nvecd_replication_role gauge
 nvecd_replication_role 1
@@ -1017,6 +1065,10 @@ nvecd_wal_sequence 0
 # TYPE nvecd_wal_durable_sequence gauge
 nvecd_wal_durable_sequence 0
 
+# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)
+# TYPE nvecd_replication_link_up gauge
+nvecd_replication_link_up 0
+
 # HELP nvecd_replication_applied_sequence Last primary sequence this replica applied
 # TYPE nvecd_replication_applied_sequence gauge
 nvecd_replication_applied_sequence 0
@@ -1025,17 +1077,13 @@ nvecd_replication_applied_sequence 0
 # TYPE nvecd_replication_lag_records gauge
 nvecd_replication_lag_records 0
 
-# HELP nvecd_replication_lag_ms Milliseconds since this replica was last caught up
-# TYPE nvecd_replication_lag_ms gauge
-nvecd_replication_lag_ms 0
+# HELP nvecd_replication_lag_seconds Seconds since this replica was last caught up
+# TYPE nvecd_replication_lag_seconds gauge
+nvecd_replication_lag_seconds 0
 
 # HELP nvecd_replication_replicas Replicas connected to this primary
 # TYPE nvecd_replication_replicas gauge
 nvecd_replication_replicas 0
-
-# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)
-# TYPE nvecd_replication_link_up gauge
-nvecd_replication_link_up 0
 
 # HELP nvecd_replication_config_mismatch A replica reports a different events configuration
 # TYPE nvecd_replication_config_mismatch gauge
@@ -1052,79 +1100,58 @@ nvecd_replication_full_syncs_total 0
 # HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)
 # TYPE nvecd_replication_handover_unresolved gauge
 nvecd_replication_handover_unresolved 0
-
-# HELP nvecd_cache_queries_total Total cache queries
-# TYPE nvecd_cache_queries_total counter
-nvecd_cache_queries_total 0
-
-# HELP nvecd_cache_hits_total Total cache hits
-# TYPE nvecd_cache_hits_total counter
-nvecd_cache_hits_total 0
-
-# HELP nvecd_cache_misses_total Total cache misses
-# TYPE nvecd_cache_misses_total counter
-nvecd_cache_misses_total 0
-
-# HELP nvecd_cache_hit_rate Cache hit rate
-# TYPE nvecd_cache_hit_rate gauge
-nvecd_cache_hit_rate 0
-
-# HELP nvecd_cache_entries Current cache entries
-# TYPE nvecd_cache_entries gauge
-nvecd_cache_entries 0
-
-# HELP nvecd_cache_memory_bytes Current cache memory usage
-# TYPE nvecd_cache_memory_bytes gauge
-nvecd_cache_memory_bytes 0
 ```
 
-| Metric | Type | Meaning |
-|---|---|---|
-| `nvecd_uptime_seconds` | counter | seconds since start |
-| `nvecd_commands_total` | counter | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `ctxdel`, `ctxget`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `other`); the series sum to the total |
-| `nvecd_commands_failed_total` | counter | commands that did not succeed, with the same `command` labels |
-| `nvecd_memory_bytes` | gauge | event store, vector store and co-occurrence index combined |
-| `nvecd_vectors_total` | gauge | vectors stored |
-| `nvecd_events_total` | counter | events that changed a context's state since start (`INFO` `event_count`) |
-| `nvecd_contexts_total` | gauge | contexts holding at least one state |
-| `nvecd_deleted_items` | gauge | item IDs permanently deleted by `ITEMDEL` (`INFO` `deleted_items`) |
-| `nvecd_deleted_item_events_dropped_total` | counter | events dropped because their item was deleted (`INFO` `deleted_item_events_dropped`) |
-| `nvecd_decay_runs_total` | counter | decays applied with `alpha` below 1 since start, a catch-up after downtime counted once and WAL replay included (`INFO` `decay_runs`) |
-| `nvecd_decay_last_duration_seconds` | gauge | how long the newest decay held the co-occurrence index exclusively, the longest a reader waited on it (`INFO` `decay_last_duration_ms`) |
-| `nvecd_decay_last_timestamp_seconds` | gauge | Unix time of the newest decay, 0 when none was applied (`INFO` `decay_last_time`) |
-| `nvecd_cooccurrence_pairs` | gauge | directed co-occurrence edges stored, including those below the threshold the sweep has not yet removed (`INFO` `co_pairs`) |
-| `nvecd_cooccurrence_sweep_passes_total` | counter | full passes of the background sweep over the index (`INFO` `sweep_passes`) |
-| `nvecd_cooccurrence_sweep_removed_total` | counter | edges the background sweep removed (`INFO` `sweep_removed`) |
-| `nvecd_contexts_evicted_total` | counter | contexts evicted by `events.max_contexts` (`INFO` `contexts_evicted`) |
-| `nvecd_context_states_evicted_total` | counter | item states dropped by `events.ctx_buffer_size` (`INFO` `context_states_evicted`) |
-| `nvecd_snapshot_last_size_bytes` | gauge | size of the newest successful snapshot, 0 before the first (`INFO` `snapshot_last_size_bytes`) |
-| `nvecd_snapshot_last_duration_seconds` | gauge | time that snapshot took (`INFO` `snapshot_last_duration_ms`, in milliseconds) |
-| `nvecd_memory_limit_bytes` | gauge | `memory.limit_mb` in bytes, 0 without a limit (`INFO` `memory_limit_bytes`) |
-| `nvecd_memory_limited` | gauge | 1 while writes that grow the data are refused at the memory limit (`INFO` `memory_limited`) |
-| `nvecd_ann_index_bytes` | gauge | memory of the ANN index, 0 without one (`INFO` `ann_index_bytes`) |
-| `nvecd_ann_stash_bytes` | gauge | the part of it holding old rows of replaced vectors until the next rebuild (`INFO` `ann_stash_bytes`) |
-| `nvecd_replication_role` | gauge | 1 on a primary, 0 on a replica (`INFO` `role`) |
-| `nvecd_wal_sequence` | gauge | last sequence written to the WAL, 0 without a WAL (`INFO` `wal_sequence`) |
-| `nvecd_wal_durable_sequence` | gauge | last WAL sequence known to be on disk (`INFO` `wal_durable_sequence`) |
-| `nvecd_replication_applied_sequence` | gauge | last record a replica applied (`INFO` `replication_applied_sequence`) |
-| `nvecd_replication_lag_records` | gauge | records the primary has made durable that this replica has not applied (`INFO` `replication_lag_records`) |
-| `nvecd_replication_lag_ms` | gauge | milliseconds since this replica last held every durable record (`INFO` `replication_lag_ms`) |
-| `nvecd_replication_replicas` | gauge | replicas connected to this primary (`INFO` `replication_replicas`) |
-| `nvecd_replication_link_up` | gauge | 1 while the replica's link is `streaming` |
-| `nvecd_replication_config_mismatch` | gauge | 1 while a connected peer's event settings differ from this node's (`INFO` `replication_config_mismatch`) |
-| `nvecd_replication_records_skipped_total` | counter | replicated records skipped for the reasons startup replay skips them (`INFO` `replication_records_skipped`) |
-| `nvecd_replication_full_syncs_total` | counter | full syncs received or served since start (`INFO` `replication_full_syncs`) |
-| `nvecd_replication_handover_unresolved` | gauge | 1 while `replication_handover_state` is `unresolved` |
-| `nvecd_cache_queries_total` | counter | cache lookups |
-| `nvecd_cache_hits_total` | counter | cache hits |
-| `nvecd_cache_misses_total` | counter | cache misses |
-| `nvecd_cache_hit_rate` | gauge | hit ratio |
-| `nvecd_cache_entries` | gauge | entries currently held |
-| `nvecd_cache_memory_bytes` | gauge | cache memory in use |
+A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leading `total_` in the key moves to that end. A key ending in `_ms` ends in `_seconds` instead, with the value in seconds, and a key ending in `_timestamp` gains `_seconds`. Seven names are exceptions: `used_memory_bytes` is `nvecd_memory_bytes`, `total_queries` is `nvecd_cache_queries_total`, `cache_hit_rate` is `nvecd_cache_hit_ratio`, `uptime_seconds` is `nvecd_start_time_seconds` (the Unix time of the start, not the uptime), `role` is `nvecd_replication_role` (1 on a primary), `replication_link_state` is `nvecd_replication_link_up` (1 while `streaming`) and `replication_handover_state` is `nvecd_replication_handover_unresolved` (1 while `unresolved`). `nvecd_commands_total` and `nvecd_commands_failed_total` correspond to the `# Commandstats` section of `INFO` and have no INFO key.
 
-The ten maintenance metrics (`nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*`), the four memory-limit and ANN metrics, and the twelve replication and WAL metrics are always present. A node without replication reports `nvecd_replication_role 1` and zeros; see [Replication](./replication.md#monitoring).
+| Metric | Type | INFO key | Meaning |
+|---|---|---|---|
+| `nvecd_commands_total` | counter | — | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `ctxdel`, `ctxget`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `replication`, `other`); the series sum to the total |
+| `nvecd_commands_failed_total` | counter | — | commands that did not succeed, with the same `command` labels |
+| `nvecd_start_time_seconds` | gauge | `uptime_seconds` | the Unix time the server started, in seconds |
+| `nvecd_connections_received_total` | counter | `total_connections_received` | connections accepted since start |
+| `nvecd_active_connections` | gauge | `active_connections` | connections currently open |
+| `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | WAL records that startup replay skipped as an intended gap |
+| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | event store, vector store and co-occurrence index combined, the same figure as `used_memory_bytes`; the cache and the ANN index are not in it |
+| `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | memory of the ANN index, 0 without one |
+| `nvecd_ann_stash_bytes` | gauge | `ann_stash_bytes` | the part of it holding old rows of replaced vectors until the next rebuild |
+| `nvecd_memory_limit_bytes` | gauge | `memory_limit_bytes` | `memory.limit_mb` in bytes, 0 without a limit |
+| `nvecd_memory_limited` | gauge | `memory_limited` | 1 while writes that grow the data are refused at the memory limit |
+| `nvecd_cache_entries` | gauge | `cache_entries` | entries currently held |
+| `nvecd_cache_memory_bytes` | gauge | `cache_memory_bytes` | cache memory in use |
+| `nvecd_cache_queries_total` | counter | `total_queries` | cache lookups |
+| `nvecd_cache_hits_total` | counter | `cache_hits` | cache hits |
+| `nvecd_cache_misses_total` | counter | `cache_misses` | cache misses |
+| `nvecd_cache_hit_ratio` | gauge | `cache_hit_rate` | hit ratio, from 0 to 1 |
+| `nvecd_contexts` | gauge | `contexts` | contexts holding at least one state |
+| `nvecd_vectors` | gauge | `vectors` | vectors stored |
+| `nvecd_events_total` | counter | `total_events` | events that changed a context's state since start; a deduplicated event and a no-op one are not counted |
+| `nvecd_deleted_items` | gauge | `deleted_items` | item IDs permanently deleted by `ITEMDEL` |
+| `nvecd_deleted_item_events_dropped_total` | counter | `deleted_item_events_dropped` | events dropped because their item was deleted |
+| `nvecd_decay_runs_total` | counter | `decay_runs` | decays applied with `alpha` below 1 since start, a catch-up after downtime counted once and WAL replay included |
+| `nvecd_decay_last_duration_seconds` | gauge | `decay_last_duration_ms` | how long the newest decay held the co-occurrence index exclusively, the longest a reader waited on it, in seconds |
+| `nvecd_decay_last_timestamp_seconds` | gauge | `decay_last_timestamp` | Unix time of the newest decay, 0 when none was applied |
+| `nvecd_cooccurrence_pairs` | gauge | `cooccurrence_pairs` | directed co-occurrence edges stored, including those below the threshold the sweep has not yet removed |
+| `nvecd_cooccurrence_sweep_passes_total` | counter | `cooccurrence_sweep_passes` | full passes of the background sweep over the index |
+| `nvecd_cooccurrence_sweep_removed_total` | counter | `cooccurrence_sweep_removed` | edges the background sweep removed |
+| `nvecd_contexts_evicted_total` | counter | `contexts_evicted` | contexts evicted by `events.max_contexts` |
+| `nvecd_context_states_evicted_total` | counter | `context_states_evicted` | item states dropped by `events.ctx_buffer_size` |
+| `nvecd_snapshot_last_size_bytes` | gauge | `snapshot_last_size_bytes` | size of the newest successful snapshot, 0 before the first |
+| `nvecd_snapshot_last_duration_seconds` | gauge | `snapshot_last_duration_ms` | time that snapshot took, in seconds |
+| `nvecd_replication_role` | gauge | `role` | 1 on a primary, 0 on a replica |
+| `nvecd_wal_sequence` | gauge | `wal_sequence` | last sequence written to the WAL, 0 without a WAL |
+| `nvecd_wal_durable_sequence` | gauge | `wal_durable_sequence` | last WAL sequence known to be on disk |
+| `nvecd_replication_link_up` | gauge | `replication_link_state` | 1 while the replica's link is `streaming` |
+| `nvecd_replication_applied_sequence` | gauge | `replication_applied_sequence` | last record a replica applied |
+| `nvecd_replication_lag_records` | gauge | `replication_lag_records` | records the primary has made durable that this replica has not applied |
+| `nvecd_replication_lag_seconds` | gauge | `replication_lag_ms` | seconds since this replica last held every durable record |
+| `nvecd_replication_replicas` | gauge | `replication_replicas` | replicas connected to this primary |
+| `nvecd_replication_config_mismatch` | gauge | `replication_config_mismatch` | 1 while a connected peer's event settings differ from this node's |
+| `nvecd_replication_records_skipped_total` | counter | `replication_records_skipped` | replicated records skipped for the reasons startup replay skips them |
+| `nvecd_replication_full_syncs_total` | counter | `replication_full_syncs` | full syncs received or served since start |
+| `nvecd_replication_handover_unresolved` | gauge | `replication_handover_state` | 1 while `replication_handover_state` is `unresolved` |
 
-The five store metrics appear only when their store is wired, and the six cache metrics only when a cache is attached — a scrape taken with the cache disabled has no `nvecd_cache_*` series at all, which a dashboard has to tolerate.
+Every metric is always present. A node without a cache reports the cache series as zeros, and a node without replication reports `nvecd_replication_role 1` and zeros for the rest; see [Replication](./replication.md#monitoring).
 
 There is no unlabelled total: sum the `command` series, for example `sum(rate(nvecd_commands_total[5m]))`.
 

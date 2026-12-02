@@ -195,8 +195,8 @@ TEST_F(EndToEndTest, Info_EmptyServer) {
   TcpClient client("127.0.0.1", port_);
   auto resp = client.SendCommand("INFO");
   EXPECT_TRUE(resp.find("OK INFO") != std::string::npos);
-  EXPECT_TRUE(resp.find("vector_count: 0") != std::string::npos);
-  EXPECT_TRUE(resp.find("event_count: 0") != std::string::npos);
+  EXPECT_TRUE(resp.find("vectors: 0") != std::string::npos);
+  EXPECT_TRUE(resp.find("total_events: 0") != std::string::npos);
 }
 
 TEST_F(EndToEndTest, Info_AfterData) {
@@ -205,8 +205,8 @@ TEST_F(EndToEndTest, Info_AfterData) {
   client.SendCommand("VECSET item1 1.0 2.0 3.0");
   auto resp = client.SendCommand("INFO");
   EXPECT_EQ(resp.find("OK INFO"), 0U);
-  EXPECT_EQ(ParseResponseField(resp, "vector_count"), "1");
-  EXPECT_EQ(ParseResponseField(resp, "event_count"), "1");
+  EXPECT_EQ(ParseResponseField(resp, "vectors"), "1");
+  EXPECT_EQ(ParseResponseField(resp, "total_events"), "1");
 }
 
 // ---------------------------------------------------------------------------
@@ -256,10 +256,10 @@ TEST_F(EndToEndTest, CacheEnableDisable) {
   TcpClient client("127.0.0.1", port_);
   EXPECT_EQ(client.SendCommand("CACHE DISABLE"), "OK CACHE_DISABLED\r\n");
   auto resp = client.SendCommand("CACHE STATS");
-  EXPECT_TRUE(resp.find("cache_enabled: false") != std::string::npos);
+  EXPECT_TRUE(resp.find("cache_enabled: 0") != std::string::npos);
   EXPECT_EQ(client.SendCommand("CACHE ENABLE"), "OK CACHE_ENABLED\r\n");
   resp = client.SendCommand("CACHE STATS");
-  EXPECT_TRUE(resp.find("cache_enabled: true") != std::string::npos);
+  EXPECT_TRUE(resp.find("cache_enabled: 1") != std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -321,8 +321,8 @@ TEST_F(EndToEndTest, FullPipeline) {
 
   // 5. INFO should show the seeded counts
   auto resp = client.SendCommand("INFO");
-  EXPECT_EQ(ParseResponseField(resp, "vector_count"), "3");
-  EXPECT_EQ(ParseResponseField(resp, "event_count"), "3");
+  EXPECT_EQ(ParseResponseField(resp, "vectors"), "3");
+  EXPECT_EQ(ParseResponseField(resp, "total_events"), "3");
 }
 
 // ---------------------------------------------------------------------------

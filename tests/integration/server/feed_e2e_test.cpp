@@ -1307,10 +1307,10 @@ TEST_F(FeedE2E, ItemdelHidesItemFromEveryQuery) {
     EXPECT_FALSE(ContainsId(ParseSimResults(response), "del_item")) << query;
     after_delete.push_back(response);
   }
-  const auto event_count = ParseResponseField(client.SendCommand("INFO"), "event_count");
+  const auto event_count = ParseResponseField(client.SendCommand("INFO"), "total_events");
   ASSERT_FALSE(event_count.empty());
   EXPECT_EQ(client.SendCommand("EVENT del_graph ADD del_item 100"), "OK EVENT\r\n");
-  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "event_count"), event_count);
+  EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "total_events"), event_count);
   EXPECT_EQ(client.SendCommand("VECSET del_item 1.0 0.0 0.0"), "ERROR GONE Item is deleted: del_item\r\n");
   EXPECT_EQ(client.SendCommand("METASET del_item published:true"), "ERROR GONE Item is deleted: del_item\r\n");
   for (size_t index = 0; index < queries.size(); ++index) {

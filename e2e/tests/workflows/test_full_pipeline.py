@@ -42,8 +42,8 @@ class TestFullPipeline:
 
         # 6. Verify INFO shows data
         info = nvecd.info()
-        assert info.get("vector_count", 0) >= 5
-        assert info.get("event_count", 0) >= 5
+        assert info.get("vectors", 0) >= 5
+        assert info.get("total_events", 0) >= 5
 
     def test_simv_after_vecset(self, nvecd):
         """SIMV should find vectors set via VECSET."""

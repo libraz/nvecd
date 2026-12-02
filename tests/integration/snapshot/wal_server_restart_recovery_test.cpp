@@ -300,7 +300,7 @@ TEST(WalServerRestartRecovery, WritesAfterIdleRestartAndSnapshotSurviveTheNextRe
   ASSERT_EQ(recovered.size(), 2U) << "restart after the idle snapshot failed";
   EXPECT_NE(recovered[0].find("before"), std::string::npos) << recovered[0];
   EXPECT_NE(recovered[0].find("after"), std::string::npos) << recovered[0];
-  EXPECT_NE(recovered[1].find("vector_count: 2"), std::string::npos) << recovered[1];
+  EXPECT_NE(recovered[1].find("vectors: 2"), std::string::npos) << recovered[1];
 
   fs::remove_all(root);
 }
@@ -329,7 +329,7 @@ TEST(WalServerRestartRecovery, LoggedVecdelOfAbsentVectorRecoversWithoutAGapRepo
   auto recovered = RunLifetime(config, {"INFO", "SIMV 10 1 0", "VECDEL gone"});
   ASSERT_EQ(recovered.size(), 3U) << "restart over a VECDEL of an absent vector failed";
   EXPECT_NE(recovered[0].find("wal_replay_records_skipped: 0"), std::string::npos) << recovered[0];
-  EXPECT_NE(recovered[0].find("vector_count: 0"), std::string::npos) << recovered[0];
+  EXPECT_NE(recovered[0].find("vectors: 0"), std::string::npos) << recovered[0];
   EXPECT_EQ(recovered[1], "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(recovered[2], "OK VECDEL\r\n");
 
@@ -391,7 +391,7 @@ TEST(WalServerRestartRecovery, UnrecoverableSnapshotNameNeverTruncatesTheWal) {
   for (const char* id : {"base", "middle", "tail"}) {
     EXPECT_NE(recovered[0].find(id), std::string::npos) << id << " missing: " << recovered[0];
   }
-  EXPECT_NE(recovered[1].find("vector_count: 3"), std::string::npos) << recovered[1];
+  EXPECT_NE(recovered[1].find("vectors: 3"), std::string::npos) << recovered[1];
 
   fs::remove_all(root);
 }

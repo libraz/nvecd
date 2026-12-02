@@ -142,7 +142,7 @@ TEST_F(CacheE2ETest, CacheDisablePreventsHits) {
   // Verify cache reports disabled
   auto stats = client.SendCommand("CACHE STATS");
   EXPECT_TRUE(ContainsOK(stats));
-  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "false");
+  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "0");
 
   // Issue same query twice while cache is disabled
   auto resp1 = client.SendCommand("SIM item1 10 mode=vectors");
@@ -171,7 +171,7 @@ TEST_F(CacheE2ETest, CacheEnableDisableToggle) {
 
   // Verify cache starts enabled
   auto stats = client.SendCommand("CACHE STATS");
-  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "true");
+  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "1");
 
   // Disable cache
   auto resp = client.SendCommand("CACHE DISABLE");
@@ -179,7 +179,7 @@ TEST_F(CacheE2ETest, CacheEnableDisableToggle) {
 
   // Verify disabled
   stats = client.SendCommand("CACHE STATS");
-  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "false");
+  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "0");
 
   // Query while disabled must not populate the cache.
   resp = client.SendCommand("SIM item1 10 mode=vectors");
@@ -191,7 +191,7 @@ TEST_F(CacheE2ETest, CacheEnableDisableToggle) {
 
   // Verify re-enabled
   stats = client.SendCommand("CACHE STATS");
-  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "true");
+  EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "1");
 
   // Query after re-enable is a miss, then the second is a hit.
   resp = client.SendCommand("SIM item1 10 mode=vectors");

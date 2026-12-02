@@ -29,27 +29,24 @@
 #include "server/argument_validation.h"
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/dump_handler.h"
+#include "server/handlers/info_fields.h"
 #include "server/handlers/info_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
 #include "server/refusals.h"
-#include "server/replication/replica_link.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
 #include "server/send_once.h"
 #include "server/write_admission.h"
 #include "similarity/similarity_result.h"
-#include "utils/memory_utils.h"
 #include "utils/network_utils.h"
-#include "utils/number_format.h"
 #include "utils/path_utils.h"
 #include "utils/response_words.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
 #include "vectors/vector_store.h"
-#include "version.h"
 
 using json = nlohmann::json;
 
@@ -282,29 +279,6 @@ bool AdmitSearch(const HandlerContext* handler_context, SnapshotCoordinator::Acc
     *access = handler_context->snapshot_coordinator.AcquireStoreAccess(StoreAccess::kSearch);
   }
   return !LoadInProgress(handler_context);
-}
-
-/// Figures /health/detail and /info both report for the event store.
-json EventStoreJson(const events::EventStoreStatistics& stats) {
-  json obj;
-  obj["contexts"] = stats.active_contexts;
-  obj["total_events"] = stats.total_events;
-  return obj;
-}
-
-/// Figures /health/detail and /info both report for the vector store.
-json VectorStoreJson(const vectors::VectorStoreStatistics& stats) {
-  json obj;
-  obj["vectors"] = stats.vector_count;
-  obj["dimension"] = stats.dimension;
-  return obj;
-}
-
-/// Figures /health/detail and /info both report for the co-occurrence index.
-json CoIndexJson(const events::CoOccurrenceIndexStatistics& stats) {
-  json obj;
-  obj["tracked_ids"] = stats.tracked_ids;
-  return obj;
 }
 
 /// Parse the body as a JSON object that carries only the @p allowed fields.
@@ -1009,47 +983,35 @@ void HttpServer::HandleReplicationHandover(const httplib::Request& req, httplib:
 }
 
 void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Response& res) {
-  // Detailed health: Return comprehensive component status
   json response;
-
-  // Overall status
   bool is_loading = (loading_ != nullptr && loading_->load());
   response["status"] = is_loading ? "degraded" : "healthy";
   response["timestamp"] = NowUnixSeconds();
 
-  const ServerStats& effective_stats = EffectiveStats();
-  response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
+  const auto inputs = handlers::GatherIntrospectionInputs(handler_context_, EffectiveStats());
+  response["uptime_seconds"] = handlers::InfoFieldJson("uptime_seconds", inputs);
 
-  // Components status
   json components;
+  components["server"] = {{"status", is_loading ? "loading" : "ready"}, {"loading", is_loading}};
 
-  // Server component
-  json server_comp;
-  server_comp["status"] = is_loading ? "loading" : "ready";
-  server_comp["loading"] = is_loading;
-  components["server"] = server_comp;
-
-  // Event store component
+  // Each store's figures under the keys INFO gives them.
+  const auto component = [&](const char* name, std::initializer_list<std::string_view> keys) {
+    json obj;
+    for (const auto key : keys) {
+      obj[std::string(key)] = handlers::InfoFieldJson(key, inputs);
+    }
+    obj["status"] = "ok";
+    components[name] = obj;
+  };
   if (handler_context_ != nullptr && handler_context_->event_store) {
-    json event_comp = EventStoreJson(handler_context_->event_store->GetStatistics());
-    event_comp["status"] = "ok";
-    components["event_store"] = event_comp;
+    component("event_store", {"contexts", "total_events"});
   }
-
-  // Vector store component
   if (handler_context_ != nullptr && handler_context_->vector_store) {
-    json vector_comp = VectorStoreJson(handler_context_->vector_store->GetStatistics());
-    vector_comp["status"] = "ok";
-    components["vector_store"] = vector_comp;
+    component("vector_store", {"vectors", "dimension"});
   }
-
-  // Co-occurrence index component
   if (handler_context_ != nullptr && handler_context_->co_index) {
-    json co_comp = CoIndexJson(handler_context_->co_index->GetStatistics());
-    co_comp["status"] = "ok";
-    components["co_index"] = co_comp;
+    component("cooccurrence_index", {"tracked_ids"});
   }
-
   response["components"] = components;
 
   SendJson(res, kHttpOk, response);
@@ -1065,142 +1027,29 @@ void HttpServer::HandleInfo(const httplib::Request& req, httplib::Response& res)
     return;
   }
 
-  json response;
-
-  // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
+  // The TCP server's stats when there is one, so both protocols report the same counters.
   const ServerStats& effective_stats = EffectiveStats();
+  const auto inputs = handlers::GatherIntrospectionInputs(handler_context_, effective_stats);
+  const auto section = [&](handlers::InfoSection which) {
+    return handlers::InfoRowsJson(which, handlers::kOnInfo, inputs);
+  };
 
-  // Server info
-  response["server"] = "nvecd";
-  response["version"] = nvecd::Version::String();
-  response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
+  json response;
+  response["server"] = section(handlers::InfoSection::kServer);
+  response["stats"] = section(handlers::InfoSection::kStats);
 
-  // Statistics (direct field access from simple ServerStats)
-  response["total_requests"] = effective_stats.total_commands.load();
-  response["total_commands_processed"] = effective_stats.total_commands.load();
-  response["failed_commands"] = effective_stats.failed_commands.load();
-  response["wal_replay_records_skipped"] = effective_stats.wal_replay_records_skipped.load();
-
-  // Same per-group figures as the TCP INFO Commandstats section.
   json commandstats = json::object();
   for (const auto& stat : effective_stats.CommandGroupStats()) {
     commandstats[std::string(CommandGroupName(stat.group))] = {{"calls", stat.calls}, {"failed", stat.failed}};
   }
   response["commandstats"] = commandstats;
 
-  // Memory statistics, computed by the same routine TCP INFO uses.
-  const auto memory_figures =
-      handler_context_ != nullptr ? handlers::GatherMemoryFigures(*handler_context_) : handlers::MemoryFigures{};
-  const size_t event_memory = memory_figures.events_bytes;
-  const size_t vector_memory = memory_figures.vectors_bytes;
-  const size_t co_memory = memory_figures.co_index_bytes;
-
-  // Process memory information (retrieved early for peak memory fields)
-  auto proc_info = utils::GetProcessMemoryInfo();
-
-  json memory_obj;
-  // Vector matrix only, as TCP INFO reports it; store totals follow separately.
-  memory_obj["used_memory_bytes"] = memory_figures.vector_matrix_bytes;
-  memory_obj["used_memory_human"] = utils::FormatBytes(memory_figures.vector_matrix_bytes);
-  memory_obj["used_memory_stores_bytes"] = memory_figures.StoresTotal();
-  memory_obj["peak_memory_bytes"] = proc_info ? proc_info->peak_rss_bytes : 0;
-  memory_obj["peak_memory_human"] = utils::FormatBytes(proc_info ? proc_info->peak_rss_bytes : 0);
-  memory_obj["used_memory_events"] = utils::FormatBytes(event_memory);
-  memory_obj["used_memory_vectors"] = utils::FormatBytes(vector_memory);
-  memory_obj["used_memory_co_occurrence"] = utils::FormatBytes(co_memory);
-  memory_obj["ann_index_bytes"] = memory_figures.ann_index_bytes;
-  memory_obj["ann_stash_bytes"] = memory_figures.ann_stash_bytes;
-  memory_obj["memory_limit_bytes"] = memory_figures.memory_limit_bytes;
-  memory_obj["memory_limited"] = memory_figures.memory_limited ? 1 : 0;
-
-  // System memory information
-  auto sys_info = utils::GetSystemMemoryInfo();
-  if (sys_info) {
-    memory_obj["total_system_memory"] = sys_info->total_physical_bytes;
-    memory_obj["total_system_memory_human"] = utils::FormatBytes(sys_info->total_physical_bytes);
-    memory_obj["available_system_memory"] = sys_info->available_physical_bytes;
-    memory_obj["available_system_memory_human"] = utils::FormatBytes(sys_info->available_physical_bytes);
-    if (sys_info->total_physical_bytes > 0) {
-      double usage_ratio = 1.0 - static_cast<double>(sys_info->available_physical_bytes) /
-                                     static_cast<double>(sys_info->total_physical_bytes);
-      memory_obj["system_memory_usage_ratio"] = usage_ratio;
-    }
-  }
-
-  // Process memory details
-  if (proc_info) {
-    memory_obj["process_rss"] = proc_info->rss_bytes;
-    memory_obj["process_rss_human"] = utils::FormatBytes(proc_info->rss_bytes);
-    memory_obj["process_rss_peak"] = proc_info->peak_rss_bytes;
-    memory_obj["process_rss_peak_human"] = utils::FormatBytes(proc_info->peak_rss_bytes);
-  }
-
-  // Memory health status
-  auto health = sys_info ? utils::GetMemoryHealthStatus(*sys_info) : utils::MemoryHealthStatus::UNKNOWN;
-  memory_obj["memory_health"] = utils::MemoryHealthStatusToString(health);
-
-  response["memory"] = memory_obj;
-
-  // Store statistics
-  json stores_obj;
-
-  if (handler_context_ != nullptr && handler_context_->event_store) {
-    const auto event_stats = handler_context_->event_store->GetStatistics();
-    json event_obj = EventStoreJson(event_stats);
-    event_obj["deleted_items"] = event_stats.deleted_items;
-    event_obj["deleted_item_events_dropped"] = event_stats.deleted_item_events_dropped;
-    stores_obj["event_store"] = event_obj;
-  }
-
-  if (handler_context_ != nullptr && handler_context_->vector_store) {
-    stores_obj["vector_store"] = VectorStoreJson(handler_context_->vector_store->GetStatistics());
-  }
-
-  if (handler_context_ != nullptr && handler_context_->co_index) {
-    stores_obj["co_index"] = CoIndexJson(handler_context_->co_index->GetStatistics());
-  }
-
-  response["stores"] = stores_obj;
-
-  // Same figures and names as the TCP INFO Maintenance section.
-  const auto maintenance = handler_context_ != nullptr ? handlers::GatherMaintenanceFigures(*handler_context_)
-                                                       : handlers::MaintenanceFigures{};
-  json maintenance_obj;
-  maintenance_obj["decay_runs"] = maintenance.decay_runs;
-  maintenance_obj["decay_last_duration_ms"] = handlers::DecayLastDurationMs(maintenance);
-  maintenance_obj["decay_last_time"] = maintenance.decay_last_time;
-  maintenance_obj["co_pairs"] = maintenance.co_pairs;
-  maintenance_obj["sweep_passes"] = maintenance.sweep_passes;
-  maintenance_obj["sweep_removed"] = maintenance.sweep_removed;
-  maintenance_obj["contexts_evicted"] = maintenance.contexts_evicted;
-  maintenance_obj["context_states_evicted"] = maintenance.context_states_evicted;
-  maintenance_obj["snapshot_last_size_bytes"] = maintenance.snapshot_last_size_bytes;
-  maintenance_obj["snapshot_last_duration_ms"] = maintenance.snapshot_last_duration_ms;
-  response["maintenance"] = maintenance_obj;
-
-  // Cache statistics (matches the field names used by /cache/stats).
-  const auto* info_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;
-  json cache_obj;
-  if (info_cache != nullptr) {
-    auto cache_stats = info_cache->GetStatistics();
-    cache_obj["enabled"] = info_cache->IsEnabled();
-    cache_obj["total_queries"] = cache_stats.total_queries;
-    cache_obj["cache_hits"] = cache_stats.cache_hits;
-    cache_obj["cache_misses"] = cache_stats.cache_misses;
-    cache_obj["hit_rate"] = cache_stats.HitRate();
-    cache_obj["current_entries"] = cache_stats.current_entries;
-    cache_obj["current_memory_bytes"] = cache_stats.current_memory_bytes;
-    cache_obj["evictions"] = cache_stats.evictions;
-    cache_obj["time_saved_ms"] = cache_stats.TotalTimeSaved();
-  } else {
-    cache_obj["enabled"] = false;
-  }
-  response["cache"] = cache_obj;
-
-  // Same keys and values as the TCP INFO Replication section and GET /replication/status.
-  response["replication"] =
-      handlers::ReplicationStatusJson(handler_context_ != nullptr ? handlers::GatherReplicationStatus(*handler_context_)
-                                                                  : replication::ReplicationStatus{});
+  response["memory"] = section(handlers::InfoSection::kMemory);
+  response["cache"] = section(handlers::InfoSection::kCache);
+  response["data"] = section(handlers::InfoSection::kData);
+  response["maintenance"] = section(handlers::InfoSection::kMaintenance);
+  // Same rows and per-replica entries as GET /replication/status.
+  response["replication"] = handlers::ReplicationStatusJson(inputs.replication);
 
   SendJson(res, kHttpOk, response);
 }
@@ -2125,11 +1974,6 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
 
     std::ostringstream metrics;
 
-    // Server uptime
-    metrics << "# HELP nvecd_uptime_seconds Server uptime in seconds\n";
-    metrics << "# TYPE nvecd_uptime_seconds counter\n";
-    metrics << "nvecd_uptime_seconds " << effective_stats.GetUptimeSeconds() << "\n\n";
-
     // Per-group commands; the series sum to the total.
     const auto group_stats = effective_stats.CommandGroupStats();
     metrics << "# HELP nvecd_commands_total Total commands processed\n";
@@ -2146,191 +1990,7 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
     }
     metrics << "\n";
 
-    // Memory usage
-    const size_t total_memory =
-        handler_context_ != nullptr ? handlers::GatherMemoryFigures(*handler_context_).StoresTotal() : 0;
-
-    metrics << "# HELP nvecd_memory_bytes Current memory usage in bytes\n";
-    metrics << "# TYPE nvecd_memory_bytes gauge\n";
-    metrics << "nvecd_memory_bytes " << total_memory << "\n\n";
-
-    // Vector count
-    if (handler_context_ != nullptr && handler_context_->vector_store) {
-      auto vector_stats = handler_context_->vector_store->GetStatistics();
-      metrics << "# HELP nvecd_vectors_total Total vectors stored\n";
-      metrics << "# TYPE nvecd_vectors_total gauge\n";
-      metrics << "nvecd_vectors_total " << vector_stats.vector_count << "\n\n";
-    }
-
-    // Event count
-    if (handler_context_ != nullptr && handler_context_->event_store) {
-      auto event_stats = handler_context_->event_store->GetStatistics();
-      // Same counter as INFO event_count: events accepted since start, not events stored.
-      metrics << "# HELP nvecd_events_total Events accepted since start\n";
-      metrics << "# TYPE nvecd_events_total counter\n";
-      metrics << "nvecd_events_total " << event_stats.total_events << "\n\n";
-
-      metrics << "# HELP nvecd_contexts_total Total contexts stored\n";
-      metrics << "# TYPE nvecd_contexts_total gauge\n";
-      metrics << "nvecd_contexts_total " << event_stats.active_contexts << "\n\n";
-
-      metrics << "# HELP nvecd_deleted_items Number of permanently deleted item ids\n";
-      metrics << "# TYPE nvecd_deleted_items gauge\n";
-      metrics << "nvecd_deleted_items " << event_stats.deleted_items << "\n\n";
-
-      metrics << "# HELP nvecd_deleted_item_events_dropped_total Events dropped because their item was deleted\n";
-      metrics << "# TYPE nvecd_deleted_item_events_dropped_total counter\n";
-      metrics << "nvecd_deleted_item_events_dropped_total " << event_stats.deleted_item_events_dropped << "\n\n";
-    }
-
-    // Background maintenance
-    const auto maintenance = handler_context_ != nullptr ? handlers::GatherMaintenanceFigures(*handler_context_)
-                                                         : handlers::MaintenanceFigures{};
-    metrics << "# HELP nvecd_decay_runs_total Decays applied with alpha below 1\n";
-    metrics << "# TYPE nvecd_decay_runs_total counter\n";
-    metrics << "nvecd_decay_runs_total " << maintenance.decay_runs << "\n\n";
-
-    metrics << "# HELP nvecd_decay_last_duration_seconds Time the newest decay held the co-occurrence index\n";
-    metrics << "# TYPE nvecd_decay_last_duration_seconds gauge\n";
-    metrics << "nvecd_decay_last_duration_seconds "
-            << utils::FormatShortestDouble(handlers::DecayLastDurationSeconds(maintenance)) << "\n\n";
-
-    metrics << "# HELP nvecd_decay_last_timestamp_seconds Unix time of the newest decay (0 = none)\n";
-    metrics << "# TYPE nvecd_decay_last_timestamp_seconds gauge\n";
-    metrics << "nvecd_decay_last_timestamp_seconds " << maintenance.decay_last_time << "\n\n";
-
-    metrics << "# HELP nvecd_cooccurrence_pairs Stored directed co-occurrence edges\n";
-    metrics << "# TYPE nvecd_cooccurrence_pairs gauge\n";
-    metrics << "nvecd_cooccurrence_pairs " << maintenance.co_pairs << "\n\n";
-
-    metrics << "# HELP nvecd_cooccurrence_sweep_passes_total Full passes the background sweep completed\n";
-    metrics << "# TYPE nvecd_cooccurrence_sweep_passes_total counter\n";
-    metrics << "nvecd_cooccurrence_sweep_passes_total " << maintenance.sweep_passes << "\n\n";
-
-    metrics << "# HELP nvecd_cooccurrence_sweep_removed_total Directed edges the background sweep removed\n";
-    metrics << "# TYPE nvecd_cooccurrence_sweep_removed_total counter\n";
-    metrics << "nvecd_cooccurrence_sweep_removed_total " << maintenance.sweep_removed << "\n\n";
-
-    metrics << "# HELP nvecd_contexts_evicted_total Contexts evicted by events.max_contexts\n";
-    metrics << "# TYPE nvecd_contexts_evicted_total counter\n";
-    metrics << "nvecd_contexts_evicted_total " << maintenance.contexts_evicted << "\n\n";
-
-    metrics << "# HELP nvecd_context_states_evicted_total Item states dropped by events.ctx_buffer_size\n";
-    metrics << "# TYPE nvecd_context_states_evicted_total counter\n";
-    metrics << "nvecd_context_states_evicted_total " << maintenance.context_states_evicted << "\n\n";
-
-    metrics << "# HELP nvecd_snapshot_last_size_bytes Size of the newest successful snapshot\n";
-    metrics << "# TYPE nvecd_snapshot_last_size_bytes gauge\n";
-    metrics << "nvecd_snapshot_last_size_bytes " << maintenance.snapshot_last_size_bytes << "\n\n";
-
-    metrics << "# HELP nvecd_snapshot_last_duration_seconds Time the newest successful snapshot took\n";
-    metrics << "# TYPE nvecd_snapshot_last_duration_seconds gauge\n";
-    metrics << "nvecd_snapshot_last_duration_seconds "
-            << utils::FormatShortestDouble(static_cast<double>(maintenance.snapshot_last_duration_ms) / 1000.0)
-            << "\n\n";
-
-    // Memory limit and ANN footprint, as INFO's Memory section reports them.
-    const auto memory_figures =
-        handler_context_ != nullptr ? handlers::GatherMemoryFigures(*handler_context_) : handlers::MemoryFigures{};
-    metrics << "# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)\n";
-    metrics << "# TYPE nvecd_memory_limit_bytes gauge\n";
-    metrics << "nvecd_memory_limit_bytes " << memory_figures.memory_limit_bytes << "\n\n";
-
-    metrics << "# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)\n";
-    metrics << "# TYPE nvecd_memory_limited gauge\n";
-    metrics << "nvecd_memory_limited " << (memory_figures.memory_limited ? 1 : 0) << "\n\n";
-
-    metrics << "# HELP nvecd_ann_index_bytes Memory held by the ANN index structure\n";
-    metrics << "# TYPE nvecd_ann_index_bytes gauge\n";
-    metrics << "nvecd_ann_index_bytes " << memory_figures.ann_index_bytes << "\n\n";
-
-    metrics << "# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors\n";
-    metrics << "# TYPE nvecd_ann_stash_bytes gauge\n";
-    metrics << "nvecd_ann_stash_bytes " << memory_figures.ann_stash_bytes << "\n\n";
-
-    // Replication, from the same status as INFO's Replication section.
-    const auto replication = handler_context_ != nullptr ? handlers::GatherReplicationStatus(*handler_context_)
-                                                         : replication::ReplicationStatus{};
-    metrics << "# HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)\n";
-    metrics << "# TYPE nvecd_replication_role gauge\n";
-    metrics << "nvecd_replication_role " << (replication.role == replication::kRoleReplica ? 0 : 1) << "\n\n";
-
-    metrics << "# HELP nvecd_wal_sequence Last sequence written to the WAL\n";
-    metrics << "# TYPE nvecd_wal_sequence gauge\n";
-    metrics << "nvecd_wal_sequence " << replication.wal_sequence << "\n\n";
-
-    metrics << "# HELP nvecd_wal_durable_sequence Last WAL sequence known to be on disk\n";
-    metrics << "# TYPE nvecd_wal_durable_sequence gauge\n";
-    metrics << "nvecd_wal_durable_sequence " << replication.wal_durable_sequence << "\n\n";
-
-    metrics << "# HELP nvecd_replication_applied_sequence Last primary sequence this replica applied\n";
-    metrics << "# TYPE nvecd_replication_applied_sequence gauge\n";
-    metrics << "nvecd_replication_applied_sequence " << replication.replication_applied_sequence << "\n\n";
-
-    metrics << "# HELP nvecd_replication_lag_records Records this replica is behind the primary\n";
-    metrics << "# TYPE nvecd_replication_lag_records gauge\n";
-    metrics << "nvecd_replication_lag_records " << replication.replication_lag_records << "\n\n";
-
-    metrics << "# HELP nvecd_replication_lag_ms Milliseconds since this replica was last caught up\n";
-    metrics << "# TYPE nvecd_replication_lag_ms gauge\n";
-    metrics << "nvecd_replication_lag_ms " << replication.replication_lag_ms << "\n\n";
-
-    metrics << "# HELP nvecd_replication_replicas Replicas connected to this primary\n";
-    metrics << "# TYPE nvecd_replication_replicas gauge\n";
-    metrics << "nvecd_replication_replicas " << replication.replication_replicas << "\n\n";
-
-    metrics << "# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)\n";
-    metrics << "# TYPE nvecd_replication_link_up gauge\n";
-    metrics << "nvecd_replication_link_up "
-            << (replication.replication_link_state == replication::kLinkStateStreaming ? 1 : 0) << "\n\n";
-
-    metrics << "# HELP nvecd_replication_config_mismatch A replica reports a different events configuration\n";
-    metrics << "# TYPE nvecd_replication_config_mismatch gauge\n";
-    metrics << "nvecd_replication_config_mismatch " << replication.replication_config_mismatch << "\n\n";
-
-    metrics << "# HELP nvecd_replication_records_skipped_total Replicated records skipped for the same reasons startup "
-               "replay skips them\n";
-    metrics << "# TYPE nvecd_replication_records_skipped_total counter\n";
-    metrics << "nvecd_replication_records_skipped_total " << replication.replication_records_skipped << "\n\n";
-
-    metrics << "# HELP nvecd_replication_full_syncs_total Full syncs loaded or served since start\n";
-    metrics << "# TYPE nvecd_replication_full_syncs_total counter\n";
-    metrics << "nvecd_replication_full_syncs_total " << replication.replication_full_syncs << "\n\n";
-
-    metrics << "# HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)\n";
-    metrics << "# TYPE nvecd_replication_handover_unresolved gauge\n";
-    metrics << "nvecd_replication_handover_unresolved "
-            << (replication.replication_handover_state == replication::kHandoverUnresolved ? 1 : 0) << "\n\n";
-
-    // Cache metrics
-    const auto* metrics_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;
-    if (metrics_cache != nullptr) {
-      auto cache_stats = metrics_cache->GetStatistics();
-
-      metrics << "# HELP nvecd_cache_queries_total Total cache queries\n";
-      metrics << "# TYPE nvecd_cache_queries_total counter\n";
-      metrics << "nvecd_cache_queries_total " << cache_stats.total_queries << "\n\n";
-
-      metrics << "# HELP nvecd_cache_hits_total Total cache hits\n";
-      metrics << "# TYPE nvecd_cache_hits_total counter\n";
-      metrics << "nvecd_cache_hits_total " << cache_stats.cache_hits << "\n\n";
-
-      metrics << "# HELP nvecd_cache_misses_total Total cache misses\n";
-      metrics << "# TYPE nvecd_cache_misses_total counter\n";
-      metrics << "nvecd_cache_misses_total " << cache_stats.cache_misses << "\n\n";
-
-      metrics << "# HELP nvecd_cache_hit_rate Cache hit rate\n";
-      metrics << "# TYPE nvecd_cache_hit_rate gauge\n";
-      metrics << "nvecd_cache_hit_rate " << cache_stats.HitRate() << "\n\n";
-
-      metrics << "# HELP nvecd_cache_entries Current cache entries\n";
-      metrics << "# TYPE nvecd_cache_entries gauge\n";
-      metrics << "nvecd_cache_entries " << cache_stats.current_entries << "\n\n";
-
-      metrics << "# HELP nvecd_cache_memory_bytes Current cache memory usage\n";
-      metrics << "# TYPE nvecd_cache_memory_bytes gauge\n";
-      metrics << "nvecd_cache_memory_bytes " << cache_stats.current_memory_bytes << "\n\n";
-    }
+    metrics << handlers::FormatInfoMetrics(handlers::GatherIntrospectionInputs(handler_context_, effective_stats));
 
     res.status = kHttpOk;
     res.set_content(metrics.str(), "text/plain; version=0.0.4; charset=utf-8");
@@ -2350,36 +2010,14 @@ void HttpServer::HandleCacheStats(const httplib::Request& req, httplib::Response
     SendFailure(res, query.error());
     return;
   }
-  auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
-  if (controller == nullptr) {
+  if (handler_context_ == nullptr || handler_context_->cache_controller == nullptr) {
     SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Cache controller not initialized");
     return;
   }
 
-  auto stats = controller->Cache().GetStatistics();
-
-  json response;
+  json response = handlers::InfoRowsJson(handlers::InfoSection::kCache, handlers::kOnCacheStats,
+                                         handlers::GatherIntrospectionInputs(handler_context_, EffectiveStats()));
   response["status"] = "ok";
-  response["enabled"] = controller->IsEnabled();
-  response["total_queries"] = stats.total_queries;
-  response["cache_hits"] = stats.cache_hits;
-  response["cache_misses"] = stats.cache_misses;
-  response["cache_misses_invalidated"] = stats.cache_misses_invalidated;
-  response["cache_misses_not_found"] = stats.cache_misses_not_found;
-  response["hit_rate"] = stats.HitRate();
-  response["current_entries"] = stats.current_entries;
-  response["current_memory_bytes"] = stats.current_memory_bytes;
-  response["current_memory_mb"] = static_cast<double>(stats.current_memory_bytes) / config::defaults::kBytesPerMBDouble;
-  response["min_query_cost_ms"] = controller->Cache().GetMinQueryCost();
-  response["ttl_seconds"] = controller->Cache().GetTtl();
-  response["compression_enabled"] = controller->Cache().CompressionEnabled();
-  response["eviction_batch_size"] = controller->Cache().EvictionBatchSize();
-  response["evictions"] = stats.evictions;
-  response["ttl_expirations"] = stats.ttl_expirations;
-  response["avg_hit_latency_ms"] = stats.AverageCacheHitLatency();
-  response["avg_miss_latency_ms"] = stats.AverageCacheMissLatency();
-  response["time_saved_ms"] = stats.TotalTimeSaved();
-
   SendJson(res, kHttpOk, response);
 }
 

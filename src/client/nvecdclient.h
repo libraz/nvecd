@@ -162,15 +162,16 @@ struct SaveResult {
 struct ServerInfo {
   std::string version;
   uint64_t uptime_seconds = 0;
-  uint64_t total_commands_processed = 0;  ///< INFO key: total_commands_processed
-  uint64_t failed_commands = 0;           ///< INFO key: failed_commands
-  uint64_t total_connections = 0;         ///< INFO key: total_connections_received
-  uint64_t active_connections = 0;        ///< INFO key: active_connections
-  uint64_t event_count = 0;               ///< Total events stored (INFO key: event_count)
-  uint64_t vector_count = 0;              ///< Total vectors stored (INFO key: vector_count)
-  uint64_t id_count = 0;                  ///< Distinct co-occurrence IDs (INFO key: id_count)
-  uint64_t ctx_count = 0;                 ///< Distinct event contexts (INFO key: ctx_count)
-  uint64_t deleted_items = 0;             ///< IDs on the deleted list (INFO key: deleted_items)
+  uint64_t total_commands_processed = 0;    ///< INFO key: total_commands_processed
+  uint64_t failed_commands = 0;             ///< INFO key: failed_commands
+  uint64_t total_connections_received = 0;  ///< INFO key: total_connections_received
+  uint64_t active_connections = 0;          ///< INFO key: active_connections
+  /// Events that changed a context's state since start, deduplicated and no-op events excluded (INFO key: total_events)
+  uint64_t total_events = 0;
+  uint64_t vectors = 0;        ///< Vectors stored (INFO key: vectors)
+  uint64_t tracked_ids = 0;    ///< Distinct co-occurrence IDs (INFO key: tracked_ids)
+  uint64_t contexts = 0;       ///< Distinct event contexts (INFO key: contexts)
+  uint64_t deleted_items = 0;  ///< IDs on the deleted list (INFO key: deleted_items)
   uint64_t deleted_item_events_dropped =
       0;  ///< Events dropped for deleted items (INFO key: deleted_item_events_dropped)
 };

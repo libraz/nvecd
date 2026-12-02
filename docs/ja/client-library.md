@@ -218,7 +218,7 @@ struct SimResponse {
 | `Expected<void, Error> DisableDebug() const` | 成功またはエラー |
 | `Expected<std::string, Error> SendCommand(const std::string& command) const` | 応答の生の行またはブロック |
 
-`ServerInfo` は `INFO` のキーに対応します。
+`ServerInfo` のメンバーは `INFO` のキー名と同じです。
 
 ```cpp
 struct ServerInfo {
@@ -226,12 +226,12 @@ struct ServerInfo {
   uint64_t uptime_seconds;
   uint64_t total_commands_processed;
   uint64_t failed_commands;
-  uint64_t total_connections;      // INFO のキー: total_connections_received
+  uint64_t total_connections_received;
   uint64_t active_connections;
-  uint64_t event_count;
-  uint64_t vector_count;
-  uint64_t id_count;
-  uint64_t ctx_count;
+  uint64_t total_events;   // コンテキストの状態を変えたイベントの数 (重複や変化なしのイベントは含まない)
+  uint64_t vectors;        // 保存しているベクトルの数
+  uint64_t tracked_ids;    // 共起インデックスが把握している ID の数
+  uint64_t contexts;       // 状態を 1 つ以上持つコンテキストの数
   uint64_t deleted_items;                 // 削除済みリストにある ID の数
   uint64_t deleted_item_events_dropped;   // アイテムが削除済みリストにあったために捨てたイベントの数
 };

@@ -795,17 +795,17 @@ class NvecdClient::Impl {
       } else if (key == "failed_commands") {
         info.failed_commands = ParseUint64(value);
       } else if (key == "total_connections_received") {
-        info.total_connections = ParseUint64(value);
+        info.total_connections_received = ParseUint64(value);
       } else if (key == "active_connections") {
         info.active_connections = ParseUint64(value);
-      } else if (key == "event_count") {
-        info.event_count = ParseUint64(value);
-      } else if (key == "vector_count") {
-        info.vector_count = ParseUint64(value);
-      } else if (key == "id_count") {
-        info.id_count = ParseUint64(value);
-      } else if (key == "ctx_count") {
-        info.ctx_count = ParseUint64(value);
+      } else if (key == "total_events") {
+        info.total_events = ParseUint64(value);
+      } else if (key == "vectors") {
+        info.vectors = ParseUint64(value);
+      } else if (key == "tracked_ids") {
+        info.tracked_ids = ParseUint64(value);
+      } else if (key == "contexts") {
+        info.contexts = ParseUint64(value);
       } else if (key == "deleted_items") {
         info.deleted_items = ParseUint64(value);
       } else if (key == "deleted_item_events_dropped") {

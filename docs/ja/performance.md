@@ -103,14 +103,15 @@ nvecd-cli CACHE STATS
 
 ```text
 CACHE_STATS
-cache_enabled: true
+cache_enabled: 1
 cache_entries: 2450
 cache_memory_bytes: 13056921
-current_memory_mb: 12.45
+cache_memory_mb: 12.45
 min_query_cost_ms: 10.00
 ttl_seconds: 3600
-compression_enabled: true
+compression_enabled: 1
 eviction_batch_size: 10
+max_memory_mb: 32
 total_queries: 10000
 cache_hits: 8500
 cache_misses: 1500
@@ -172,7 +173,7 @@ bytes ≈ vectors × dimension × 4      （行列。float32）
 
 キャッシュのメモリは `max_memory_mb` で上限が決まり、`CACHE STATS` が正確に報告します。
 
-合計を見積もるのではなく読んでください。`INFO` は `used_memory_bytes` を報告しますが、この値はベクトル行列、つまりベクトル数と次元と 4 の積しか数えないため、プロセス全体を過小に見積もります。HTTP のメトリクスエンドポイントは `nvecd_memory_bytes` を報告し、こちらはイベントストア、ベクトルストア、共起索引の合計で、キャッシュと ANN 索引を含みません。どちらもアロケーターのオーバーヘッドを含まないため、マシンのサイジングはオペレーティングシステムが報告するプロセスの値に対して行い、これらは内訳の把握に使ってください。
+合計を見積もるのではなく読んでください。`INFO` は `used_memory_bytes` を報告します。これは `events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計で、`vector_matrix_bytes`（ベクトル数と次元と 4 の積）はベクトル行列だけの大きさです。HTTP のメトリクスエンドポイントは同じ合計を `nvecd_memory_bytes` として報告します。どちらもキャッシュと ANN 索引を含まず、それらは `cache_memory_bytes` と `ann_index_bytes` が報告します。`process_rss_bytes` は、プラットフォームが答えられる場合に、オペレーティングシステムがプロセスに割り当てている量を示します。これらのどれもアロケーターのオーバーヘッドを含まないため、マシンのサイジングはオペレーティングシステムが報告するプロセスの値に対して行い、これらは内訳の把握に使ってください。
 
 ### メモリの上限
 
@@ -188,7 +189,7 @@ bytes ≈ vectors × dimension × 4      （行列。float32）
 nvecd-cli INFO
 ```
 
-応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`active_connections` と `performance.max_connections` の対比が接続の余裕を、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `id_count`、`ctx_count`、`vector_count`、`event_count` が他の数値の前提となるデータ量を示します。
+応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`active_connections` と `performance.max_connections` の対比が接続の余裕を、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `tracked_ids`、`contexts`、`vectors`、`total_events` が他の数値の前提となるデータ量を示します。
 
 ### メトリクスエンドポイント
 
@@ -198,9 +199,9 @@ nvecd-cli INFO
 curl http://localhost:8080/metrics
 ```
 
-公開されるのは `nvecd_uptime_seconds`、コマンドグループ別の `nvecd_commands_total` と `nvecd_commands_failed_total`、`nvecd_memory_bytes`、`nvecd_vectors_total`、`nvecd_events_total`、`nvecd_contexts_total`、そしてキャッシュの系列である `nvecd_cache_queries_total`、`nvecd_cache_hits_total`、`nvecd_cache_misses_total`、`nvecd_cache_hit_rate`、`nvecd_cache_entries` です。
+公開されるのは `nvecd_start_time_seconds`、コマンドグループ別の `nvecd_commands_total` と `nvecd_commands_failed_total`、`nvecd_memory_bytes`、`nvecd_vectors`、`nvecd_events_total`、`nvecd_contexts`、そしてキャッシュの系列である `nvecd_cache_queries_total`、`nvecd_cache_hits_total`、`nvecd_cache_misses_total`、`nvecd_cache_hit_ratio`、`nvecd_cache_entries` などです。ほかのメトリクスは、対応する `INFO` のキーとともに [http-api.md](./http-api.md#メトリクス) に一覧があります。
 
-アラートを設定すべきなのは変化率です。`vecset` の `nvecd_commands_total` が伸びながら `nvecd_cache_hit_rate` が下がるなら、書き込みが読み込みによる再充填を上回っています。`nvecd_vectors_total` が横ばいのまま `nvecd_memory_bytes` が伸びるなら、増えているのはイベント側です。
+アラートを設定すべきなのは変化率です。`vecset` の `nvecd_commands_total` が伸びながら `nvecd_cache_hit_ratio` が下がるなら、書き込みが読み込みによる再充填を上回っています。`nvecd_vectors` が横ばいのまま `nvecd_memory_bytes` が伸びるなら、増えているのはイベント側です。
 
 ### ヘルスエンドポイント
 
@@ -219,7 +220,7 @@ curl http://localhost:8080/metrics
 curl -s http://localhost:8080/health/detail
 ```
 
-応答には `status`、`uptime_seconds`、そして `components` オブジェクトが入ります。その中の `vector_store` はベクトル数と次元を、`event_store` はコンテキスト数とイベント数を、`co_index` は近傍を持つアイテムの数を示します。
+応答には `status`、`uptime_seconds`、そして `components` オブジェクトが入ります。その中の `vector_store` はベクトル数と次元を、`event_store` はコンテキスト数とイベント数を、`cooccurrence_index` は近傍を持つアイテムの数を示します。
 
 ## 遅いクエリの切り分け
 

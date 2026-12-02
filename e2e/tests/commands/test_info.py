@@ -12,15 +12,16 @@ class TestInfo:
         nvecd.vecset("info_item1", [1.0, 2.0, 3.0])
 
         info = nvecd.info()
-        assert "vector_count" in info
-        assert "event_count" in info
-        assert "ctx_count" in info
-        assert "id_count" in info
+        assert "vectors" in info
+        assert "total_events" in info
+        assert "contexts" in info
+        assert "tracked_ids" in info
 
     def test_info_memory_section(self, nvecd):
         info = nvecd.info()
         assert "used_memory_bytes" in info
         assert "used_memory_human" in info
+        assert "vector_matrix_bytes" in info
 
     def test_info_cache_section(self, nvecd):
         resp = nvecd.tcp_command("INFO")

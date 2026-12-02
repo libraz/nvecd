@@ -581,12 +581,12 @@ int nvecdclient_info_impl(NvecdClient_C* client, NvecdServerInfo_C** info) {
   c_info->uptime_seconds = cpp_result->uptime_seconds;
   c_info->total_commands_processed = cpp_result->total_commands_processed;
   c_info->failed_commands = cpp_result->failed_commands;
-  c_info->total_connections = cpp_result->total_connections;
+  c_info->total_connections_received = cpp_result->total_connections_received;
   c_info->active_connections = cpp_result->active_connections;
-  c_info->event_count = cpp_result->event_count;
-  c_info->vector_count = cpp_result->vector_count;
-  c_info->id_count = cpp_result->id_count;
-  c_info->ctx_count = cpp_result->ctx_count;
+  c_info->total_events = cpp_result->total_events;
+  c_info->vectors = cpp_result->vectors;
+  c_info->tracked_ids = cpp_result->tracked_ids;
+  c_info->contexts = cpp_result->contexts;
   c_info->deleted_items = cpp_result->deleted_items;
   c_info->deleted_item_events_dropped = cpp_result->deleted_item_events_dropped;
 

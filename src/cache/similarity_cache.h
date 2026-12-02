@@ -154,6 +154,7 @@ class SimilarityCache {
 
   [[nodiscard]] bool CompressionEnabled() const { return compression_enabled_; }
   [[nodiscard]] size_t EvictionBatchSize() const { return eviction_batch_size_; }
+  [[nodiscard]] size_t MaxMemoryBytes() const { return max_memory_bytes_; }
 
   /**
    * @brief Destructor

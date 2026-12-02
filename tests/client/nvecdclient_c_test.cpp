@@ -442,7 +442,7 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   ASSERT_EQ(nvecdclient_connect(client), 0);
 
   // Drive some traffic so the correctly named INFO fields become non-zero.
-  // Two distinct items in one context register a co-occurrence pair (id_count).
+  // Two distinct items in one context register a co-occurrence pair (tracked_ids).
   float vec[] = {0.5F, 0.5F, 0.5F};  // NOLINT
   ASSERT_EQ(nvecdclient_vecset(client, "metric_item", vec, 3), 0);
   ASSERT_EQ(nvecdclient_event(client, "ctxA", "ADD", "metric_item", 50), 0);   // NOLINT
@@ -461,8 +461,8 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   // Uptime is counted from server start, so it cannot exceed the time since the fixture began starting it.
   EXPECT_LE(info->uptime_seconds, SecondsSinceServerStart());
   EXPECT_GT(info->total_commands_processed, 0U);
-  EXPECT_GT(info->vector_count, 0U);
-  EXPECT_GT(info->id_count, 0U);
+  EXPECT_GT(info->vectors, 0U);
+  EXPECT_GT(info->tracked_ids, 0U);
   EXPECT_EQ(info->deleted_items, 1U);
   EXPECT_EQ(info->deleted_item_events_dropped, 1U);
 

@@ -526,15 +526,15 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 ```json
 {
   "cache": {
+    "cache_enabled": true,
+    "cache_entries": 0,
+    "cache_hit_rate": 0.0,
     "cache_hits": 0,
+    "cache_memory_bytes": 0,
     "cache_misses": 0,
-    "current_entries": 0,
-    "current_memory_bytes": 0,
-    "enabled": true,
     "evictions": 0,
-    "hit_rate": 0.0,
-    "time_saved_ms": 0.0,
-    "total_queries": 0
+    "total_queries": 0,
+    "total_time_saved_ms": 0.0
   },
   "commandstats": {
     "cache": {"calls": 0, "failed": 0},
@@ -554,47 +554,53 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "vecdel": {"calls": 0, "failed": 0},
     "vecset": {"calls": 0, "failed": 0}
   },
-  "failed_commands": 0,
+  "data": {
+    "contexts": 0,
+    "deleted_item_events_dropped": 0,
+    "deleted_items": 0,
+    "dimension": 0,
+    "total_events": 0,
+    "tracked_ids": 0,
+    "vectors": 0
+  },
   "maintenance": {
-    "co_pairs": 0,
     "context_states_evicted": 0,
     "contexts_evicted": 0,
+    "cooccurrence_pairs": 0,
+    "cooccurrence_sweep_passes": 0,
+    "cooccurrence_sweep_removed": 0,
     "decay_last_duration_ms": 0.0,
-    "decay_last_time": 0,
+    "decay_last_timestamp": 0,
     "decay_runs": 0,
     "snapshot_last_duration_ms": 0,
-    "snapshot_last_size_bytes": 0,
-    "sweep_passes": 0,
-    "sweep_removed": 0
+    "snapshot_last_size_bytes": 0
   },
   "memory": {
     "ann_index_bytes": 0,
     "ann_stash_bytes": 0,
-    "available_system_memory": 76718260224,
+    "available_system_memory_bytes": 76718260224,
     "available_system_memory_human": "71.4GB",
+    "cooccurrence_bytes": 296,
+    "events_bytes": 960,
     "memory_health": "HEALTHY",
     "memory_limit_bytes": 0,
-    "memory_limited": 0,
-    "peak_memory_bytes": 12189696,
-    "peak_memory_human": "11.6MB",
-    "process_rss": 12189696,
+    "memory_limited": false,
+    "process_rss_bytes": 12189696,
     "process_rss_human": "11.6MB",
-    "process_rss_peak": 12189696,
+    "process_rss_peak_bytes": 12189696,
     "process_rss_peak_human": "11.6MB",
-    "system_memory_usage_ratio": 0.44180119037628174,
-    "total_system_memory": 137438953472,
+    "system_memory_usage_ratio": 0.4418,
+    "total_system_memory_bytes": 137438953472,
     "total_system_memory_human": "128GB",
-    "used_memory_bytes": 0,
-    "used_memory_co_occurrence": "296B",
-    "used_memory_events": "952B",
-    "used_memory_human": "0B",
-    "used_memory_stores_bytes": 1664,
-    "used_memory_vectors": "416B"
+    "used_memory_bytes": 1672,
+    "used_memory_human": "1.63KB",
+    "vector_matrix_bytes": 0,
+    "vectors_bytes": 416
   },
   "replication": {
     "replicas": [],
     "replication_applied_sequence": 0,
-    "replication_config_mismatch": 0,
+    "replication_config_mismatch": false,
     "replication_full_syncs": 0,
     "replication_handover_state": "none",
     "replication_history_id": "",
@@ -609,21 +615,24 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "wal_durable_sequence": 0,
     "wal_sequence": 0
   },
-  "server": "nvecd",
-  "stores": {
-    "co_index": {"tracked_ids": 0},
-    "event_store": {"contexts": 0, "deleted_item_events_dropped": 0, "deleted_items": 0, "total_events": 0},
-    "vector_store": {"dimension": 0, "vectors": 0}
+  "server": {
+    "uptime_seconds": 0,
+    "version": "0.7.0"
   },
-  "total_commands_processed": 1,
-  "total_requests": 1,
-  "uptime_seconds": 0,
-  "version": "0.7.0",
-  "wal_replay_records_skipped": 0
+  "stats": {
+    "active_connections": 1,
+    "event_commands": 0,
+    "failed_commands": 0,
+    "sim_commands": 0,
+    "total_commands_processed": 1,
+    "total_connections_received": 1,
+    "vecset_commands": 0,
+    "wal_replay_records_skipped": 0
+  }
 }
 ```
 
-`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。 `maintenance` は TCP の `INFO` の `# Maintenance` セクションと同じ名前で同じ値を持ち、各項目の意味は [protocol.md](./protocol.md) で説明します。`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`co_pairs` は有向の辺の数、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。`stores.event_store.total_events` は、状態を変えたイベントの数です。`memory.ann_index_bytes`、`ann_stash_bytes`、`memory_limit_bytes`、`memory_limited` は、TCP の `INFO` の同名の行と同じ値です。`replication` は `# Replication` セクションのキーを持ち、レプリカごとの行は配列 `replicas` になります。[レプリケーション](./replication.md#監視)を参照してください。
+`server` は `version` と `uptime_seconds` を、`stats` は `# Stats` セクションのカウンタを、`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を運びます。`memory`、`cache`、`data`、`maintenance`、`replication` は、同名のセクションの行を TCP と同じキー名で持ち、各項目の意味は [protocol.md](./protocol.md) で説明します。フラグは JSON の真偽値、件数・サイズ・比率は数値です。`memory.used_memory_bytes` は 3 つのストアが保持するメモリで、`events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計です。`vector_matrix_bytes` はベクトル行列だけの大きさです。`process_rss*` の行はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の行と `system_memory_usage_ratio` はシステムのメモリ情報が読める場合にだけ現れます。`memory.ann_index_bytes`、`ann_stash_bytes`、`memory_limit_bytes`、`memory_limited` は、TCP の `INFO` の同名の行と同じ値です。`cache` の行は常にそろっていて、キャッシュが接続されていなければすべて 0 で、`cache_enabled` は `false` です。`data` はストアの値を持ちます。`total_events` は状態を変えたイベントの数、`tracked_ids` は共起索引が把握しているアイテムの数で、`deleted_items` と `deleted_item_events_dropped` は TCP の `INFO` の同名の行と同じ値です。`maintenance` では、`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`cooccurrence_pairs` は有向の辺の数、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。`replication` は `GET /replication/status` の本体から `status` メンバーを除いたもので、`# Replication` セクションのキーを持ち、レプリカごとの行は配列 `replicas` になります。[レプリケーション](./replication.md#監視)を参照してください。`GET /info` に `status` メンバーはありません。
 
 ### `GET /config`
 
@@ -657,31 +666,32 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 ```json
 {
   "status": "ok",
-  "enabled": true,
+  "cache_enabled": true,
+  "cache_entries": 0,
+  "cache_memory_bytes": 0,
+  "cache_memory_mb": 0.0,
+  "min_query_cost_ms": 10.0,
+  "ttl_seconds": 600,
+  "compression_enabled": true,
+  "eviction_batch_size": 10,
+  "max_memory_mb": 32,
   "total_queries": 10,
   "cache_hits": 0,
   "cache_misses": 10,
   "cache_misses_invalidated": 0,
   "cache_misses_not_found": 10,
-  "hit_rate": 0.0,
-  "current_entries": 0,
-  "current_memory_bytes": 0,
-  "current_memory_mb": 0.0,
-  "min_query_cost_ms": 10.0,
-  "ttl_seconds": 600,
-  "compression_enabled": true,
-  "eviction_batch_size": 10,
+  "cache_hit_rate": 0.0,
   "evictions": 0,
+  "ttl_expirations": 0,
   "avg_hit_latency_ms": 0.0,
   "avg_miss_latency_ms": 8.329999999999999e-05,
-  "time_saved_ms": 0.0,
-  "ttl_expirations": 0
+  "total_time_saved_ms": 0.0
 }
 ```
 
 `ttl_seconds` と `min_query_cost_ms` は現在値を反映し、実行時変数 `cache.ttl_seconds` と `cache.min_query_cost_ms` で変更できます。キャッシュコントローラが接続されていない場合、このルートは `500` を返します。
 
-フィールドの集合は TCP の `CACHE STATS` と同じですが、5 つのフィールドの名前が異なります。TCP の `cache_enabled` はここでは `enabled`、`cache_entries` は `current_entries`、`cache_memory_bytes` は `current_memory_bytes`、`cache_hit_rate` は `hit_rate`、`total_time_saved_ms` は `time_saved_ms` です。
+キーは TCP の `CACHE STATS` と同じで、`status` の後ろに同じ順で並びます。`cache_enabled` と `compression_enabled` は JSON の真偽値（TCP では `0` と `1`）で、残りは数値です。
 
 ## キャッシュ管理
 
@@ -844,19 +854,19 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 
 ```json
 {
+  "components": {
+    "cooccurrence_index": {"status": "ok", "tracked_ids": 2},
+    "event_store": {"contexts": 1, "status": "ok", "total_events": 4},
+    "server": {"loading": false, "status": "ready"},
+    "vector_store": {"dimension": 4, "status": "ok", "vectors": 1}
+  },
   "status": "healthy",
   "timestamp": 1788427653,
-  "uptime_seconds": 44,
-  "components": {
-    "server": {"status": "ready", "loading": false},
-    "event_store": {"status": "ok", "contexts": 1, "total_events": 4},
-    "vector_store": {"status": "ok", "vectors": 1, "dimension": 4},
-    "co_index": {"status": "ok", "tracked_ids": 2}
-  }
+  "uptime_seconds": 44
 }
 ```
 
-最上位の `status` はスナップショット読み込み中が `degraded`、それ以外が `healthy` です。`components.server.status` は同じ条件で `loading` または `ready` になります。ストアが接続されていないコンポーネントは `components` から省かれます。
+最上位の `status` はスナップショット読み込み中が `degraded`、それ以外が `healthy` です。`components.server.status` は同じ条件で `loading` または `ready` になります。ストアが接続されていないコンポーネントは `components` から省かれます。各コンポーネントは、ストアの値を `INFO` と同じキー名で持ちます。`event_store` は `contexts` と `total_events`、`vector_store` は `vectors` と `dimension`、`cooccurrence_index` は `tracked_ids` です。
 
 `GET /health/primary` — 書き込みの振り分け用のプローブです。書き込みを受けるノードでは `200` を返します。
 
@@ -887,10 +897,6 @@ network:
 ```
 
 ```text
-# HELP nvecd_uptime_seconds Server uptime in seconds
-# TYPE nvecd_uptime_seconds counter
-nvecd_uptime_seconds 0
-
 # HELP nvecd_commands_total Total commands processed
 # TYPE nvecd_commands_total counter
 nvecd_commands_total{command="event"} 0
@@ -907,6 +913,7 @@ nvecd_commands_total{command="info"} 0
 nvecd_commands_total{command="config"} 0
 nvecd_commands_total{command="dump"} 0
 nvecd_commands_total{command="cache"} 0
+nvecd_commands_total{command="replication"} 0
 nvecd_commands_total{command="other"} 0
 
 # HELP nvecd_commands_failed_total Commands that did not succeed
@@ -925,23 +932,80 @@ nvecd_commands_failed_total{command="info"} 0
 nvecd_commands_failed_total{command="config"} 0
 nvecd_commands_failed_total{command="dump"} 0
 nvecd_commands_failed_total{command="cache"} 0
+nvecd_commands_failed_total{command="replication"} 0
 nvecd_commands_failed_total{command="other"} 0
 
-# HELP nvecd_memory_bytes Current memory usage in bytes
+# HELP nvecd_start_time_seconds Unix time the server started
+# TYPE nvecd_start_time_seconds gauge
+nvecd_start_time_seconds 1788427609
+
+# HELP nvecd_connections_received_total Connections accepted since start
+# TYPE nvecd_connections_received_total counter
+nvecd_connections_received_total 1
+
+# HELP nvecd_active_connections Connections currently open
+# TYPE nvecd_active_connections gauge
+nvecd_active_connections 1
+
+# HELP nvecd_wal_replay_records_skipped_total WAL records startup replay skipped as an intended gap
+# TYPE nvecd_wal_replay_records_skipped_total counter
+nvecd_wal_replay_records_skipped_total 0
+
+# HELP nvecd_memory_bytes Memory held by the event, vector and co-occurrence stores in bytes
 # TYPE nvecd_memory_bytes gauge
-nvecd_memory_bytes 1664
+nvecd_memory_bytes 1672
 
-# HELP nvecd_vectors_total Total vectors stored
-# TYPE nvecd_vectors_total gauge
-nvecd_vectors_total 0
+# HELP nvecd_ann_index_bytes Memory held by the ANN index structure
+# TYPE nvecd_ann_index_bytes gauge
+nvecd_ann_index_bytes 0
 
-# HELP nvecd_events_total Events accepted since start
+# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors
+# TYPE nvecd_ann_stash_bytes gauge
+nvecd_ann_stash_bytes 0
+
+# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)
+# TYPE nvecd_memory_limit_bytes gauge
+nvecd_memory_limit_bytes 0
+
+# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)
+# TYPE nvecd_memory_limited gauge
+nvecd_memory_limited 0
+
+# HELP nvecd_cache_entries Current cache entries
+# TYPE nvecd_cache_entries gauge
+nvecd_cache_entries 0
+
+# HELP nvecd_cache_memory_bytes Current cache memory usage
+# TYPE nvecd_cache_memory_bytes gauge
+nvecd_cache_memory_bytes 0
+
+# HELP nvecd_cache_queries_total Total cache queries
+# TYPE nvecd_cache_queries_total counter
+nvecd_cache_queries_total 0
+
+# HELP nvecd_cache_hits_total Total cache hits
+# TYPE nvecd_cache_hits_total counter
+nvecd_cache_hits_total 0
+
+# HELP nvecd_cache_misses_total Total cache misses
+# TYPE nvecd_cache_misses_total counter
+nvecd_cache_misses_total 0
+
+# HELP nvecd_cache_hit_ratio Cache hit ratio (0 to 1)
+# TYPE nvecd_cache_hit_ratio gauge
+nvecd_cache_hit_ratio 0
+
+# HELP nvecd_contexts Contexts stored
+# TYPE nvecd_contexts gauge
+nvecd_contexts 0
+
+# HELP nvecd_vectors Vectors stored
+# TYPE nvecd_vectors gauge
+nvecd_vectors 0
+
+# HELP nvecd_events_total Events that changed a context's state since start (deduplicated and no-op events excluded)
 # TYPE nvecd_events_total counter
 nvecd_events_total 0
-
-# HELP nvecd_contexts_total Total contexts stored
-# TYPE nvecd_contexts_total gauge
-nvecd_contexts_total 0
 
 # HELP nvecd_deleted_items Number of permanently deleted item ids
 # TYPE nvecd_deleted_items gauge
@@ -991,22 +1055,6 @@ nvecd_snapshot_last_size_bytes 0
 # TYPE nvecd_snapshot_last_duration_seconds gauge
 nvecd_snapshot_last_duration_seconds 0
 
-# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)
-# TYPE nvecd_memory_limit_bytes gauge
-nvecd_memory_limit_bytes 0
-
-# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)
-# TYPE nvecd_memory_limited gauge
-nvecd_memory_limited 0
-
-# HELP nvecd_ann_index_bytes Memory held by the ANN index structure
-# TYPE nvecd_ann_index_bytes gauge
-nvecd_ann_index_bytes 0
-
-# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors
-# TYPE nvecd_ann_stash_bytes gauge
-nvecd_ann_stash_bytes 0
-
 # HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)
 # TYPE nvecd_replication_role gauge
 nvecd_replication_role 1
@@ -1019,6 +1067,10 @@ nvecd_wal_sequence 0
 # TYPE nvecd_wal_durable_sequence gauge
 nvecd_wal_durable_sequence 0
 
+# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)
+# TYPE nvecd_replication_link_up gauge
+nvecd_replication_link_up 0
+
 # HELP nvecd_replication_applied_sequence Last primary sequence this replica applied
 # TYPE nvecd_replication_applied_sequence gauge
 nvecd_replication_applied_sequence 0
@@ -1027,17 +1079,13 @@ nvecd_replication_applied_sequence 0
 # TYPE nvecd_replication_lag_records gauge
 nvecd_replication_lag_records 0
 
-# HELP nvecd_replication_lag_ms Milliseconds since this replica was last caught up
-# TYPE nvecd_replication_lag_ms gauge
-nvecd_replication_lag_ms 0
+# HELP nvecd_replication_lag_seconds Seconds since this replica was last caught up
+# TYPE nvecd_replication_lag_seconds gauge
+nvecd_replication_lag_seconds 0
 
 # HELP nvecd_replication_replicas Replicas connected to this primary
 # TYPE nvecd_replication_replicas gauge
 nvecd_replication_replicas 0
-
-# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)
-# TYPE nvecd_replication_link_up gauge
-nvecd_replication_link_up 0
 
 # HELP nvecd_replication_config_mismatch A replica reports a different events configuration
 # TYPE nvecd_replication_config_mismatch gauge
@@ -1054,79 +1102,58 @@ nvecd_replication_full_syncs_total 0
 # HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)
 # TYPE nvecd_replication_handover_unresolved gauge
 nvecd_replication_handover_unresolved 0
-
-# HELP nvecd_cache_queries_total Total cache queries
-# TYPE nvecd_cache_queries_total counter
-nvecd_cache_queries_total 0
-
-# HELP nvecd_cache_hits_total Total cache hits
-# TYPE nvecd_cache_hits_total counter
-nvecd_cache_hits_total 0
-
-# HELP nvecd_cache_misses_total Total cache misses
-# TYPE nvecd_cache_misses_total counter
-nvecd_cache_misses_total 0
-
-# HELP nvecd_cache_hit_rate Cache hit rate
-# TYPE nvecd_cache_hit_rate gauge
-nvecd_cache_hit_rate 0
-
-# HELP nvecd_cache_entries Current cache entries
-# TYPE nvecd_cache_entries gauge
-nvecd_cache_entries 0
-
-# HELP nvecd_cache_memory_bytes Current cache memory usage
-# TYPE nvecd_cache_memory_bytes gauge
-nvecd_cache_memory_bytes 0
 ```
 
-| メトリクス | 型 | 意味 |
-|---|---|---|
-| `nvecd_uptime_seconds` | counter | 起動からの秒数 |
-| `nvecd_commands_total` | counter | 処理したコマンド数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`ctxdel`、`ctxget`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`other`）ごとに 1 系列で、合計すると全体の数になる |
-| `nvecd_commands_failed_total` | counter | 成功しなかったコマンド数。`command` ラベルは同じ |
-| `nvecd_memory_bytes` | gauge | イベントストア、ベクトルストア、共起索引の合計 |
-| `nvecd_vectors_total` | gauge | 保持しているベクトル数 |
-| `nvecd_events_total` | counter | 起動以降にコンテキストの状態を変えたイベント数（`INFO` の `event_count`） |
-| `nvecd_contexts_total` | gauge | 状態を 1 つ以上持つコンテキスト数 |
-| `nvecd_deleted_items` | gauge | `ITEMDEL` で恒久に削除されたアイテム ID の数（`INFO` の `deleted_items`） |
-| `nvecd_deleted_item_events_dropped_total` | counter | アイテムが削除済みのため捨てられたイベント数（`INFO` の `deleted_item_events_dropped`） |
-| `nvecd_decay_runs_total` | counter | 起動以降に適用した `alpha` が 1 未満の減衰の回数。停止中に見送った分の追い付きは 1 回、WAL の再生分も数える（`INFO` の `decay_runs`） |
-| `nvecd_decay_last_duration_seconds` | gauge | 直近の減衰が共起索引の排他ロックを握っていた時間。読み手が待たされる上限（`INFO` の `decay_last_duration_ms`） |
-| `nvecd_decay_last_timestamp_seconds` | gauge | 直近の減衰の Unix 時刻。一度も適用していなければ 0（`INFO` の `decay_last_time`） |
-| `nvecd_cooccurrence_pairs` | gauge | 保存している有向の共起の辺の数。掃除がまだ消していないしきい値未満の辺を含む（`INFO` の `co_pairs`） |
-| `nvecd_cooccurrence_sweep_passes_total` | counter | 背景の掃除が索引を 1 周した回数（`INFO` の `sweep_passes`） |
-| `nvecd_cooccurrence_sweep_removed_total` | counter | 背景の掃除が消した辺の数（`INFO` の `sweep_removed`） |
-| `nvecd_contexts_evicted_total` | counter | `events.max_contexts` で追い出した context の数（`INFO` の `contexts_evicted`） |
-| `nvecd_context_states_evicted_total` | counter | `events.ctx_buffer_size` で捨てた item の状態の数（`INFO` の `context_states_evicted`） |
-| `nvecd_snapshot_last_size_bytes` | gauge | 直近に成功したスナップショットの大きさ。初回の前は 0（`INFO` の `snapshot_last_size_bytes`） |
-| `nvecd_snapshot_last_duration_seconds` | gauge | そのスナップショットの所要時間（`INFO` の `snapshot_last_duration_ms` はミリ秒） |
-| `nvecd_memory_limit_bytes` | gauge | `memory.limit_mb` をバイトにした値。上限が無ければ 0（`INFO` の `memory_limit_bytes`） |
-| `nvecd_memory_limited` | gauge | メモリの上限でデータを増やす書き込みを拒否している間は 1（`INFO` の `memory_limited`） |
-| `nvecd_ann_index_bytes` | gauge | ANN 索引のメモリ。索引が無ければ 0（`INFO` の `ann_index_bytes`） |
-| `nvecd_ann_stash_bytes` | gauge | そのうち、置き換えられたベクトルの古い行を次の再構築まで持っている部分（`INFO` の `ann_stash_bytes`） |
-| `nvecd_replication_role` | gauge | プライマリでは 1、レプリカでは 0（`INFO` の `role`） |
-| `nvecd_wal_sequence` | gauge | WAL に書いた最後のシーケンス。WAL が無ければ 0（`INFO` の `wal_sequence`） |
-| `nvecd_wal_durable_sequence` | gauge | ディスクにあると分かっている最後の WAL シーケンス（`INFO` の `wal_durable_sequence`） |
-| `nvecd_replication_applied_sequence` | gauge | レプリカが最後に適用したレコード（`INFO` の `replication_applied_sequence`） |
-| `nvecd_replication_lag_records` | gauge | プライマリが永続化したが、このレプリカがまだ適用していないレコードの数（`INFO` の `replication_lag_records`） |
-| `nvecd_replication_lag_ms` | gauge | このレプリカが永続化済みのレコードを最後にすべて持っていた時点からのミリ秒（`INFO` の `replication_lag_ms`） |
-| `nvecd_replication_replicas` | gauge | このプライマリに接続しているレプリカの数（`INFO` の `replication_replicas`） |
-| `nvecd_replication_link_up` | gauge | レプリカのリンクが `streaming` の間は 1 |
-| `nvecd_replication_config_mismatch` | gauge | 接続中の相手とイベント設定が異なる間は 1（`INFO` の `replication_config_mismatch`） |
-| `nvecd_replication_records_skipped_total` | counter | 起動時の再生と同じ理由で飛ばした、複製されたレコードの数（`INFO` の `replication_records_skipped`） |
-| `nvecd_replication_full_syncs_total` | counter | 起動以降に受けた、または送った全体同期の数（`INFO` の `replication_full_syncs`） |
-| `nvecd_replication_handover_unresolved` | gauge | `replication_handover_state` が `unresolved` の間は 1 |
-| `nvecd_cache_queries_total` | counter | キャッシュ参照回数 |
-| `nvecd_cache_hits_total` | counter | キャッシュヒット数 |
-| `nvecd_cache_misses_total` | counter | キャッシュミス数 |
-| `nvecd_cache_hit_rate` | gauge | ヒット率 |
-| `nvecd_cache_entries` | gauge | 現在保持しているエントリ数 |
-| `nvecd_cache_memory_bytes` | gauge | キャッシュの使用メモリ |
+メトリクス名は `nvecd_` に INFO のキーを続けたものです。カウンタは `_total` で終わり、キーの先頭の `total_` はその末尾に移ります。`_ms` で終わるキーは代わりに `_seconds` で終わり、値は秒で出力します。`_timestamp` で終わるキーには `_seconds` が付きます。次の 7 つは例外です。`used_memory_bytes` は `nvecd_memory_bytes`、`total_queries` は `nvecd_cache_queries_total`、`cache_hit_rate` は `nvecd_cache_hit_ratio`、`uptime_seconds` は `nvecd_start_time_seconds`（稼働時間ではなく起動した Unix 時刻）、`role` は `nvecd_replication_role`（プライマリなら 1）、`replication_link_state` は `nvecd_replication_link_up`（`streaming` の間は 1）、`replication_handover_state` は `nvecd_replication_handover_unresolved`（`unresolved` の間は 1）です。`nvecd_commands_total` と `nvecd_commands_failed_total` は `INFO` の `# Commandstats` セクションに対応し、INFO のキーはありません。
 
-保守系の 10 メトリクス（`nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*`）、メモリの上限と ANN の 4 メトリクス、レプリケーションと WAL の 12 メトリクスは常に現れます。レプリケーションの無いノードは `nvecd_replication_role 1` と 0 を報告します。[レプリケーション](./replication.md#監視)を参照してください。
+| Metric | Type | INFO key | Meaning |
+|---|---|---|---|
+| `nvecd_commands_total` | counter | — | 処理したコマンドの数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`ctxdel`、`ctxget`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`replication`、`other`）ごとに 1 系列で、合計が全体と一致します |
+| `nvecd_commands_failed_total` | counter | — | 成功しなかったコマンドの数。`command` ラベルは同じです |
+| `nvecd_start_time_seconds` | gauge | `uptime_seconds` | サーバーが起動した Unix 時刻（秒） |
+| `nvecd_connections_received_total` | counter | `total_connections_received` | 起動以降に受け付けた接続の数 |
+| `nvecd_active_connections` | gauge | `active_connections` | 現在開いている接続の数 |
+| `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | 起動時のリプレイが想定された欠落として読み飛ばした WAL レコードの数 |
+| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | イベントストア、ベクトルストア、共起索引の合計で、`used_memory_bytes` と同じ値です。キャッシュと ANN 索引は含みません |
+| `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | ANN 索引のメモリ。索引が無ければ 0 |
+| `nvecd_ann_stash_bytes` | gauge | `ann_stash_bytes` | そのうち、置き換えられたベクトルの古い行を次の再構築まで持っている部分 |
+| `nvecd_memory_limit_bytes` | gauge | `memory_limit_bytes` | `memory.limit_mb` をバイトにした値。上限が無ければ 0 |
+| `nvecd_memory_limited` | gauge | `memory_limited` | メモリ上限でデータを増やす書き込みを拒否している間は 1 |
+| `nvecd_cache_entries` | gauge | `cache_entries` | 現在保持しているエントリの数 |
+| `nvecd_cache_memory_bytes` | gauge | `cache_memory_bytes` | キャッシュが使っているメモリ |
+| `nvecd_cache_queries_total` | counter | `total_queries` | キャッシュの参照回数 |
+| `nvecd_cache_hits_total` | counter | `cache_hits` | キャッシュのヒット数 |
+| `nvecd_cache_misses_total` | counter | `cache_misses` | キャッシュのミス数 |
+| `nvecd_cache_hit_ratio` | gauge | `cache_hit_rate` | ヒット率（0 から 1） |
+| `nvecd_contexts` | gauge | `contexts` | 状態を 1 つ以上持つコンテキストの数 |
+| `nvecd_vectors` | gauge | `vectors` | 保存しているベクトルの数 |
+| `nvecd_events_total` | counter | `total_events` | 起動以降にコンテキストの状態を変えたイベントの数。重複排除されたイベントと変化のないイベントは数えません |
+| `nvecd_deleted_items` | gauge | `deleted_items` | `ITEMDEL` で恒久的に削除したアイテム ID の数 |
+| `nvecd_deleted_item_events_dropped_total` | counter | `deleted_item_events_dropped` | アイテムが削除済みだったために捨てたイベントの数 |
+| `nvecd_decay_runs_total` | counter | `decay_runs` | 起動以降に `alpha` を 1 未満にして適用した減衰の回数。停止後の追いつきは 1 回と数え、WAL のリプレイ分を含みます |
+| `nvecd_decay_last_duration_seconds` | gauge | `decay_last_duration_ms` | 直近の減衰が共起索引を排他的に保持していた時間（秒）。読み取り側が待たされた最長の時間です |
+| `nvecd_decay_last_timestamp_seconds` | gauge | `decay_last_timestamp` | 直近の減衰の Unix 時刻。一度も減衰していなければ 0 |
+| `nvecd_cooccurrence_pairs` | gauge | `cooccurrence_pairs` | 保存している有向の共起の辺の数。掃除がまだ消していない閾値未満の辺も含みます |
+| `nvecd_cooccurrence_sweep_passes_total` | counter | `cooccurrence_sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
+| `nvecd_cooccurrence_sweep_removed_total` | counter | `cooccurrence_sweep_removed` | バックグラウンドの掃除が消した辺の数 |
+| `nvecd_contexts_evicted_total` | counter | `contexts_evicted` | `events.max_contexts` で追い出したコンテキストの数 |
+| `nvecd_context_states_evicted_total` | counter | `context_states_evicted` | `events.ctx_buffer_size` で捨てたアイテムの状態の数 |
+| `nvecd_snapshot_last_size_bytes` | gauge | `snapshot_last_size_bytes` | 直近に成功したスナップショットの大きさ。まだ無ければ 0 |
+| `nvecd_snapshot_last_duration_seconds` | gauge | `snapshot_last_duration_ms` | そのスナップショットにかかった時間（秒） |
+| `nvecd_replication_role` | gauge | `role` | プライマリなら 1、レプリカなら 0 |
+| `nvecd_wal_sequence` | gauge | `wal_sequence` | WAL に書いた最後のシーケンス。WAL が無ければ 0 |
+| `nvecd_wal_durable_sequence` | gauge | `wal_durable_sequence` | ディスクにあると確認できている最後の WAL シーケンス |
+| `nvecd_replication_link_up` | gauge | `replication_link_state` | レプリカのリンクが `streaming` の間は 1 |
+| `nvecd_replication_applied_sequence` | gauge | `replication_applied_sequence` | レプリカが適用した最後のレコード |
+| `nvecd_replication_lag_records` | gauge | `replication_lag_records` | プライマリが永続化済みで、このレプリカがまだ適用していないレコードの数 |
+| `nvecd_replication_lag_seconds` | gauge | `replication_lag_ms` | このレプリカがすべての永続化済みレコードを持っていた最後の時点からの経過秒数 |
+| `nvecd_replication_replicas` | gauge | `replication_replicas` | このプライマリに接続しているレプリカの数 |
+| `nvecd_replication_config_mismatch` | gauge | `replication_config_mismatch` | 接続中の相手とイベント設定が異なる間は 1 |
+| `nvecd_replication_records_skipped_total` | counter | `replication_records_skipped` | 起動時のリプレイが読み飛ばすのと同じ理由で読み飛ばした複製レコードの数 |
+| `nvecd_replication_full_syncs_total` | counter | `replication_full_syncs` | 起動以降に受け取った、または送ったフルシンクの数 |
+| `nvecd_replication_handover_unresolved` | gauge | `replication_handover_state` | `replication_handover_state` が `unresolved` の間は 1 |
 
-ストア系の 5 メトリクスはそのストアが接続されている場合にだけ、キャッシュ系の 6 メトリクスはキャッシュが接続されている場合にだけ現れます。キャッシュを無効にした状態でスクレイプすると `nvecd_cache_*` の系列はひとつもないため、ダッシュボードはその状態を許容する必要があります。
+どのメトリクスも常に現れます。キャッシュの無いノードはキャッシュ系の系列を 0 で報告し、レプリケーションの無いノードは `nvecd_replication_role 1` と、残りの 0 を報告します。[レプリケーション](./replication.md#監視)を参照してください。値は `INFO` の行が持つ値と同じです。
 
 ラベルなしの合計系列はありません。`command` ごとの系列を合計してください（例: `sum(rate(nvecd_commands_total[5m]))`）。
 

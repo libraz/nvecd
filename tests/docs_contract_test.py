@@ -804,62 +804,253 @@ def source_code(source_root: Path, relative: str) -> str:
 
 
 STRING_LITERAL = r'"(?:[^"\\]|\\.)*"'
-ADJACENT_LITERALS = re.compile(STRING_LITERAL + r"(?:\s*" + STRING_LITERAL + r")+")
+LITERAL_OR_CODE = re.compile("(" + STRING_LITERAL + r")|([^\"]+|\")")
 
 
 def join_adjacent_literals(code: str) -> str:
-    """Merge string literals the compiler concatenates into one literal."""
+    """Merge string literals the compiler concatenates into one literal.
 
-    def joined(run: re.Match[str]) -> str:
-        return '"' + "".join(part[1:-1] for part in re.findall(STRING_LITERAL, run.group(0))) + '"'
+    Literals are tokenised left to right, so the closing quote of one literal
+    never opens the next (an empty literal stays empty).
+    """
+    out: list[str] = []
+    pending: str | None = None
+    gap = ""
+    for match in LITERAL_OR_CODE.finditer(code):
+        literal, other = match.groups()
+        if literal is not None:
+            pending = literal if pending is None else pending[:-1] + literal[1:]
+            gap = ""
+        elif pending is not None and other.strip() == "":
+            gap = other
+        else:
+            if pending is not None:
+                out.append(pending + gap)
+                pending, gap = None, ""
+            out.append(other)
+    if pending is not None:
+        out.append(pending + gap)
+    return "".join(out)
 
-    return ADJACENT_LITERALS.sub(joined, code)
+
+INFO_FIELDS = "src/server/handlers/info_fields.h"
+INFO_FIELD_ROW = re.compile(
+    r"\{\s*InfoSection::k(\w+),\s*\"(\w+)\",\s*InfoKind::k(\w+),\s*([^,]+),\s*TextFormat::k(\w+),"
+    r"\s*\"(\w*)\",\s*MetricValue::k(\w+),\s*\"((?:[^\"\\]|\\.)*)\""
+)
+INFO_SURFACES = {"kOnInfo": (True, False), "kOnCacheStats": (False, True), "kOnInfo | kOnCacheStats": (True, True)}
+COMMAND_FAMILIES = ("nvecd_commands_total", "nvecd_commands_failed_total")
+METRIC_TABLE_HEADER = "| Metric | Type | INFO key | Meaning |"
+METRIC_TABLE_ROW = re.compile(r"^\| `(nvecd_\w+)` \| (\w+) \| (?:`(\w+)`|(—)) \|")
+
+# Keys whose metric is not the derived name; each entry must stay true.
+METRIC_NAME_EXCEPTIONS = {
+    "used_memory_bytes": "nvecd_memory_bytes",
+    "total_queries": "nvecd_cache_queries_total",
+    "cache_hit_rate": "nvecd_cache_hit_ratio",
+    "uptime_seconds": "nvecd_start_time_seconds",
+    "role": "nvecd_replication_role",
+    "replication_link_state": "nvecd_replication_link_up",
+    "replication_handover_state": "nvecd_replication_handover_unresolved",
+}
+# INFO Memory rows a sample may leave out, but only all together.
+OPTIONAL_MEMORY_ROW = re.compile(r"process_\w+|\w*system_memory\w*")
+INFO_SECTION_ORDER = ("Server", "Stats", "Commandstats", "Memory", "Cache", "Data", "Maintenance", "Replication")
 
 
-def check_metrics_exposition(source_root: Path) -> None:
-    """Documented metric names, types and help text match /metrics."""
+def parse_info_field_rows(code: str) -> list[dict]:
+    """Rows of the kInfoFields initializer in @p code; failures are recorded."""
+    table = re.search(r"kInfoFields\[\]\s*=\s*\{", code)
+    if table is None:
+        fail(f"{INFO_FIELDS} has no kInfoFields table")
+        return []
+    body = join_adjacent_literals(code[table.end() : balanced(code, table.end(), "{", "}") - 1])
+    expected = body.count("{InfoSection::k")
+    rows = []
+    for match in INFO_FIELD_ROW.finditer(body):
+        section, key, kind, surfaces, text, metric, metric_value, help_text = match.groups()
+        surfaces = surfaces.strip()
+        if surfaces not in INFO_SURFACES:
+            fail(f"{INFO_FIELDS} row {key} has an unrecognised surfaces value: {surfaces}")
+            continue
+        on_info, on_cache_stats = INFO_SURFACES[surfaces]
+        rows.append(
+            {
+                "section": section,
+                "key": key,
+                "kind": kind,
+                "on_info": on_info,
+                "on_cache_stats": on_cache_stats,
+                "text": text,
+                "metric": metric,
+                "metric_value": metric_value,
+                "help": unescape(help_text),
+            }
+        )
+    if not rows:
+        fail(f"{INFO_FIELDS} has no parsable kInfoFields rows")
+    elif len(rows) != expected and not any(INFO_FIELDS in f for f in failures):
+        fail(f"{INFO_FIELDS} has {expected} rows but {len(rows)} parsed; a row departs from the positional layout")
+    return rows
+
+
+def info_field_rows(source_root: Path) -> list[dict]:
+    """The rows of kInfoFields in table order."""
+    return parse_info_field_rows(source_code(source_root, INFO_FIELDS))
+
+
+def check_info_field_parser() -> None:
+    """The row parser reads comment-separated, clang-format-off style rows."""
+    sample = (
+        "inline constexpr InfoField kInfoFields[] = {\n// c\n"
+        '    {InfoSection::kServer, "a_b", InfoKind::kCounter, kOnInfo | kOnCacheStats, TextFormat::kPlain,\n'
+        '     "nvecd_a", MetricValue::kSame, "It\'s " "joined",\n     [](const X& in) -> R { return {1}; }},\n};\n'
+    )
+    kept = len(failures)
+    rows = parse_info_field_rows(scan_cpp(sample)[0])
+    ok = (
+        len(rows) == 1
+        and rows[0]["key"] == "a_b"
+        and rows[0]["on_info"]
+        and rows[0]["on_cache_stats"]
+        and rows[0]["help"] == "It's joined"
+    )
+    del failures[kept:]
+    if not ok:
+        fail(f"the INFO field row parser misreads a sample table: {rows}")
+
+
+def hand_written_metrics(source_root: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """TYPE and HELP of the metric families HandleMetrics writes itself."""
     code = source_code(source_root, "src/server/http_server.cpp")
     body = join_adjacent_literals(function_body(code, "HandleMetrics"))
     types = dict(re.findall(r'"# TYPE (nvecd_\w+) (\w+)\\n"', body))
     helps = dict(re.findall(r'"# HELP (nvecd_\w+) ([^"\\]+)\\n"', body))
-    if not types:
-        fail("cannot locate the TYPE lines HandleMetrics emits")
+    for name in COMMAND_FAMILIES:
+        if name not in types or name not in helps:
+            fail(f"HandleMetrics no longer emits the HELP and TYPE of {name}")
+    return {n: types[n] for n in COMMAND_FAMILIES if n in types}, {n: helps[n] for n in COMMAND_FAMILIES if n in helps}
+
+
+def check_metrics_exposition(source_root: Path) -> None:
+    """Documented metric names, types, help text and INFO keys match /metrics."""
+    rows = info_field_rows(source_root)
+    if not rows:
         return
-    if join_adjacent_literals('"a \\" " "b", "c"') != '"a \\" b", "c"':
+    if join_adjacent_literals('"a \\" " "b", "", "c" "d" ;') != '"a \\" b", "", "cd" ;':
         fail("adjacent string literals are joined wrongly")
+    types, helps = hand_written_metrics(source_root)
+    keys: dict[str, str] = {}
+    for row in rows:
+        if row["metric"]:
+            types[row["metric"]] = "counter" if row["kind"] == "Counter" else "gauge"
+            helps[row["metric"]] = row["help"]
+            keys[row["metric"]] = row["key"]
 
     for language in ("en", "ja"):
         text = (source_root / "docs" / language / "http-api.md").read_text(encoding="utf-8")
         for _language, block in FENCED_BLOCK.findall(text):
             for name, kind in re.findall(r"^# TYPE (nvecd_\w+) (\w+)$", block, re.M):
                 if types.get(name) != kind:
-                    fail(
-                        f"{language}/http-api.md shows '# TYPE {name} {kind}'; "
-                        f"code: {types.get(name)}"
-                    )
+                    fail(f"{language}/http-api.md shows '# TYPE {name} {kind}'; code: {types.get(name)}")
             for name, help_text in re.findall(r"^# HELP (nvecd_\w+) (.+)$", block, re.M):
                 if helps.get(name) != help_text:
-                    fail(
-                        f"{language}/http-api.md shows '# HELP {name} {help_text}'; "
-                        f"code: {helps.get(name)}"
-                    )
-        rows = dict(re.findall(r"^\| `(nvecd_\w+)` \| (\w+) \|", strip_code(text), re.M))
-        for name, kind in sorted(rows.items()):
+                    fail(f"{language}/http-api.md shows '# HELP {name} {help_text}'; code: {helps.get(name)}")
+
+        table_lines: list[str] = []
+        lines = strip_code(text).split("\n")
+        if METRIC_TABLE_HEADER in lines:
+            for line in lines[lines.index(METRIC_TABLE_HEADER) + 2 :]:
+                if not line.startswith("|"):
+                    break
+                table_lines.append(line)
+        if not table_lines:
+            fail(f"{language}/http-api.md has no metrics table headed '{METRIC_TABLE_HEADER}'")
+            continue
+        documented: dict[str, tuple[str, str | None]] = {}
+        for line in table_lines:
+            match = METRIC_TABLE_ROW.match(line)
+            if match is None:
+                fail(f"{language}/http-api.md metrics table row does not parse: {line[:70]}")
+                continue
+            name, kind, key, dash = match.groups()
+            documented[name] = (kind, key if dash is None else None)
+        for name, (kind, key) in sorted(documented.items()):
             if types.get(name) != kind:
                 fail(f"{language}/http-api.md types {name} as {kind}; code: {types.get(name)}")
-        for name in sorted(set(types) - set(rows)):
+            if name in COMMAND_FAMILIES:
+                if key is not None:
+                    fail(f"{language}/http-api.md gives {name} an INFO key; it has none")
+            elif key != keys.get(name):
+                fail(f"{language}/http-api.md names INFO key {key} for {name}; code: {keys.get(name)}")
+        for name in sorted(set(types) - set(documented)):
             fail(f"{language}/http-api.md metric table is missing {name}")
 
 
-def check_cache_stats_fields(source_root: Path) -> None:
-    """CACHE STATS samples and the /cache/stats body match the emitted fields."""
-    handler = source_code(source_root, "src/server/handlers/cache_handler.cpp")
-    tcp = re.findall(r'oss << "(\w+): "', function_body(handler, "HandleCacheStats"))
-    http_code = source_code(source_root, "src/server/http_server.cpp")
-    http = re.findall(r'response\["(\w+)"\]', function_body(http_code, "HandleCacheStats"))
-    if not tcp or not http:
-        fail("cannot locate the fields the two CACHE STATS handlers emit")
+def check_metric_naming(source_root: Path) -> None:
+    """Every metric name follows from its INFO key, apart from named exceptions."""
+    rows = info_field_rows(source_root)
+    if not rows:
         return
+    by_key = {row["key"]: row for row in rows}
+    seen: dict[str, str] = {}
+    for row in rows:
+        key, kind, metric = row["key"], row["kind"], row["metric"]
+        if metric_value_problem := {
+            "MsToSeconds": None if key.endswith("_ms") else "a key ending _ms",
+            "StartTime": None if key == "uptime_seconds" else "the key uptime_seconds",
+            "IsPrimary": None if kind == "Text" else "a text row",
+            "IsStreaming": None if kind == "Text" else "a text row",
+            "IsHandoverUnresolved": None if kind == "Text" else "a text row",
+        }.get(row["metric_value"]):
+            fail(f"{INFO_FIELDS} row {key} uses MetricValue::k{row['metric_value']}, which needs {metric_value_problem}")
+        if not metric:
+            continue
+        if metric in seen:
+            fail(f"metric {metric} is named by both {seen[metric]} and {key}")
+        seen[metric] = key
+        if kind == "Counter" and not metric.endswith("_total"):
+            fail(f"counter metric {metric} must end _total")
+        if kind != "Counter" and metric.endswith("_total"):
+            fail(f"non-counter metric {metric} must not end _total")
+        if key.endswith(("_ms", "_seconds", "_timestamp")) and not metric.endswith("_seconds"):
+            if key not in METRIC_NAME_EXCEPTIONS:
+                fail(f"metric {metric} for {key} must end _seconds")
+        if key.endswith("_bytes") and not metric.endswith("_bytes"):
+            fail(f"metric {metric} for {key} must end _bytes")
+        if (key.endswith("_ratio") or key == "cache_hit_rate") and not metric.endswith("_ratio"):
+            fail(f"metric {metric} for {key} must end _ratio")
+
+        expected = "nvecd_" + key
+        if kind == "Counter":
+            expected = "nvecd_" + (key[6:] if key.startswith("total_") else key) + "_total"
+        if key.endswith("_ms"):
+            expected = expected[: -len("_ms")] + "_seconds"
+        elif key.endswith("_timestamp"):
+            expected += "_seconds"
+        if key in METRIC_NAME_EXCEPTIONS:
+            if metric != METRIC_NAME_EXCEPTIONS[key]:
+                fail(f"metric exception for {key} expects {METRIC_NAME_EXCEPTIONS[key]}; code: {metric}")
+        elif metric != expected:
+            fail(f"metric {metric} for {key} should be {expected}")
+
+    for key, metric in sorted(METRIC_NAME_EXCEPTIONS.items()):
+        if key not in by_key:
+            fail(f"METRIC_NAME_EXCEPTIONS names a key with no row: {key}")
+        elif by_key[key]["metric"] != metric:
+            fail(f"METRIC_NAME_EXCEPTIONS expects {metric} for {key}; code: {by_key[key]['metric']}")
+
+
+def check_cache_stats_fields(source_root: Path) -> None:
+    """CACHE STATS samples and the /cache/stats body match the table rows."""
+    rows = info_field_rows(source_root)
+    http_code = source_code(source_root, "src/server/http_server.cpp")
+    extra = re.findall(r'response\["(\w+)"\]', function_body(http_code, "HandleCacheStats"))
+    if not rows or not extra:
+        fail("cannot locate the fields the CACHE STATS surfaces emit")
+        return
+    tcp = [row["key"] for row in rows if row["on_cache_stats"]]
+    http = tcp + extra
 
     for path in sorted((source_root / "docs").rglob("*.md")):
         for _language, block in FENCED_BLOCK.findall(path.read_text(encoding="utf-8")):
@@ -868,13 +1059,9 @@ def check_cache_stats_fields(source_root: Path) -> None:
                 continue
             start = lines.index("OK CACHE_STATS") + 1
             shown = [line.split(":", 1)[0] for line in lines[start:] if line != "END"]
-            if shown != tcp:
-                fail(
-                    f"{path.relative_to(source_root)} CACHE STATS sample differs "
-                    f"from the handler: {shown}"
-                )
+            if shown != tcp or lines[-1] != "END":
+                fail(f"{path.relative_to(source_root)} CACHE STATS sample differs from the table: {shown}")
 
-    renamed = sorted(set(tcp) - set(http))
     for language in ("en", "ja"):
         text = (source_root / "docs" / language / "http-api.md").read_text(encoding="utf-8")
         section = re.search(r"^### `GET /cache/stats`\n(.*?)^#", text, re.M | re.S)
@@ -884,13 +1071,47 @@ def check_cache_stats_fields(source_root: Path) -> None:
         for _language, block in FENCED_BLOCK.findall(section.group(1)):
             shown = re.findall(r'^\s*"(\w+)"\s*:', block, re.M)
             if shown and sorted(shown) != sorted(http):
-                fail(
-                    f"{language}/http-api.md /cache/stats sample differs from the "
-                    f"handler: {shown}"
-                )
-        for name in renamed:
-            if f"`{name}`" not in section.group(1):
-                fail(f"{language}/http-api.md does not say what TCP {name} is called over HTTP")
+                fail(f"{language}/http-api.md /cache/stats sample differs from the handler: {shown}")
+
+
+def check_info_samples(source_root: Path) -> None:
+    """Each INFO sample lists, per section, the rows INFO shows in table order."""
+    rows = info_field_rows(source_root)
+    if not rows:
+        return
+    expected: dict[str, list[str]] = {}
+    for row in rows:
+        if row["on_info"]:
+            expected.setdefault(row["section"], []).append(row["key"])
+
+    for path in sorted((source_root / "docs").rglob("*.md")):
+        name = str(path.relative_to(source_root))
+        for _language, block in FENCED_BLOCK.findall(path.read_text(encoding="utf-8")):
+            lines = [line.rstrip() for line in block.split("\n") if line.strip()]
+            if "OK INFO" not in [line.lstrip("> ").strip() for line in lines[:3]] or "..." in lines:
+                continue
+            sections: dict[str, list[str]] = {}
+            order: list[str] = []
+            current = None
+            for line in lines:
+                heading = re.fullmatch(r"# (\w+)", line)
+                if heading:
+                    current = heading.group(1)
+                    order.append(current)
+                    sections[current] = []
+                elif current is not None and line != "END" and not re.match(r"replica\d+:", line):
+                    sections[current].append(line.split(":", 1)[0])
+            if order != [s for s in INFO_SECTION_ORDER if s in order] or set(order) != set(INFO_SECTION_ORDER):
+                fail(f"{name} INFO sample has sections {order}; expected {list(INFO_SECTION_ORDER)}")
+            for section, shown in sections.items():
+                if section == "Commandstats":
+                    if not shown or not all(key.startswith("cmdstat_") for key in shown):
+                        fail(f"{name} INFO sample Commandstats holds a non-cmdstat line: {shown}")
+                    continue
+                want = expected.get(section, [])
+                optional = [k for k in want if section == "Memory" and OPTIONAL_MEMORY_ROW.fullmatch(k)]
+                if shown not in (want, [k for k in want if k not in optional]):
+                    fail(f"{name} INFO sample section {section} lists {shown}; table: {want}")
 
 
 def check_ivf_numbers(source_root: Path) -> None:
@@ -1256,8 +1477,11 @@ def main() -> int:
     check_wire_vocabulary(source_root)
     check_reply_words(source_root)
     check_protocol_error_table(source_root)
+    check_info_field_parser()
     check_metrics_exposition(source_root)
+    check_metric_naming(source_root)
     check_cache_stats_fields(source_root)
+    check_info_samples(source_root)
     check_ivf_numbers(source_root)
     check_client_api_signatures(source_root)
     check_language_parity(source_root)
