@@ -184,7 +184,7 @@ Scores in the JSON response carry the value the TCP surface renders, rounded to 
 
 ## Limits
 
-The corpus lives in the memory of one process. A dataset larger than RAM is out of scope, and there is no replication, no sharding and no cross-node query. An operator can build a read-only copy by scripting `DUMP SAVE`, copying the file, then `DUMP LOAD` on the target instance; nothing in the server does that, and it is a point-in-time copy with no continuous synchronisation.
+The corpus lives in the memory of each node. A dataset larger than RAM is out of scope, and there is no sharding and no cross-node query. Read replicas follow the primary's write-ahead log, so query traffic can be spread across them while indexing goes to the primary. See [Replication](../replication.md).
 
 There is no text processing of any kind: no tokenizer, no keyword index, no hybrid lexical-and-vector ranking. nvecd ranks vectors, and everything upstream of the vector belongs to the application.
 

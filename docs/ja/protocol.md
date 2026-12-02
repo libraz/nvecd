@@ -64,9 +64,9 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 | 権限 | コマンド |
 |---|---|
-| 読み取り | `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES` |
+| 読み取り | `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET`、`INFO`、`CONFIG HELP`、`CONFIG SHOW`、`CACHE STATS`、`DEBUG ON`、`DEBUG OFF`、`GET`、`SHOW VARIABLES`、`REPLICATION STATUS` |
 | 書き込み | `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL`、`SET`、`CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
-| 管理 | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO`、`DUMP STATUS`、`CONFIG VERIFY` |
+| 管理 | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO`、`DUMP STATUS`、`CONFIG VERIFY`、`REPLICATION FOLLOW`、`REPLICATION PROMOTE`、`REPLICATION HANDOVER` |
 
 `CTXGET` は読み取りコマンドなので、`security.requirepass` を設定していても `AUTH` なしで提供されます。返されるコンテキストの状態は、`explain=on` の `REC` が示すシードと同じ状態に由来するため、読み取りの範囲です。認証は接続単位であり、再接続には引き継がれません。
 
@@ -561,12 +561,17 @@ cmdstat_info: calls=1,failed=0
 cmdstat_config: calls=0,failed=0
 cmdstat_dump: calls=0,failed=0
 cmdstat_cache: calls=0,failed=0
+cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
 used_memory_bytes: 0
 used_memory_human: 0.00 MB
 memory_health: HEALTHY
+ann_index_bytes: 0
+ann_stash_bytes: 0
+memory_limit_bytes: 0
+memory_limited: 0
 
 # Cache
 cache_entries: 0
@@ -593,10 +598,27 @@ contexts_evicted: 0
 context_states_evicted: 0
 snapshot_last_size_bytes: 0
 snapshot_last_duration_ms: 0
+
+# Replication
+role: primary
+replication_history_id: 
+wal_sequence: 0
+wal_durable_sequence: 0
+replication_source: 
+replication_link_state: none
+replication_applied_sequence: 0
+replication_lag_records: 0
+replication_lag_ms: 0
+replication_replicas: 0
+replication_config_mismatch: 0
+replication_records_skipped: 0
+replication_full_syncs: 0
+replication_handover_state: none
+replication_last_handover_result: 
 END
 ```
 
-`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`event_count` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。
+`used_memory_bytes` が数えるのはベクトル行列だけです（`vector_count × dimension × 4`）。HTTP の `/info` は同じ値を報告し、その横にストアごとの合計とプロセスの RSS を加えます。`ann_index_bytes` は ANN 索引自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、索引が無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`event_count` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。
 
 `# Maintenance` セクションは、共起索引とスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。名前の対応は [http-api.md](./http-api.md) にあります。
 
@@ -614,6 +636,8 @@ END
 | `snapshot_last_duration_ms` | そのスナップショットにかかった時間 |
 
 書き込みの合間に掃除が 1 周を終えられないと、`sweep_passes` が進まないまま `co_pairs` が増え続けます。閾値未満の値は結果に返らないので、検索結果には影響せず、遅れるのはメモリの回収だけです。
+
+`# Replication` セクションは `REPLICATION STATUS` が返すものと同じ内容で、プライマリでは接続中のレプリカごとに `replica<N>:` の行が付きます。レプリケーションの無いサーバーは、リンクの無いプライマリとして、WAL のシーケンス（WAL が無ければ 0）とともに報告します。各キーは [replication.md](./replication.md#監視) で説明します。
 
 ### `CONFIG`
 
@@ -731,6 +755,28 @@ END
 
 `lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
 
+### `REPLICATION`
+
+```text
+REPLICATION STATUS
+REPLICATION FOLLOW <host> <port> [DISCARD]
+REPLICATION PROMOTE [FORCE]
+REPLICATION HANDOVER <host> <port> <timeout_ms>
+```
+
+プライマリとレプリカの組の中で、このノードの役割を操作します。各サブコマンドをいつ使い、その後に何が起きるかは [replication.md](./replication.md) で説明します。
+
+| サブコマンド | 応答 |
+|---|---|
+| `STATUS` | `OK REPLICATION` の後に、`INFO` で説明する `# Replication` セクションと `END` |
+| `FOLLOW <host> <port> [DISCARD]` | `OK FOLLOW source=<host>:<port> mode=<continue\|fullsync>`。ノードは、レプリケーションのリスナーが `<host>:<port>` にあるプライマリのレプリカになる |
+| `PROMOTE [FORCE]` | `OK PROMOTE history=<id> first_seq=<n>`。レプリカが新しい履歴のプライマリになる |
+| `HANDOVER <host> <port> <timeout_ms>` | `OK HANDOVER final_seq=<n> primary=<host>:<port>`。このノードが新しいプライマリのバージョンをフォローできないときは末尾に ` follow=version-blocked` が付く |
+
+`<host>` は空白を含まない 1 から 255 バイトの印字可能な ASCII、`<port>` は 1 から 65535 の 10 進数、`<timeout_ms>` は 1 から 600000 の 10 進数で、他の何より先に検査します。`DISCARD` と `FORCE` は大文字小文字を区別しません。`STATUS` は読み取りコマンドで、残りの 3 つは管理コマンドです。
+
+`wal.enabled` と `wal.include_vectors` が有効でないノードは、すべてのサブコマンドに `ERROR replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
+
 ### `CACHE`
 
 ```text
@@ -820,7 +866,7 @@ GET <variable>
 SHOW VARIABLES [LIKE <pattern>]
 ```
 
-`SET` は `+OK` を返し、`GET` は RESP のバルク文字列を返します。変更可能な変数は `logging.level`、`logging.json`、`cache.enabled`、`cache.min_query_cost_ms`、`cache.ttl_seconds` の 5 つだけで、既知のその他の変数は読み取れますが書き込みは拒否されます。
+`SET` は `+OK` を返し、`GET` は RESP のバルク文字列を返します。変更可能な変数は `logging.level`、`logging.json`、`cache.enabled`、`cache.min_query_cost_ms`、`cache.ttl_seconds`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の 8 つだけで、既知のその他の変数は読み取れますが書き込みは拒否されます。
 
 ```text
 > SET cache.ttl_seconds 600
@@ -880,6 +926,10 @@ cache.ttl_seconds=600 (mutable)
 | `LOADING Snapshot load in progress` | `DUMP LOAD` が反映中 |
 | `READONLY Snapshot in progress` | `lock` モードの `DUMP SAVE` がストアを掴んでいる間の `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` |
 | `READONLY Persistence failure; writes are refused until restart` | WAL 追記の失敗後の同じ書き込み。再起動でしか解除されない |
+| `READONLY Replica; writes go to the primary` | レプリカでの同じ 6 つの書き込み。サーバーは応答の後に接続を閉じる。書き込みはプライマリへ再送できる |
+| `READONLY Role change in progress` | `REPLICATION` コマンドかハンドオーバーが役割を握っている間の、同じ 6 つの書き込み、`DUMP SAVE`、`DUMP LOAD`。何も適用されていないので再送できる |
+| `DUMP LOAD is not allowed on a replica` | レプリカでの `DUMP LOAD` |
+| `NOMEMORY Memory limit reached; delete data or raise memory.limit_mb` | 常駐メモリ量が `memory.limit_mb` 以上の間の `EVENT ADD`、`EVENT SET`、`VECSET`、`METASET`。削除と読み取りは処理される |
 | `AUTH requires 1 argument: <password>` | 区切りの後に何もない `AUTH` |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` の引数個数 |
 | `EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]` | `EVENT ADD` の引数個数 |
@@ -969,6 +1019,31 @@ cache.ttl_seconds=600 (mutable)
 | `Cannot save snapshot while a snapshot load is in progress` | 読み込み中の `DUMP SAVE` |
 | `Failed to save snapshot to <path>: <reason>` | ファイルを書き込めなかった、または公開できなかった `lock` モードの `DUMP SAVE` |
 | `Server is shutting down; snapshot operations are refused` | シャットダウン開始後の `DUMP SAVE` または `DUMP LOAD` |
+| `REPLICATION requires subcommand: STATUS\|FOLLOW\|PROMOTE\|HANDOVER` | `REPLICATION` の引数の数 |
+| `Unknown REPLICATION subcommand: <S>` | 未知の `REPLICATION` サブコマンド |
+| `REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` の引数の数 |
+| `REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>` | `REPLICATION HANDOVER` の引数の数 |
+| `unknown option` | 余分なトークンのある `REPLICATION`、またはその位置にある `DISCARD`・`FORCE` 以外の語 |
+| `invalid host` | 空、255 バイト超、または印字可能な ASCII 以外のバイトを含む `REPLICATION FOLLOW`・`HANDOVER` のホスト |
+| `invalid port` | 1 から 65535 の 10 進数でないポート |
+| `invalid timeout_ms` | 1 から 600000 の 10 進数でない `REPLICATION HANDOVER` のタイムアウト |
+| `replication is not enabled` | `wal.enabled` と `wal.include_vectors` が有効でないサーバーでの `REPLICATION` コマンド |
+| `role change in progress` | 別の `REPLICATION` コマンドの実行中に送った `REPLICATION` コマンド |
+| `cannot change role: shutting down` | シャットダウン開始後の `FOLLOW`、`PROMOTE`、`HANDOVER` |
+| `cannot change role: <reason>` | 耐久性の失敗を確定している（`durability failed`）、`lock` モードで保存している（`snapshot in progress`）、プライマリとしてスナップショットを読み込んでいる（`loading`）ために拒否された `FOLLOW`・`PROMOTE`・`HANDOVER`、または状態ファイルを書けなかった `FOLLOW` |
+| `cannot connect: <detail>` | `FOLLOW` がプライマリのレプリケーション用リスナーに届かなかった |
+| `follow refused: <code>` | プライマリが `FOLLOW` を拒否した。`<code>` は [replication.md](./replication.md#リンクが失敗したとき) の拒否コードのいずれか |
+| `cannot follow self` | このサーバー自身のリスナーを指定した `FOLLOW` |
+| `already primary` | プライマリでの `PROMOTE` |
+| `handover unresolved; promote <host>:<port> or use FORCE` | ハンドオーバーで unresolved になったノードでの `FORCE` なしの `PROMOTE` |
+| `cannot promote: loading` | 全体同期を取り込んでいる、または取り込みが中断されたレプリカでの `PROMOTE` |
+| `cannot promote: <reason>` | WAL の同期か状態ファイルの書き込みに失敗した `PROMOTE` |
+| `not primary` | レプリカでの `HANDOVER` |
+| `handover target is not a streaming replica` | そのアドレスとポートに `state=streaming` のレプリカをプライマリが持っていない `HANDOVER` |
+| `handover timed out; still primary` | 移行先が `<timeout_ms>` の間に最終シーケンスを確認応答しなかった |
+| `handover rejected: <code>; still primary` | 移行先がプライマリになるのを拒否した。`<code>` は `not-following`、`position-mismatch`、`loading`、`durability-failed`、`window-exceeded` のいずれか |
+| `handover failed: <reason>; still primary` | ハンドオーバーの途中で、プライマリが WAL を永続化できなかったか、状態ファイルを書けなかった |
+| `handover unresolved; this node is now a replica` | 移行先が時間内に昇格へ応答しなかった。このノードは移行先をフォローしている |
 | `CACHE requires subcommand: STATS\|CLEAR\|ENABLE\|DISABLE` | `CACHE` の引数個数 |
 | `Unknown CACHE subcommand: <S>` | `CACHE` のサブコマンドが未知 |
 | `CACHE <S> takes no arguments` | 後ろにトークンが続く `CACHE` サブコマンド |
@@ -984,7 +1059,8 @@ cache.ttl_seconds=600 (mutable)
 | `Unknown variable: <name>` | 実行時変数が未知 |
 | `Variable '<name>' is immutable (requires restart)` | 変更不可の変数への書き込み |
 | `Invalid boolean value (use true/false, on/off, yes/no, 1/0): <v>` | 真偽値の変数への、それ以外の綴りでの `SET` |
-| `Invalid integer value: <v>` | 整数でない値での `SET cache.ttl_seconds` |
+| `Invalid integer value: <v>` | 整数でない値での `cache.ttl_seconds`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の `SET` |
+| `<name> must be between 0 and <max>` | 範囲外の値での `replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の `SET` |
 | `Invalid double value: <v>` | 有限の数値でない値での `SET cache.min_query_cost_ms` |
 | `cache.ttl_seconds must be >= 0` ／ `cache.min_query_cost_ms must be >= 0` | どちらかへの負の値 |
 | `Invalid logging level (must be trace/debug/info/warn/error): <v>` | 未知のレベルでの `SET logging.level` |

@@ -64,9 +64,9 @@ Every command carries one of three privilege levels. When `security.requirepass`
 
 | Privilege | Commands |
 |---|---|
-| Read | `SIM`, `SIMV`, `REC`, `TOP`, `CTXGET`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES` |
+| Read | `SIM`, `SIMV`, `REC`, `TOP`, `CTXGET`, `INFO`, `CONFIG HELP`, `CONFIG SHOW`, `CACHE STATS`, `DEBUG ON`, `DEBUG OFF`, `GET`, `SHOW VARIABLES`, `REPLICATION STATUS` |
 | Write | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL`, `CTXDEL`, `SET`, `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
-| Admin | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`, `DUMP STATUS`, `CONFIG VERIFY` |
+| Admin | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`, `DUMP STATUS`, `CONFIG VERIFY`, `REPLICATION FOLLOW`, `REPLICATION PROMOTE`, `REPLICATION HANDOVER` |
 
 `CTXGET` is a read command, so it is served without `AUTH` even when `security.requirepass` is set; the contexts it returns are as readable as the results of `REC`, which names the same states in `explain=on`. Authentication is per connection and is not carried across reconnects.
 
@@ -561,12 +561,17 @@ cmdstat_info: calls=1,failed=0
 cmdstat_config: calls=0,failed=0
 cmdstat_dump: calls=0,failed=0
 cmdstat_cache: calls=0,failed=0
+cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
 used_memory_bytes: 0
 used_memory_human: 0.00 MB
 memory_health: HEALTHY
+ann_index_bytes: 0
+ann_stash_bytes: 0
+memory_limit_bytes: 0
+memory_limited: 0
 
 # Cache
 cache_entries: 0
@@ -593,10 +598,27 @@ contexts_evicted: 0
 context_states_evicted: 0
 snapshot_last_size_bytes: 0
 snapshot_last_duration_ms: 0
+
+# Replication
+role: primary
+replication_history_id: 
+wal_sequence: 0
+wal_durable_sequence: 0
+replication_source: 
+replication_link_state: none
+replication_applied_sequence: 0
+replication_lag_records: 0
+replication_lag_ms: 0
+replication_replicas: 0
+replication_config_mismatch: 0
+replication_records_skipped: 0
+replication_full_syncs: 0
+replication_handover_state: none
+replication_last_handover_result: 
 END
 ```
 
-`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot. `event_count` is the number of events that changed a context's state; an event that changed nothing, and one the deduplication window dropped, is not in it.
+`used_memory_bytes` counts only the vector matrix (`vector_count × dimension × 4`); HTTP `/info` reports the same figure there and adds per-store totals and process RSS beside it. `ann_index_bytes` is the ANN index's own memory and `ann_stash_bytes` the part of it holding the old rows of replaced vectors until the next rebuild, both 0 without an index. `memory_limit_bytes` is `memory.limit_mb` in bytes, 0 when no limit is set, and `memory_limited` is 1 while growth writes are refused at that limit. `cmdstat_<group>` lines give the calls and failures of each command group; the call counts sum to `total_commands_processed` and the failures to `failed_commands`, and HTTP `/info` and `/metrics` report the same groups. `wal_replay_records_skipped` is the running count of WAL records that recovery could not restore, described in [persistence.md](./persistence.md). `deleted_items` is the number of IDs on the deleted list, and `deleted_item_events_dropped` the number of events dropped because their item was on it, counted from server start or the last `DUMP LOAD`; unlike the list, the count is not saved in a snapshot. `event_count` is the number of events that changed a context's state; an event that changed nothing, and one the deduplication window dropped, is not in it.
 
 The `# Maintenance` section reports the background work on the co-occurrence index and the snapshots. HTTP `/info` carries the same figures in its `maintenance` object and `/metrics` as the `nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*` series; [http-api.md](./http-api.md) maps each name.
 
@@ -614,6 +636,8 @@ The `# Maintenance` section reports the background work on the co-occurrence ind
 | `snapshot_last_duration_ms` | how long that snapshot took |
 
 A `co_pairs` that keeps growing while `sweep_passes` does not move means the sweep cannot finish a pass between writes; search results are unaffected, because values under the threshold are never returned, and only memory reclamation is late.
+
+The `# Replication` section is the same block `REPLICATION STATUS` returns, with one `replica<N>:` line per connected replica on a primary. A server without replication reports itself as a primary with no link and its WAL sequences, or 0 without a WAL. [replication.md](./replication.md#monitoring) describes each key.
 
 ### `CONFIG`
 
@@ -731,6 +755,28 @@ END
 
 While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC`, `TOP` and `CTXGET` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
 
+### `REPLICATION`
+
+```text
+REPLICATION STATUS
+REPLICATION FOLLOW <host> <port> [DISCARD]
+REPLICATION PROMOTE [FORCE]
+REPLICATION HANDOVER <host> <port> <timeout_ms>
+```
+
+Controls this node's role in a primary and replica set. [replication.md](./replication.md) describes when to use each subcommand and what follows it.
+
+| Subcommand | Reply |
+|---|---|
+| `STATUS` | `OK REPLICATION`, then the `# Replication` section described under `INFO`, then `END` |
+| `FOLLOW <host> <port> [DISCARD]` | `OK FOLLOW source=<host>:<port> mode=<continue\|fullsync>`; the node becomes a replica of the primary whose replication listener is at `<host>:<port>` |
+| `PROMOTE [FORCE]` | `OK PROMOTE history=<id> first_seq=<n>`; the replica becomes a primary on a new history |
+| `HANDOVER <host> <port> <timeout_ms>` | `OK HANDOVER final_seq=<n> primary=<host>:<port>`, with ` follow=version-blocked` appended when this node cannot follow the new primary's version |
+
+`<host>` is 1 to 255 printable ASCII bytes without spaces, `<port>` a decimal from 1 to 65535, and `<timeout_ms>` a decimal from 1 to 600000; these are checked before anything else. `DISCARD` and `FORCE` are case-insensitive. `STATUS` is a read command; the other three are admin commands.
+
+A node without `wal.enabled` and `wal.include_vectors` answers every subcommand with `ERROR replication is not enabled`. A second role change while one is running is refused with `ERROR role change in progress`. The other refusals are listed under [Error responses](#error-responses).
+
 ### `CACHE`
 
 ```text
@@ -820,7 +866,7 @@ GET <variable>
 SHOW VARIABLES [LIKE <pattern>]
 ```
 
-`SET` returns `+OK`; `GET` returns a RESP bulk string. Only five variables are mutable — `logging.level`, `logging.json`, `cache.enabled`, `cache.min_query_cost_ms` and `cache.ttl_seconds` — and every other known variable is readable but rejects a write.
+`SET` returns `+OK`; `GET` returns a RESP bulk string. Only eight variables are mutable — `logging.level`, `logging.json`, `cache.enabled`, `cache.min_query_cost_ms`, `cache.ttl_seconds`, `replication.wal_retain_mb`, `replication.max_lag_mb` and `memory.limit_mb` — and every other known variable is readable but rejects a write.
 
 ```text
 > SET cache.ttl_seconds 600
@@ -880,6 +926,10 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `LOADING Snapshot load in progress` | `DUMP LOAD` is publishing |
 | `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `CTXDEL` while a lock-mode `DUMP SAVE` holds the stores |
 | `READONLY Persistence failure; writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |
+| `READONLY Replica; writes go to the primary` | the same six writes on a replica; the server closes the connection after the reply, and the write can be resent to the primary |
+| `READONLY Role change in progress` | the same six writes, `DUMP SAVE` or `DUMP LOAD` while a `REPLICATION` command or a handover holds the role; nothing was applied, so it can be resent |
+| `DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica |
+| `NOMEMORY Memory limit reached; delete data or raise memory.limit_mb` | `EVENT ADD`, `EVENT SET`, `VECSET` or `METASET` while the resident set is at or above `memory.limit_mb`; deletions and reads are still served |
 | `AUTH requires 1 argument: <password>` | `AUTH` with nothing after the separator |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` arity |
 | `EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]` | `EVENT ADD` arity |
@@ -969,6 +1019,31 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Cannot save snapshot while a snapshot load is in progress` | `DUMP SAVE` during a load |
 | `Failed to save snapshot to <path>: <reason>` | a lock-mode `DUMP SAVE` that could not write or publish the file |
 | `Server is shutting down; snapshot operations are refused` | `DUMP SAVE` or `DUMP LOAD` after shutdown has begun |
+| `REPLICATION requires subcommand: STATUS\|FOLLOW\|PROMOTE\|HANDOVER` | `REPLICATION` arity |
+| `Unknown REPLICATION subcommand: <S>` | unknown `REPLICATION` subcommand |
+| `REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` arity |
+| `REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>` | `REPLICATION HANDOVER` arity |
+| `unknown option` | `REPLICATION` with an extra token, or a word other than `DISCARD` or `FORCE` in that position |
+| `invalid host` | `REPLICATION FOLLOW` or `HANDOVER` host that is empty, longer than 255 bytes, or holds a byte outside printable ASCII |
+| `invalid port` | port that is not a decimal from 1 to 65535 |
+| `invalid timeout_ms` | `REPLICATION HANDOVER` timeout that is not a decimal from 1 to 600000 |
+| `replication is not enabled` | any `REPLICATION` command on a server without `wal.enabled` and `wal.include_vectors` |
+| `role change in progress` | a `REPLICATION` command while another one is running |
+| `cannot change role: shutting down` | `FOLLOW`, `PROMOTE` or `HANDOVER` after shutdown has begun |
+| `cannot change role: <reason>` | `FOLLOW`, `PROMOTE` or `HANDOVER` refused because the server has latched a durability failure (`durability failed`), is in a lock-mode save (`snapshot in progress`) or is loading a snapshot as a primary (`loading`), or because `FOLLOW` could not write the state file |
+| `cannot connect: <detail>` | `FOLLOW` could not reach the primary's replication listener |
+| `follow refused: <code>` | the primary refused `FOLLOW`; `<code>` is one of the refuse codes in [replication.md](./replication.md#when-the-link-fails) |
+| `cannot follow self` | `FOLLOW` naming this server's own listener |
+| `already primary` | `PROMOTE` on a primary |
+| `handover unresolved; promote <host>:<port> or use FORCE` | `PROMOTE` without `FORCE` on a node left unresolved by a handover |
+| `cannot promote: loading` | `PROMOTE` on a replica that is installing a full sync or was interrupted in one |
+| `cannot promote: <reason>` | `PROMOTE` whose WAL sync or state-file write failed |
+| `not primary` | `HANDOVER` on a replica |
+| `handover target is not a streaming replica` | `HANDOVER` naming no replica the primary lists with `state=streaming` at that address and port |
+| `handover timed out; still primary` | the target did not acknowledge the final sequence within `<timeout_ms>` |
+| `handover rejected: <code>; still primary` | the target refused to become primary; `<code>` is `not-following`, `position-mismatch`, `loading`, `durability-failed` or `window-exceeded` |
+| `handover failed: <reason>; still primary` | the primary could not make its WAL durable or write its state file during the handover |
+| `handover unresolved; this node is now a replica` | the target did not answer the promotion within the window; this node now follows it |
 | `CACHE requires subcommand: STATS\|CLEAR\|ENABLE\|DISABLE` | `CACHE` arity |
 | `Unknown CACHE subcommand: <S>` | unknown `CACHE` subcommand |
 | `CACHE <S> takes no arguments` | `CACHE` subcommand followed by any token |
@@ -984,7 +1059,8 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Unknown variable: <name>` | unknown runtime variable |
 | `Variable '<name>' is immutable (requires restart)` | write to an immutable variable |
 | `Invalid boolean value (use true/false, on/off, yes/no, 1/0): <v>` | `SET` of a boolean variable to another spelling |
-| `Invalid integer value: <v>` | `SET cache.ttl_seconds` to a value that is not an integer |
+| `Invalid integer value: <v>` | `SET` of `cache.ttl_seconds`, `replication.wal_retain_mb`, `replication.max_lag_mb` or `memory.limit_mb` to a value that is not an integer |
+| `<name> must be between 0 and <max>` | `SET` of `replication.wal_retain_mb`, `replication.max_lag_mb` or `memory.limit_mb` outside its range |
 | `Invalid double value: <v>` | `SET cache.min_query_cost_ms` to a value that is not a finite number |
 | `cache.ttl_seconds must be >= 0` / `cache.min_query_cost_ms must be >= 0` | negative value for either |
 | `Invalid logging level (must be trace/debug/info/warn/error): <v>` | `SET logging.level` to an unknown level |

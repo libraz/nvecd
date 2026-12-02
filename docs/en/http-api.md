@@ -49,12 +49,17 @@ A request that times out on the client side may still be applied. The server han
 | `POST` | `/dump/verify` | `DUMP VERIFY` | admin |
 | `POST` | `/dump/info` | `DUMP INFO` | admin |
 | `GET` | `/dump/status` | `DUMP STATUS` | admin |
+| `GET` | `/replication/status` | `REPLICATION STATUS` | read |
+| `POST` | `/replication/follow` | `REPLICATION FOLLOW` | admin |
+| `POST` | `/replication/promote` | `REPLICATION PROMOTE` | admin |
+| `POST` | `/replication/handover` | `REPLICATION HANDOVER` | admin |
 | `POST` | `/debug/on` | `DEBUG ON` | read |
 | `POST` | `/debug/off` | `DEBUG OFF` | read |
 | `GET` | `/health` | — | none |
 | `GET` | `/health/live` | — | none |
 | `GET` | `/health/ready` | — | none |
 | `GET` | `/health/detail` | — | none |
+| `GET` | `/health/primary` | — | none |
 | `GET` | `/metrics` | — | none |
 
 A path that is not in this table, or a registered path reached with the wrong method, is answered `404`.
@@ -67,7 +72,7 @@ When `security.requirepass` is empty, every route is open. When it is set, the w
 
 `GET /context` is a read route and is served without credentials, like `POST /rec`, whose `explain` names the seed items drawn from the same states.
 
-These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `DELETE /vecset`, `POST /metaset`, `DELETE /item`, `DELETE /context`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `POST /dump/verify`, `POST /dump/info`, `GET /dump/status`.
+These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `DELETE /vecset`, `POST /metaset`, `DELETE /item`, `DELETE /context`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `POST /dump/verify`, `POST /dump/info`, `GET /dump/status`, `POST /replication/follow`, `POST /replication/promote`, `POST /replication/handover`.
 
 Two credential forms are accepted:
 
@@ -97,15 +102,18 @@ with status `401`. The check runs before the handler reads any state or assemble
 | `204` | CORS preflight (`OPTIONS`) |
 | `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, a malformed query string on a route that reads an identifier from it, an identifier given both in the query string and in the body, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds` or `explain` value the matching TCP option rejects |
 | `401` | credentials missing or wrong on a gated route |
-| `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
+| `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
 | `404` | unknown route or method; an unknown item ID in the `vectors` mode of `/sim` (and in `fusion` mode when the item also has no co-occurrence candidate); a snapshot or configuration file not found. A `/sim` in `events` mode answers `200` with no results for an item it has never seen, because the mode does not consult the vector store |
-| `409` | a snapshot save or load while another snapshot operation is running |
+| `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`) |
 | `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `413` | request body larger than `performance.max_query_length` |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded |
 | `500` | any other handler error |
-| `503` | server is loading; a write route while a lock-mode snapshot holds the stores or after the persistence fail-stop latched (the `error` text is the TCP `READONLY` message); a write the WAL could not accept; a snapshot save or load refused because the server is shutting down |
+| `502` | `/replication/follow` could not reach the primary (`cannot connect`) |
+| `503` | server is loading; a write route while a lock-mode snapshot holds the stores or after the persistence fail-stop latched (the `error` text is the TCP `READONLY` message); a write the WAL could not accept; a snapshot save or load refused because the server is shutting down; a write or `/dump/load` on a replica or during a role change, answered with `Retry-After: 1` (after `READONLY Replica` the server also closes the connection) |
+| `504` | `/replication/handover` timed out or ended unresolved |
+| `507` | a write that grows the data while the node is at `memory.limit_mb` (`NOMEMORY`) |
 
 Handler errors are mapped from the typed error code rather than sniffed from a message, so the same failure produces the same status on every route. Domain errors map as follows: item and file not-found conditions to `404`; argument, parsing, dimension, `top_k` and event-score errors to `400`; permission-denied to `403`; a concurrent snapshot operation to `409`; a registration write to an item `ITEMDEL` deleted to `410`; an unusable snapshot file to `422`; WAL write, rotation and not-open errors and a snapshot operation refused during shutdown to `503`; everything else to `500`.
 
@@ -398,6 +406,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "metaset": {"calls": 0, "failed": 0},
     "other": {"calls": 0, "failed": 0},
     "rec": {"calls": 0, "failed": 0},
+    "replication": {"calls": 0, "failed": 0},
     "sim": {"calls": 0, "failed": 0},
     "top": {"calls": 0, "failed": 0},
     "vecdel": {"calls": 0, "failed": 0},
@@ -417,9 +426,13 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "sweep_removed": 0
   },
   "memory": {
+    "ann_index_bytes": 0,
+    "ann_stash_bytes": 0,
     "available_system_memory": 76718260224,
     "available_system_memory_human": "71.4GB",
     "memory_health": "HEALTHY",
+    "memory_limit_bytes": 0,
+    "memory_limited": 0,
     "peak_memory_bytes": 12189696,
     "peak_memory_human": "11.6MB",
     "process_rss": 12189696,
@@ -436,6 +449,24 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "used_memory_stores_bytes": 1664,
     "used_memory_vectors": "416B"
   },
+  "replication": {
+    "replicas": [],
+    "replication_applied_sequence": 0,
+    "replication_config_mismatch": 0,
+    "replication_full_syncs": 0,
+    "replication_handover_state": "none",
+    "replication_history_id": "",
+    "replication_lag_ms": 0,
+    "replication_lag_records": 0,
+    "replication_last_handover_result": "",
+    "replication_link_state": "none",
+    "replication_records_skipped": 0,
+    "replication_replicas": 0,
+    "replication_source": "",
+    "role": "primary",
+    "wal_durable_sequence": 0,
+    "wal_sequence": 0
+  },
   "server": "nvecd",
   "stores": {
     "co_index": {"tracked_ids": 0},
@@ -450,7 +481,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
 }
 ```
 
-`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone. `maintenance` carries the figures of the `# Maintenance` section of TCP `INFO` under the same names, explained in [protocol.md](./protocol.md): `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `co_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `stores.event_store.total_events` counts the events that changed a state.
+`total_requests` and `total_commands_processed` carry the same counter under two names. `memory.used_memory_bytes` counts only the vector matrix, as TCP `INFO` does; `memory.used_memory_stores_bytes` is the sum of the three store totals shown as `used_memory_events`, `used_memory_vectors` and `used_memory_co_occurrence`. `commandstats` carries the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`, and `wal_replay_records_skipped` the same count. The `process_rss*` group appears only when process memory information is readable, and the `*_system_memory*` group only when system memory information is. `stores.event_store.deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` lines of the same names. A store's entry under `stores` is present only when that store exists. When no cache is attached, `cache` is `{"enabled": false}` alone. `maintenance` carries the figures of the `# Maintenance` section of TCP `INFO` under the same names, explained in [protocol.md](./protocol.md): `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `co_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `stores.event_store.total_events` counts the events that changed a state. `memory.ann_index_bytes`, `ann_stash_bytes`, `memory_limit_bytes` and `memory_limited` are the TCP `INFO` lines of the same names. `replication` carries the keys of the `# Replication` section, with the per-replica lines as the `replicas` array; see [Replication](./replication.md#monitoring).
 
 ### `GET /config`
 
@@ -656,9 +687,9 @@ with status `410`. Debug mode is a property of one connection, which a request-s
 
 ## Health probes
 
-Four probes, none gated by credentials and none counted as commands. The probes and `/metrics` are the five routes that `network.monitoring_allow_cidrs` admits; the address check described under [Metrics](#metrics) applies to them first.
+Five probes, none gated by credentials and none counted as commands. The probes and `/metrics` are the six routes that `network.monitoring_allow_cidrs` admits; the address check described under [Metrics](#metrics) applies to them first.
 
-`GET /health` — a plain liveness answer, `200` for every address the listener admits. A source address outside `network.allow_cidrs` and outside `network.monitoring_allow_cidrs` is answered `403` before any handler runs, on this route and on the other three probes and `/metrics`:
+`GET /health` — a plain liveness answer, `200` for every address the listener admits. A source address outside `network.allow_cidrs` and outside `network.monitoring_allow_cidrs` is answered `403` before any handler runs, on this route and on the other four probes and `/metrics`:
 
 ```json
 {"status":"ok","timestamp":1788427653}
@@ -700,11 +731,25 @@ and `503` while it is:
 
 The top-level `status` is `degraded` while a snapshot is loading and `healthy` otherwise; `components.server.status` is `loading` or `ready` for the same condition. A component whose store is not wired is omitted from `components`.
 
+`GET /health/primary` — the write-routing probe. `200` on the node that takes writes:
+
+```json
+{"status":"primary","timestamp":1788427653}
+```
+
+and `503` elsewhere, with `reason` `replica`, `role change in progress` or `durability failed`:
+
+```json
+{"reason":"replica","status":"not_primary","timestamp":1788427653}
+```
+
+A node at its memory limit or in a lock-mode save stays `200`, because it is still the only node that can take the writes. Point a virtual IP or a load balancer for writes at this probe; see [Replication](./replication.md#monitoring).
+
 ## Metrics
 
 `GET /metrics` serves the Prometheus text exposition format with content type `text/plain; version=0.0.4; charset=utf-8`.
 
-A request is admitted when its source address is in `network.allow_cidrs`. For `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics` an address in `network.monitoring_allow_cidrs` is admitted as well, so a monitoring host can scrape without being allowed to search or read. The list is empty by default, which leaves only `allow_cidrs`. `POST /metrics`, a path with a trailing slash and `OPTIONS` are not among the five routes, so a source that is only in `monitoring_allow_cidrs` gets `403` there, as it does on every search, write and introspection route. The list does not apply to the TCP port or the Unix socket. A broad range in it exposes the probe and metric values to every address in the range.
+A request is admitted when its source address is in `network.allow_cidrs`. For `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics` an address in `network.monitoring_allow_cidrs` is admitted as well, so a monitoring host can scrape without being allowed to search or read. The list is empty by default, which leaves only `allow_cidrs`. `POST /metrics`, a path with a trailing slash and `OPTIONS` are not among the six routes, so a source that is only in `monitoring_allow_cidrs` gets `403` there, as it does on every search, write and introspection route. The list does not apply to the TCP port or the Unix socket. A broad range in it exposes the probe and metric values to every address in the range.
 
 ```yaml
 network:
@@ -819,6 +864,70 @@ nvecd_snapshot_last_size_bytes 0
 # TYPE nvecd_snapshot_last_duration_seconds gauge
 nvecd_snapshot_last_duration_seconds 0
 
+# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)
+# TYPE nvecd_memory_limit_bytes gauge
+nvecd_memory_limit_bytes 0
+
+# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)
+# TYPE nvecd_memory_limited gauge
+nvecd_memory_limited 0
+
+# HELP nvecd_ann_index_bytes Memory held by the ANN index structure
+# TYPE nvecd_ann_index_bytes gauge
+nvecd_ann_index_bytes 0
+
+# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors
+# TYPE nvecd_ann_stash_bytes gauge
+nvecd_ann_stash_bytes 0
+
+# HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)
+# TYPE nvecd_replication_role gauge
+nvecd_replication_role 1
+
+# HELP nvecd_wal_sequence Last sequence written to the WAL
+# TYPE nvecd_wal_sequence gauge
+nvecd_wal_sequence 0
+
+# HELP nvecd_wal_durable_sequence Last WAL sequence known to be on disk
+# TYPE nvecd_wal_durable_sequence gauge
+nvecd_wal_durable_sequence 0
+
+# HELP nvecd_replication_applied_sequence Last primary sequence this replica applied
+# TYPE nvecd_replication_applied_sequence gauge
+nvecd_replication_applied_sequence 0
+
+# HELP nvecd_replication_lag_records Records this replica is behind the primary
+# TYPE nvecd_replication_lag_records gauge
+nvecd_replication_lag_records 0
+
+# HELP nvecd_replication_lag_ms Milliseconds since this replica was last caught up
+# TYPE nvecd_replication_lag_ms gauge
+nvecd_replication_lag_ms 0
+
+# HELP nvecd_replication_replicas Replicas connected to this primary
+# TYPE nvecd_replication_replicas gauge
+nvecd_replication_replicas 0
+
+# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)
+# TYPE nvecd_replication_link_up gauge
+nvecd_replication_link_up 0
+
+# HELP nvecd_replication_config_mismatch A replica reports a different events configuration
+# TYPE nvecd_replication_config_mismatch gauge
+nvecd_replication_config_mismatch 0
+
+# HELP nvecd_replication_records_skipped_total Replicated records skipped for the same reasons startup replay skips them
+# TYPE nvecd_replication_records_skipped_total counter
+nvecd_replication_records_skipped_total 0
+
+# HELP nvecd_replication_full_syncs_total Full syncs loaded or served since start
+# TYPE nvecd_replication_full_syncs_total counter
+nvecd_replication_full_syncs_total 0
+
+# HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)
+# TYPE nvecd_replication_handover_unresolved gauge
+nvecd_replication_handover_unresolved 0
+
 # HELP nvecd_cache_queries_total Total cache queries
 # TYPE nvecd_cache_queries_total counter
 nvecd_cache_queries_total 0
@@ -865,6 +974,22 @@ nvecd_cache_memory_bytes 0
 | `nvecd_context_states_evicted_total` | counter | item states dropped by `events.ctx_buffer_size` (`INFO` `context_states_evicted`) |
 | `nvecd_snapshot_last_size_bytes` | gauge | size of the newest successful snapshot, 0 before the first (`INFO` `snapshot_last_size_bytes`) |
 | `nvecd_snapshot_last_duration_seconds` | gauge | time that snapshot took (`INFO` `snapshot_last_duration_ms`, in milliseconds) |
+| `nvecd_memory_limit_bytes` | gauge | `memory.limit_mb` in bytes, 0 without a limit (`INFO` `memory_limit_bytes`) |
+| `nvecd_memory_limited` | gauge | 1 while writes that grow the data are refused at the memory limit (`INFO` `memory_limited`) |
+| `nvecd_ann_index_bytes` | gauge | memory of the ANN index, 0 without one (`INFO` `ann_index_bytes`) |
+| `nvecd_ann_stash_bytes` | gauge | the part of it holding old rows of replaced vectors until the next rebuild (`INFO` `ann_stash_bytes`) |
+| `nvecd_replication_role` | gauge | 1 on a primary, 0 on a replica (`INFO` `role`) |
+| `nvecd_wal_sequence` | gauge | last sequence written to the WAL, 0 without a WAL (`INFO` `wal_sequence`) |
+| `nvecd_wal_durable_sequence` | gauge | last WAL sequence known to be on disk (`INFO` `wal_durable_sequence`) |
+| `nvecd_replication_applied_sequence` | gauge | last record a replica applied (`INFO` `replication_applied_sequence`) |
+| `nvecd_replication_lag_records` | gauge | records the primary has made durable that this replica has not applied (`INFO` `replication_lag_records`) |
+| `nvecd_replication_lag_ms` | gauge | milliseconds since this replica last held every durable record (`INFO` `replication_lag_ms`) |
+| `nvecd_replication_replicas` | gauge | replicas connected to this primary (`INFO` `replication_replicas`) |
+| `nvecd_replication_link_up` | gauge | 1 while the replica's link is `streaming` |
+| `nvecd_replication_config_mismatch` | gauge | 1 while a connected peer's event settings differ from this node's (`INFO` `replication_config_mismatch`) |
+| `nvecd_replication_records_skipped_total` | counter | replicated records skipped for the reasons startup replay skips them (`INFO` `replication_records_skipped`) |
+| `nvecd_replication_full_syncs_total` | counter | full syncs received or served since start (`INFO` `replication_full_syncs`) |
+| `nvecd_replication_handover_unresolved` | gauge | 1 while `replication_handover_state` is `unresolved` |
 | `nvecd_cache_queries_total` | counter | cache lookups |
 | `nvecd_cache_hits_total` | counter | cache hits |
 | `nvecd_cache_misses_total` | counter | cache misses |
@@ -872,7 +997,7 @@ nvecd_cache_memory_bytes 0
 | `nvecd_cache_entries` | gauge | entries currently held |
 | `nvecd_cache_memory_bytes` | gauge | cache memory in use |
 
-The ten maintenance metrics (`nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*`) are always present.
+The ten maintenance metrics (`nvecd_decay_*`, `nvecd_cooccurrence_*`, `nvecd_context*` and `nvecd_snapshot_last_*`), the four memory-limit and ANN metrics, and the twelve replication and WAL metrics are always present. A node without replication reports `nvecd_replication_role 1` and zeros; see [Replication](./replication.md#monitoring).
 
 The five store metrics appear only when their store is wired, and the six cache metrics only when a cache is attached — a scrape taken with the cache disabled has no `nvecd_cache_*` series at all, which a dashboard has to tolerate.
 

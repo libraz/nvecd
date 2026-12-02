@@ -43,18 +43,18 @@ Against a general-purpose vector database and against an embedded ANN library:
 | Down-weighting on a removal | `EVENT … DEL` with negative signals | not applicable | not applicable |
 | Metadata filtering | comparison and set operators on stored metadata | yes | varies |
 | Deployment | one process, one configuration file | service or cluster | linked into the application |
-| Scale-out | none | sharding and replication | not applicable |
+| Scale-out | asynchronous primary/replica replication, no sharding | sharding and replication | not applicable |
 | Working set | resident in memory | commonly disk-backed | in-process |
 
 Where nvecd is different is the left-hand side of the middle rows: co-occurrence is a first-class engine feature rather than something assembled from a key-value store, the blend between it and vector similarity is computed per query, and associations decay so old behaviour stops dominating.
 
-Where nvecd is behind is the bottom of the table. It is a single node with no distributed query, no replication and no managed offering. Moving a dataset to another machine is an operator's script — `DUMP SAVE`, copy the file, `DUMP LOAD` on the target — and nvecd does not do it for you.
+Where nvecd is behind is the bottom of the table. Every node holds the whole dataset: a primary streams its write-ahead log to read replicas, but there is no sharding, no distributed query and no managed offering, and promoting a replica is an operator's command. [Replication](./replication.md) describes the primary and replica set.
 
 ## What nvecd does not do
 
 - **Produce embeddings.** Items are encoded elsewhere and the result is sent with `VECSET`.
 - **Serve a dataset larger than memory.** Snapshots and the write-ahead log make a restart recoverable; nothing is read from disk to answer a query.
 - **Rank with a model.** Fusion is a weighted sum of two normalized score lists, not an inference step.
-- **Run as a cluster.** One process holds the whole dataset, and there is no cross-node query.
+- **Run as a cluster.** Each node holds the whole dataset, there is no cross-node query, and no node elects a new primary by itself.
 
 [Getting started](./getting-started.md) runs one session end to end: events, vectors, all three search modes and a snapshot.

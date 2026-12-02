@@ -88,7 +88,7 @@ nvecd --standby /etc/nvecd/config.yaml
 
 WAL とベクトル本体を有効にし、`replication.listen.enable` を false にしたノードも、すべての `REPLICATION` コマンドを受け付け、プライマリを `FOLLOW` できます。自分ではレプリカを受け入れず、レプリカのための WAL も残さないので、そこでは `replication.wal_retain_mb` は効きません。このノードが一度も誰もフォローしていないプライマリである間は、レプリケーションの状態をメモリ上に持ち、状態ファイルを書かず、`replication_history_id` は空です。最初の `FOLLOW` で状態ファイルが書かれます。
 
-WAL が無効なノードや、`wal.include_vectors` が false のノードにはレプリケーションがありません。`REPLICATION` コマンドはすべて `ERROR replication is not enabled` を返し、`INFO` はリンクのないプライマリとして報告します。
+WAL が無効なノードや、`wal.include_vectors` が false のノードはレプリケーションできません。`REPLICATION` コマンドはすべて `ERROR replication is not enabled` を返し、`INFO` はリンクのないプライマリとして報告します。
 
 ## 継続と全体同期
 

@@ -8,7 +8,7 @@ nvecd は単一のプロセスで、すべてのデータをメモリに保持�
 
 **ネットワーク**。`ConnectionAcceptor` はリスナーごとに accept ループを走らせます。TCP に 1 つ、必要なら Unix ドメインソケットに 1 つです。`IoReactor` は受理したディスクリプタすべてを所有する単一のレベルトリガのイベントループで、その背後にある可搬な readiness バックエンドが `reactor/event_multiplexer`、クライアントごとのバッファと書き込みキューを持つのが `ReactorConnection` です。リクエストとレスポンスのフレーミングは、`ReactorConnection` が `protocol_framing.h` の関数を使って行います。`ThreadPool` はコマンドの実行をイベントループから切り離して走らせます。`HttpServer` は独自のワーカースレッドを持つ別のリスナーで、ほとんどのコマンドを JSON のルートとして公開します。`AUTH`、`DEBUG`、実行時変数のコマンド、`CONFIG HELP`、`CONFIG VERIFY` は TCP でのみ使えます。`RateLimiter` は両者の手前に置く任意のクライアント単位のトークンバケットです。
 
-**ディスパッチ**。`command_parser` がリクエスト行を `Command` に変換します。`RequestDispatcher` が認証し、ライフサイクルのゲートを確認し、振り分けます。クエリ以外のコマンドは `src/server/handlers/` の下のハンドラが担当します（`info_handler`、`admin_handler`、`debug_handler`、`dump_handler`、`cache_handler`、`variable_handler`）。`filter_parser` は `filter=` の式を `MetadataFilter` に変換します。
+**ディスパッチ**。`command_parser` がリクエスト行を `Command` に変換します。`RequestDispatcher` が認証し、ライフサイクルのゲートを確認し、振り分けます。クエリ以外のコマンドは `src/server/handlers/` の下のハンドラが担当します（`info_handler`、`admin_handler`、`debug_handler`、`dump_handler`、`cache_handler`、`variable_handler`、`replication_handler`）。`filter_parser` は `filter=` の式を `MetadataFilter` に変換します。
 
 **ドメイン**。`EventStore` はコンテキストごとに、アイテムごとに 1 つの状態を有界の列で保持します。`CoOccurrenceIndex` はその状態から導かれた項目間の関連とアイテムの人気を保持し、状態の変化を差分として適用します。`VectorStore` はベクトルを、`MetadataStore` はフィルタが照合する項目ごとの属性を保持します。`SimilarityEngine` は 4 つすべてを読み、共起検索・ベクトル検索・統合検索に応答します。ANN 索引を所有するのもこのクラスです。
 
@@ -17,6 +17,8 @@ nvecd は単一のプロセスで、すべてのデータをメモリに保持�
 **キャッシュ**。`SimilarityCacheController` がプロセスの生存期間を通じてキャッシュの実体を所有し、有効化・無効化・公開・調整を一手に引き受けます。LRU 本体が `SimilarityCache` で、キーを導出するのが `cache_key_generator`、格納するエントリを圧縮するのが `result_compressor`、そして項目 ID からそれを含むキャッシュキーへの逆引き索引を持ちます。
 
 **ストレージ**。`WriteAheadLog` が各変更を記録します。スナップショットの書き方は `snapshot_fork` と `snapshot_lock` の 2 つで、両者が共有する耐久性ハンドシェイクを `snapshot_session` が所有し、ディスク上の形式が `snapshot_format_v1` です。`wal_codec` は `Command` を WAL のペイロードへ、またその逆へ変換します。スナップショットの読み取りは自由関数（`ReadSnapshotV1`、`VerifySnapshotIntegrity`、`GetSnapshotInfo`）が行い、読み取り用のクラスはありません。
+
+**レプリケーション**。`replication::Manager` がノードの役割と状態ファイルを持ち、役割の変更をすべて実行します。プライマリでは `Source` がレプリケーション用のリスナーを受け持ち、永続化済みの WAL レコードを各レプリカへ流します。レプリカでは `ReplicaLink` がプライマリへ接続し、全体同期を取り込むか、流れてきたレコードを適用します。`resync_decision` は継続、全体同期、拒否のいずれにするかを決めます。`write_admission` は、レプリカでの書き込み、役割の変更中の書き込み、耐久性の失敗後の書き込み、`memory.limit_mb`（`MemoryGuard` が計測します）に達しているときの書き込みを拒否するかを、TCP と HTTP で共通に判断します。運用側の説明は [レプリケーション](./replication.md) にあります。
 
 **スケジューラ**。`SnapshotScheduler` は周期的な fork スナップショットを取り、保持数を守らせます。`DecayScheduler` は共起索引に指数減衰をかけ、無視できるエントリを刈り込みます。
 

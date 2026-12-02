@@ -66,6 +66,7 @@ config.recv_buffer_size = 65536;
 | `timeout_ms` | `uint32_t` | `5000` | send and receive timeout |
 | `recv_buffer_size` | `uint32_t` | `65536` | receive buffer size |
 | `unix_socket_path` | `std::string` | `""` | Unix domain socket path |
+| `readonly_retry_ms` | `uint32_t` | `0` | how long a write refused by a replica or a role change is retried; 0 returns the refusal at once |
 
 A zero `timeout_ms` or `recv_buffer_size` means "unset" and is replaced by the default, in the C++ client and the C API alike.
 
@@ -82,6 +83,8 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 
 When the server sets `security.requirepass`, call `Auth` (or `nvecdclient_auth`) once after connecting and before the first write or admin command. Authentication belongs to the connection, so a reconnect has to repeat it.
 
+`readonly_retry_ms` covers a primary that moves, as described in [Replication](./replication.md#clients-during-a-role-change). A command refused with `READONLY Replica` or `READONLY Role change` makes the client close the connection, wait (50 ms, doubling up to 500 ms), reconnect, repeat the last successful `Auth` and `DEBUG ON` if it was on, and resend. The refusal comes before anything is applied, so the resend cannot apply a write twice. Past the deadline the command fails with `kClientReadOnly` and the client stays disconnected. Other refusals, such as `READONLY Snapshot in progress`, are returned as they are. Over a Unix socket the reconnect reaches the same node, so the retry only helps while that node is changing role. `SetReadOnlyRetryMs` (or `nvecdclient_set_readonly_retry_ms`) changes the value from the next command on.
+
 ## C++ API
 
 `nvecd::client::NvecdClient` is move-constructible and move-assignable, not copyable. A moved-from instance stays valid and destructible: `IsConnected()` reports false, `Disconnect()` does nothing, and every command returns `ErrorCode::kClientNotConnected` rather than dereferencing the implementation it gave away.
@@ -94,6 +97,7 @@ When the server sets `security.requirepass`, call `Auth` (or `nvecdclient_auth`)
 | `Expected<void, Error> Connect()` | success, or a connection error |
 | `void Disconnect()` | — |
 | `bool IsConnected() const` | whether a socket is open |
+| `void SetReadOnlyRetryMs(uint32_t ms)` | — |
 
 The destructor disconnects.
 
@@ -252,7 +256,7 @@ for (const auto& item : result->results) {
 
 `Error::to_string()` renders both together, in the form `[Connection failed (7001)] Connection failed: Connection refused`.
 
-Four error sources are distinguishable by code:
+Five error sources are distinguishable by code:
 
 | Range | Source |
 |---|---|
@@ -260,6 +264,7 @@ Four error sources are distinguishable by code:
 | `kClientNotConnected` (7000), `kClientConnectionFailed` (7001), `kClientSendFailed` (7002), `kClientReceiveFailed` (7003), `kClientTimeout` (7005), `kClientConnectionClosed` (7008) | transport |
 | `kClientServerError` (7010) | the server answered `ERROR`; the message is the server's text |
 | `kClientProtocolError` (7011) | the response did not have the expected shape |
+| `kClientReadOnly` (7012) | the server kept refusing the command as a replica or during a role change until `readonly_retry_ms` ran out; the client is disconnected |
 
 A server-side error keeps the connection usable; a transport error does not, and the client disconnects itself. A protocol error found while a reply is still arriving — the server closing before the reply is complete, or a reply over the 64 MiB limit — also disconnects, because the stream position of the next reply is lost.
 
@@ -324,6 +329,7 @@ void           nvecdclient_destroy(NvecdClient_C* client);
 int            nvecdclient_connect(NvecdClient_C* client);
 void           nvecdclient_disconnect(NvecdClient_C* client);
 int            nvecdclient_is_connected(const NvecdClient_C* client);
+int            nvecdclient_set_readonly_retry_ms(NvecdClient_C* client, uint32_t ms);
 ```
 
 ```c

@@ -200,7 +200,7 @@ The score for `bulb` changed from `1` to `0.9981` when the filter was applied. N
 
 ## Limits
 
-nvecd holds one dataset in the memory of one process. There is no replication, no sharding and no cross-node query, and nothing in the server copies data to another instance. An operator can build a read-only copy by scripting it: `DUMP SAVE` on the source, copy the resulting file, `DUMP LOAD` on the target. That is a manual, point-in-time procedure with no continuous synchronisation behind it — writes that arrive on the source after the save are simply not in the copy.
+nvecd holds one dataset in the memory of each node. Read replicas follow a primary's write-ahead log, so recommendation reads can be spread across them while events go to the primary; a replica answers from the records it has applied, slightly behind the primary. There is no sharding and no cross-node query. See [Replication](../replication.md).
 
 Query cost is set by catalogue size and configuration, not by anything on this page; see [Benchmarks](../benchmarks.md) for what has actually been measured.
 

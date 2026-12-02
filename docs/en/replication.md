@@ -88,7 +88,7 @@ It keeps the history in the state file and clears the source and any unfinished 
 
 A node with the WAL and vector bodies on, but `replication.listen.enable` false, still accepts every `REPLICATION` command and can `FOLLOW` a primary. It accepts no replicas of its own and keeps no WAL for them, so `replication.wal_retain_mb` has no effect there. While such a node is a primary that has never followed anyone, it keeps its replication state in memory and writes no state file, and `replication_history_id` is empty. Its first `FOLLOW` writes the file.
 
-A node without the WAL, or with `wal.include_vectors` false, has no replication. Every `REPLICATION` command answers `ERROR replication is not enabled`, and `INFO` reports it as a primary with no link.
+A node without the WAL, or with `wal.include_vectors` false, cannot replicate. Every `REPLICATION` command answers `ERROR replication is not enabled`, and `INFO` reports it as a primary with no link.
 
 ## Catching up: continue or full sync
 

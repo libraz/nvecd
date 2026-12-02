@@ -166,13 +166,19 @@ bytes ≈ vectors × dimension × 4      (the matrix, float32)
       + vectors × (id length + index overhead)
 ```
 
-The matrix dominates the store as soon as the dimension is more than a few dozen: at dimension 768, a million vectors is about 3 GB of matrix, and everything else in the store is rounding. An ANN index is a separate allocation on top of that. `hnsw` keeps its own copy of every vector (another `vectors × dimension × 4`) plus a norm per vector and the graph's adjacency lists, so an HNSW server needs more than twice the figure above. `ivf` holds the centroids, the inverted lists of ids, and a copy of each vector still waiting in the write buffer. None of this appears in `INFO` or in the memory metrics. Deleting a vector does not shrink the matrix — it sets a tombstone, and the space returns when the store defragments.
+The matrix dominates the store as soon as the dimension is more than a few dozen: at dimension 768, a million vectors is about 3 GB of matrix, and everything else in the store is rounding. An ANN index is a separate allocation on top of that. `hnsw` reads the store's matrix instead of copying it and holds a norm per vector and the graph's adjacency lists. When a vector is replaced, it keeps the old row in a stash until the next rebuild, so the graph keeps routing through it. `ivf` holds the centroids, the inverted lists of ids, and a copy of each vector still waiting in the write buffer. `INFO` reports the index as `ann_index_bytes` and the stash within it as `ann_stash_bytes`. Deleting a vector does not shrink the matrix — it sets a tombstone, and the space returns when the store defragments.
 
 Event memory has no comparable formula, because the co-occurrence index is a map of maps whose width depends on the data. It grows with the number of items that have neighbours, times the neighbour count each has accumulated, and both string keys are stored, plus one state per item per context. `max_neighbors_per_item` is what bounds it.
 
 Cache memory is bounded by `max_memory_mb` and reported exactly by `CACHE STATS`.
 
-Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, but that figure counts only the vector matrix — vectors times dimension times four — so it understates the process. The HTTP metrics endpoint reports `nvecd_memory_bytes`, which sums the event store, the vector store and the co-occurrence index, and excludes the cache. Neither includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
+Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, but that figure counts only the vector matrix — vectors times dimension times four — so it understates the process. The HTTP metrics endpoint reports `nvecd_memory_bytes`, which sums the event store, the vector store and the co-occurrence index, and excludes the cache and the ANN index. Neither includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
+
+### Memory limit
+
+`memory.limit_mb` (default 0, off) caps the process's resident memory. The server samples its RSS once a second. At or above the limit it refuses writes that grow the data (`EVENT ADD`, `EVENT SET`, `VECSET` and `METASET`) with `NOMEMORY Memory limit reached; delete data or raise memory.limit_mb`, or HTTP `507`, until RSS falls to 95% of the limit or below. Deletes (`EVENT DEL`, `VECDEL`, `ITEMDEL`, `CTXDEL`), reads and snapshots are served throughout. While limited, a glibc build asks the allocator to return free pages, once when the limit is reached and every 30 seconds after. `INFO` reports `memory_limit_bytes` and `memory_limited`, `/metrics` reports `nvecd_memory_limit_bytes` and `nvecd_memory_limited`, and `SET memory.limit_mb` changes the limit at runtime.
+
+The check is a sample, so writes in the second before it can take RSS past the limit; set the limit below the memory the machine can give the process. A replica applies replicated records whatever its own limit (see [Replication](./replication.md#limits-and-non-goals)).
 
 ## Monitoring
 
@@ -229,23 +235,9 @@ For memory rather than latency, read `nvecd_memory_bytes` first to see which sid
 
 ## Running on more than one machine
 
-nvecd has no replication, no clustering, no cross-node snapshot sync and no distributed query. A second server is a second independent server, and everything that makes two of them agree is something an operator writes.
+A primary streams its WAL to replicas over a dedicated replication port; [Replication](./replication.md) covers setup, handover and failover. Each replica serves reads from its own copy, so read traffic can be spread across replicas, each answering from the records it has applied; `replication_lag_records` shows how far behind it is. Writes go to the primary only. There is no clustering, sharding or distributed query: every node holds the whole dataset and is sized as one server.
 
-The one pattern that works is to derive a read replica from a snapshot:
-
-```bash
-nvecd-cli DUMP SAVE replica-sync.dmp
-until nvecd-cli DUMP STATUS | grep -A1 'status: completed' | grep -q replica-sync.dmp; do sleep 1; done
-scp /var/lib/nvecd/snapshots/replica-sync.dmp replica:/var/lib/nvecd/snapshots/
-ssh replica nvecd-cli DUMP VERIFY replica-sync.dmp
-ssh replica nvecd-cli DUMP LOAD replica-sync.dmp
-```
-
-Under the default `snapshot.mode: fork`, `DUMP SAVE` returns before the file is complete, so the copy waits until `DUMP STATUS` reports `completed` for that path, and the replica verifies the file before loading it, as [Persistence](./persistence.md) describes for any copy between machines.
-
-What this gives, stated exactly: the replica holds the state as of the moment the snapshot was taken. Every write accepted by the primary since then is missing, and stays missing until the next copy. The staleness window is the interval between copies, and it is on the operator to decide whether the workload tolerates it.
-
-Consequences worth being explicit about. Writes must go to one server; there is no conflict resolution, because there is no protocol between servers in which a conflict could be detected. A `DUMP LOAD` replaces the receiving server's state, so a replica cannot also accept its own writes. `GET /health/ready` returns 503 during the load, so a replica taken out of a load balancer's rotation returns by itself once it is ready. Read-only traffic can be spread across replicas freely — each one is a complete, self-contained copy — as long as the application tolerates different replicas answering from slightly different states.
+A new replica, or one that fell behind past what the primary keeps, receives a full sync, which costs one snapshot on the primary and one load on the replica.
 
 To measure what a snapshot costs on your data, since no benchmark in the repository produces it: time the `DUMP SAVE` round trip and read the resulting file's size.
 

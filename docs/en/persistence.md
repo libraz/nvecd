@@ -266,7 +266,7 @@ A path supplied to any `DUMP` subcommand is rejected outright if it contains `..
 
 ## Backups and copying state between machines
 
-nvecd has no replication, no snapshot synchronization between nodes and no clustering. Moving state between machines is something an operator scripts from outside:
+A replica kept current by [Replication](./replication.md) copies state continuously. To move a dataset to a machine that is not a replica, or to keep a copy outside the replica set, script it from outside:
 
 ```bash
 nvecd-cli -h source-host DUMP SAVE transfer.nvec

@@ -145,7 +145,7 @@ The `DEL` took back the `8550` that Alice's two clips had contributed, and `nega
 
 The write-ahead log is disabled by default, and a feed generating writes continuously loses everything since the last snapshot on an unclean stop. Enabling `wal.enabled` appends every accepted write to the log before it is acknowledged (a `VECSET` without its vector when `wal.include_vectors` is off); `wal.sync_on_write` and `wal.sync_interval_ms` set how much of that is traded back for throughput.
 
-There is no replication and no sharding: one dataset, one process, one node. An operator can build a read-only copy by scripting `DUMP SAVE`, copying the file, then `DUMP LOAD` on the target instance, but that is a point-in-time procedure with nothing continuous behind it, and writes arriving on the source after the save are not in the copy.
+There is no sharding: every node holds the one dataset. Read replicas follow the primary's write-ahead log and serve feed reads, each answering from the events it has applied, so a just-recorded event reaches a replica's results a little after the primary's. Events go to the primary. See [Replication](../replication.md).
 
 This guide quotes no throughput or latency figure, because the numbers depend entirely on the shape of the traffic and the machine. [Benchmarks](../benchmarks.md) records what has been measured and on what hardware.
 

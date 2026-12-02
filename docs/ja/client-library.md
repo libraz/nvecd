@@ -66,6 +66,7 @@ config.recv_buffer_size = 65536;
 | `timeout_ms` | `uint32_t` | `5000` | 送受信のタイムアウト |
 | `recv_buffer_size` | `uint32_t` | `65536` | 受信バッファのサイズ |
 | `unix_socket_path` | `std::string` | `""` | Unix ドメインソケットのパス |
+| `readonly_retry_ms` | `uint32_t` | `0` | レプリカや役割の切り替えで拒否された書き込みを再試行する時間。0 なら拒否をすぐ返す |
 
 `timeout_ms` と `recv_buffer_size` が 0 の場合は「未設定」として扱われ、C++ クライアントでも C API でも既定値に置き換えられます。
 
@@ -82,6 +83,8 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 
 サーバーが `security.requirepass` を設定している場合、接続後かつ最初の書き込みや管理コマンドの前に `Auth`（または `nvecdclient_auth`）を 1 回呼びます。認証は接続に属するため、再接続したときは呼び直す必要があります。
 
+`readonly_retry_ms` は、プライマリが移る場合に備えるものです（[レプリケーション](./replication.md#役割の切り替え中のクライアント)を参照）。コマンドが `READONLY Replica` か `READONLY Role change` で拒否されると、クライアントは接続を閉じ、待ち（50 ms から始めて 500 ms まで倍にしていく）、接続し直し、直前に成功した `Auth` と、有効だった場合は `DEBUG ON` を繰り返してから、コマンドを再送します。拒否は何かが適用される前に起きるので、再送で書き込みが二重に適用されることはありません。期限を過ぎるとコマンドは `kClientReadOnly` で失敗し、クライアントは切断されたままになります。`READONLY Snapshot in progress` など他の拒否はそのまま返します。Unix ソケットでは再接続先が同じノードなので、再試行が役に立つのは、そのノードが役割を切り替えている途中の間だけです。`SetReadOnlyRetryMs`（または `nvecdclient_set_readonly_retry_ms`）で、次のコマンドから値を変えられます。
+
 ## C++ API
 
 `nvecd::client::NvecdClient` はムーブ構築・ムーブ代入が可能で、コピーはできません。ムーブ元のインスタンスは有効なまま破棄可能です。`IsConnected()` は false を返し、`Disconnect()` は何もせず、すべてのコマンドは譲り渡した実装を参照するのではなく `ErrorCode::kClientNotConnected` を返します。
@@ -94,6 +97,7 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 | `Expected<void, Error> Connect()` | 成功、または接続エラー |
 | `void Disconnect()` | — |
 | `bool IsConnected() const` | ソケットが開いているか |
+| `void SetReadOnlyRetryMs(uint32_t ms)` | — |
 
 デストラクタは切断します。
 
@@ -252,7 +256,7 @@ for (const auto& item : result->results) {
 
 `Error::to_string()` は両方をまとめて `[Connection failed (7001)] Connection failed: Connection refused` の形で描画します。
 
-エラーの発生源はコードで 4 つに区別できます。
+エラーの発生源はコードで 5 つに区別できます。
 
 | 範囲 | 発生源 |
 |---|---|
@@ -260,6 +264,7 @@ for (const auto& item : result->results) {
 | `kClientNotConnected`（7000）、`kClientConnectionFailed`（7001）、`kClientSendFailed`（7002）、`kClientReceiveFailed`（7003）、`kClientTimeout`（7005）、`kClientConnectionClosed`（7008） | 転送層 |
 | `kClientServerError`（7010） | サーバーが `ERROR` を返した。メッセージはサーバーのテキスト |
 | `kClientProtocolError`（7011） | 応答が期待した形でなかった |
+| `kClientReadOnly`（7012） | サーバーが、レプリカとして、または役割の切り替え中として、`readonly_retry_ms` が尽きるまでコマンドを拒否し続けた。クライアントは切断される |
 
 サーバー側のエラーでは接続は使えるままです。転送層のエラーではそうならず、クライアントは自分で切断します。応答の受信中に見つかったプロトコルエラー、つまり応答が完結する前にサーバーが接続を閉じた場合と、応答が 64 MiB の上限を超えた場合も切断します。次の応答がストリームのどこから始まるかが分からなくなるためです。
 
@@ -324,6 +329,7 @@ void           nvecdclient_destroy(NvecdClient_C* client);
 int            nvecdclient_connect(NvecdClient_C* client);
 void           nvecdclient_disconnect(NvecdClient_C* client);
 int            nvecdclient_is_connected(const NvecdClient_C* client);
+int            nvecdclient_set_readonly_retry_ms(NvecdClient_C* client, uint32_t ms);
 ```
 
 ```c

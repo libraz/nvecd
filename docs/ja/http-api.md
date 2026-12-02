@@ -49,12 +49,17 @@ network:
 | `POST` | `/dump/verify` | `DUMP VERIFY` | 管理 |
 | `POST` | `/dump/info` | `DUMP INFO` | 管理 |
 | `GET` | `/dump/status` | `DUMP STATUS` | 管理 |
+| `GET` | `/replication/status` | `REPLICATION STATUS` | 読み取り |
+| `POST` | `/replication/follow` | `REPLICATION FOLLOW` | 管理 |
+| `POST` | `/replication/promote` | `REPLICATION PROMOTE` | 管理 |
+| `POST` | `/replication/handover` | `REPLICATION HANDOVER` | 管理 |
 | `POST` | `/debug/on` | `DEBUG ON` | 読み取り |
 | `POST` | `/debug/off` | `DEBUG OFF` | 読み取り |
 | `GET` | `/health` | — | なし |
 | `GET` | `/health/live` | — | なし |
 | `GET` | `/health/ready` | — | なし |
 | `GET` | `/health/detail` | — | なし |
+| `GET` | `/health/primary` | — | なし |
 | `GET` | `/metrics` | — | なし |
 
 この表にないパス、および登録済みのパスに誤ったメソッドで到達した場合は `404` を返します。
@@ -67,7 +72,7 @@ network:
 
 `GET /context` は読み取りルートなので、`POST /rec` と同じく資格情報なしで利用できます。`POST /rec` の `explain` は、同じ状態から選ばれたシードのアイテムを示します。
 
-対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`DELETE /context`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status` です。
+対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`DELETE /context`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status`、`POST /replication/follow`、`POST /replication/promote`、`POST /replication/handover` です。
 
 資格情報の形は 2 つ受け付けます。
 
@@ -97,15 +102,18 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `204` | CORS プリフライト（`OPTIONS`） |
 | `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、識別子をクエリ文字列から読むルートでのクエリ文字列の不正、識別子をクエリ文字列とボディの両方で指定した場合、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`seeds`・`explain` の値 |
 | `401` | 対象ルートで資格情報がない、または誤っている |
-| `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
+| `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
 | `404` | 未知のルートまたはメソッド、`/sim` の `vectors` モードでの未知のアイテム ID（`fusion` モードでは、共起の候補もないとき）、スナップショットや設定ファイルが見つからない。`events` モードの `/sim` は、見たことのないアイテムに `200` と空の結果を返します。このモードはベクトルストアを参照しないためです |
-| `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み |
+| `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`） |
 | `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `413` | リクエストボディが `performance.max_query_length` より大きい |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過 |
 | `500` | その他のハンドラエラー |
-| `503` | サーバーが読み込み中、lock モードのスナップショットがストアを掴んでいる間またはパーシステンスのフェイルストップ後の書き込みルート（`error` の文字列は TCP の `READONLY` メッセージと同じ）、WAL が受け付けられなかった書き込み、あるいはサーバーのシャットダウン中に拒否されたスナップショットの保存・読み込み |
+| `502` | `/replication/follow` がプライマリに届かなかった（`cannot connect`） |
+| `503` | サーバーが読み込み中、lock モードのスナップショットがストアを掴んでいる間またはパーシステンスのフェイルストップ後の書き込みルート（`error` の文字列は TCP の `READONLY` メッセージと同じ）、WAL が受け付けられなかった書き込み、あるいはサーバーのシャットダウン中に拒否されたスナップショットの保存・読み込み。レプリカでの、または役割の変更中の書き込みと `/dump/load` には `Retry-After: 1` を付けて返す（`READONLY Replica` の後は接続も閉じる） |
+| `504` | `/replication/handover` がタイムアウトしたか、unresolved で終わった |
+| `507` | ノードが `memory.limit_mb` に達している間の、データを増やす書き込み（`NOMEMORY`） |
 
 ハンドラのエラーはメッセージ文字列を見るのではなく型付きのエラーコードから対応付けられるため、同じ失敗はどのルートでも同じステータスになります。対応は、アイテムやファイルが見つからない条件が `404`、引数・解析・次元・`top_k`・イベントスコアのエラーが `400`、権限拒否が `403`、並行するスナップショット操作が `409`、`ITEMDEL` で削除したアイテムへの登録系の書き込みが `410`、使えないスナップショットファイルが `422`、WAL の書き込み・ローテーション・未オープンのエラーとシャットダウン中に拒否されたスナップショット操作が `503`、それ以外が `500` です。
 
@@ -398,6 +406,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
     "metaset": {"calls": 0, "failed": 0},
     "other": {"calls": 0, "failed": 0},
     "rec": {"calls": 0, "failed": 0},
+    "replication": {"calls": 0, "failed": 0},
     "sim": {"calls": 0, "failed": 0},
     "top": {"calls": 0, "failed": 0},
     "vecdel": {"calls": 0, "failed": 0},
@@ -417,9 +426,13 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
     "sweep_removed": 0
   },
   "memory": {
+    "ann_index_bytes": 0,
+    "ann_stash_bytes": 0,
     "available_system_memory": 76718260224,
     "available_system_memory_human": "71.4GB",
     "memory_health": "HEALTHY",
+    "memory_limit_bytes": 0,
+    "memory_limited": 0,
     "peak_memory_bytes": 12189696,
     "peak_memory_human": "11.6MB",
     "process_rss": 12189696,
@@ -436,6 +449,24 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
     "used_memory_stores_bytes": 1664,
     "used_memory_vectors": "416B"
   },
+  "replication": {
+    "replicas": [],
+    "replication_applied_sequence": 0,
+    "replication_config_mismatch": 0,
+    "replication_full_syncs": 0,
+    "replication_handover_state": "none",
+    "replication_history_id": "",
+    "replication_lag_ms": 0,
+    "replication_lag_records": 0,
+    "replication_last_handover_result": "",
+    "replication_link_state": "none",
+    "replication_records_skipped": 0,
+    "replication_replicas": 0,
+    "replication_source": "",
+    "role": "primary",
+    "wal_durable_sequence": 0,
+    "wal_sequence": 0
+  },
   "server": "nvecd",
   "stores": {
     "co_index": {"tracked_ids": 0},
@@ -450,7 +481,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 }
 ```
 
-`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。 `maintenance` は TCP の `INFO` の `# Maintenance` セクションと同じ名前で同じ値を持ち、各項目の意味は [protocol.md](./protocol.md) で説明します。`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`co_pairs` は有向の辺の数、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。`stores.event_store.total_events` は、状態を変えたイベントの数です。
+`total_requests` と `total_commands_processed` は同じカウンタを 2 つの名前で運んでいます。`memory.used_memory_bytes` は TCP の `INFO` と同じくベクトル行列だけを数えます。`memory.used_memory_stores_bytes` は `used_memory_events`、`used_memory_vectors`、`used_memory_co_occurrence` として示される 3 つのストアの合計です。`commandstats` は TCP の `INFO` の `# Commandstats` セクションと同じコマンドグループ別の呼び出し数と失敗数を、`wal_replay_records_skipped` は同じ件数を運びます。`process_rss*` の一群はプロセスのメモリ情報が読める場合にだけ、`*_system_memory*` の一群はシステムのメモリ情報が読める場合にだけ現れます。`stores.event_store.deleted_items` と `deleted_item_events_dropped` は、TCP の `INFO` の同名の行と同じ値です。`stores` の下のエントリは、そのストアが存在する場合にだけ現れます。キャッシュが接続されていない場合、`cache` は `{"enabled": false}` だけになります。 `maintenance` は TCP の `INFO` の `# Maintenance` セクションと同じ名前で同じ値を持ち、各項目の意味は [protocol.md](./protocol.md) で説明します。`decay_last_duration_ms` は直近の減衰が共起索引の排他ロックを握っていた時間、`co_pairs` は有向の辺の数、`snapshot_last_size_bytes` と `snapshot_last_duration_ms` は直近に成功したスナップショットの値です（初回の前は 0）。`stores.event_store.total_events` は、状態を変えたイベントの数です。`memory.ann_index_bytes`、`ann_stash_bytes`、`memory_limit_bytes`、`memory_limited` は、TCP の `INFO` の同名の行と同じ値です。`replication` は `# Replication` セクションのキーを持ち、レプリカごとの行は配列 `replicas` になります。[レプリケーション](./replication.md#監視)を参照してください。
 
 ### `GET /config`
 
@@ -656,9 +687,9 @@ JSON オブジェクトでないボディも `400` です。
 
 ## ヘルスチェック
 
-4 つあり、いずれも資格情報による認証の対象外で、コマンドとしても計上されません。4 つのプローブと `/metrics` の 5 つのルートが、`network.monitoring_allow_cidrs` の許可の対象です。これらには、[メトリクス](#メトリクス)に記載したアドレスの検査が先に適用されます。
+5 つあり、いずれも資格情報による認証の対象外で、コマンドとしても計上されません。5 つのプローブと `/metrics` の 6 つのルートが、`network.monitoring_allow_cidrs` の許可の対象です。これらには、[メトリクス](#メトリクス)に記載したアドレスの検査が先に適用されます。
 
-`GET /health` — 素朴な生存確認で、リスナーが受け付けるアドレスには `200` を返します。`network.allow_cidrs` の外側かつ `network.monitoring_allow_cidrs` の外側の送信元には、ハンドラが動く前に `403` を返します。ほかの 3 つのプローブと `/metrics` も同じです。
+`GET /health` — 素朴な生存確認で、リスナーが受け付けるアドレスには `200` を返します。`network.allow_cidrs` の外側かつ `network.monitoring_allow_cidrs` の外側の送信元には、ハンドラが動く前に `403` を返します。ほかの 4 つのプローブと `/metrics` も同じです。
 
 ```json
 {"status":"ok","timestamp":1788427653}
@@ -700,11 +731,25 @@ JSON オブジェクトでないボディも `400` です。
 
 最上位の `status` はスナップショット読み込み中が `degraded`、それ以外が `healthy` です。`components.server.status` は同じ条件で `loading` または `ready` になります。ストアが接続されていないコンポーネントは `components` から省かれます。
 
+`GET /health/primary` — 書き込みの振り分け用のプローブです。書き込みを受けるノードでは `200` を返します。
+
+```json
+{"status":"primary","timestamp":1788427653}
+```
+
+それ以外のノードでは、`reason` に `replica`、`role change in progress`、`durability failed` のいずれかを入れて `503` を返します。
+
+```json
+{"reason":"replica","status":"not_primary","timestamp":1788427653}
+```
+
+メモリの上限に達したノードや lock モードで保存しているノードも `200` のままです。書き込みを受けられるのはそのノードだけだからです。書き込み用の仮想 IP やロードバランサーはこのプローブに向けます。[レプリケーション](./replication.md#監視)を参照してください。
+
 ## メトリクス
 
 `GET /metrics` は Prometheus のテキスト表現形式を、コンテンツタイプ `text/plain; version=0.0.4; charset=utf-8` で返します。
 
-リクエストは、送信元アドレスが `network.allow_cidrs` に入っていれば受け付けられます。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` では、`network.monitoring_allow_cidrs` に入っているアドレスも受け付けられます。これにより、監視のホストは、検索や読み取りを許されないまま取得できます。リストは既定で空で、その場合は `allow_cidrs` だけが効きます。`POST /metrics`、末尾にスラッシュを付けたパス、`OPTIONS` はこの 5 つのルートに含まれないので、`monitoring_allow_cidrs` にだけ入っている送信元には `403` を返します。検索・書き込み・内省の各ルートでも同じです。このリストは TCP ポートと Unix ソケットには適用されません。広い範囲を入れると、その範囲のすべてのアドレスにプローブとメトリクスの値が見えます。
+リクエストは、送信元アドレスが `network.allow_cidrs` に入っていれば受け付けられます。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では、`network.monitoring_allow_cidrs` に入っているアドレスも受け付けられます。これにより、監視のホストは、検索や読み取りを許されないまま取得できます。リストは既定で空で、その場合は `allow_cidrs` だけが効きます。`POST /metrics`、末尾にスラッシュを付けたパス、`OPTIONS` はこの 6 つのルートに含まれないので、`monitoring_allow_cidrs` にだけ入っている送信元には `403` を返します。検索・書き込み・内省の各ルートでも同じです。このリストは TCP ポートと Unix ソケットには適用されません。広い範囲を入れると、その範囲のすべてのアドレスにプローブとメトリクスの値が見えます。
 
 ```yaml
 network:
@@ -819,6 +864,70 @@ nvecd_snapshot_last_size_bytes 0
 # TYPE nvecd_snapshot_last_duration_seconds gauge
 nvecd_snapshot_last_duration_seconds 0
 
+# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)
+# TYPE nvecd_memory_limit_bytes gauge
+nvecd_memory_limit_bytes 0
+
+# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)
+# TYPE nvecd_memory_limited gauge
+nvecd_memory_limited 0
+
+# HELP nvecd_ann_index_bytes Memory held by the ANN index structure
+# TYPE nvecd_ann_index_bytes gauge
+nvecd_ann_index_bytes 0
+
+# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors
+# TYPE nvecd_ann_stash_bytes gauge
+nvecd_ann_stash_bytes 0
+
+# HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)
+# TYPE nvecd_replication_role gauge
+nvecd_replication_role 1
+
+# HELP nvecd_wal_sequence Last sequence written to the WAL
+# TYPE nvecd_wal_sequence gauge
+nvecd_wal_sequence 0
+
+# HELP nvecd_wal_durable_sequence Last WAL sequence known to be on disk
+# TYPE nvecd_wal_durable_sequence gauge
+nvecd_wal_durable_sequence 0
+
+# HELP nvecd_replication_applied_sequence Last primary sequence this replica applied
+# TYPE nvecd_replication_applied_sequence gauge
+nvecd_replication_applied_sequence 0
+
+# HELP nvecd_replication_lag_records Records this replica is behind the primary
+# TYPE nvecd_replication_lag_records gauge
+nvecd_replication_lag_records 0
+
+# HELP nvecd_replication_lag_ms Milliseconds since this replica was last caught up
+# TYPE nvecd_replication_lag_ms gauge
+nvecd_replication_lag_ms 0
+
+# HELP nvecd_replication_replicas Replicas connected to this primary
+# TYPE nvecd_replication_replicas gauge
+nvecd_replication_replicas 0
+
+# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)
+# TYPE nvecd_replication_link_up gauge
+nvecd_replication_link_up 0
+
+# HELP nvecd_replication_config_mismatch A replica reports a different events configuration
+# TYPE nvecd_replication_config_mismatch gauge
+nvecd_replication_config_mismatch 0
+
+# HELP nvecd_replication_records_skipped_total Replicated records skipped for the same reasons startup replay skips them
+# TYPE nvecd_replication_records_skipped_total counter
+nvecd_replication_records_skipped_total 0
+
+# HELP nvecd_replication_full_syncs_total Full syncs loaded or served since start
+# TYPE nvecd_replication_full_syncs_total counter
+nvecd_replication_full_syncs_total 0
+
+# HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)
+# TYPE nvecd_replication_handover_unresolved gauge
+nvecd_replication_handover_unresolved 0
+
 # HELP nvecd_cache_queries_total Total cache queries
 # TYPE nvecd_cache_queries_total counter
 nvecd_cache_queries_total 0
@@ -865,6 +974,22 @@ nvecd_cache_memory_bytes 0
 | `nvecd_context_states_evicted_total` | counter | `events.ctx_buffer_size` で捨てた item の状態の数（`INFO` の `context_states_evicted`） |
 | `nvecd_snapshot_last_size_bytes` | gauge | 直近に成功したスナップショットの大きさ。初回の前は 0（`INFO` の `snapshot_last_size_bytes`） |
 | `nvecd_snapshot_last_duration_seconds` | gauge | そのスナップショットの所要時間（`INFO` の `snapshot_last_duration_ms` はミリ秒） |
+| `nvecd_memory_limit_bytes` | gauge | `memory.limit_mb` をバイトにした値。上限が無ければ 0（`INFO` の `memory_limit_bytes`） |
+| `nvecd_memory_limited` | gauge | メモリの上限でデータを増やす書き込みを拒否している間は 1（`INFO` の `memory_limited`） |
+| `nvecd_ann_index_bytes` | gauge | ANN 索引のメモリ。索引が無ければ 0（`INFO` の `ann_index_bytes`） |
+| `nvecd_ann_stash_bytes` | gauge | そのうち、置き換えられたベクトルの古い行を次の再構築まで持っている部分（`INFO` の `ann_stash_bytes`） |
+| `nvecd_replication_role` | gauge | プライマリでは 1、レプリカでは 0（`INFO` の `role`） |
+| `nvecd_wal_sequence` | gauge | WAL に書いた最後のシーケンス。WAL が無ければ 0（`INFO` の `wal_sequence`） |
+| `nvecd_wal_durable_sequence` | gauge | ディスクにあると分かっている最後の WAL シーケンス（`INFO` の `wal_durable_sequence`） |
+| `nvecd_replication_applied_sequence` | gauge | レプリカが最後に適用したレコード（`INFO` の `replication_applied_sequence`） |
+| `nvecd_replication_lag_records` | gauge | プライマリが永続化したが、このレプリカがまだ適用していないレコードの数（`INFO` の `replication_lag_records`） |
+| `nvecd_replication_lag_ms` | gauge | このレプリカが永続化済みのレコードを最後にすべて持っていた時点からのミリ秒（`INFO` の `replication_lag_ms`） |
+| `nvecd_replication_replicas` | gauge | このプライマリに接続しているレプリカの数（`INFO` の `replication_replicas`） |
+| `nvecd_replication_link_up` | gauge | レプリカのリンクが `streaming` の間は 1 |
+| `nvecd_replication_config_mismatch` | gauge | 接続中の相手とイベント設定が異なる間は 1（`INFO` の `replication_config_mismatch`） |
+| `nvecd_replication_records_skipped_total` | counter | 起動時の再生と同じ理由で飛ばした、複製されたレコードの数（`INFO` の `replication_records_skipped`） |
+| `nvecd_replication_full_syncs_total` | counter | 起動以降に受けた、または送った全体同期の数（`INFO` の `replication_full_syncs`） |
+| `nvecd_replication_handover_unresolved` | gauge | `replication_handover_state` が `unresolved` の間は 1 |
 | `nvecd_cache_queries_total` | counter | キャッシュ参照回数 |
 | `nvecd_cache_hits_total` | counter | キャッシュヒット数 |
 | `nvecd_cache_misses_total` | counter | キャッシュミス数 |
@@ -872,7 +997,7 @@ nvecd_cache_memory_bytes 0
 | `nvecd_cache_entries` | gauge | 現在保持しているエントリ数 |
 | `nvecd_cache_memory_bytes` | gauge | キャッシュの使用メモリ |
 
-保守系の 10 メトリクス（`nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*`）は常に現れます。
+保守系の 10 メトリクス（`nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*`）、メモリの上限と ANN の 4 メトリクス、レプリケーションと WAL の 12 メトリクスは常に現れます。レプリケーションの無いノードは `nvecd_replication_role 1` と 0 を報告します。[レプリケーション](./replication.md#監視)を参照してください。
 
 ストア系の 5 メトリクスはそのストアが接続されている場合にだけ、キャッシュ系の 6 メトリクスはキャッシュが接続されている場合にだけ現れます。キャッシュを無効にした状態でスクレイプすると `nvecd_cache_*` の系列はひとつもないため、ダッシュボードはその状態を許容する必要があります。
 
