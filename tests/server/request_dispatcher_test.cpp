@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <limits>
 #include <memory>
@@ -993,6 +994,119 @@ TEST_F(RequestDispatcherTest, DebugModeAppendsDebugBlockToSim) {
   EXPECT_NE(after.find("# DEBUG"), std::string::npos);
   EXPECT_NE(after.find("query_time_us:"), std::string::npos);
   EXPECT_NE(after.find("mode: vectors"), std::string::npos);
+}
+
+// ============================================================================
+// Ranking options: exploration rows and the popularity generation
+// ============================================================================
+
+namespace {
+
+/// A context whose one seed sits at (1, 0): near1 and near2 are its two nearest neighbours,
+/// cold is farther away (cosine 1/sqrt(2)), and none of the three has any popularity.
+void SeedExploreScenario(const std::function<std::string(const std::string&)>& dispatch) {
+  ASSERT_EQ(dispatch("EVENT user ADD seed 10\r\n"), "OK EVENT\r\n");
+  for (const char* request :
+       {"VECSET seed 1 0\r\n", "VECSET near1 1 0.1\r\n", "VECSET near2 1 0.2\r\n", "VECSET cold 1 1\r\n"}) {
+    ASSERT_EQ(dispatch(request).rfind("OK", 0), 0U) << request;
+  }
+}
+
+}  // namespace
+
+TEST_F(RequestDispatcherTest, MinScoreLeavesExploredRowsAlone) {
+  SeedExploreScenario([this](const std::string& request) { return Dispatch(request); });
+
+  // top_k 2 with ratio 0.5 reserves one slot: near1 stays, near2 is cut, cold is explored.
+  const auto kept = Dispatch("REC user 2 using=vectors min_score=0.9 explore=0.5:0\r\n");
+  EXPECT_EQ(kept.rfind("OK RESULTS 1\r\nnear1 ", 0), 0U) << kept;
+  EXPECT_EQ(kept.find("near2"), std::string::npos) << kept;
+  EXPECT_NE(kept.find("\r\n# EXPLORE 1\r\ncold 0.7071\r\n"), std::string::npos) << kept;
+
+  // A threshold above every score empties the main rows and still leaves the explored row.
+  const auto emptied = Dispatch("REC user 2 using=vectors min_score=0.999 explore=0.5:0\r\n");
+  EXPECT_EQ(emptied, "OK RESULTS 0\r\n# EXPLORE 1\r\ncold 0.7071\r\n");
+}
+
+TEST_F(RequestDispatcherTest, ExploreBlockFollowsExplain) {
+  ConnectionContext conn_ctx;
+  conn_ctx.authenticated = true;
+  SeedExploreScenario([this, &conn_ctx](const std::string& request) { return Dispatch(request, conn_ctx); });
+  ASSERT_EQ(Dispatch("DEBUG ON\r\n", conn_ctx), "OK DEBUG_ON\r\n");
+
+  const auto response = Dispatch("REC user 2 using=vectors explain=on explore=0.5:0\r\n", conn_ctx);
+  ASSERT_EQ(response.rfind("OK RESULTS 1\r\nnear1 ", 0), 0U) << response;
+  const size_t explain = response.find("\r\n# EXPLAIN 1\r\nnear1 ");
+  const size_t explore = response.find("\r\n# EXPLORE 1\r\ncold 0.7071\r\n");
+  const size_t debug = response.find("\r\n# DEBUG 4\r\n");
+  ASSERT_NE(explain, std::string::npos) << response;
+  ASSERT_NE(explore, std::string::npos) << response;
+  ASSERT_NE(debug, std::string::npos) << response;
+  EXPECT_LT(explain, explore);
+  EXPECT_LT(explore, debug);
+  // DEBUG counts the main rows only.
+  EXPECT_NE(response.find("candidates: 1\r\nresults: 1\r\n"), std::string::npos) << response;
+
+  // The block is present whenever the request carried explore=, with no row to report too.
+  EXPECT_EQ(Dispatch("REC nobody 5 explore=0.5:0\r\n"), "OK RESULTS 0\r\n# EXPLORE 0\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5 explain=on explore=0:0\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n# EXPLORE 0\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\n");
+  const auto without = Dispatch("REC user 2 using=vectors explain=on\r\n");
+  EXPECT_EQ(without.find("# EXPLORE"), std::string::npos) << without;
+}
+
+TEST_F(RequestDispatcherTest, NormalizedSimMissesAfterAPopularityOnlyChange) {
+  nvecd::cache::CachePolicy item_policy;
+  item_policy.enabled = true;
+  cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
+  // outside is in the query's row but below the cached top 2, so no cached row names it.
+  ASSERT_TRUE(co_index_->SetScore("query", "near1", 10.0).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "near2", 9.0).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "outside", 1.0).has_value());
+
+  const auto warm = Dispatch("SIM query 2 using=events events_norm=popularity\r\n");
+  ASSERT_EQ(warm.rfind("OK RESULTS 2\r\n", 0), 0U) << warm;
+  ASSERT_EQ(warm.find("outside"), std::string::npos) << warm;
+  ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
+
+  // A new context holding only outside changes its popularity and no edge.
+  const auto edges = co_index_->GetGeneration();
+  const auto popularity = co_index_->GetPopularityGeneration();
+  ASSERT_EQ(Dispatch("EVENT solo ADD outside 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(co_index_->GetGeneration(), edges);
+  ASSERT_GT(co_index_->GetPopularityGeneration(), popularity);
+
+  const auto hits_before = cache_->GetStatistics().cache_hits;
+  EXPECT_EQ(Dispatch("SIM query 2 using=events events_norm=popularity\r\n").rfind("OK RESULTS 2\r\n", 0), 0U);
+  EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
+}
+
+TEST_F(RequestDispatcherTest, RawSimSurvivesAPopularityOnlyChange) {
+  nvecd::cache::CachePolicy item_policy;
+  item_policy.enabled = true;
+  cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
+  ASSERT_TRUE(co_index_->SetScore("query", "near1", 10.0).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "near2", 9.0).has_value());
+  ASSERT_TRUE(co_index_->SetScore("query", "outside", 1.0).has_value());
+
+  for (const char* request : {"SIM query 2 using=events\r\n", "SIM query 2 using=events events_norm=none\r\n"}) {
+    const auto warm = Dispatch(request);
+    ASSERT_EQ(warm.rfind("OK RESULTS 2\r\n", 0), 0U) << request << warm;
+    ASSERT_EQ(warm.find("outside"), std::string::npos) << request << warm;
+  }
+
+  const auto edges = co_index_->GetGeneration();
+  const auto popularity = co_index_->GetPopularityGeneration();
+  ASSERT_EQ(Dispatch("EVENT solo ADD outside 10\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(co_index_->GetGeneration(), edges);
+  ASSERT_GT(co_index_->GetPopularityGeneration(), popularity);
+
+  // The default and the explicit none are one query, so both hit the one entry.
+  for (const char* request : {"SIM query 2 using=events\r\n", "SIM query 2 using=events events_norm=none\r\n"}) {
+    const auto hits_before = cache_->GetStatistics().cache_hits;
+    EXPECT_EQ(Dispatch(request).rfind("OK RESULTS 2\r\n", 0), 0U) << request;
+    EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1) << request;
+  }
 }
 
 // ============================================================================

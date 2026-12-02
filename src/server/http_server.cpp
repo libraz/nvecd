@@ -1531,8 +1531,10 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(
-      req, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain"}, "SIM");
+  auto body = ReadBody(req,
+                       {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain",
+                        "events_norm", "fusion"},
+                       "SIM");
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -1583,6 +1585,11 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
   command.adaptive = *adaptive;
+
+  if (auto ranking = RankingFields(*body, command); !ranking) {
+    SendFailure(res, ranking.error());
+    return;
+  }
 
   if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
     SendFailure(res, shared.error());
@@ -1675,7 +1682,7 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
 
   auto body = ReadBody(req,
                        {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen", "exclude",
-                        "diversify", "explain"},
+                        "diversify", "explain", "events_norm", "fusion", "explore"},
                        "REC");
   if (!body) {
     SendFailure(res, body.error());
@@ -1739,6 +1746,16 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
   }
   command.exclude_seen = exclude_seen->value_or(true);
 
+  if (auto ranking = RankingFields(*body, command); !ranking) {
+    SendFailure(res, ranking.error());
+    return;
+  }
+
+  if (auto explore = ExploreField(*body, command); !explore) {
+    SendFailure(res, explore.error());
+    return;
+  }
+
   if (auto shared = SharedSearchFields(*body, command, similarity_config.max_top_k); !shared) {
     SendFailure(res, shared.error());
     return;
@@ -1751,6 +1768,10 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
   }
 
   json response = ModeSearchResponse(*outcome, command.mode);
+  // The key follows the request, not the rows: an explore with no explored row still answers [].
+  if (command.explore.has_value()) {
+    response["explored"] = SearchResultsJson(outcome->explored, {});
+  }
   SendJson(res, kHttpOk, response);
 }
 

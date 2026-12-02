@@ -103,6 +103,9 @@ struct SearchOutcome {
 
   /// Per-row score breakdown aligned 1:1 with results; empty unless explain was requested.
   std::vector<similarity::ScoreBreakdown> explain;
+
+  /// REC exploration rows, never cut by min_score and not counted by DEBUG.
+  std::vector<std::pair<std::string, float>> explored;
 };
 
 /**

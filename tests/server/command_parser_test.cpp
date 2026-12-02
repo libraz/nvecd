@@ -796,6 +796,99 @@ TEST(CommandParserTest, TopRefusesMinScoreUsingAdaptiveAndExplain) {
   EXPECT_EQ(explain.error().message(), "explain option is not supported");
 }
 
+TEST(CommandParserTest, RankingOptionsBelongToSimAndRec) {
+  for (const char* request :
+       {"SIM item1 5 events_norm=popularity fusion=rrf", "REC user1 5 events_norm=popularity fusion=rrf"}) {
+    auto result = ParseCommand(request);
+    ASSERT_TRUE(result.has_value()) << request << ": " << result.error().message();
+    EXPECT_EQ(result->events_norm, "popularity") << request;
+    EXPECT_EQ(result->fusion, "rrf") << request;
+  }
+  for (const char* option : {"events_norm=popularity", "fusion=rrf"}) {
+    auto simv = ParseCommand(std::string("SIMV 5 ") + option + " 1 0 0");
+    ASSERT_FALSE(simv.has_value()) << option;
+    EXPECT_EQ(simv.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(simv.error().message(), std::string("Invalid SIMV option: ") + option);
+    auto top = ParseCommand(std::string("TOP 5 ") + option);
+    ASSERT_FALSE(top.has_value()) << option;
+    EXPECT_EQ(top.error().message(), std::string("Invalid TOP option: ") + option);
+  }
+
+  // Defaults hold without the options, and the last repeated value wins.
+  auto bare = ParseCommand("SIM item1 5");
+  ASSERT_TRUE(bare.has_value());
+  EXPECT_EQ(bare->events_norm, "none");
+  EXPECT_EQ(bare->fusion, "linear");
+  auto repeated = ParseCommand("SIM item1 5 fusion=rrf fusion=linear events_norm=popularity events_norm=none");
+  ASSERT_TRUE(repeated.has_value());
+  EXPECT_EQ(repeated->fusion, "linear");
+  EXPECT_EQ(repeated->events_norm, "none");
+
+  // Values are exact lowercase; the messages come from the shared validators.
+  auto upper = ParseCommand("SIM item1 5 fusion=RRF");
+  ASSERT_FALSE(upper.has_value());
+  EXPECT_EQ(upper.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(upper.error().message(), "Invalid fusion value: RRF (must be linear or rrf)");
+  auto empty = ParseCommand("REC user1 5 events_norm=");
+  ASSERT_FALSE(empty.has_value());
+  EXPECT_EQ(empty.error().message(), "Invalid events_norm value:  (must be none or popularity)");
+  auto bare_name = ParseCommand("SIM item1 5 events_norm");
+  ASSERT_FALSE(bare_name.has_value());
+  EXPECT_EQ(bare_name.error().message(), "Invalid SIM option: events_norm");
+}
+
+TEST(CommandParserTest, ExploreBelongsToRecOnly) {
+  auto rec = ParseCommand("REC user1 10 explore=0.25:3");
+  ASSERT_TRUE(rec.has_value()) << rec.error().message();
+  ASSERT_TRUE(rec->explore.has_value());
+  EXPECT_EQ(rec->explore->ratio, 0.25);
+  EXPECT_EQ(rec->explore->max_popularity, 3.0F);
+  EXPECT_FALSE(ParseCommand("REC user1 10")->explore.has_value());
+
+  for (const char* prefix : {"SIM item1 10 ", "TOP 10 "}) {
+    auto refused = ParseCommand(std::string(prefix) + "explore=0.1:5");
+    ASSERT_FALSE(refused.has_value()) << prefix;
+    EXPECT_EQ(refused.error().code(), ErrorCode::kCommandSyntaxError);
+  }
+  EXPECT_EQ(ParseCommand("SIM item1 10 explore=0.1:5").error().message(), "Invalid SIM option: explore=0.1:5");
+  EXPECT_EQ(ParseCommand("TOP 10 explore=0.1:5").error().message(), "Invalid TOP option: explore=0.1:5");
+  EXPECT_EQ(ParseCommand("SIMV 10 explore=0.1:5 1 0 0").error().message(), "Invalid SIMV option: explore=0.1:5");
+
+  // Range and shape errors are the validator's, checked as doubles before narrowing.
+  auto out_of_range = ParseCommand("REC user1 10 explore=1.00000001:0");
+  ASSERT_FALSE(out_of_range.has_value());
+  EXPECT_EQ(out_of_range.error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(out_of_range.error().message(), "explore ratio 1.00000001 is out of range (0 to 1)");
+  auto shape = ParseCommand("REC user1 10 explore=0.1");
+  ASSERT_FALSE(shape.has_value());
+  EXPECT_EQ(shape.error().message(), "Invalid explore value: 0.1 (expected <ratio>:<max_popularity>)");
+}
+
+TEST(CommandParserTest, ParseRecWithEveryRankingOption) {
+  auto result = ParseCommand(
+      "REC user1 7 using=fusion adaptive=on filter=category=books min_score=0.25 seeds=12 exclude_seen=off "
+      "exclude=a|b diversify=brand:2 explain=on events_norm=popularity fusion=rrf explore=0.5:0");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kRec);
+  EXPECT_EQ(result->mode, "fusion");
+  EXPECT_EQ(result->filter_expr, "category=books");
+  EXPECT_EQ(*result->seeds, 12);
+  EXPECT_FALSE(result->exclude_seen);
+  EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
+  EXPECT_TRUE(result->explain);
+  EXPECT_EQ(result->events_norm, "popularity");
+  EXPECT_EQ(result->fusion, "rrf");
+  ASSERT_TRUE(result->explore.has_value());
+  EXPECT_EQ(result->explore->ratio, 0.5);
+  EXPECT_EQ(result->explore->max_popularity, 0.0F);
+
+  // 0:0 is a valid explore that reserves no slot; -0 reads as 0.
+  auto zero = ParseCommand("REC user1 7 explore=-0:-0");
+  ASSERT_TRUE(zero.has_value()) << zero.error().message();
+  ASSERT_TRUE(zero->explore.has_value());
+  EXPECT_EQ(zero->explore->ratio, 0.0);
+}
+
 TEST(CommandParserTest, SimAcceptsExcludeDiversifyExplain) {
   auto result = ParseCommand("SIM item1 10 exclude=a|b diversify=group:2 explain=on");
   ASSERT_TRUE(result.has_value()) << result.error().message();

@@ -292,6 +292,67 @@ utils::Expected<void, utils::Error> SeedsField(const json& body, Command& comman
   return {};
 }
 
+utils::Expected<void, utils::Error> RankingFields(const json& body, Command& command) {
+  auto events_norm = OptionalString(body, "events_norm");
+  if (!events_norm) {
+    return utils::MakeUnexpected(events_norm.error());
+  }
+  if (events_norm->has_value()) {
+    auto parsed = ParseEventsNorm(**events_norm);
+    if (!parsed) {
+      return utils::MakeUnexpected(parsed.error());
+    }
+    command.events_norm = std::move(*parsed);
+  }
+  auto fusion = OptionalString(body, "fusion");
+  if (!fusion) {
+    return utils::MakeUnexpected(fusion.error());
+  }
+  if (fusion->has_value()) {
+    auto parsed = ParseFusionMethod(**fusion);
+    if (!parsed) {
+      return utils::MakeUnexpected(parsed.error());
+    }
+    command.fusion = std::move(*parsed);
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ExploreField(const json& body, Command& command) {
+  const auto it = body.find("explore");
+  if (it == body.end()) {
+    return {};
+  }
+  if (!it->is_object()) {
+    return utils::MakeUnexpected(FieldTypeError("explore", "an object"));
+  }
+  if (auto fields = CheckFields(*it, {"ratio", "max_popularity"}); !fields) {
+    return utils::MakeUnexpected(fields.error());
+  }
+  const auto ratio = RequiredField(*it, "ratio");
+  if (!ratio) {
+    return utils::MakeUnexpected(ratio.error());
+  }
+  if (!JsonNumberIsFinite(**ratio)) {
+    return utils::MakeUnexpected(FieldTypeError("ratio", "a finite number"));
+  }
+  const auto max_popularity = RequiredField(*it, "max_popularity");
+  if (!max_popularity) {
+    return utils::MakeUnexpected(max_popularity.error());
+  }
+  if (!JsonNumberIsFinite(**max_popularity)) {
+    return utils::MakeUnexpected(FieldTypeError("max_popularity", "a finite number"));
+  }
+  // The JSON spelling of each number is what the error message echoes, as TCP echoes its token.
+  auto explore = ValidateExplore((*ratio)->get<double>(), (*max_popularity)->get<double>(), (*ratio)->dump(),
+                                 (*max_popularity)->dump());
+  if (!explore) {
+    return utils::MakeUnexpected(explore.error());
+  }
+  command.explore = *explore;
+  return {};
+}
+
 utils::Expected<void, utils::Error> SharedSearchFields(const json& body, Command& command, uint32_t max_top_k) {
   if (auto exclude = ExcludeField(body, command); !exclude) {
     return exclude;

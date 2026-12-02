@@ -158,17 +158,20 @@ enum SearchOptionBit : unsigned {
   kOptExclude = 1U << 6,
   kOptDiversify = 1U << 7,
   kOptExplain = 1U << 8,
+  kOptEventsNorm = 1U << 9,
+  kOptFusion = 1U << 10,
+  kOptExplore = 1U << 11,
 };
 
-constexpr unsigned kSimOptions =
-    kOptUsing | kOptAdaptive | kOptFilter | kOptMinScore | kOptExclude | kOptDiversify | kOptExplain;
+constexpr unsigned kSimOptions = kOptUsing | kOptAdaptive | kOptFilter | kOptMinScore | kOptExclude | kOptDiversify |
+                                 kOptExplain | kOptEventsNorm | kOptFusion;
 constexpr unsigned kSimvOptions = kOptFilter | kOptMinScore | kOptExclude | kOptDiversify;
-constexpr unsigned kRecOptions = kSimOptions | kOptSeeds | kOptExcludeSeen;
+constexpr unsigned kRecOptions = kSimOptions | kOptSeeds | kOptExcludeSeen | kOptExplore;
 constexpr unsigned kTopOptions = kOptFilter | kOptExclude | kOptDiversify;
 
 /// Option bit for a name, 0 when the name is not a search option.
 unsigned SearchOptionOf(std::string_view name) {
-  static constexpr std::array<std::pair<std::string_view, unsigned>, 9> kOptions = {{
+  static constexpr std::array<std::pair<std::string_view, unsigned>, 12> kOptions = {{
       {"using", kOptUsing},
       {"adaptive", kOptAdaptive},
       {"filter", kOptFilter},
@@ -178,6 +181,9 @@ unsigned SearchOptionOf(std::string_view name) {
       {"exclude", kOptExclude},
       {"diversify", kOptDiversify},
       {"explain", kOptExplain},
+      {"events_norm", kOptEventsNorm},
+      {"fusion", kOptFusion},
+      {"explore", kOptExplore},
   }};
   for (const auto& [option_name, bit] : kOptions) {
     if (option_name == name) {
@@ -277,6 +283,30 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
           return utils::MakeUnexpected(cap.error());
         }
         cmd.diversify = std::move(*cap);
+        break;
+      }
+      case kOptEventsNorm: {
+        auto norm = ParseEventsNorm(value);
+        if (!norm) {
+          return utils::MakeUnexpected(norm.error());
+        }
+        cmd.events_norm = std::move(*norm);
+        break;
+      }
+      case kOptFusion: {
+        auto fusion = ParseFusionMethod(value);
+        if (!fusion) {
+          return utils::MakeUnexpected(fusion.error());
+        }
+        cmd.fusion = std::move(*fusion);
+        break;
+      }
+      case kOptExplore: {
+        auto explore = ParseExplore(value);
+        if (!explore) {
+          return utils::MakeUnexpected(explore.error());
+        }
+        cmd.explore = *explore;
         break;
       }
       default:

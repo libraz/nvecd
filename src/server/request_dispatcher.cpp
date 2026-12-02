@@ -581,23 +581,28 @@ struct SearchGenerations {
   uint64_t vector = 0;
   uint64_t metadata = 0;
   uint64_t dataset = 0;
+  uint64_t popularity = 0;
 
   bool operator==(const SearchGenerations& other) const {
     return cooccurrence == other.cooccurrence && vector == other.vector && metadata == other.metadata &&
-           dataset == other.dataset;
+           dataset == other.dataset && popularity == other.popularity;
   }
 };
 
 /// Capture only the stores used by the selected search mode. Metadata affects
-/// results only when the query carries a metadata filter or a diversify cap.
+/// results only when the query carries a metadata filter or a diversify cap;
+/// popularity only when event scores are normalized by it.
 SearchGenerations CaptureGenerations(const HandlerContext& ctx, bool by_vector, const std::string& mode,
-                                     bool has_metadata_dependency) {
+                                     bool has_metadata_dependency, const std::string& events_norm) {
   SearchGenerations generations;
   if (by_vector || mode != kSearchModeEvents) {
     generations.vector = ctx.vector_generation.load(std::memory_order_acquire);
   }
   if (!by_vector && mode != kSearchModeVectors && ctx.co_index != nullptr) {
     generations.cooccurrence = ctx.co_index->GetGeneration();
+    if (events_norm != kEventsNormNone) {
+      generations.popularity = ctx.co_index->GetPopularityGeneration();
+    }
   }
   if (has_metadata_dependency) {
     generations.metadata = ctx.metadata_generation.load(std::memory_order_acquire);
@@ -627,15 +632,11 @@ void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& search
     }
   }
   outcome.candidate_count = searched.results.size();
-}
-
-similarity::SearchOptions MakeSearchOptions(const Command& cmd) {
-  similarity::SearchOptions options;
-  options.filter = cmd.filter;
-  options.excluded_ids.insert(cmd.exclude_ids.begin(), cmd.exclude_ids.end());
-  options.diversify = cmd.diversify;
-  options.explain = cmd.explain;
-  return options;
+  // Explored rows are on another scale, so min_score never applies to them.
+  outcome.explored.reserve(searched.explored.size());
+  for (const auto& row : searched.explored) {
+    outcome.explored.emplace_back(row.item_id, row.score);
+  }
 }
 
 similarity::RecMode ToRecMode(const std::string& mode) {
@@ -646,6 +647,25 @@ similarity::RecMode ToRecMode(const std::string& mode) {
     return similarity::RecMode::kVectors;
   }
   return similarity::RecMode::kFusion;
+}
+
+events::EdgeNorm ToEdgeNorm(const std::string& events_norm) {
+  return events_norm == kEventsNormPopularity ? events::EdgeNorm::kPopularity : events::EdgeNorm::kNone;
+}
+
+similarity::FusionMethod ToFusionMethod(const std::string& fusion) {
+  return fusion == kFusionRrf ? similarity::FusionMethod::kRrf : similarity::FusionMethod::kLinear;
+}
+
+similarity::SearchOptions MakeSearchOptions(const Command& cmd) {
+  similarity::SearchOptions options;
+  options.filter = cmd.filter;
+  options.excluded_ids.insert(cmd.exclude_ids.begin(), cmd.exclude_ids.end());
+  options.diversify = cmd.diversify;
+  options.explain = cmd.explain;
+  options.events_norm = ToEdgeNorm(cmd.events_norm);
+  options.fusion = ToFusionMethod(cmd.fusion);
+  return options;
 }
 
 }  // namespace
@@ -671,6 +691,9 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
       query.adaptive = cmd.adaptive;
       query.max_seeds = cmd.seeds;
       query.exclude_seen = cmd.exclude_seen;
+      if (cmd.explore.has_value()) {
+        query.explore = similarity::ExploreSpec{cmd.explore->ratio, cmd.explore->max_popularity};
+      }
       // The engine treats 0.0 as "no temporal decay", so the configured value must be passed.
       query.half_life_sec = ctx.config != nullptr ? ctx.config->events.temporal_half_life_sec : 0.0;
       query.seed_recency_floor =
@@ -701,12 +724,13 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
   SearchGenerations captured;
 
   if (cache_enabled) {
-    captured = CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata);
-    cache_key = by_vector ? cache::GenerateSimvCacheKey({cmd.vector, cmd.top_k, captured.vector, cmd.filter_expr,
-                                                         captured.metadata, captured.dataset, cmd.diversify})
-                          : cache::GenerateSimCacheKey({cmd.id, cmd.top_k, cmd.mode, cmd.adaptive,
-                                                        captured.cooccurrence, captured.vector, cmd.filter_expr,
-                                                        captured.metadata, captured.dataset, cmd.diversify});
+    captured = CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata, cmd.events_norm);
+    cache_key = by_vector
+                    ? cache::GenerateSimvCacheKey({cmd.vector, cmd.top_k, captured.vector, cmd.filter_expr,
+                                                   captured.metadata, captured.dataset, cmd.diversify})
+                    : cache::GenerateSimCacheKey({cmd.id, cmd.top_k, cmd.mode, cmd.adaptive, captured.cooccurrence,
+                                                  captured.vector, cmd.filter_expr, captured.metadata, captured.dataset,
+                                                  cmd.diversify, cmd.events_norm, cmd.fusion, captured.popularity});
     auto cached = cache_ptr->Lookup(cache_key, search_type);
     if (cached.has_value()) {
       similarity::SearchResults hit;
@@ -741,7 +765,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
   if (cache_enabled && cache_ptr->WouldAdmit(elapsed_ms, search_type)) {
     const auto generation_guard = ctx.LockWriteGate();
     if (cache_ptr == ctx.cache.load(std::memory_order_acquire) && cache_ptr->IsEnabled() &&
-        captured == CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata)) {
+        captured == CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata, cmd.events_norm)) {
       std::vector<std::string> item_ids;
       item_ids.reserve(rows.size() + 1);
       if (!by_vector) {
@@ -1044,6 +1068,16 @@ std::string FormatExplainBlock(const std::vector<std::pair<std::string, float>>&
   return oss.str();
 }
 
+/// Render the "# EXPLORE" block: the explored rows in the result-row format.
+std::string FormatExploreBlock(const std::vector<std::pair<std::string, float>>& explored) {
+  std::ostringstream oss;
+  oss << "# EXPLORE " << explored.size() << "\r\n";
+  for (const auto& [id, score] : explored) {
+    oss << id << ' ' << FormatScore(score) << "\r\n";
+  }
+  return oss.str();
+}
+
 }  // namespace
 
 utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const Command& cmd,
@@ -1055,6 +1089,10 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
   std::string response = FormatSimResults(outcome->results);
   if (cmd.explain) {
     response += FormatExplainBlock(outcome->results, outcome->explain);
+  }
+  // Present whenever the request asked for exploration, even with no explored row.
+  if (cmd.explore.has_value()) {
+    response += FormatExploreBlock(outcome->explored);
   }
   if (conn_ctx.debug_mode) {
     std::string mode = cmd.mode;

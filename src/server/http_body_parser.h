@@ -68,6 +68,12 @@ utils::Expected<void, utils::Error> ModeField(const nlohmann::json& body, Comman
 /// Read an optional seeds count; a number that is not an integer is reported as TCP reports the spelling.
 utils::Expected<void, utils::Error> SeedsField(const nlohmann::json& body, Command& command);
 
+/// Read the optional events_norm and fusion strings (SIM, REC), validated by the checks TCP uses.
+utils::Expected<void, utils::Error> RankingFields(const nlohmann::json& body, Command& command);
+
+/// Read the optional explore object ({"ratio", "max_popularity"}) of REC, validated by the check TCP explore= uses.
+utils::Expected<void, utils::Error> ExploreField(const nlohmann::json& body, Command& command);
+
 /// Read the options every search route shares: exclude, diversify and, where the route admits it, explain.
 utils::Expected<void, utils::Error> SharedSearchFields(const nlohmann::json& body, Command& command,
                                                        uint32_t max_top_k);

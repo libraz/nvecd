@@ -59,6 +59,9 @@ struct Command {
   bool explain = false;                        // explain=on (SIM, REC)
   std::optional<int> seeds;                    // seeds=<n> (REC)
   bool exclude_seen = true;                    // exclude_seen=on|off (REC)
+  std::string events_norm{kEventsNormNone};    // events_norm=none|popularity (SIM, REC)
+  std::string fusion{kFusionLinear};           // fusion=linear|rrf (SIM, REC)
+  std::optional<ExploreOption> explore;        // explore=<ratio>:<max_popularity> (REC)
 
   // VECSET/SIMV fields
   int dimension = 0;          // Vector dimension
@@ -94,11 +97,13 @@ struct Command {
  * - CTXDEL <ctx>
  * - CTXGET <ctx>
  * - SIM <id> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
- *   [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off]
+ *   [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off] [events_norm=none|popularity]
+ *   [fusion=linear|rrf]
  * - SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|...] [diversify=<field>:<n>]
  *   <f1> <f2> ... <fN>
  * - REC <ctx> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>] [seeds=<n>]
  *   [exclude_seen=on|off] [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off]
+ *   [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
  * - TOP <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * - INFO
  * - CONFIG HELP|SHOW|VERIFY [path]

@@ -1840,6 +1840,281 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
   EXPECT_EQ(json::parse(unknown->body)["error"], "Unknown field: extra");
 }
 
+TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  struct Case {
+    std::string tcp;
+    std::string path;
+    json body;
+    std::string message;
+  };
+  const json explore_ok = {{"ratio", 0.1}, {"max_popularity", 5}};
+  // Each value is spelled the same by the TCP token and by the JSON number's dump().
+  const std::vector<Case> cases = {
+      {"SIM item 5 events_norm=Popularity",
+       "/sim",
+       {{"id", "item"}, {"top_k", 5}, {"events_norm", "Popularity"}},
+       "Invalid events_norm value: Popularity (must be none or popularity)"},
+      {"SIM item 5 fusion=RRF",
+       "/sim",
+       {{"id", "item"}, {"top_k", 5}, {"fusion", "RRF"}},
+       "Invalid fusion value: RRF (must be linear or rrf)"},
+      {"REC u 5 events_norm=",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"events_norm", ""}},
+       "Invalid events_norm value:  (must be none or popularity)"},
+      {"REC u 5 fusion=on",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"fusion", "on"}},
+       "Invalid fusion value: on (must be linear or rrf)"},
+      {"REC u 5 explore=1.5:5",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 1.5}, {"max_popularity", 5}}}},
+       "explore ratio 1.5 is out of range (0 to 1)"},
+      {"REC u 5 explore=-1:5",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", -1}, {"max_popularity", 5}}}},
+       "explore ratio -1 is out of range (0 to 1)"},
+      {"REC u 5 explore=1.0001:5",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 1.0001}, {"max_popularity", 5}}}},
+       "explore ratio 1.0001 is out of range (0 to 1)"},
+      {"REC u 5 explore=0.1:-1",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 0.1}, {"max_popularity", -1}}}},
+       "explore max_popularity -1 is out of range (0 or greater)"},
+      {"REC u 5 explore=0.1:1e39",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 0.1}, {"max_popularity", 1e39}}}},
+       "explore max_popularity exceeds the finite float range"},
+      {"REC u 5 fusion=RRF explore=0.1:5",
+       "/rec",
+       {{"ctx", "u"}, {"top_k", 5}, {"fusion", "RRF"}, {"explore", explore_ok}},
+       "Invalid fusion value: RRF (must be linear or rrf)"},
+  };
+  for (const auto& c : cases) {
+    EXPECT_EQ(dispatcher.Dispatch(c.tcp + "\r\n", conn), "ERROR " + c.message + "\r\n") << c.tcp;
+    auto res = client_->Post(c.path, c.body.dump(), "application/json");
+    ASSERT_TRUE(res) << c.body.dump();
+    EXPECT_EQ(res->status, 400) << c.body.dump();
+    EXPECT_EQ(json::parse(res->body)["error"], c.message) << c.body.dump();
+  }
+
+  // The accepting side of the same options answers on both surfaces.
+  EXPECT_EQ(dispatcher.Dispatch("REC u 5 events_norm=popularity fusion=rrf explore=0.1:5\r\n", conn),
+            "OK RESULTS 0\r\n# EXPLORE 0\r\n");
+  auto ok = client_->Post(
+      "/rec",
+      json({{"ctx", "u"}, {"top_k", 5}, {"events_norm", "popularity"}, {"fusion", "rrf"}, {"explore", explore_ok}})
+          .dump(),
+      "application/json");
+  ASSERT_TRUE(ok);
+  EXPECT_EQ(ok->status, 200) << ok->body;
+}
+
+namespace {
+
+/// The write made between the first and second query of a cache-matrix row.
+enum class CacheWrite { kNone, kEdgeEvent, kPopularityEvent, kVecset };
+
+/// Whether the written item is the cached row's first item or an item outside the row.
+enum class WrittenItem { kNotApplicable, kInRow, kOutsideRow };
+
+/// One row of the cache matrix; the expected outcome follows from the id and generation rules.
+struct CacheMatrixRow {
+  const char* name;
+  const char* mode;
+  const char* events_norm;
+  const char* fusion;
+  CacheWrite write;
+  WrittenItem item;
+  bool other_surface;
+  bool hit;
+};
+
+// Pairwise over the six factors, with every triple of {using, events_norm, write, written item}.
+constexpr CacheWrite kNoWrite = CacheWrite::kNone;
+constexpr CacheWrite kEdge = CacheWrite::kEdgeEvent;
+constexpr CacheWrite kPopularity = CacheWrite::kPopularityEvent;
+constexpr CacheWrite kVecset = CacheWrite::kVecset;
+constexpr WrittenItem kNa = WrittenItem::kNotApplicable;
+constexpr WrittenItem kIn = WrittenItem::kInRow;
+constexpr WrittenItem kOut = WrittenItem::kOutsideRow;
+constexpr std::array<CacheMatrixRow, 26> kCacheMatrix = {{
+    {"r01", "vectors", "popularity", "linear", kNoWrite, kNa, true, true},
+    {"r02", "fusion", "none", "rrf", kVecset, kOut, true, false},
+    {"r03", "events", "none", "linear", kPopularity, kOut, false, true},
+    {"r04", "fusion", "popularity", "linear", kEdge, kIn, false, false},
+    {"r05", "vectors", "none", "rrf", kNoWrite, kNa, false, true},
+    {"r06", "events", "none", "rrf", kEdge, kIn, true, false},
+    {"r07", "vectors", "popularity", "rrf", kPopularity, kIn, true, false},
+    {"r08", "fusion", "none", "rrf", kNoWrite, kNa, false, true},
+    {"r09", "events", "popularity", "rrf", kVecset, kIn, false, false},
+    {"r10", "fusion", "none", "rrf", kPopularity, kIn, true, false},
+    {"r11", "events", "popularity", "rrf", kEdge, kOut, true, false},
+    {"r12", "vectors", "none", "linear", kEdge, kOut, true, true},
+    {"r13", "events", "none", "rrf", kNoWrite, kNa, true, true},
+    {"r14", "events", "none", "rrf", kVecset, kIn, false, false},
+    {"r15", "fusion", "popularity", "rrf", kVecset, kIn, true, false},
+    {"r16", "fusion", "popularity", "rrf", kNoWrite, kNa, false, true},
+    {"r17", "vectors", "popularity", "linear", kVecset, kOut, false, false},
+    {"r18", "vectors", "none", "rrf", kVecset, kIn, false, false},
+    {"r19", "events", "popularity", "rrf", kPopularity, kIn, true, false},
+    {"r20", "fusion", "popularity", "linear", kPopularity, kOut, true, false},
+    {"r21", "events", "none", "linear", kVecset, kOut, false, true},
+    {"r22", "fusion", "none", "rrf", kEdge, kOut, false, false},
+    {"r23", "vectors", "popularity", "linear", kPopularity, kOut, true, true},
+    {"r24", "events", "popularity", "linear", kNoWrite, kNa, false, true},
+    {"r25", "vectors", "popularity", "rrf", kEdge, kIn, false, false},
+    {"r26", "vectors", "none", "rrf", kPopularity, kOut, false, true},
+}};
+
+}  // namespace
+
+TEST_F(HttpServerTest, TcpAndHttpResolveTheSameRankingQueryToOneCacheEntry) {
+  cache_->SetMinQueryCost(0.0);
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+
+  for (const auto& row : kCacheMatrix) {
+    const std::string prefix = std::string(row.name) + "_";
+    const std::string query = prefix + "q";
+    const std::string outside = prefix + "x";
+    // a and b lead every mode; x is in the query's event row below them and has no vector.
+    vector_store_->SetVector(query, {1.0F, 0.0F, 0.0F, 0.0F});
+    vector_store_->SetVector(prefix + "a", {0.9F, 0.1F, 0.0F, 0.0F});
+    vector_store_->SetVector(prefix + "b", {0.8F, 0.2F, 0.0F, 0.0F});
+    ASSERT_TRUE(co_index_->SetScore(query, prefix + "a", 10.0).has_value()) << row.name;
+    ASSERT_TRUE(co_index_->SetScore(query, prefix + "b", 9.0).has_value()) << row.name;
+    ASSERT_TRUE(co_index_->SetScore(query, outside, 1.0).has_value()) << row.name;
+    // The context an edge-changing EVENT joins.
+    ASSERT_EQ(dispatcher.Dispatch("EVENT " + prefix + "e ADD " + prefix + "y 10\r\n", conn), "OK EVENT\r\n");
+
+    const std::string tcp =
+        "SIM " + query + " 2 using=" + row.mode + " events_norm=" + row.events_norm + " fusion=" + row.fusion + "\r\n";
+    const auto entries_before = cache_->GetStatistics().current_entries;
+    const auto warm = TcpRows(dispatcher.Dispatch(tcp, conn));
+    ASSERT_TRUE(warm.has_value()) << row.name;
+    ASSERT_FALSE(warm->empty()) << row.name;
+    for (const auto& cached : *warm) {
+      ASSERT_NE(cached.id, outside) << row.name;
+    }
+    ASSERT_EQ(cache_->GetStatistics().current_entries, entries_before + 1) << row.name;
+
+    const std::string written = row.item == WrittenItem::kInRow ? warm->front().id : outside;
+    switch (row.write) {
+      case CacheWrite::kNone:
+        break;
+      case CacheWrite::kEdgeEvent:
+        ASSERT_EQ(dispatcher.Dispatch("EVENT " + prefix + "e ADD " + written + " 10\r\n", conn), "OK EVENT\r\n");
+        break;
+      case CacheWrite::kPopularityEvent:
+        ASSERT_EQ(dispatcher.Dispatch("EVENT " + prefix + "solo ADD " + written + " 10\r\n", conn), "OK EVENT\r\n");
+        break;
+      case CacheWrite::kVecset:
+        ASSERT_EQ(dispatcher.Dispatch("VECSET " + written + " 0 0 1 0\r\n", conn).rfind("OK", 0), 0U) << row.name;
+        break;
+    }
+
+    const auto hits_before = cache_->GetStatistics().cache_hits;
+    if (row.other_surface) {
+      const json body = {
+          {"id", query}, {"top_k", 2}, {"mode", row.mode}, {"events_norm", row.events_norm}, {"fusion", row.fusion}};
+      auto res = client_->Post("/sim", body.dump(), "application/json");
+      ASSERT_TRUE(res) << row.name;
+      ASSERT_EQ(res->status, 200) << row.name << " " << res->body;
+    } else {
+      ASSERT_TRUE(TcpRows(dispatcher.Dispatch(tcp, conn)).has_value()) << row.name;
+    }
+    EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + (row.hit ? 1 : 0)) << row.name;
+  }
+}
+
+TEST_F(HttpServerTest, ExploreFieldRules) {
+  const auto expect_400 = [&](const std::string& path, const std::string& body, const std::string& message) {
+    auto res = client_->Post(path, body, "application/json");
+    ASSERT_TRUE(res) << path << " " << body;
+    EXPECT_EQ(res->status, 400) << path << " " << body;
+    EXPECT_EQ(json::parse(res->body)["error"], message) << path << " " << body;
+  };
+  const auto rec_with = [](const std::string& field, const std::string& value) {
+    return R"({"ctx":"u","top_k":5,")" + field + R"(":)" + value + "}";
+  };
+
+  // The explore object: shape, required members, member types.
+  for (const char* value : {"null", "[0.1,5]", R"("0.1:5")", "1"}) {
+    expect_400("/rec", rec_with("explore", value), "Field 'explore' must be an object");
+  }
+  expect_400("/rec", rec_with("explore", "{}"), "Missing required field: ratio");
+  expect_400("/rec", rec_with("explore", R"({"ratio":0.1})"), "Missing required field: max_popularity");
+  expect_400("/rec", rec_with("explore", R"({"max_popularity":5})"), "Missing required field: ratio");
+  expect_400("/rec", rec_with("explore", R"({"ratio":0.1,"max_popularity":5,"filter":"a:b"})"),
+             "Unknown field: filter");
+  for (const char* ratio : {R"("0.1")", "true", "null"}) {
+    expect_400("/rec", rec_with("explore", std::string(R"({"ratio":)") + ratio + R"(,"max_popularity":5})"),
+               "Field 'ratio' must be a finite number");
+  }
+  for (const char* max_popularity : {R"("5")", "false", "[5]"}) {
+    expect_400("/rec", rec_with("explore", std::string(R"({"ratio":0.1,"max_popularity":)") + max_popularity + "}"),
+               "Field 'max_popularity' must be a finite number");
+  }
+
+  // A number beyond double range fails the body parse before any field rule.
+  expect_400("/rec", rec_with("explore", R"({"ratio":1e999,"max_popularity":5})"), "Invalid JSON body");
+  expect_400("/rec", rec_with("explore", R"({"ratio":0.1,"max_popularity":1e999})"), "Invalid JSON body");
+
+  // Range ends: checked as doubles, so values a float would round into range are still refused.
+  expect_400("/rec", rec_with("explore", R"({"ratio":-0.0001,"max_popularity":0})"),
+             "explore ratio -0.0001 is out of range (0 to 1)");
+  expect_400("/rec", rec_with("explore", R"({"ratio":1.00000001,"max_popularity":0})"),
+             "explore ratio 1.00000001 is out of range (0 to 1)");
+  expect_400("/rec", rec_with("explore", R"({"ratio":0,"max_popularity":1e39})"),
+             "explore max_popularity exceeds the finite float range");
+
+  // events_norm and fusion take strings only; a string outside the set gets the value message.
+  for (const char* value : {"null", "0", "true", R"(["popularity"])"}) {
+    expect_400("/rec", rec_with("events_norm", value), "Field 'events_norm' must be a string");
+    expect_400("/sim", std::string(R"({"id":"item","events_norm":)") + value + "}",
+               "Field 'events_norm' must be a string");
+  }
+  for (const char* value : {"null", "1", "false", R"(["rrf"])"}) {
+    expect_400("/rec", rec_with("fusion", value), "Field 'fusion' must be a string");
+    expect_400("/sim", std::string(R"({"id":"item","fusion":)") + value + "}", "Field 'fusion' must be a string");
+  }
+  expect_400("/sim", R"({"id":"item","events_norm":"p"})", "Invalid events_norm value: p (must be none or popularity)");
+  expect_400("/sim", R"({"id":"item","fusion":""})", "Invalid fusion value:  (must be linear or rrf)");
+
+  // Routes that do not take the fields refuse them by name.
+  expect_400("/sim", R"({"id":"item","explore":{"ratio":0.1,"max_popularity":5}})", "Invalid SIM option: explore");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"events_norm":"popularity"})", "Invalid SIMV option: events_norm");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"fusion":"rrf"})", "Invalid SIMV option: fusion");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"explore":{"ratio":0.1,"max_popularity":5}})",
+             "Invalid SIMV option: explore");
+  expect_400("/top", R"({"top_k":3,"events_norm":"popularity"})", "Invalid TOP option: events_norm");
+  expect_400("/top", R"({"top_k":3,"fusion":"rrf"})", "Invalid TOP option: fusion");
+  expect_400("/top", R"({"top_k":3,"explore":{"ratio":0.1,"max_popularity":5}})", "Invalid TOP option: explore");
+
+  // Accepted values: 0 and -0 reserve no slot, and the answer carries "explored" exactly when asked.
+  const auto expect_explored = [&](const std::string& body, bool present) {
+    auto res = client_->Post("/rec", body, "application/json");
+    ASSERT_TRUE(res) << body;
+    ASSERT_EQ(res->status, 200) << body << " -> " << res->body;
+    const auto parsed = json::parse(res->body);
+    EXPECT_EQ(parsed["count"], parsed["results"].size()) << body;
+    ASSERT_EQ(parsed.contains("explored"), present) << body;
+    if (present) {
+      EXPECT_EQ(parsed["explored"], json::array()) << body;
+    }
+  };
+  expect_explored(rec_with("explore", R"({"ratio":0,"max_popularity":0})"), true);
+  expect_explored(rec_with("explore", R"({"ratio":-0.0,"max_popularity":-0.0})"), true);
+  expect_explored(rec_with("explore", R"({"max_popularity":3.4028234663852886e38,"ratio":1})"), true);
+  expect_explored(rec_with("explore", R"({"ratio":0.5,"max_popularity":10})"), true);
+  expect_explored(rec_with("events_norm", R"("popularity")"), false);
+  expect_explored(R"({"ctx":"u","top_k":5})", false);
+}
+
 TEST_F(HttpServerTest, CtxdelMirrorsTcp) {
   server::RequestDispatcher dispatcher(handler_ctx_);
   server::ConnectionContext conn;
