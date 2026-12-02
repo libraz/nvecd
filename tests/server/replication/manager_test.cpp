@@ -737,6 +737,18 @@ TEST_F(ReplicationManagerTest, FollowingItselfIsRefused) {
   EXPECT_TRUE(primary_->decay_enabled());
 }
 
+TEST_F(ReplicationManagerTest, RoleChangesAfterStopAreRefusedAsShuttingDown) {
+  ASSERT_NO_FATAL_FAILURE(BootPair());
+  primary_->manager().Stop();
+
+  EXPECT_EQ(primary_->manager().Follow("127.0.0.1", replica_->port(), false).error, ControlError::kShuttingDown);
+  EXPECT_EQ(primary_->manager().Promote(true).error, ControlError::kShuttingDown);
+  EXPECT_EQ(primary_->manager().Handover("127.0.0.1", replica_->port(), 1000).error, ControlError::kShuttingDown);
+  EXPECT_FALSE(primary_->ctx().role_change.load());
+  EXPECT_FALSE(primary_->ctx().replica_role.load());
+  EXPECT_EQ(primary_->ReadState().role, Role::kPrimary);
+}
+
 TEST_F(ReplicationManagerTest, HandoverSwapsTheRolesAndTheOldPrimaryFollows) {
   ASSERT_NO_FATAL_FAILURE(BootPair());
   FollowAndStream();

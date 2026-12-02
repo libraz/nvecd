@@ -290,7 +290,7 @@ std::optional<ControlResult> Manager::LockRole(std::unique_lock<std::timed_mutex
     return Failure(ControlError::kBusy);
   }
   if (stopped_) {
-    return Invalid("cannot change role: shutting down");
+    return Failure(ControlError::kShuttingDown);
   }
   return std::nullopt;
 }

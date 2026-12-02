@@ -68,11 +68,11 @@ OK FOLLOW source=10.0.0.11:11019 mode=fullsync
 | `ERROR INTERNAL cannot connect: <detail>` | The primary's replication port did not answer |
 | `ERROR CONFLICT follow refused: <code>` | The primary refused this replica; the codes are listed under [When the link fails](#when-the-link-fails) |
 | `ERROR ARG cannot follow self` | The address is this node's own listener |
-| `ERROR CONFLICT cannot change role: <reason>` | This node cannot change role now: `shutting down`, `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running); or the state file could not be written |
+| `ERROR CONFLICT cannot change role: <reason>` | This node cannot change role now: `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running); or the state file could not be written. A shutdown that begins during a role change is answered `ERROR SHUTDOWN Server is shutting down` instead |
 
 `FOLLOW` sent to a primary disconnects that primary's own replicas, which are then refused with `not-primary` until each is pointed at a primary.
 
-A replica that has never completed a sync holds no data it can serve. Until the first full sync is installed it reports `loading`: `GET /health/ready` returns 503, TCP searches are refused with `ERROR LOADING Snapshot load in progress`, and `/sim`, `/simv`, `/rec`, `/top` and `/ctxget` over HTTP return 503 with `{"code":"LOADING","error":"Server is loading, please try again later"}` and no `Retry-After`.
+A replica that has never completed a sync holds no data it can serve. Until the first full sync is installed it reports `loading`: `GET /health/ready` returns 503, TCP searches are refused with `ERROR LOADING Snapshot load in progress`, and `/sim`, `/simv`, `/rec`, `/top` and `/ctxget` over HTTP return 503 with `{"code":"LOADING","error":"Snapshot load in progress"}` and `Retry-After: 1`.
 
 ### Starting a node that must not take writes
 
@@ -161,11 +161,11 @@ Every reply other than `OK` is one of these:
 | `ERROR CONFLICT handover target is not a streaming replica` | Unchanged; still primary | Check the target's line in `REPLICATION STATUS`: it must be `state=streaming`, its port must equal `<port>`, and `<host>` must resolve to its address |
 | `ERROR INTERNAL handover timed out; still primary` | Still primary; writes resume | The target did not reach `final_seq` within `timeout_ms`. Check its `lag_records`, then retry with a longer timeout |
 | `ERROR CONFLICT handover rejected: <code>; still primary` | Still primary; writes resume | The target refused: `not-following`, `position-mismatch`, `loading`, `durability-failed` or `window-exceeded`. Fix the target, wait for `state=streaming` again, retry |
-| `ERROR CONFLICT handover failed: <reason>; still primary` | Primary, but writes are refused with `READONLY Persistence failure` until restart and `/health/primary` reports `durability failed` | The WAL sync or the state-file write failed. Fix the disk and restart before retrying |
+| `ERROR CONFLICT handover failed: <reason>; still primary` | Primary, but writes are refused with `PERSISTENCE Writes are refused until restart` until restart and `/health/primary` reports `durability failed` | The WAL sync or the state-file write failed. Fix the disk and restart before retrying |
 | `ERROR INTERNAL handover unresolved; this node is now a replica` | Replica of the target, `replication_handover_state: unresolved` | See below |
 | `ERROR CONFLICT role change in progress` | Unchanged | Another `REPLICATION` command is running; retry after it finishes |
 | `ERROR CONFLICT not primary` | Unchanged | `HANDOVER` was sent to a replica; send it to the primary |
-| `ERROR CONFLICT cannot change role: <reason>` | Unchanged | `shutting down`, `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running). Retry once it has passed; `durability failed` needs a restart |
+| `ERROR CONFLICT cannot change role: <reason>` | Unchanged | `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running). Retry once it has passed; `durability failed` needs a restart. A shutdown that begins during the role change is answered `ERROR SHUTDOWN Server is shutting down` |
 | `ERROR ARG invalid host`, `ERROR ARG invalid port`, `ERROR ARG invalid timeout_ms` | Unchanged | An argument is out of range; `timeout_ms` runs from 1 to 600000 |
 | `ERROR CONFLICT replication is not enabled` | Unchanged | The node has no WAL with vector bodies |
 
@@ -229,11 +229,11 @@ Writes reaching a node that cannot take them are refused before anything is appl
 | `READONLY Role change in progress` | A `FOLLOW`, `PROMOTE` or `HANDOVER` is running on this node | 503, `Retry-After: 1` |
 | `DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica | 409 |
 
-Over TCP the refusal is `ERROR <TOKEN> <text>`: `CONFLICT` for a refused command or state, `ARG` for an invalid host, port or timeout or for `cannot follow self`, and `INTERNAL` for `cannot connect`, `handover timed out` and `handover unresolved`. Reads, `DUMP SAVE` and `REPLICATION STATUS` are served on a replica.
+Over TCP the refusal is `ERROR <TOKEN> <text>`: `CONFLICT` for a refused command or state (a role change that collides with another is `ERROR CONFLICT cannot change role: <reason>`), `SHUTDOWN` for a shutdown that begins during a role change, `ARG` for an invalid host, port or timeout or for `cannot follow self`, and `INTERNAL` for `cannot connect`, `handover timed out` and `handover unresolved`. Reads, `DUMP SAVE` and `REPLICATION STATUS` are served on a replica.
 
 After a `READONLY Replica` refusal the replica closes the connection, over TCP and over HTTP keep-alive. A client behind a virtual IP or a proxy that follows the primary therefore reaches the new primary on its next connection. A client using a Unix socket reconnects to the same node, which is still a replica, so it keeps being refused until the operator moves it.
 
-The C++ client retries these two refusals when `ClientConfig::readonly_retry_ms` is above 0 (default 0, which returns the refusal at once). It disconnects, waits with a backoff that starts at 50 ms and doubles up to 500 ms, reconnects, repeats the last `AUTH` and `DEBUG ON`, and resends the command. Past the deadline it returns `kClientReadOnly` with `Still refused at the read-only retry deadline: <last failure>`. The C API sets the same value with `nvecdclient_set_readonly_retry_ms`. See [Client library](./client-library.md).
+The C++ client retries the `READONLY` class only: a replica, a role change and a lock-mode snapshot. It does so when `ClientConfig::readonly_retry_ms` is above 0 (default 0, which returns the refusal at once). It disconnects, waits with a backoff that starts at 50 ms and doubles up to 500 ms, reconnects, repeats the last `AUTH` and `DEBUG ON`, and resends the command. `LOADING`, `PERSISTENCE` and every other refusal are returned at once. Past the deadline it returns `kClientReadOnly` with a message that starts `Still refused at the read-only retry deadline` and ends `(retried for <n> ms)`, where `<n>` is the elapsed time in whole milliseconds. The C API sets the same value with `nvecdclient_set_readonly_retry_ms`. See [Client library](./client-library.md).
 
 ## Monitoring
 
@@ -308,13 +308,13 @@ A replicated event record is applied with the replica's own `events` settings. W
 | `syncing` | Receiving and installing a full sync | Streams once installed |
 | `streaming` | Applying records | — |
 | `disconnected` | The connection broke or could not be opened | Reconnects after 1 s, backing off to 30 s |
-| `refused:<code>` | The primary refused the handshake | Reconnects with the same backoff, and is refused again until the cause is fixed |
+| `refused:<code>` | The primary refused the handshake, or refused the connection at accept (`acl`, `capacity`) | Reconnects with the same backoff, and is refused again until the cause is fixed |
 | `failed:snapshot-verify` | A snapshot received in a full sync failed its integrity check | Discards it and requests a new full sync after 30 s |
 | `failed:snapshot-load` | A verified snapshot could not be installed | Holds no data and stays `loading`; requests a new full sync after 30 s |
 | `failed:durability` | The replica could not write its own WAL or state file, or could not apply a record | Stops the link and refuses writes until restarted; see [Persistence](./persistence.md) |
 | `none` | No source: a primary, or a replica started with `--standby` | — |
 
-The refuse codes are `auth` (wrong `replication.password`), `not-primary` (the source is itself a replica), `busy` (the source is changing role), `version` (the two builds share no WAL, snapshot or protocol version), `dimension`, `unknown-history`, `diverged`, `self` (the address is the replica's own listener; `FOLLOW` reports it as `ERROR ARG cannot follow self`) and `malformed` (the primary could not decode the replica's handshake). `dimension`, `unknown-history` and `diverged` are described under [Histories and DISCARD](#histories-and-discard).
+The refuse codes are `auth` (wrong `replication.password`), `not-primary` (the source is itself a replica), `busy` (the source is changing role), `version` (the two builds share no WAL, snapshot or protocol version), `dimension`, `unknown-history`, `diverged`, `self` (the address is the replica's own listener; `FOLLOW` reports it as `ERROR ARG cannot follow self`) and `malformed` (the primary could not decode the replica's handshake), `acl` (the replica's address is outside `network.allow_cidrs` on the primary) and `capacity` (the primary's connection budget is used up). The primary's replication listener sends `acl` and `capacity` once, without waiting, when it accepts the connection, and then closes it; the replica reads the frame before it reports the failure, so the state is `refused:acl` or `refused:capacity`. A primary that closed before the frame could be read shows as a failed connection (`disconnected`), not as a refusal. `dimension`, `unknown-history` and `diverged` are described under [Histories and DISCARD](#histories-and-discard).
 
 A replica whose last full sync did not finish starts in `loading` after a restart, drops the partial data, and syncs again from scratch.
 
@@ -324,7 +324,7 @@ A replica whose last full sync did not finish starts in `loading` after a restar
 
 The password and every record travel in plaintext. The replication port has no TLS. Keep it on a private network or inside a tunnel.
 
-The replication listener admits peers by `network.allow_cidrs`, the same list as the client ports, and an empty list admits none; `network.monitoring_allow_cidrs` does not apply to it. A peer outside the list is closed without a reply and logged as `connection_rejected_acl`. The listener accepts at most 16 connections, separately from the client connection limit, and drops a peer that sends no handshake within `replication.timeout_ms`.
+The replication listener admits peers by `network.allow_cidrs`, the same list as the client ports, and an empty list admits none; `network.monitoring_allow_cidrs` does not apply to it. A peer outside the list is sent a `refuse` frame with the code `acl`, once and without waiting, then closed, and the refusal is logged as `connection_rejected_acl`; a peer over the connection budget gets `capacity` the same way. The listener accepts at most 16 connections (the budget `capacity` reports), separately from the client connection limit, and drops a peer that sends no handshake within `replication.timeout_ms`.
 
 `REPLICATION FOLLOW`, `PROMOTE` and `HANDOVER` are admin commands: with `security.requirepass` set they need `AUTH` over TCP and credentials over HTTP. `REPLICATION STATUS` is a read command.
 

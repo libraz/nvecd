@@ -68,11 +68,11 @@ OK FOLLOW source=10.0.0.11:11019 mode=fullsync
 | `ERROR INTERNAL cannot connect: <detail>` | プライマリのレプリケーション用ポートが応答しなかった |
 | `ERROR CONFLICT follow refused: <code>` | プライマリがこのレプリカを拒否した。コードは[リンクが失敗したとき](#リンクが失敗したとき)に一覧がある |
 | `ERROR ARG cannot follow self` | 指定したアドレスがこのノード自身のリスナーだった |
-| `ERROR CONFLICT cannot change role: <reason>` | このノードが今は役割を変えられない。`shutting down`、`durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。または状態ファイルを書けなかった |
+| `ERROR CONFLICT cannot change role: <reason>` | このノードが今は役割を変えられない。`durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。または状態ファイルを書けなかった。役割の変更中にシャットダウンが始まった場合は、代わりに `ERROR SHUTDOWN Server is shutting down` を返す |
 
 プライマリに `FOLLOW` を送ると、そのプライマリ自身のレプリカは切断されます。それらは、それぞれをプライマリに向けるまで `not-primary` で拒否されます。
 
-一度も同期を終えていないレプリカは、返せるデータを持っていません。最初の全体同期を取り込むまでは `loading` を報告します。`GET /health/ready` は 503 を返し、TCP の検索は `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の `/sim`、`/simv`、`/rec`、`/top`、`/ctxget` は、`{"code":"LOADING","error":"Server is loading, please try again later"}` とともに 503 を返し、`Retry-After` は付きません。
+一度も同期を終えていないレプリカは、返せるデータを持っていません。最初の全体同期を取り込むまでは `loading` を報告します。`GET /health/ready` は 503 を返し、TCP の検索は `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の `/sim`、`/simv`、`/rec`、`/top`、`/ctxget` は、`{"code":"LOADING","error":"Snapshot load in progress"}` とともに 503 を返し、`Retry-After: 1` が付きます。
 
 ### 書き込みを受けてはならないノードの起動
 
@@ -161,11 +161,11 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 | `ERROR CONFLICT handover target is not a streaming replica` | 変化なし。プライマリのまま | `REPLICATION STATUS` で移行先の行を確かめる。`state=streaming` で、ポートが `<port>` と等しく、`<host>` がそのアドレスに解決される必要がある |
 | `ERROR INTERNAL handover timed out; still primary` | プライマリのまま。書き込みを再開する | 移行先が `timeout_ms` の間に `final_seq` へ届かなかった。`lag_records` を確かめ、長いタイムアウトでやり直す |
 | `ERROR CONFLICT handover rejected: <code>; still primary` | プライマリのまま。書き込みを再開する | 移行先が拒否した（`not-following`、`position-mismatch`、`loading`、`durability-failed`、`window-exceeded`）。移行先を直し、再び `state=streaming` になるのを待ってやり直す |
-| `ERROR CONFLICT handover failed: <reason>; still primary` | プライマリのままだが、再起動まで書き込みは `READONLY Persistence failure` で拒否され、`/health/primary` は `durability failed` を報告する | WAL の同期か状態ファイルの書き込みに失敗した。ディスクを直し、再起動してからやり直す |
+| `ERROR CONFLICT handover failed: <reason>; still primary` | プライマリのままだが、再起動まで書き込みは `PERSISTENCE Writes are refused until restart` で拒否され、`/health/primary` は `durability failed` を報告する | WAL の同期か状態ファイルの書き込みに失敗した。ディスクを直し、再起動してからやり直す |
 | `ERROR INTERNAL handover unresolved; this node is now a replica` | 移行先のレプリカ。`replication_handover_state: unresolved` | 下記を参照 |
 | `ERROR CONFLICT role change in progress` | 変化なし | 別の `REPLICATION` コマンドが実行中。終わってからやり直す |
 | `ERROR CONFLICT not primary` | 変化なし | `HANDOVER` をレプリカに送った。プライマリに送る |
-| `ERROR CONFLICT cannot change role: <reason>` | 変化なし | `shutting down`、`durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。終わってからやり直す。`durability failed` は再起動が要る |
+| `ERROR CONFLICT cannot change role: <reason>` | 変化なし | `durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。終わってからやり直す。`durability failed` は再起動が要る。役割の変更中にシャットダウンが始まった場合は `ERROR SHUTDOWN Server is shutting down` を返す |
 | `ERROR ARG invalid host`、`ERROR ARG invalid port`、`ERROR ARG invalid timeout_ms` | 変化なし | 引数が範囲外。`timeout_ms` は 1 から 600000 |
 | `ERROR CONFLICT replication is not enabled` | 変化なし | ノードにベクトル本体を含む WAL が無い |
 
@@ -229,11 +229,11 @@ nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019 DISCARD
 | `READONLY Role change in progress` | このノードで `FOLLOW`、`PROMOTE`、`HANDOVER` のいずれかが実行中 | 503、`Retry-After: 1` |
 | `DUMP LOAD is not allowed on a replica` | レプリカでの `DUMP LOAD` | 409 |
 
-TCP では、拒否は `ERROR <TOKEN> <text>` で返ります。拒否されたコマンドや状態は `CONFLICT`、不正なホスト・ポート・タイムアウトと `cannot follow self` は `ARG`、`cannot connect`・`handover timed out`・`handover unresolved` は `INTERNAL` です。レプリカでも、読み取り、`DUMP SAVE`、`REPLICATION STATUS` は処理されます。
+TCP では、拒否は `ERROR <TOKEN> <text>` で返ります。拒否されたコマンドや状態は `CONFLICT`（別の役割の変更と衝突した場合は `ERROR CONFLICT cannot change role: <reason>`）、役割の変更中に始まったシャットダウンは `SHUTDOWN`、不正なホスト・ポート・タイムアウトと `cannot follow self` は `ARG`、`cannot connect`・`handover timed out`・`handover unresolved` は `INTERNAL` です。レプリカでも、読み取り、`DUMP SAVE`、`REPLICATION STATUS` は処理されます。
 
 `READONLY Replica` で拒否した後、レプリカは接続を閉じます。TCP でも HTTP の keep-alive でも同じです。そのため、仮想 IP やプライマリに追従するプロキシの後ろにいるクライアントは、次の接続で新しいプライマリに届きます。Unix ソケットを使うクライアントは同じノードに接続し直し、そのノードはレプリカのままなので、運用者が向け先を変えるまで拒否され続けます。
 
-C++ クライアントは、`ClientConfig::readonly_retry_ms` が 0 より大きいとき、この 2 つの拒否を再試行します（既定は 0 で、拒否をすぐ返します）。切断し、50 ms から始めて 500 ms まで倍にしていく間隔で待ち、接続し直し、直前の `AUTH` と `DEBUG ON` を繰り返してから、コマンドを再送します。期限を過ぎると `kClientReadOnly` を `Still refused at the read-only retry deadline: <last failure>` とともに返します。C API では `nvecdclient_set_readonly_retry_ms` で同じ値を設定します。[クライアントライブラリ](./client-library.md)を参照してください。
+C++ クライアントが再試行するのは `READONLY` クラスの拒否だけです。レプリカ、役割の変更、`lock` モードのスナップショットがこれに当たります。`ClientConfig::readonly_retry_ms` が 0 より大きいときに再試行します（既定は 0 で、拒否をすぐ返します）。切断し、50 ms から始めて 500 ms まで倍にしていく間隔で待ち、接続し直し、直前の `AUTH` と `DEBUG ON` を繰り返してから、コマンドを再送します。`LOADING`、`PERSISTENCE` とそのほかの拒否はすぐ返します。期限を過ぎると `kClientReadOnly` を、`Still refused at the read-only retry deadline` で始まり `(retried for <n> ms)` で終わるメッセージとともに返します。`<n>` は経過時間をミリ秒の整数で表した値です。C API では `nvecdclient_set_readonly_retry_ms` で同じ値を設定します。[クライアントライブラリ](./client-library.md)を参照してください。
 
 ## 監視
 
@@ -308,13 +308,13 @@ replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0
 | `syncing` | 全体同期を受け取り、取り込んでいる | 取り込んだら流し始める |
 | `streaming` | レコードを適用している | — |
 | `disconnected` | 接続が切れたか、開けなかった | 1 秒後に接続し直す。間隔は 30 秒まで延びる |
-| `refused:<code>` | プライマリがハンドシェイクを拒否した | 同じ間隔で接続し直し、原因が直るまで拒否され続ける |
+| `refused:<code>` | プライマリがハンドシェイクを拒否した。または受け付け時に接続を拒否した（`acl`、`capacity`） | 同じ間隔で接続し直し、原因が直るまで拒否され続ける |
 | `failed:snapshot-verify` | 受け取った全体同期のスナップショットが整合性検査に通らなかった | 捨てて、30 秒後に新しい全体同期を求める |
 | `failed:snapshot-load` | 検証済みのスナップショットを取り込めなかった | データを持たず `loading` のまま、30 秒後に新しい全体同期を求める |
 | `failed:durability` | 自分の WAL か状態ファイルに書けなかったか、レコードを適用できなかった | リンクを止め、再起動まで書き込みを拒否する。[永続化](./persistence.md)を参照 |
 | `none` | 接続先が無い。プライマリか、`--standby` で起動したレプリカ | — |
 
-拒否のコードは、`auth`（`replication.password` が違う）、`not-primary`（接続先自身がレプリカ）、`busy`（接続先が役割を変えている途中）、`version`（2 つのビルドに共通する WAL・スナップショット・プロトコルのバージョンが無い）、`dimension`、`unknown-history`、`diverged`、`self`（アドレスがレプリカ自身のリスナー。`FOLLOW` では `ERROR ARG cannot follow self` として報告する）、`malformed`（プライマリがレプリカのハンドシェイクを解読できなかった）です。`dimension`、`unknown-history`、`diverged` は[履歴と DISCARD](#履歴と-discard) で説明しています。
+拒否のコードは、`auth`（`replication.password` が違う）、`not-primary`（接続先自身がレプリカ）、`busy`（接続先が役割を変えている途中）、`version`（2 つのビルドに共通する WAL・スナップショット・プロトコルのバージョンが無い）、`dimension`、`unknown-history`、`diverged`、`self`（アドレスがレプリカ自身のリスナー。`FOLLOW` では `ERROR ARG cannot follow self` として報告する）、`malformed`（プライマリがレプリカのハンドシェイクを解読できなかった）、`acl`（レプリカのアドレスがプライマリの `network.allow_cidrs` の外）、`capacity`（プライマリの接続の枠を使い切った）です。プライマリのレプリケーションリスナーは、`acl` と `capacity` を接続の受け付け時に、待たずに 1 度だけ送ってから接続を閉じます。レプリカは失敗を報告する前にそのフレームを読むため、状態は `refused:acl` または `refused:capacity` になります。フレームを読む前にプライマリが接続を閉じた場合は、拒否ではなく接続の失敗（`disconnected`）として表れます。`dimension`、`unknown-history`、`diverged` は[履歴と DISCARD](#履歴と-discard) で説明しています。
 
 最後の全体同期を終えられなかったレプリカは、再起動後に `loading` で始まり、途中のデータを捨てて、最初から同期し直します。
 
@@ -324,7 +324,7 @@ replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0
 
 パスワードとすべてのレコードは平文で流れます。レプリケーション用ポートに TLS はありません。プライベートネットワークの中か、トンネルの中に置きます。
 
-レプリケーションのリスナーは、クライアント用ポートと同じ `network.allow_cidrs` で接続元を許可し、一覧が空なら何も許可しません。`network.monitoring_allow_cidrs` は適用されません。一覧に無い接続元は応答なしで閉じられ、`connection_rejected_acl` としてログに出ます。リスナーは、クライアントの接続数の上限とは別に最大 16 接続を受け付け、`replication.timeout_ms` の間にハンドシェイクを送らない接続元を切断します。
+レプリケーションのリスナーは、クライアント用ポートと同じ `network.allow_cidrs` で接続元を許可し、一覧が空なら何も許可しません。`network.monitoring_allow_cidrs` は適用されません。一覧に無い接続元には、コード `acl` の `refuse` フレームを待たずに 1 度だけ送ってから閉じ、`connection_rejected_acl` としてログに出します。接続の枠を超えた接続元には、同じ方法で `capacity` を送ります。リスナーは、クライアントの接続数の上限とは別に最大 16 接続（`capacity` が報告する枠）を受け付け、`replication.timeout_ms` の間にハンドシェイクを送らない接続元を切断します。
 
 `REPLICATION FOLLOW`、`PROMOTE`、`HANDOVER` は管理コマンドです。`security.requirepass` を設定していると、TCP では `AUTH`、HTTP では認証情報が要ります。`REPLICATION STATUS` は読み取りコマンドです。
 

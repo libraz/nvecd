@@ -25,16 +25,17 @@
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
-#include "server/error_reply.h"
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
+#include "server/refusals.h"
 #include "server/replication/replica_link.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
+#include "server/send_once.h"
 #include "server/write_admission.h"
 #include "similarity/similarity_result.h"
 #include "utils/memory_utils.h"
@@ -51,7 +52,9 @@ using json = nlohmann::json;
 namespace nvecd::server {
 
 namespace {
-constexpr char kServerLoadingMessage[] = "Server is loading, please try again later";
+
+/// Challenge sent with every 401, so a client learns the scheme the server expects.
+constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
 
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
@@ -59,19 +62,35 @@ class AdmissionControlledHttpServer final : public httplib::Server {
       : max_connections_(max_connections), max_connections_per_ip_(max_connections_per_ip) {}
 
  private:
-  bool Acquire(const std::string& peer) {
+  /// Take a connection slot for @p peer; the refusal when a limit is reached.
+  std::optional<utils::Error> Acquire(const std::string& peer) {
     std::lock_guard<std::mutex> lock(admission_mutex_);
     if (max_connections_ != 0 && active_connections_ >= max_connections_) {
-      return false;
+      return refusal::TooManyConnections();
     }
     const auto current = active_by_ip_.find(peer);
     const size_t peer_count = current == active_by_ip_.end() ? 0 : current->second;
     if (max_connections_per_ip_ != 0 && peer_count >= max_connections_per_ip_) {
-      return false;
+      return refusal::TooManyConnectionsFromAddress();
     }
     ++active_connections_;
     ++active_by_ip_[peer];
-    return true;
+    return std::nullopt;
+  }
+
+  /// The whole response to a connection refused before its request is read.
+  static std::string RefusalResponse(const utils::Error& refusal) {
+    const utils::ErrorClass error_class = utils::ClassifyErrorCode(refusal.code());
+    const int status = ErrorClassHttpStatus(error_class);
+    const std::string body = json{{"error", refusal.message()}, {"code", utils::ErrorClassToken(error_class)}}.dump();
+    std::string response = "HTTP/1.1 " + std::to_string(status) + " " + httplib::status_message(status) + "\r\n";
+    response += "Content-Type: application/json\r\n";
+    response += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    if (ErrorClassRetryAfter(error_class)) {
+      response += "Retry-After: 1\r\n";
+    }
+    response += "Connection: close\r\n\r\n";
+    return response + body;
   }
 
   void Release(const std::string& peer) {
@@ -93,10 +112,11 @@ class AdmissionControlledHttpServer final : public httplib::Server {
     int remote_port = 0;
     httplib::detail::get_remote_ip_and_port(socket, remote_addr, remote_port);
 
-    if (!Acquire(remote_addr)) {
-      // A refused connection is closed outright rather than drained: there is
-      // no response to flush, and draining would hold the slot the limit just
-      // declined to grant.
+    if (const auto refused = Acquire(remote_addr)) {
+      // The refusal goes out in one non-blocking send without reading the
+      // request, and the socket is closed outright rather than drained:
+      // draining would hold the slot the limit just declined to grant.
+      SendOnce(socket, RefusalResponse(*refused));
       httplib::detail::shutdown_socket(socket);
       httplib::detail::close_socket(socket);
       return false;
@@ -198,8 +218,7 @@ ItemFailure ErrorFailure(const utils::Error& error) {
 }
 
 ItemFailure RefusalFailure(const WriteAdmission& refusal) {
-  const ClassedText split = SplitClassedText(refusal.message);
-  return {split.error_class, std::string(split.text)};
+  return ErrorFailure(refusal.error);
 }
 
 /**
@@ -215,22 +234,12 @@ bool WriteRefused(const HandlerContext* handler_context, CommandClass command, W
   }
   if (ChangesStore(command) && handler_context->loading.load(std::memory_order_acquire)) {
     refusal->admitted = false;
-    refusal->message = kServerLoadingMessage;
-    refusal->http_status = kHttpServiceUnavailable;
+    refusal->error = refusal::Loading();
+    refusal->close_connection = false;
     return true;
   }
   *refusal = EvaluateWriteAdmission(command, WriteOrigin::kClient, ReadAdmissionState(*handler_context));
   return !refusal->admitted;
-}
-
-/// Set the headers a write refusal asks for; the caller sends the error body.
-void SetRefusalHeaders(httplib::Response& res, const WriteAdmission& refusal) {
-  if (refusal.retry_after) {
-    res.set_header("Retry-After", "1");
-  }
-  if (refusal.close_connection) {
-    res.set_header("Connection", "close");
-  }
 }
 
 int64_t NowUnixSeconds() {
@@ -488,9 +497,11 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
     // cannot serve a gated operation to an uncredentialed caller by omitting a
     // check of its own. The rejection happens before the handler reads any
     // state or assembles any body.
-    if (GetCommandPrivilege(command) != CommandPrivilege::kRead && !IsAuthorized(req)) {
-      SendError(res, kHttpUnauthorized, utils::ErrorClass::kNoAuth, "Authentication required");
-      return;
+    if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
+      if (auto refused = Unauthorized(req)) {
+        SendFailure(res, *refused);
+        return;
+      }
     }
 
     InvokeHandler(handler, guard_name, req, res);
@@ -506,10 +517,12 @@ void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path,
                                     RouteHandler handler, const char* guard_name) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
   auto invoke = [this, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
-    if (GetCommandPrivilege(command) != CommandPrivilege::kRead && !IsAuthorized(req)) {
-      CountWholeRequestFailure(command);
-      SendError(res, kHttpUnauthorized, utils::ErrorClass::kNoAuth, "Authentication required");
-      return;
+    if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
+      if (auto refused = Unauthorized(req)) {
+        CountWholeRequestFailure(command);
+        SendFailure(res, *refused);
+        return;
+      }
     }
     InvokeHandler(handler, guard_name, req, res);
   };
@@ -625,7 +638,7 @@ void HttpServer::SetupAccessControl() {
         rejection.Field("reason", utils::kAclEmptyReason);
       }
       rejection.Warn();
-      return refuse(utils::MakeError(utils::ErrorCode::kNetworkIPNotAllowed, "Access denied by network.allow_cidrs"));
+      return refuse(refusal::AccessDenied());
     }
 
     if (rate_limiter_ != nullptr && !rate_limiter_->Allow(remote)) {
@@ -634,7 +647,7 @@ void HttpServer::SetupAccessControl() {
           .Field("type", "http_request_rate_limited")
           .Field("remote_addr", remote)
           .Warn();
-      return refuse(utils::MakeError(utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded"));
+      return refuse(refusal::RateLimited());
     }
     return httplib::Server::HandlerResponse::Unhandled;
   });
@@ -771,6 +784,12 @@ void HttpServer::SendJson(httplib::Response& res, int status_code, const nlohman
 
 void HttpServer::SendError(httplib::Response& res, int status_code, utils::ErrorClass error_class,
                            std::string_view message) {
+  if (ErrorClassRetryAfter(error_class)) {
+    res.set_header("Retry-After", "1");
+  }
+  if (error_class == utils::ErrorClass::kNoAuth || error_class == utils::ErrorClass::kWrongPass) {
+    res.set_header("WWW-Authenticate", kWwwAuthenticate);
+  }
   SendJson(res, status_code, json{{"error", message}, {"code", utils::ErrorClassToken(error_class)}});
 }
 
@@ -779,9 +798,10 @@ void HttpServer::SendFailure(httplib::Response& res, const utils::Error& error) 
 }
 
 void HttpServer::SendRefusal(httplib::Response& res, const WriteAdmission& refusal) {
-  SetRefusalHeaders(res, refusal);
-  const ClassedText split = SplitClassedText(refusal.message);
-  SendError(res, refusal.http_status, split.error_class, split.text);
+  if (refusal.close_connection) {
+    res.set_header("Connection", "close");
+  }
+  SendFailure(res, refusal.error);
 }
 
 bool HttpServer::RefuseWrite(httplib::Response& res, CommandClass command) {
@@ -797,25 +817,26 @@ bool HttpServer::AdmitSearchOrReply(httplib::Response& res, SnapshotCoordinator:
   if (AdmitSearch(handler_context_, access)) {
     return true;
   }
-  SendError(res, kHttpServiceUnavailable, utils::ErrorClass::kLoading, kServerLoadingMessage);
+  SendFailure(res, refusal::Loading());
   return false;
 }
 
-bool HttpServer::IsAuthorized(const httplib::Request& req) const {
+std::optional<utils::Error> HttpServer::Unauthorized(const httplib::Request& req) const {
   // No password configured: every request is authorized (matches TCP behavior).
   if (config_.requirepass.empty()) {
-    return true;
+    return std::nullopt;
   }
 
   if (!req.has_header("Authorization")) {
-    return false;
+    return refusal::AuthRequired();
   }
   const std::string auth = req.get_header_value("Authorization");
 
   // "Bearer <password>"
   static constexpr std::string_view kBearerPrefix = "Bearer ";
-  if (auth.size() > kBearerPrefix.size() && auth.compare(0, kBearerPrefix.size(), kBearerPrefix) == 0) {
-    return utils::ConstantTimeEquals(auth.substr(kBearerPrefix.size()), config_.requirepass);
+  if (auth.size() > kBearerPrefix.size() && auth.compare(0, kBearerPrefix.size(), kBearerPrefix) == 0 &&
+      utils::ConstantTimeEquals(auth.substr(kBearerPrefix.size()), config_.requirepass)) {
+    return std::nullopt;
   }
 
   // "Basic base64(user:password)" - the username is ignored, only the password
@@ -823,15 +844,16 @@ bool HttpServer::IsAuthorized(const httplib::Request& req) const {
   static constexpr std::string_view kBasicPrefix = "Basic ";
   if (auth.size() > kBasicPrefix.size() && auth.compare(0, kBasicPrefix.size(), kBasicPrefix) == 0) {
     auto decoded = Base64Decode(auth.substr(kBasicPrefix.size()));
-    if (!decoded) {
-      return false;
+    if (decoded) {
+      auto colon = decoded->find(':');
+      const std::string password = (colon == std::string::npos) ? *decoded : decoded->substr(colon + 1);
+      if (utils::ConstantTimeEquals(password, config_.requirepass)) {
+        return std::nullopt;
+      }
     }
-    auto colon = decoded->find(':');
-    const std::string password = (colon == std::string::npos) ? *decoded : decoded->substr(colon + 1);
-    return utils::ConstantTimeEquals(password, config_.requirepass);
   }
 
-  return false;
+  return refusal::WrongPassword();
 }
 
 //

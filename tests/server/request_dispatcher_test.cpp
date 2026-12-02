@@ -176,8 +176,7 @@ TEST_F(RequestDispatcherTest, WalAppendFailureIsReturnedToClient) {
   ctx_->wal = &closed_wal;
 
   auto response = Dispatch("VECSET durable_item 1 0 0\r\n");
-  EXPECT_NE(response.find("ERROR"), std::string::npos);
-  EXPECT_NE(response.find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(response, "ERROR PERSISTENCE Writes are refused until restart\r\n");
   EXPECT_FALSE(vector_store_->HasVector("durable_item"));
   EXPECT_TRUE(ctx_->durability_failed.load(std::memory_order_acquire));
   EXPECT_FALSE(read_only_.load(std::memory_order_acquire));
@@ -189,11 +188,11 @@ TEST_F(RequestDispatcherTest, WalFailureLeavesEveryMutationTypeUnchanged) {
   nvecd::storage::WriteAheadLog closed_wal;
   ctx_->wal = &closed_wal;
 
-  EXPECT_NE(Dispatch("EVENT ctx ADD new 10\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(Dispatch("EVENT ctx ADD new 10\r\n"), "ERROR PERSISTENCE Writes are refused until restart\r\n");
   ctx_->durability_failed.store(false, std::memory_order_release);
-  EXPECT_NE(Dispatch("METASET existing state:after\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(Dispatch("METASET existing state:after\r\n"), "ERROR PERSISTENCE Writes are refused until restart\r\n");
   ctx_->durability_failed.store(false, std::memory_order_release);
-  EXPECT_NE(Dispatch("VECDEL existing\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(Dispatch("VECDEL existing\r\n"), "ERROR PERSISTENCE Writes are refused until restart\r\n");
 
   EXPECT_TRUE(event_store_->GetStates("ctx").empty());
   ASSERT_TRUE(metadata_store_->Get("existing").has_value());
@@ -223,7 +222,7 @@ TEST_F(RequestDispatcherTest, AuthRequired_BlocksWriteWithoutAuth) {
   conn_ctx.authenticated = false;
 
   auto response = Dispatch("EVENT ctx1 ADD item1 95\r\n", conn_ctx);
-  EXPECT_NE(response.find("NOAUTH"), std::string::npos);
+  EXPECT_EQ(response, "ERROR NOAUTH Authentication required\r\n");
 }
 
 namespace {
@@ -336,20 +335,20 @@ TEST_F(RequestDispatcherTest, AuthPreservesLeadingTrailingAndRepeatedSpaces) {
 TEST_F(RequestDispatcherTest, WriteIsRejectedWhileLockSnapshotIsInProgress) {
   read_only_.store(true);
   auto response = Dispatch("VECSET item 1 0\r\n");
-  EXPECT_NE(response.find("READONLY"), std::string::npos);
+  EXPECT_EQ(response, "ERROR READONLY Snapshot in progress\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ReplicaRefusesClientWritesAndClosesTheConnection) {
   ctx_->replica_role.store(true);
   ConnectionContext conn_ctx;
   const std::string write = Dispatch("VECSET item 1 0\r\n", conn_ctx);
-  EXPECT_NE(write.find("READONLY Replica; writes go to the primary"), std::string::npos) << write;
+  EXPECT_EQ(write, "ERROR READONLY Replica; writes go to the primary\r\n");
   EXPECT_TRUE(conn_ctx.close_after_reply);
   EXPECT_FALSE(vector_store_->HasVector("item"));
 
   ConnectionContext load_ctx;
   const std::string load = Dispatch("DUMP LOAD snapshot.nvec\r\n", load_ctx);
-  EXPECT_NE(load.find("DUMP LOAD is not allowed on a replica"), std::string::npos) << load;
+  EXPECT_EQ(load, "ERROR CONFLICT DUMP LOAD is not allowed on a replica\r\n");
   EXPECT_FALSE(load_ctx.close_after_reply);
 
   ConnectionContext read_ctx;
@@ -363,7 +362,7 @@ TEST_F(RequestDispatcherTest, RoleChangeRefusesWritesAndDumps) {
     SCOPED_TRACE(request);
     ConnectionContext conn_ctx;
     const std::string reply = Dispatch(request, conn_ctx);
-    EXPECT_NE(reply.find("READONLY Role change in progress"), std::string::npos) << reply;
+    EXPECT_NE(reply.find("ERROR READONLY Role change in progress\r\n"), std::string::npos) << reply;
     EXPECT_FALSE(conn_ctx.close_after_reply);
   }
 }
@@ -381,8 +380,8 @@ TEST_F(RequestDispatcherTest, ReplicationCommandsReportNotEnabledWithoutAControl
 TEST_F(RequestDispatcherTest, ReadsAndWritesAreRejectedWhileSnapshotLoadIsInProgress) {
   loading_.store(true, std::memory_order_release);
 
-  EXPECT_NE(Dispatch("VECSET item 1 0\r\n").find("LOADING"), std::string::npos);
-  EXPECT_NE(Dispatch("SIM item 10 using=vectors\r\n").find("LOADING"), std::string::npos);
+  EXPECT_EQ(Dispatch("VECSET item 1 0\r\n"), "ERROR LOADING Snapshot load in progress\r\n");
+  EXPECT_EQ(Dispatch("SIM item 10 using=vectors\r\n"), "ERROR LOADING Snapshot load in progress\r\n");
   EXPECT_FALSE(vector_store_->HasVector("item"));
 }
 
@@ -454,7 +453,7 @@ TEST_F(RequestDispatcherTest, AuthFailure) {
   conn_ctx.authenticated = false;
 
   auto response = Dispatch("AUTH wrong_password\r\n", conn_ctx);
-  EXPECT_NE(response.find("ERROR"), std::string::npos);
+  EXPECT_EQ(response, "ERROR WRONGPASS Invalid password\r\n");
   EXPECT_FALSE(conn_ctx.authenticated);
 }
 
@@ -1131,14 +1130,13 @@ TEST_F(RequestDispatcherTest, SnapshotReadOnlyRefusesOnlyStoreWrites) {
 TEST_F(RequestDispatcherTest, DurabilityLatchNamesItsOwnCause) {
   ctx_->durability_failed.store(true, std::memory_order_release);
   const std::string reply = Dispatch("VECSET item 1 0\r\n");
-  EXPECT_NE(reply.find("READONLY Persistence failure"), std::string::npos) << reply;
-  EXPECT_EQ(reply.find("Snapshot"), std::string::npos) << reply;
+  EXPECT_EQ(reply, "ERROR PERSISTENCE Writes are refused until restart\r\n");
   EXPECT_EQ(Dispatch("DUMP STATUS\r\n").find("READONLY"), std::string::npos);
 
   // A snapshot clearing its own flag does not reopen writes.
   read_only_.store(true, std::memory_order_release);
   read_only_.store(false, std::memory_order_release);
-  EXPECT_NE(Dispatch("EVENT ctx ADD item 10\r\n").find("READONLY Persistence failure"), std::string::npos);
+  EXPECT_EQ(Dispatch("EVENT ctx ADD item 10\r\n"), "ERROR PERSISTENCE Writes are refused until restart\r\n");
 }
 
 // ============================================================================
@@ -1602,7 +1600,8 @@ TEST_F(RequestDispatcherTest, NoOpEventWritesNoWalRecord) {
   EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
 
   // An event that does change the state reaches the log.
-  EXPECT_NE(Dispatch("EVENT u SET item 21 timestamp=1000\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(Dispatch("EVENT u SET item 21 timestamp=1000\r\n"),
+            "ERROR PERSISTENCE Writes are refused until restart\r\n");
   EXPECT_TRUE(ctx_->durability_failed.load(std::memory_order_acquire));
   ctx_->wal = nullptr;
 
@@ -1657,7 +1656,7 @@ TEST_F(RequestDispatcherTest, CtxdelOfUnknownContextWritesNoWalRecord) {
   EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
 
   // Removing a context that exists does reach the log, and a refused append leaves it in place.
-  EXPECT_NE(Dispatch("CTXDEL u1\r\n").find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(Dispatch("CTXDEL u1\r\n"), "ERROR PERSISTENCE Writes are refused until restart\r\n");
   EXPECT_TRUE(ctx_->durability_failed.load(std::memory_order_acquire));
   ctx_->wal = nullptr;
 

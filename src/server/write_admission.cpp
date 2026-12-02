@@ -5,17 +5,18 @@
 
 #include "server/write_admission.h"
 
-#include "server/http_status.h"
+#include <utility>
+
+#include "server/refusals.h"
 
 namespace nvecd::server {
 
 namespace {
 
-/// Mark @p admission refused with an HTTP status and message.
-void Refuse(WriteAdmission& admission, int http_status, const char* message) {
+/// Mark @p admission refused with @p error.
+void Refuse(WriteAdmission& admission, utils::Error error) {
   admission.admitted = false;
-  admission.http_status = http_status;
-  admission.message = message;
+  admission.error = std::move(error);
 }
 
 }  // namespace
@@ -55,30 +56,28 @@ WriteAdmission EvaluateWriteAdmission(CommandClass command, WriteOrigin origin, 
   }
   const bool write = ChangesStore(command);
   if (state.durability_failed && (write || command == CommandClass::kDumpLoad)) {
-    Refuse(admission, kHttpServiceUnavailable, "READONLY Persistence failure; writes are refused until restart");
+    Refuse(admission, refusal::PersistenceFailed());
     return admission;
   }
   if (state.role_change) {
-    Refuse(admission, kHttpServiceUnavailable, "READONLY Role change in progress");
-    admission.retry_after = true;
+    Refuse(admission, refusal::RoleChange());
     return admission;
   }
   if (state.replica && write) {
-    Refuse(admission, kHttpServiceUnavailable, "READONLY Replica; writes go to the primary");
-    admission.retry_after = true;
+    Refuse(admission, refusal::ReplicaWrite());
     admission.close_connection = true;
     return admission;
   }
   if (state.replica && command == CommandClass::kDumpLoad) {
-    Refuse(admission, kHttpConflict, "CONFLICT DUMP LOAD is not allowed on a replica");
+    Refuse(admission, refusal::DumpLoadOnReplica());
     return admission;
   }
   if (state.lock_snapshot && write) {
-    Refuse(admission, kHttpServiceUnavailable, "READONLY Snapshot in progress");
+    Refuse(admission, refusal::LockSnapshot());
     return admission;
   }
   if (state.memory_limited && command == CommandClass::kGrowthWrite) {
-    Refuse(admission, kHttpInsufficientStorage, "NOMEMORY Memory limit reached; delete data or raise memory.limit_mb");
+    Refuse(admission, refusal::MemoryLimit());
   }
   return admission;
 }

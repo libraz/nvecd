@@ -127,15 +127,25 @@ class ConnectionAcceptorUnixTest : public ::testing::Test {
     return sock;
   }
 
-  /// True when the server closes the connection without sending anything.
-  static bool ClosedByServer(int sock) {
-    pollfd poll_fd{sock, POLLIN, 0};
-    if (poll(&poll_fd, 1, 2000) <= 0) {  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-      return false;
+  /// Everything the server sends until it closes the connection; empty when it never closes within the timeout.
+  static std::string ReadUntilClosed(int sock) {
+    std::string received;
+    while (true) {
+      pollfd poll_fd{sock, POLLIN, 0};
+      if (poll(&poll_fd, 1, 2000) <= 0) {  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+        return "<timeout>";
+      }
+      char buffer[256];  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+      const ssize_t count = recv(sock, buffer, sizeof(buffer), 0);
+      if (count <= 0) {
+        return received;
+      }
+      received.append(buffer, static_cast<size_t>(count));
     }
-    char byte = 0;
-    return recv(sock, &byte, 1, 0) == 0;
   }
+
+  static constexpr const char* kBudgetRefusal =
+      "ERROR SERVER_BUSY Too many connections (performance.max_connections)\r\n";
 
   /// Send INFO and wait for any reply, proving the server registered the connection.
   static bool Roundtrip(int sock) {
@@ -432,7 +442,7 @@ TEST_F(ConnectionAcceptorUnixTest, SharedBudgetGatesAdmissionAndIsReturnedOnClos
 
   int refused = ConnectUds(socket_path_);
   ASSERT_GE(refused, 0);
-  EXPECT_TRUE(ClosedByServer(refused));
+  EXPECT_EQ(ReadUntilClosed(refused), kBudgetRefusal);
   close(refused);
   EXPECT_EQ(handled.load(), 0);
 
@@ -546,10 +556,10 @@ TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixLi
   // Two connections fill the budget, so neither listener admits a third.
   int extra_uds = ConnectUds(socket_path_);
   ASSERT_GE(extra_uds, 0);
-  EXPECT_TRUE(ClosedByServer(extra_uds));
+  EXPECT_EQ(ReadUntilClosed(extra_uds), kBudgetRefusal);
   int extra_tcp = ConnectTcp(server->GetPort());
   ASSERT_GE(extra_tcp, 0);
-  EXPECT_TRUE(ClosedByServer(extra_tcp));
+  EXPECT_EQ(ReadUntilClosed(extra_tcp), kBudgetRefusal);
 
   close(extra_uds);
   close(extra_tcp);

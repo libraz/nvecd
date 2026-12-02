@@ -1,6 +1,6 @@
 /**
  * @file http_status.h
- * @brief HTTP status codes the server replies with, and the status of each error class
+ * @brief HTTP status codes the server replies with, and the status and Retry-After of each error class
  */
 
 #pragma once
@@ -65,6 +65,12 @@ constexpr int ErrorClassHttpStatus(utils::ErrorClass error_class) {
       return kHttpInternalServerError;
   }
   return kHttpInternalServerError;
+}
+
+/// An error of @p error_class clears by waiting, so its HTTP reply carries `Retry-After: 1`.
+constexpr bool ErrorClassRetryAfter(utils::ErrorClass error_class) {
+  return error_class == utils::ErrorClass::kReadOnly || error_class == utils::ErrorClass::kLoading ||
+         error_class == utils::ErrorClass::kServerBusy || error_class == utils::ErrorClass::kRateLimit;
 }
 
 }  // namespace nvecd::server

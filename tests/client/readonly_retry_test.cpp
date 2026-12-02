@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <regex>
 #include <string>
 #include <vector>
 
@@ -118,9 +119,25 @@ TEST(ReadOnlyRetryTest, DisabledByDefaultReturnsTheRefusal) {
   EXPECT_EQ(server.Accepted(), 1U);
 }
 
-TEST(ReadOnlyRetryTest, RefusalsOtherThanReplicaAndRoleChangeAreReturnedAtOnce) {
-  for (const char* refusal : {"ERROR READONLY Persistence failure; writes are refused until restart\r\n",
-                              "ERROR READONLY Snapshot in progress\r\n"}) {
+TEST(ReadOnlyRetryTest, ASnapshotInProgressRefusalIsRetried) {
+  constexpr const char* kSnapshotRefusal = "ERROR READONLY Snapshot in progress\r\n";
+  CannedResponseServer server({Session{{kSnapshotRefusal}, false}, Session{{"OK\r\n"}, false}});
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClient client(ConfigFor(server, kGenerousRetryMs));
+  ASSERT_TRUE(client.Connect().has_value());
+  const auto written = Write(client);
+  EXPECT_TRUE(written.has_value()) << written.error().message();
+  client.Disconnect();
+
+  EXPECT_EQ(server.Accepted(), 2U);
+  const std::vector<std::string> expected = {kWriteLine, kWriteLine};
+  EXPECT_EQ(server.Commands(), expected);
+}
+
+TEST(ReadOnlyRetryTest, RefusalsThatDoNotClearByWaitingAreReturnedAtOnce) {
+  for (const char* refusal :
+       {"ERROR PERSISTENCE Writes are refused until restart\r\n", "ERROR LOADING Snapshot load in progress\r\n"}) {
     CannedResponseServer server({Session{{refusal}, false}, Session{{"OK\r\n"}, false}});
     ASSERT_GT(server.Port(), 0);
 
@@ -151,7 +168,10 @@ TEST(ReadOnlyRetryTest, DeadlineReturnsClientReadOnlyAndLeavesTheClientDisconnec
 
   ASSERT_FALSE(written.has_value());
   EXPECT_EQ(written.error().code(), ErrorCode::kClientReadOnly);
-  EXPECT_NE(written.error().message().find("READONLY Replica"), std::string::npos) << written.error().message();
+  const std::string message = written.error().message();
+  EXPECT_NE(message.find("READONLY Replica; writes go to the primary"), std::string::npos) << message;
+  const std::regex deadline_message(R"(^Still refused at the read-only retry deadline: .* \(retried for [0-9]+ ms\)$)");
+  EXPECT_TRUE(std::regex_search(message, deadline_message)) << message;
   EXPECT_FALSE(client.IsConnected());
   EXPECT_GE(elapsed, std::chrono::milliseconds(kRetryMs));
   EXPECT_EQ(server.Accepted(), 5U);
@@ -159,7 +179,7 @@ TEST(ReadOnlyRetryTest, DeadlineReturnsClientReadOnlyAndLeavesTheClientDisconnec
 
 TEST(ReadOnlyRetryTest, ARejectedReauthIsReturnedWithoutRetrying) {
   CannedResponseServer server({Session{{"+OK\r\n", kReplicaRefusal}, true},
-                               Session{{"ERROR NOPERM Authentication failed\r\n"}, false},
+                               Session{{"ERROR WRONGPASS Invalid password\r\n"}, false},
                                Session{{"+OK\r\n", "OK\r\n"}}});
   ASSERT_GT(server.Port(), 0);
 
@@ -170,7 +190,7 @@ TEST(ReadOnlyRetryTest, ARejectedReauthIsReturnedWithoutRetrying) {
 
   ASSERT_FALSE(written.has_value());
   EXPECT_EQ(written.error().code(), ErrorCode::kClientServerError);
-  EXPECT_NE(written.error().message().find("Authentication failed"), std::string::npos);
+  EXPECT_NE(written.error().message().find("Invalid password"), std::string::npos);
   EXPECT_FALSE(client.IsConnected());
   EXPECT_EQ(server.Accepted(), 2U);
 }

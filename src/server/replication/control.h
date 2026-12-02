@@ -45,6 +45,7 @@ enum class ControlError : uint8_t {
   kTimeout,        ///< The handover position wait expired
   kRejected,       ///< The handover target rejected the promotion; detail is the reject code
   kUnresolved,     ///< The handover target never answered the promotion
+  kShuttingDown,   ///< The server is shutting down
 };
 
 /// Outcome of a role-changing operation.

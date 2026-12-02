@@ -61,6 +61,13 @@ class ConnectionAcceptor {
   using ReactorHandler = std::function<bool(int client_fd)>;
 
   /**
+   * Writes a refusal to a connection the acceptor is about to close: an ACL
+   * denial or a connection limit. Called on the accept thread, so it must not
+   * block; delivery is best effort and the acceptor closes the socket after.
+   */
+  using RefusalWriter = std::function<void(int client_fd, const utils::Error& refusal)>;
+
+  /**
    * @brief Construct a ConnectionAcceptor
    * @param config Server configuration
    * @param thread_pool Thread pool for connection handling
@@ -98,6 +105,9 @@ class ConnectionAcceptor {
 
   /** Install the reactor registration callback before Start(). */
   void SetReactorHandler(ReactorHandler handler);
+
+  /** Replace the default refusal, one `ERROR <TOKEN> <text>` line, before Start(). */
+  void SetRefusalWriter(RefusalWriter writer) { refusal_writer_ = std::move(writer); }
 
   /**
    * @brief Admit connections against a budget shared with other acceptors
@@ -148,6 +158,7 @@ class ConnectionAcceptor {
   ThreadPool* thread_pool_;
   ConnectionHandler connection_handler_;
   ReactorHandler reactor_handler_;
+  RefusalWriter refusal_writer_;
   std::shared_ptr<ConnectionBudget> budget_;
 
   /// Listening socket. Atomic because Stop() swaps it out and closes it while

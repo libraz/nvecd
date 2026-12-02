@@ -132,9 +132,12 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
   {
     std::lock_guard lock(status_mutex_);
     if (current_result_.status == SnapshotStatus::kInProgress) {
-      return utils::MakeUnexpected(utils::MakeError(
-          utils::ErrorCode::kSnapshotAlreadyInProgress,
-          "Background snapshot already in progress (pid: " + std::to_string(current_result_.child_pid) + ")"));
+      utils::StructuredLog()
+          .Event("snapshot_refused")
+          .Field("reason", "background snapshot in progress")
+          .Field("child_pid", static_cast<int64_t>(current_result_.child_pid))
+          .Warn();
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotAlreadyInProgress));
     }
     // Reserve ownership before taking store locks or calling fork(). A second
     // caller can no longer pass a status check while this caller is between

@@ -86,13 +86,19 @@ curl -X POST http://127.0.0.1:8080/vecset \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4]}'
 ```
 
-`Basic` ではユーザー名は無視され、パスワードだけが比較されます。これはパスワードのみを検証する TCP の `AUTH` に合わせたものです。どちらの比較も定数時間です。資格情報がない、または誤っている場合は次を返します。
+`Basic` ではユーザー名は無視され、パスワードだけが比較されます。これはパスワードのみを検証する TCP の `AUTH` に合わせたものです。どちらの比較も定数時間です。資格情報がない、または誤っている場合の応答は次のとおりです。
+
+`Authorization` ヘッダがないリクエストには `NOAUTH` を返します。正しい Bearer または Basic の資格情報ではないヘッダは、スキームが違う場合も含め、すべて `WRONGPASS` を返します。
 
 ```json
 {"code":"NOAUTH","error":"Authentication required"}
 ```
 
-ステータスは `401` です。この検査はハンドラが状態を読む前、応答本文を組み立てる前に走ります。
+```json
+{"code":"WRONGPASS","error":"Invalid password"}
+```
+
+どちらもステータスは `401` で、ヘッダ `WWW-Authenticate: Bearer realm="nvecd"` が付きます。この検査はハンドラが状態を読む前、応答本文を組み立てる前に走ります。
 
 ## ステータスコード
 
@@ -101,17 +107,17 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `200` | 成功 |
 | `204` | CORS プリフライト（`OPTIONS`） |
 | `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、識別子をクエリ文字列から読むルートでのクエリ文字列の不正、識別子をクエリ文字列とボディの両方で指定した場合、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`seeds`・`explain`・`events_norm`・`fusion`・`explore` の値 |
-| `401` | 対象ルートで資格情報がない、または誤っている |
+| `401` | 対象ルートで資格情報がない（`NOAUTH`）、または誤っている（`WRONGPASS`）。`WWW-Authenticate: Bearer realm="nvecd"` が付く |
 | `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
 | `404` | 未知のルートまたはメソッド、`/sim` の `vectors` モードでの未知のアイテム ID（`fusion` モードでは、共起の候補もないとき）、スナップショットや設定ファイルが見つからない。`events` モードの `/sim` は、見たことのないアイテムに `200` と空の結果を返します。このモードはベクトルストアを参照しないためです |
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`） |
 | `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `413` | リクエストボディが `performance.max_query_length` より大きい |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
-| `429` | レート制限超過 |
+| `429` | レート制限超過。`Retry-After: 1` が付く |
 | `500` | その他のハンドラエラー |
 | `502` | `/replication/follow` がプライマリに届かなかった（`cannot connect`） |
-| `503` | サーバーが読み込み中、lock モードのスナップショットがストアを掴んでいる間またはパーシステンスのフェイルストップ後の書き込みルート（`error` の文字列は TCP の `READONLY` メッセージと同じ）、WAL が受け付けられなかった書き込み、あるいはサーバーのシャットダウン中に拒否されたスナップショットの保存・読み込み。レプリカでの、または役割の変更中の書き込みと `/dump/load` には `Retry-After: 1` を付けて返す（`READONLY Replica` の後は接続も閉じる） |
+| `503` | クラス `LOADING`、`READONLY`、`PERSISTENCE`、`SERVER_BUSY`、`SHUTDOWN` の拒否（[サーバーの状態ごとの拒否](#サーバーの状態ごとの拒否)を参照）。`Retry-After: 1` が付くのは `LOADING`、`READONLY`、`SERVER_BUSY` だけ |
 | `504` | `/replication/handover` がタイムアウトしたか、unresolved で終わった |
 | `507` | ノードが `memory.limit_mb` に達している間の、データを増やす書き込み（`NOMEMORY`） |
 
@@ -155,6 +161,44 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 未知のルートは `NOTFOUND`、不正な形式のリクエストや未対応のメソッドは `SYNTAX`、ハンドラ内で例外が発生した場合は `INTERNAL` です。
 
+### サーバーの状態ごとの拒否
+
+各状態は 1 つの `code` と 1 つの `error` テキストで拒否されます。TCP の行（[サーバーの状態ごとの拒否](./protocol.md#サーバーの状態ごとの拒否)）と同じです。ステータスと `Retry-After` ヘッダは `code` から決まります。
+
+| 状態 | ステータス | `code` | `error` | ヘッダ |
+|---|---|---|---|---|
+| 役割の変更中 | `503` | `READONLY` | `Role change in progress` | `Retry-After: 1` |
+| レプリカ | `503` | `READONLY` | `Replica; writes go to the primary` | `Retry-After: 1`、`Connection: close` |
+| lock モードのスナップショット | `503` | `READONLY` | `Snapshot in progress` | `Retry-After: 1` |
+| 永続化の失敗 | `503` | `PERSISTENCE` | `Writes are refused until restart` | なし |
+| メモリ上限 | `507` | `NOMEMORY` | `Memory limit reached; delete data or raise memory.limit_mb` | なし |
+| スナップショットの読み込みの反映中 | `503` | `LOADING` | `Snapshot load in progress` | `Retry-After: 1` |
+| シャットダウン | `503` | `SHUTDOWN` | `Server is shutting down` | なし |
+| レプリカでの `/dump/load` | `409` | `CONFLICT` | `DUMP LOAD is not allowed on a replica` | なし |
+| `Authorization` ヘッダなし | `401` | `NOAUTH` | `Authentication required` | `WWW-Authenticate: Bearer realm="nvecd"` |
+| 資格情報の誤り | `401` | `WRONGPASS` | `Invalid password` | `WWW-Authenticate: Bearer realm="nvecd"` |
+| `network.allow_cidrs` の外のアドレス | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | なし |
+| 接続数の上限 | `503` | `SERVER_BUSY` | `Too many connections (performance.max_connections)` | `Retry-After: 1`、`Connection: close` |
+| アドレスごとの接続数の上限 | `503` | `SERVER_BUSY` | `Too many connections from this address (performance.max_connections_per_ip)` | `Retry-After: 1`、`Connection: close` |
+| レート制限 | `429` | `RATELIMIT` | `Rate limit exceeded` | `Retry-After: 1` |
+| スナップショット操作の実行中 | `409` | `SNAPSHOT_BUSY` | `Another snapshot is already in progress` | なし |
+
+`Retry-After: 1` が付くのはクラス `READONLY`、`LOADING`、`SERVER_BUSY`、`RATELIMIT` だけで、それ以外には付きません。`Retry-After` のない `503`（`PERSISTENCE`、`SHUTDOWN`）は再試行してはいけません。`PERSISTENCE` は再起動が必要で、`SHUTDOWN` はこのノードが止まることを表すため、別のノードへ送ります。`503` は両方の種類を含むため、クライアントはステータスではなく `code` フィールドで判断します。
+
+接続数の上限で拒否された接続には、リクエストを読む前に、固定の応答を送信の完了を待たずに 1 度だけ書いてから閉じます。
+
+```text
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+Content-Length: <n>
+Retry-After: 1
+Connection: close
+
+{"code":"SERVER_BUSY","error":"Too many connections (performance.max_connections)"}
+```
+
+相手が読んでいなければ、この応答は失われることがあります。
+
 ## 書き込みルート
 
 ### `POST /event`
@@ -195,7 +239,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`events accepts at most 1000 items, got <n>` のいずれかです。空の配列は有効なバッチです。`200` が返り、`accepted` と `rejected` は 0、`results` は空になります。送り手が「送るものがなければ送らない」という分岐を持つ必要はありません。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
 
-この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>","code":"<TOKEN>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージとトークンが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
+この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>","code":"<TOKEN>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリにその拒否のメッセージとトークンが入ります（保存なら `READONLY`、永続化の固定なら `PERSISTENCE`）。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
 
 レート制限はこの要求を 1 回と数えます。統計は各要素を 1 回の `EVENT` と数えるので、`commandstats` の `event` はバッチの要素数だけ増えます。全体として拒否された要求は、認証情報のないものも含めて、失敗した `EVENT` 1 回と数えます。
 

@@ -231,6 +231,9 @@ TEST_F(HttpServerTest, MutationIsRejectedWhileLoading) {
 
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 503);
+  EXPECT_EQ(json::parse(res->body)["code"], "LOADING");
+  EXPECT_EQ(json::parse(res->body)["error"], "Snapshot load in progress");
+  EXPECT_EQ(res->get_header_value("Retry-After"), "1");
   EXPECT_FALSE(vector_store_->HasVector("blocked"));
   loading_.store(false, std::memory_order_release);
 }
@@ -246,6 +249,9 @@ TEST_F(HttpServerTest, WalAppendFailureReturns503WithoutMutation) {
 
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 503);
+  EXPECT_EQ(json::parse(res->body)["code"], "PERSISTENCE");
+  EXPECT_EQ(json::parse(res->body)["error"], "Writes are refused until restart");
+  EXPECT_FALSE(res->has_header("Retry-After"));
   EXPECT_FALSE(vector_store_->HasVector("not-accepted"));
   EXPECT_TRUE(handler_ctx_.durability_failed.load(std::memory_order_acquire));
   EXPECT_FALSE(read_only_.load(std::memory_order_acquire));
@@ -773,6 +779,8 @@ TEST_F(HttpServerTest, MonitoringCidrsReachOnlyProbesAndMetrics) {
     auto rec = client.Post("/rec", R"({"id":"a"})", "application/json");
     ASSERT_TRUE(rec) << label;
     EXPECT_EQ(rec->status, 403) << label << " POST /rec";
+    EXPECT_EQ(json::parse(rec->body)["code"], "NOPERM") << label;
+    EXPECT_EQ(json::parse(rec->body)["error"], "Access denied by network.allow_cidrs") << label;
     auto context = client.Get("/context");
     ASSERT_TRUE(context) << label;
     EXPECT_EQ(context->status, 403) << label << " GET /context";
@@ -1312,6 +1320,7 @@ TEST_F(HttpServerTest, ReadOnlyGateMatchesTcpAndNamesTheCause) {
   EXPECT_EQ(refused->status, 503);
   EXPECT_EQ(json::parse(refused->body)["error"], "Snapshot in progress");
   EXPECT_EQ(json::parse(refused->body)["code"], "READONLY");
+  EXPECT_EQ(refused->get_header_value("Retry-After"), "1");
   // Diagnostic and cache administration stay available, as on TCP.
   EXPECT_EQ(client_->Get("/dump/status")->status, 200);
   EXPECT_EQ(client_->Post("/cache/clear", "", "application/json")->status, 200);
@@ -1323,8 +1332,9 @@ TEST_F(HttpServerTest, ReadOnlyGateMatchesTcpAndNamesTheCause) {
   auto latched = client_->Post("/vecset", write.dump(), "application/json");
   ASSERT_TRUE(latched);
   EXPECT_EQ(latched->status, 503);
-  EXPECT_EQ(json::parse(latched->body)["error"].get<std::string>().rfind("Persistence failure", 0), 0U);
-  EXPECT_EQ(json::parse(latched->body)["code"], "READONLY");
+  EXPECT_EQ(json::parse(latched->body)["error"], "Writes are refused until restart");
+  EXPECT_EQ(json::parse(latched->body)["code"], "PERSISTENCE");
+  EXPECT_FALSE(latched->has_header("Retry-After"));
   handler_ctx_.durability_failed.store(false, std::memory_order_release);
 }
 
@@ -3051,11 +3061,12 @@ TEST_F(HttpServerTest, EventsBatchReportsMidBatchReadOnlyPerItem) {
   EXPECT_EQ(out["accepted"], 0);
   EXPECT_EQ(out["rejected"], 3);
   ASSERT_EQ(out["results"].size(), 3U);
-  EXPECT_NE(out["results"][0]["error"].get<std::string>().find("WAL is not open"), std::string::npos);
+  EXPECT_EQ(out["results"][0]["error"], "Writes are refused until restart");
+  EXPECT_EQ(out["results"][0]["code"], "PERSISTENCE");
   for (size_t i = 1; i < 3; ++i) {
     EXPECT_EQ(out["results"][i]["status"], "error");
-    EXPECT_EQ(out["results"][i]["error"], "Persistence failure; writes are refused until restart");
-    EXPECT_EQ(out["results"][i]["code"], "READONLY");
+    EXPECT_EQ(out["results"][i]["error"], "Writes are refused until restart");
+    EXPECT_EQ(out["results"][i]["code"], "PERSISTENCE");
   }
   EXPECT_EQ(event_store_->GetTotalEventCount(), 0U);
 
@@ -3155,6 +3166,7 @@ TEST_F(HttpServerAuthTest, UnauthenticatedWriteRejected) {
   EXPECT_EQ(res->status, 401);
   EXPECT_EQ(json::parse(res->body)["error"], "Authentication required");
   EXPECT_EQ(json::parse(res->body)["code"], "NOAUTH");
+  EXPECT_EQ(res->get_header_value("WWW-Authenticate"), "Bearer realm=\"nvecd\"");
 }
 
 TEST_F(HttpServerAuthTest, WrongPasswordRejected) {
@@ -3165,6 +3177,21 @@ TEST_F(HttpServerAuthTest, WrongPasswordRejected) {
   auto res = client_->Post("/vecset", headers, vec.dump(), "application/json");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 401);
+  EXPECT_EQ(json::parse(res->body)["error"], "Invalid password");
+  EXPECT_EQ(json::parse(res->body)["code"], "WRONGPASS");
+  EXPECT_EQ(res->get_header_value("WWW-Authenticate"), "Bearer realm=\"nvecd\"");
+}
+
+TEST_F(HttpServerAuthTest, UnknownSchemeAndBadBasicPayloadAreWrongPassNotNoAuth) {
+  for (const char* header : {"Token s3cret", "Basic !!!not-base64!!!", "Basic dXNlcjp3cm9uZw=="}) {
+    httplib::Headers headers = {{"Authorization", header}};
+    auto res =
+        client_->Post("/vecset", headers, std::string(R"({"id":"x","vector":[0.1,0.2,0.3,0.4]})"), "application/json");
+    ASSERT_TRUE(res) << header;
+    EXPECT_EQ(res->status, 401) << header;
+    EXPECT_EQ(json::parse(res->body)["code"], "WRONGPASS") << header;
+    EXPECT_EQ(res->get_header_value("WWW-Authenticate"), "Bearer realm=\"nvecd\"") << header;
+  }
 }
 
 TEST_F(HttpServerAuthTest, BearerTokenAllowsWrite) {
@@ -3414,6 +3441,9 @@ TEST_F(HttpServerRateLimitTest, AppliesConfiguredLimitToHttpRequests) {
       ++allowed;
     } else {
       EXPECT_EQ(res->status, 429) << "Unexpected status for request " << i;
+      EXPECT_EQ(json::parse(res->body)["code"], "RATELIMIT");
+      EXPECT_EQ(json::parse(res->body)["error"], "Rate limit exceeded");
+      EXPECT_EQ(res->get_header_value("Retry-After"), "1");
       ++limited;
     }
   }
@@ -3476,7 +3506,7 @@ class HttpServerAdmissionTest : public HttpServerTest {
   }
 };
 
-TEST_F(HttpServerAdmissionTest, RejectsSecondSlowConnectionFromSameIpBeforeParsing) {
+TEST_F(HttpServerAdmissionTest, AnswersSecondSlowConnectionFromSameIpWithAFixed503BeforeParsing) {
   auto connect_socket = [port = static_cast<uint16_t>(port_)]() {
     const int socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (socket_fd < 0) {
@@ -3502,8 +3532,17 @@ TEST_F(HttpServerAdmissionTest, RejectsSecondSlowConnectionFromSameIpBeforeParsi
   timeval timeout = {};
   timeout.tv_sec = 1;
   ASSERT_EQ(::setsockopt(second, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
-  char byte = 0;
-  EXPECT_LE(::recv(second, &byte, 1, 0), 0);
+  std::string received;
+  char chunk[512];
+  ssize_t count = 0;
+  while ((count = ::recv(second, chunk, sizeof(chunk), 0)) > 0) {
+    received.append(chunk, static_cast<size_t>(count));
+  }
+  const std::string body =
+      R"json({"code":"SERVER_BUSY","error":"Too many connections from this address (performance.max_connections_per_ip)"})json";
+  EXPECT_EQ(received, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: " +
+                          std::to_string(body.size()) + "\r\nRetry-After: 1\r\nConnection: close\r\n\r\n" + body);
+  EXPECT_EQ(count, 0) << "connection was not closed after the refusal";
 
   ::close(second);
   ::close(first);
@@ -3677,6 +3716,8 @@ TEST_F(HttpServerTest, SnapshotLoadWhileAnotherIsRunningReturns409) {
   auto load = client_->Post("/dump/load", body.dump(), "application/json");
   ASSERT_TRUE(load);
   EXPECT_EQ(load->status, 409) << load->body;
+  EXPECT_EQ(json::parse(load->body)["code"], "SNAPSHOT_BUSY");
+  EXPECT_EQ(json::parse(load->body)["error"], "Another snapshot is already in progress");
 
   loading_.store(false);
   handler_ctx_.dump_dir = "";
@@ -3736,7 +3777,9 @@ TEST_F(HttpServerTest, SnapshotRoutesDuringShutdownReturn503) {
     auto res = client_->Post(route, body.dump(), "application/json");
     ASSERT_TRUE(res) << route;
     EXPECT_EQ(res->status, 503) << route << " -> " << res->body;
-    EXPECT_EQ(json::parse(res->body)["error"], "Server is shutting down; snapshot operations are refused") << route;
+    EXPECT_EQ(json::parse(res->body)["error"], "Server is shutting down") << route;
+    EXPECT_EQ(json::parse(res->body)["code"], "SHUTDOWN") << route;
+    EXPECT_FALSE(res->has_header("Retry-After")) << route;
   }
 
   handler_ctx_.dump_dir = "";

@@ -663,6 +663,33 @@ TEST_F(ReplicaLinkTest, RefusalIsReportedAndRetried) {
   EXPECT_NE(primary_.Accept(), nullptr);
 }
 
+/// A refusal the primary wrote at accept, before reading the HELLO, with the socket left open.
+struct RefuseRow {
+  RefuseCode code;
+  const char* state;
+};
+
+class ReplicaLinkRefuseTest : public ReplicaLinkTest, public ::testing::WithParamInterface<RefuseRow> {};
+
+TEST_P(ReplicaLinkRefuseTest, UnsolicitedFrameIsReportedInTheLinkState) {
+  StartLink();
+  auto peer = primary_.Accept();
+  ASSERT_NE(peer, nullptr);
+  RefuseFrame refuse;
+  refuse.code = GetParam().code;
+  ASSERT_TRUE(peer->Send(EncodeFrame(refuse)));
+
+  EXPECT_TRUE(AwaitState(GetParam().state)) << link_->Status().state;
+  EXPECT_STREQ(RefuseCodeName(GetParam().code), GetParam().state + std::string("refused:").size());
+}
+
+INSTANTIATE_TEST_SUITE_P(Codes, ReplicaLinkRefuseTest,
+                         ::testing::Values(RefuseRow{RefuseCode::kAcl, "refused:acl"},
+                                           RefuseRow{RefuseCode::kCapacity, "refused:capacity"}),
+                         [](const ::testing::TestParamInfo<RefuseRow>& info) {
+                           return std::string(RefuseCodeName(info.param.code));
+                         });
+
 TEST_F(ReplicaLinkTest, SyncPendingHelloClaimsNoHistoryAndDiscardIsSent) {
   manager_.persisted.lineage = kPrimaryLineage;
   manager_.persisted.sync_pending = true;

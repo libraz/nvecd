@@ -16,14 +16,19 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "cache/similarity_cache.h"
 #include "server/connection_budget.h"
 #include "server/error_reply.h"
 #include "server/handlers/dump_handler.h"
 #include "server/http_server.h"
+#include "server/refusals.h"
+#include "server/replication/protocol.h"
 #include "server/request_dispatcher.h"
+#include "server/send_once.h"
 #include "storage/wal_checkpoint.h"
 #include "utils/error.h"
 #include "utils/network_utils.h"
@@ -748,6 +753,11 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
     replication_acceptor_->SetConnectionBudget(std::make_shared<ConnectionBudget>(kReplicationConnectionBudget));
     replication_acceptor_->SetReactorHandler(
         [this](int client_fd) { return replication_manager_->AcceptReplica(client_fd, PeerIpv4(client_fd)); });
+    // A replica reads handshake frames, never an ERROR line: the refusal is a REFUSE frame.
+    replication_acceptor_->SetRefusalWriter([](int client_fd, const utils::Error& refusal) {
+      const std::vector<uint8_t> bytes = replication::EncodeFrame(replication::AcceptRefusalFrame(refusal));
+      SendOnce(client_fd, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    });
     auto listening = replication_acceptor_->Start();
     if (!listening) {
       spdlog::error("Failed to start replication listener: {}", listening.error().message());
@@ -802,8 +812,7 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   // Rate limit check
   if (rate_limiter_ && IsIpPeer(conn_ctx.client_ip)) {
     if (!rate_limiter_->Allow(conn_ctx.client_ip)) {
-      return dispatcher_->Refuse(request,
-                                 utils::MakeError(utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded"));
+      return dispatcher_->Refuse(request, refusal::RateLimited());
     }
   }
 

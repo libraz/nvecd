@@ -76,6 +76,7 @@ TEST_F(MemoryLimitE2ETest, LimitBelowRssRefusesGrowingWritesOverHttpWith507) {
   const HttpReply refused = HttpPost(node_, "/vecset", R"({"id":"item4","vector":[0.5,0.5,0.0]})");
   EXPECT_EQ(refused.status, 507) << refused.body;
   EXPECT_NE(refused.body.find("NOMEMORY"), std::string::npos) << refused.body;
+  EXPECT_TRUE(refused.retry_after.empty()) << refused.retry_after;
 
   const HttpReply read = HttpPost(node_, "/sim", R"({"id":"item1","top_k":5,"mode":"vectors"})");
   EXPECT_EQ(read.status, 200) << read.body;

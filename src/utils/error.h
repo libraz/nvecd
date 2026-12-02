@@ -335,7 +335,7 @@ inline const char* ErrorCodeToString(ErrorCode code) {
     case ErrorCode::kSnapshotForkFailed:
       return "Snapshot fork failed";
     case ErrorCode::kSnapshotAlreadyInProgress:
-      return "Snapshot already in progress";
+      return "Another snapshot is already in progress";
     case ErrorCode::kSnapshotChildFailed:
       return "Snapshot child process failed";
     case ErrorCode::kWalWriteError:

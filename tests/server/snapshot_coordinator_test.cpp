@@ -181,7 +181,7 @@ TEST_F(SnapshotCoordinatorTest, ShutdownRefusesEverySession) {
   coordinator_.BeginShutdown();
   for (auto code : {coordinator_.BeginLockSave(nullptr).error().code(), coordinator_.BeginLoad(nullptr).error().code(),
                     coordinator_.BeginBriefSession().error().code()}) {
-    EXPECT_EQ(code, ErrorCode::kCancelled);
+    EXPECT_EQ(code, ErrorCode::kServerShuttingDown);
   }
   EXPECT_FALSE(read_only_.load());
   EXPECT_FALSE(loading_.load());
@@ -196,7 +196,7 @@ TEST_F(SnapshotCoordinatorTest, ShutdownWaitsForABriefSessionInFlight) {
     EXPECT_EQ(shutdown.wait_for(kBlocked), std::future_status::timeout);
   }
   EXPECT_EQ(shutdown.wait_for(kPrompt), std::future_status::ready);
-  EXPECT_EQ(coordinator_.BeginBriefSession().error().code(), ErrorCode::kCancelled);
+  EXPECT_EQ(coordinator_.BeginBriefSession().error().code(), ErrorCode::kServerShuttingDown);
 }
 
 /// A server context with real stores, a WAL and a fork writer.
@@ -273,7 +273,7 @@ TEST_F(SnapshotCoordinatorServerTest, EveryDumpSaveFormIsRefusedOnceShutdownBegi
     config_.snapshot.mode = mode;
     auto refused = handlers::HandleDumpSave(ctx_, "late.nvec");
     ASSERT_FALSE(refused.has_value()) << mode;
-    EXPECT_EQ(refused.error().code(), ErrorCode::kCancelled) << mode;
+    EXPECT_EQ(refused.error().code(), ErrorCode::kServerShuttingDown) << mode;
   }
   EXPECT_FALSE(fork_writer_.IsInProgress());
   EXPECT_FALSE(std::filesystem::exists(dir_ / "late.nvec"));

@@ -5,7 +5,9 @@
 
 #include "server/snapshot_coordinator.h"
 
+#include "server/refusals.h"
 #include "storage/snapshot_fork.h"
+#include "utils/structured_log.h"
 
 namespace nvecd::server {
 
@@ -18,30 +20,30 @@ SnapshotCoordinator::AccessGuard SnapshotCoordinator::AcquireStoreAccess(StoreAc
 
 utils::Expected<void, utils::Error> SnapshotCoordinator::AdmitLocked(SessionKind kind,
                                                                      storage::ForkSnapshotWriter* fork_writer) const {
-  const auto refuse = [](utils::ErrorCode code, const char* message) -> utils::Expected<void, utils::Error> {
-    return utils::MakeUnexpected(utils::MakeError(code, message));
+  // Every busy state answers with the one table text; which session holds the slot goes to the log.
+  const auto busy = [kind](const char* holder) -> utils::Expected<void, utils::Error> {
+    utils::StructuredLog()
+        .Event("snapshot_refused")
+        .Field("requested", kind == SessionKind::kLoad ? "load" : "save")
+        .Field("holder", holder)
+        .Warn();
+    return utils::MakeUnexpected(refusal::SnapshotBusy());
   };
   if (shutting_down_) {
-    return refuse(utils::ErrorCode::kCancelled, "Server is shutting down; snapshot operations are refused");
+    return utils::MakeUnexpected(refusal::ShuttingDown());
   }
   if (loading_.load(std::memory_order_acquire)) {
-    return refuse(utils::ErrorCode::kSnapshotAlreadyInProgress,
-                  kind == SessionKind::kLoad ? "Another snapshot load is already in progress"
-                                             : "Cannot save snapshot while a snapshot load is in progress");
+    return busy("load");
   }
   if (read_only_.load(std::memory_order_acquire)) {
-    return refuse(utils::ErrorCode::kSnapshotAlreadyInProgress, kind == SessionKind::kLoad
-                                                                    ? "A snapshot save is already in progress"
-                                                                    : "Another snapshot save is already in progress");
+    return busy("lock-mode save");
   }
   // A brief session starts no child of its own beside one already running: the
   // fork writer refuses a second child, and retention runs only after a reap.
   if (kind != SessionKind::kBrief && fork_writer != nullptr) {
     fork_writer->CheckChild();
     if (fork_writer->IsInProgress()) {
-      return refuse(utils::ErrorCode::kSnapshotAlreadyInProgress,
-                    kind == SessionKind::kLoad ? "Cannot load snapshot while a background save is in progress"
-                                               : "Another snapshot save is already in progress");
+      return busy("background save");
     }
   }
   return {};

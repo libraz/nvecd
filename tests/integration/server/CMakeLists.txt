@@ -270,6 +270,28 @@ gtest_discover_tests(error_class_e2e_test
     LABELS integration
 )
 
+# Refusal Parity End-to-End Tests
+
+add_executable(refusal_parity_e2e_test
+  refusal_parity_e2e_test.cpp
+)
+
+target_link_libraries(refusal_parity_e2e_test
+  nvecd_server
+  nvecd_storage
+  nvecdclient
+  gtest_main
+)
+
+gtest_discover_tests(refusal_parity_e2e_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 300
+    LABELS integration
+)
+
 # Differentiation Features End-to-End Tests
 
 add_executable(differentiation_e2e_test

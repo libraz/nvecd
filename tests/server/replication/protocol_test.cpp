@@ -703,8 +703,13 @@ TEST(ReplicationProtocolTest, RefuseDetailLengthBoundaries) {
   }
 }
 
+TEST(ReplicationProtocolTest, AcceptRefusalFrameIsAclForAnAddressDenialAndCapacityOtherwise) {
+  EXPECT_EQ(AcceptRefusalFrame(utils::MakeError(utils::ErrorCode::kNetworkIPNotAllowed)).code, RefuseCode::kAcl);
+  EXPECT_EQ(AcceptRefusalFrame(utils::MakeError(utils::ErrorCode::kServerBusy)).code, RefuseCode::kCapacity);
+}
+
 TEST(ReplicationProtocolTest, RefuseUnknownCodeRejected) {
-  for (const uint8_t code : {0, 10, 11, 128, 255}) {
+  for (const uint8_t code : {0, 12, 13, 128, 255}) {
     SCOPED_TRACE(static_cast<int>(code));
     const Bytes payload = RefusePayload(code, "x");
     ExpectProtocolError(DecodeRefuse(payload.data(), payload.size()));
@@ -717,9 +722,10 @@ TEST(ReplicationProtocolTest, RefuseCodeNamesAreWireNames) {
       {RefuseCode::kSelf, "self"},           {RefuseCode::kNotPrimary, "not-primary"},
       {RefuseCode::kVersion, "version"},     {RefuseCode::kDimension, "dimension"},
       {RefuseCode::kDiverged, "diverged"},   {RefuseCode::kUnknownHistory, "unknown-history"},
-      {RefuseCode::kBusy, "busy"},
+      {RefuseCode::kBusy, "busy"},           {RefuseCode::kAcl, "acl"},
+      {RefuseCode::kCapacity, "capacity"},
   };
-  ASSERT_EQ(names.size(), 9U);
+  ASSERT_EQ(names.size(), 11U);
   for (size_t i = 0; i < names.size(); ++i) {
     SCOPED_TRACE(names[i].second);
     EXPECT_EQ(static_cast<uint8_t>(names[i].first), i + 1);

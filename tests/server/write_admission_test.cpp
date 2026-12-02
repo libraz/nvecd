@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#include "server/http_status.h"
+#include "utils/error.h"
+#include "utils/error_class.h"
+
 namespace {
 
 using namespace nvecd;
@@ -84,12 +88,10 @@ WriteAdmission Admit() {
   return WriteAdmission{};
 }
 
-WriteAdmission Refuse(const char* message, int http_status, bool retry_after, bool close_connection) {
+WriteAdmission Refuse(utils::ErrorCode code, const char* message, bool close_connection) {
   WriteAdmission refusal;
   refusal.admitted = false;
-  refusal.message = message;
-  refusal.http_status = http_status;
-  refusal.retry_after = retry_after;
+  refusal.error = utils::MakeError(code, message);
   refusal.close_connection = close_connection;
   return refusal;
 }
@@ -118,17 +120,18 @@ const std::vector<Row>& Table() {
       {[](CommandClass c, WriteOrigin, const S& s) {
          return s.durability_failed && (IsStoreWrite(c) || c == CommandClass::kDumpLoad);
        },
-       Refuse("READONLY Persistence failure; writes are refused until restart", 503, false, false)},
+       Refuse(utils::ErrorCode::kPersistenceFailed, "Writes are refused until restart", false)},
       {[](CommandClass, WriteOrigin, const S& s) { return s.role_change; },
-       Refuse("READONLY Role change in progress", 503, true, false)},
+       Refuse(utils::ErrorCode::kWriteRefusedReadOnly, "Role change in progress", false)},
       {[](CommandClass c, WriteOrigin, const S& s) { return s.replica && IsStoreWrite(c); },
-       Refuse("READONLY Replica; writes go to the primary", 503, true, true)},
+       Refuse(utils::ErrorCode::kWriteRefusedReadOnly, "Replica; writes go to the primary", true)},
       {[](CommandClass c, WriteOrigin, const S& s) { return s.replica && c == CommandClass::kDumpLoad; },
-       Refuse("DUMP LOAD is not allowed on a replica", 409, false, false)},
+       Refuse(utils::ErrorCode::kReplicationRoleConflict, "DUMP LOAD is not allowed on a replica", false)},
       {[](CommandClass c, WriteOrigin, const S& s) { return s.lock_snapshot && IsStoreWrite(c); },
-       Refuse("READONLY Snapshot in progress", 503, false, false)},
+       Refuse(utils::ErrorCode::kWriteRefusedReadOnly, "Snapshot in progress", false)},
       {[](CommandClass c, WriteOrigin, const S& s) { return s.memory_limited && c == CommandClass::kGrowthWrite; },
-       Refuse("NOMEMORY Memory limit reached; delete data or raise memory.limit_mb", 507, false, false)},
+       Refuse(utils::ErrorCode::kMemoryLimitReached, "Memory limit reached; delete data or raise memory.limit_mb",
+              false)},
       {[](CommandClass, WriteOrigin, const S&) { return true; }, Admit()},
   };
   return rows;
@@ -146,9 +149,12 @@ WriteAdmission Expected(CommandClass command, WriteOrigin origin, const WriteAdm
 
 void ExpectSame(const WriteAdmission& actual, const WriteAdmission& expected) {
   EXPECT_EQ(actual.admitted, expected.admitted);
-  EXPECT_EQ(actual.message, expected.message);
-  EXPECT_EQ(actual.http_status, expected.http_status);
-  EXPECT_EQ(actual.retry_after, expected.retry_after);
+  EXPECT_EQ(actual.error.code(), expected.error.code());
+  EXPECT_EQ(actual.error.message(), expected.error.message());
+  const auto actual_class = utils::ClassifyErrorCode(actual.error.code());
+  const auto expected_class = utils::ClassifyErrorCode(expected.error.code());
+  EXPECT_EQ(ErrorClassHttpStatus(actual_class), ErrorClassHttpStatus(expected_class));
+  EXPECT_EQ(ErrorClassRetryAfter(actual_class), ErrorClassRetryAfter(expected_class));
   EXPECT_EQ(actual.close_connection, expected.close_connection);
   EXPECT_EQ(actual.stop_link, expected.stop_link);
 }
@@ -180,7 +186,7 @@ TEST(WriteAdmissionTest, SpotChecksPinTheTableItself) {
   replica.memory_limited = true;
   replica.lock_snapshot = true;
   const auto client_write = EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kClient, replica);
-  EXPECT_EQ(client_write.message, "READONLY Replica; writes go to the primary");
+  EXPECT_EQ(client_write.error.message(), "Replica; writes go to the primary");
   EXPECT_TRUE(client_write.close_connection);
   EXPECT_TRUE(EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kReplicated, replica).admitted);
   EXPECT_TRUE(EvaluateWriteAdmission(CommandClass::kDumpSave, WriteOrigin::kClient, replica).admitted);
@@ -195,7 +201,79 @@ TEST(WriteAdmissionTest, SpotChecksPinTheTableItself) {
   WriteAdmissionState memory;
   memory.memory_limited = true;
   EXPECT_TRUE(EvaluateWriteAdmission(CommandClass::kDeleteWrite, WriteOrigin::kClient, memory).admitted);
-  EXPECT_EQ(EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kClient, memory).http_status, 507);
+  const auto limited = EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kClient, memory);
+  EXPECT_EQ(ErrorClassHttpStatus(utils::ClassifyErrorCode(limited.error.code())), 507);
+}
+
+/// One admission rule with every value a surface derives from it.
+struct RuleRow {
+  const char* name;
+  CommandClass command;
+  WriteAdmissionState state;
+  bool admitted;
+  utils::ErrorCode code;
+  const char* text;
+  const char* token;
+  int http_status;
+  bool retry_after;
+  bool close_connection;
+  bool stop_link;
+};
+
+WriteAdmissionState StateWith(void (*set)(WriteAdmissionState&)) {
+  WriteAdmissionState state;
+  set(state);
+  return state;
+}
+
+TEST(WriteAdmissionTest, EachRuleCarriesItsCodeTextStatusAndRetryAfter) {
+  const std::vector<RuleRow> rows = {
+      {"persistence failed", CommandClass::kGrowthWrite,
+       StateWith([](WriteAdmissionState& s) { s.durability_failed = true; }), false,
+       utils::ErrorCode::kPersistenceFailed, "Writes are refused until restart", "PERSISTENCE", 503, false, false,
+       false},
+      {"role change", CommandClass::kDeleteWrite, StateWith([](WriteAdmissionState& s) { s.role_change = true; }),
+       false, utils::ErrorCode::kWriteRefusedReadOnly, "Role change in progress", "READONLY", 503, true, false, false},
+      {"replica write", CommandClass::kGrowthWrite, StateWith([](WriteAdmissionState& s) { s.replica = true; }), false,
+       utils::ErrorCode::kWriteRefusedReadOnly, "Replica; writes go to the primary", "READONLY", 503, true, true,
+       false},
+      {"dump load on replica", CommandClass::kDumpLoad, StateWith([](WriteAdmissionState& s) { s.replica = true; }),
+       false, utils::ErrorCode::kReplicationRoleConflict, "DUMP LOAD is not allowed on a replica", "CONFLICT", 409,
+       false, false, false},
+      {"lock-mode snapshot", CommandClass::kGrowthWrite,
+       StateWith([](WriteAdmissionState& s) { s.lock_snapshot = true; }), false,
+       utils::ErrorCode::kWriteRefusedReadOnly, "Snapshot in progress", "READONLY", 503, true, false, false},
+      {"memory limit", CommandClass::kGrowthWrite, StateWith([](WriteAdmissionState& s) { s.memory_limited = true; }),
+       false, utils::ErrorCode::kMemoryLimitReached, "Memory limit reached; delete data or raise memory.limit_mb",
+       "NOMEMORY", 507, false, false, false},
+      {"admitted", CommandClass::kGrowthWrite, WriteAdmissionState{}, true, utils::ErrorCode::kSuccess, "", "", 0,
+       false, false, false},
+  };
+  for (const auto& row : rows) {
+    SCOPED_TRACE(row.name);
+    const auto admission = EvaluateWriteAdmission(row.command, WriteOrigin::kClient, row.state);
+    EXPECT_EQ(admission.admitted, row.admitted);
+    EXPECT_EQ(admission.error.code(), row.code);
+    EXPECT_EQ(admission.close_connection, row.close_connection);
+    EXPECT_EQ(admission.stop_link, row.stop_link);
+    if (row.admitted) {
+      continue;
+    }
+    const auto error_class = utils::ClassifyErrorCode(admission.error.code());
+    EXPECT_EQ(admission.error.message(), row.text);
+    EXPECT_STREQ(utils::ErrorClassToken(error_class), row.token);
+    EXPECT_EQ(ErrorClassHttpStatus(error_class), row.http_status);
+    EXPECT_EQ(ErrorClassRetryAfter(error_class), row.retry_after);
+  }
+}
+
+TEST(WriteAdmissionTest, ReplicatedRefusalStopsTheLinkWithoutAClientError) {
+  WriteAdmissionState primary;
+  const auto refused = EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kReplicated, primary);
+  EXPECT_FALSE(refused.admitted);
+  EXPECT_TRUE(refused.stop_link);
+  EXPECT_FALSE(refused.close_connection);
+  EXPECT_EQ(refused.error.code(), utils::ErrorCode::kSuccess);
 }
 
 TEST(WriteAdmissionTest, CommandClassOfCoversEveryCommandType) {

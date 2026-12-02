@@ -83,7 +83,7 @@ AUTH <password>
 +OK
 
 > AUTH wrong
-ERROR NOPERM ERR invalid password
+ERROR WRONGPASS Invalid password
 ```
 
 パスワードが設定されていないサーバーでは、`AUTH` は成功し、その旨を返します。
@@ -784,7 +784,7 @@ has_statistics: false
 END
 ```
 
-`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR READONLY Persistence failure; writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
+`lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR PERSISTENCE Writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
 
 ### `REPLICATION`
 
@@ -965,7 +965,7 @@ cache.ttl_seconds=600 (mutable)
 | `SHUTDOWN` | サーバーがシャットダウン中 |
 | `INTERNAL` | それ以外 |
 
-各トークンの HTTP ステータスは [HTTP API](./http-api.md#エラーコード)にあります。以下の行はメッセージのテキストで引きます。行が `NOAUTH`、`LOADING`、`READONLY`、`NOMEMORY`、`CONFLICT` で始まる場合、その語がトークンです。それ以外の行は、原因に合う意味のトークンに続けて送られます。
+各トークンの HTTP ステータスは [HTTP API](./http-api.md#エラーコード)にあります。以下の行はメッセージのテキストで引きます。行が大文字のトークン（`NOAUTH`、`WRONGPASS`、`NOPERM`、`LOADING`、`READONLY`、`PERSISTENCE`、`NOMEMORY`、`SERVER_BUSY`、`SHUTDOWN`、`SNAPSHOT_BUSY`、`RATELIMIT`、`CONFLICT`）で始まる場合、その語がトークンです。それ以外の行は、原因に合う意味のトークンに続けて送られます。
 
 | メッセージ | 原因 |
 |---|---|
@@ -979,10 +979,13 @@ cache.ttl_seconds=600 (mutable)
 | `Rate limit exceeded` | TCP クライアントのアドレスが `api.rate_limiting` の上限を超えた。Unix ソケット接続は対象外 |
 | `Internal server error` | 処理中のリクエストが予期しない例外を送出した |
 | `NOAUTH Authentication required` | 未認証接続での書き込み／管理コマンド |
-| `ERR invalid password` | `AUTH` のパスワード誤り |
+| `WRONGPASS Invalid password` | `AUTH` のパスワード誤り |
+| `NOPERM Access denied by network.allow_cidrs` | `network.allow_cidrs` の外のアドレスからの接続。接続の受け付け時に 1 度だけ送り、サーバーは接続を閉じる |
+| `SERVER_BUSY Too many connections (performance.max_connections)` | `performance.max_connections` を超える接続。1 度だけ、可能な範囲で送り、サーバーは接続を閉じる |
+| `SERVER_BUSY Too many connections from this address (performance.max_connections_per_ip)` | 1 つのアドレスからの接続が `performance.max_connections_per_ip` を超えた場合。同じ方法で送って閉じる |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` が反映中 |
 | `READONLY Snapshot in progress` | `lock` モードの `DUMP SAVE` がストアを掴んでいる間の `EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` |
-| `READONLY Persistence failure; writes are refused until restart` | WAL 追記の失敗後の同じ書き込み。再起動でしか解除されない |
+| `PERSISTENCE Writes are refused until restart` | WAL 追記の失敗後の同じ書き込み。再起動でしか解除されない |
 | `READONLY Replica; writes go to the primary` | レプリカでの同じ 6 つの書き込み。サーバーは応答の後に接続を閉じる。書き込みはプライマリへ再送できる |
 | `READONLY Role change in progress` | `REPLICATION` コマンドかハンドオーバーが役割を握っている間の、同じ 6 つの書き込み、`DUMP SAVE`、`DUMP LOAD`。何も適用されていないので再送できる |
 | `CONFLICT DUMP LOAD is not allowed on a replica` | レプリカでの `DUMP LOAD` |
@@ -1073,15 +1076,10 @@ cache.ttl_seconds=600 (mutable)
 | `Context already holds a state for item: <id>` | `DUMP LOAD` の失敗の理由。スナップショットが 1 つの context に同じ item を 2 回持っている |
 | `Snapshot verification failed for <path>: <reason>` | `DUMP VERIFY` のすべての失敗。同じ詳細が付くことがある |
 | `Failed to read snapshot info from <path>: <reason>` | `DUMP INFO` がヘッダを読めなかった |
-| `Another snapshot load is already in progress` | 2 つ目の `DUMP LOAD` が同時に来た |
-| `Another snapshot save is already in progress` | 別の `lock` モード保存かバックグラウンド保存の実行中に来た `lock` モードの `DUMP SAVE` |
-| `A snapshot save is already in progress` | `lock` モードの保存がストアを掴んでいる間の `DUMP LOAD` |
-| `Cannot load snapshot while a background save is in progress` | バックグラウンド保存の実行中の `DUMP LOAD` |
+| `SNAPSHOT_BUSY Another snapshot is already in progress` | スナップショット操作の実行中に来た 2 つ目の操作。実行中の保存や読み込みの間に来た、どちらのモードの `DUMP LOAD` と `DUMP SAVE` も対象。実行中の操作のプロセス ID と種別は `snapshot_refused` のログ行にだけ出る |
 | `Role change in progress` | `REPLICATION` コマンドか handover が役割を握っている間に primary で出した `DUMP LOAD`。何も読み込まないので、`REPLICATION STATUS` で役割の切り替えが終わったのを確かめてから再送する |
-| `Background snapshot already in progress (pid: <n>)` | バックグラウンド保存の実行中に来た `fork` モードの `DUMP SAVE` |
-| `Cannot save snapshot while a snapshot load is in progress` | 読み込み中の `DUMP SAVE` |
 | `Failed to save snapshot to <path>: <reason>` | ファイルを書き込めなかった、または公開できなかった `lock` モードの `DUMP SAVE` |
-| `Server is shutting down; snapshot operations are refused` | シャットダウン開始後の `DUMP SAVE` または `DUMP LOAD` |
+| `SHUTDOWN Server is shutting down` | シャットダウン開始後に来た `DUMP SAVE`、`DUMP LOAD`、`REPLICATION` コマンドと、シャットダウンに中断された役割の変更 |
 | `REPLICATION requires subcommand: STATUS\|FOLLOW\|PROMOTE\|HANDOVER` | `REPLICATION` の引数の数 |
 | `Unknown REPLICATION subcommand: <S>` | 未知の `REPLICATION` サブコマンド |
 | `REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` の引数の数 |
@@ -1092,7 +1090,6 @@ cache.ttl_seconds=600 (mutable)
 | `invalid timeout_ms` | 1 から 600000 の 10 進数でない `REPLICATION HANDOVER` のタイムアウト |
 | `replication is not enabled` | `wal.enabled` と `wal.include_vectors` が有効でないサーバーでの `REPLICATION` コマンド |
 | `role change in progress` | 別の `REPLICATION` コマンドの実行中に送った `REPLICATION` コマンド |
-| `cannot change role: shutting down` | シャットダウン開始後の `FOLLOW`、`PROMOTE`、`HANDOVER` |
 | `cannot change role: <reason>` | 耐久性の失敗を確定している（`durability failed`）、`lock` モードで保存している（`snapshot in progress`）、プライマリとしてスナップショットを読み込んでいる（`loading`）ために拒否された `FOLLOW`・`PROMOTE`・`HANDOVER`、または状態ファイルを書けなかった `FOLLOW` |
 | `cannot connect: <detail>` | `FOLLOW` がプライマリのレプリケーション用リスナーに届かなかった |
 | `follow refused: <code>` | プライマリが `FOLLOW` を拒否した。`<code>` は [replication.md](./replication.md#リンクが失敗したとき) の拒否コードのいずれか |
@@ -1129,6 +1126,30 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid logging level (must be trace/debug/info/warn/error): <v>` | 未知のレベルでの `SET logging.level` |
 
 エラーコードはモジュールごとに区切られています。1000〜1999 は設定、2000〜2999 はイベント処理、3000〜3999 はコマンド解析、4000〜4999 はベクトルと類似度、5000〜5999 はストレージとスナップショット、6000〜6999 はネットワークとサーバー、7000〜7999 はクライアント、8000〜8999 はキャッシュです。TCP 面が報告するのはメッセージだけで、[HTTP 面](./http-api.md)はコードをステータスに対応付けます。
+
+### サーバーの状態ごとの拒否
+
+サーバーの各状態は、そこに至るどの経路でも、1 つのトークンと 1 つのテキストで拒否されます。HTTP は同じ状態に同じトークンで応答し、ステータスは [HTTP API](./http-api.md#サーバーの状態ごとの拒否)にあります。
+
+| 状態 | 行 |
+|---|---|
+| 役割の変更中 | `ERROR READONLY Role change in progress` |
+| レプリカ | `ERROR READONLY Replica; writes go to the primary`。その後に接続を閉じる |
+| `lock` モードのスナップショット | `ERROR READONLY Snapshot in progress` |
+| 永続化の失敗 | `ERROR PERSISTENCE Writes are refused until restart` |
+| メモリ上限 | `ERROR NOMEMORY Memory limit reached; delete data or raise memory.limit_mb` |
+| スナップショットの読み込みの反映中 | `ERROR LOADING Snapshot load in progress` |
+| シャットダウン | `ERROR SHUTDOWN Server is shutting down` |
+| レプリカでの `DUMP LOAD` | `ERROR CONFLICT DUMP LOAD is not allowed on a replica` |
+| 未認証 | `ERROR NOAUTH Authentication required` |
+| パスワード誤り | `ERROR WRONGPASS Invalid password` |
+| `network.allow_cidrs` の外のアドレス | `ERROR NOPERM Access denied by network.allow_cidrs`。受け付け時に送り、その後に接続を閉じる |
+| 接続数の上限 | `ERROR SERVER_BUSY Too many connections (performance.max_connections)` |
+| アドレスごとの接続数の上限 | `ERROR SERVER_BUSY Too many connections from this address (performance.max_connections_per_ip)` |
+| レート制限 | `ERROR RATELIMIT Rate limit exceeded` |
+| スナップショット操作の実行中 | `ERROR SNAPSHOT_BUSY Another snapshot is already in progress` |
+
+受け付け時に拒否した接続には、行を待たずに 1 度だけ書いてから閉じます。相手が読んでいなければ行は失われることがあります。何も適用されていないため、そのまま再送してよいのは `READONLY` だけです。`LOADING` は読み込みが終われば解消します。`PERSISTENCE` と `SHUTDOWN` は、運用者の操作か再起動がなければ解消しません。
 
 ## nvecd-cli
 

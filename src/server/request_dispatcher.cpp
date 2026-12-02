@@ -29,6 +29,7 @@
 #include "server/handlers/info_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/handlers/variable_handler.h"
+#include "server/refusals.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
 #include "server/wal_codec.h"
@@ -126,7 +127,7 @@ utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Comma
         .Field("command", CommandTypeToString(cmd.type))
         .Field("error", appended.error().message())
         .Warn();
-    return utils::MakeUnexpected(appended.error());
+    return utils::MakeUnexpected(refusal::PersistenceFailed());
   }
   return {};
 }
@@ -827,12 +828,12 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   if (!ctx_.requirepass.empty()) {
     auto privilege = GetCommandPrivilege(cmd->type);
     if (privilege != CommandPrivilege::kRead && !conn_ctx.authenticated) {
-      return FormatErrorReply("NOAUTH Authentication required");
+      return FormatErrorReply(refusal::AuthRequired());
     }
   }
 
   if (IsSnapshotProtectedCommand(cmd->type) && ctx_.loading.load(std::memory_order_acquire)) {
-    return FormatErrorReply("LOADING Snapshot load in progress");
+    return FormatErrorReply(refusal::Loading());
   }
 
   // Lock-mode snapshots set read_only before taking their store-lock barrier.
@@ -848,7 +849,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     if (admission.close_connection) {
       conn_ctx.close_after_reply = true;
     }
-    return FormatErrorReply(admission.message);
+    return FormatErrorReply(admission.error);
   };
   if (auto refused = refuse_if_not_admitted()) {
     return *refused;
@@ -863,7 +864,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     snapshot_access = ctx_.snapshot_coordinator.AcquireStoreAccess(
         IsSnapshotProtectedWrite(cmd->type) ? StoreAccess::kWrite : StoreAccess::kSearch);
     if (ctx_.loading.load(std::memory_order_acquire)) {
-      return FormatErrorReply("LOADING Snapshot load in progress");
+      return FormatErrorReply(refusal::Loading());
     }
     if (auto refused = refuse_if_not_admitted()) {
       return *refused;
@@ -1157,7 +1158,7 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
     return std::string("+OK\r\n");
   }
 
-  return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kPermissionDenied, "ERR invalid password"));
+  return utils::MakeUnexpected(refusal::WrongPassword());
 }
 
 //

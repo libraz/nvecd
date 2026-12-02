@@ -16,6 +16,7 @@
 #include "server/command_parser.h"
 #include "server/command_types.h"
 #include "server/server_types.h"
+#include "utils/error.h"
 
 namespace nvecd::server {
 
@@ -44,15 +45,11 @@ struct WriteAdmissionState {
   bool memory_limited = false;
 };
 
-/// Outcome of an admission decision.
+/// Outcome of an admission decision. HTTP status and Retry-After follow from the error's class.
 struct WriteAdmission {
   bool admitted = true;
-  /// Refusal text sent to a client; empty for a refused replicated record.
-  std::string message;
-  /// HTTP status of a client refusal.
-  int http_status = 0;
-  /// HTTP refusal carries `Retry-After: 1`.
-  bool retry_after = false;
+  /// Refusal sent to a client; kSuccess for a refused replicated record.
+  utils::Error error;
   /// Connection closes once the refusal is flushed (TCP, and HTTP keep-alive).
   bool close_connection = false;
   /// The replication link must stop instead of applying the record.

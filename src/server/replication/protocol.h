@@ -74,6 +74,8 @@ enum class RefuseCode : uint8_t {
   kDiverged = 7,
   kUnknownHistory = 8,
   kBusy = 9,
+  kAcl = 10,       ///< The primary's network.allow_cidrs does not admit this replica
+  kCapacity = 11,  ///< The primary's replication listener is at its connection limit
 };
 
 enum class RejectCode : uint8_t {
@@ -199,6 +201,9 @@ std::vector<uint8_t> EncodeFrame(const AckFrame& frame);
 std::vector<uint8_t> EncodeFrame(const PromoteFrame& frame);
 std::vector<uint8_t> EncodeFrame(const PromotedFrame& frame);
 std::vector<uint8_t> EncodeFrame(const RejectFrame& frame);
+
+/// The REFUSE frame the replication listener sends at accept: `acl` for an address denial, `capacity` otherwise.
+RefuseFrame AcceptRefusalFrame(const utils::Error& refusal);
 
 /// Payload decoders; `data` and `size` are the payload only.
 utils::Expected<HelloFields, utils::Error> DecodeHello(const uint8_t* data, size_t size);

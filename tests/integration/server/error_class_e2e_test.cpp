@@ -118,7 +118,7 @@ TEST_F(ErrorClassE2E, EveryErrorLineCarriesAKnownToken) {
     cases.push_back({parity.token, parity.tcp_command, parity.http_credentials});
   }
   cases.push_back({"SYNTAX", "BOGUS", true});
-  cases.push_back({"NOPERM", "AUTH wrong", false});
+  cases.push_back({"WRONGPASS", "AUTH wrong", false});
 
   for (const TcpCase& test_case : cases) {
     SCOPED_TRACE(test_case.command);

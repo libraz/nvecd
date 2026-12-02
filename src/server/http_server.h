@@ -457,14 +457,15 @@ class HttpServer {
    */
   static void SendJson(httplib::Response& res, int status_code, const nlohmann::json& body);
 
-  /// Send the error body {"error": message, "code": token of @p error_class} with @p status_code.
+  /// Send the error body {"error": message, "code": token of @p error_class} with @p status_code, plus
+  /// `Retry-After: 1` for a class that clears by waiting and `WWW-Authenticate` on a credential refusal.
   static void SendError(httplib::Response& res, int status_code, utils::ErrorClass error_class,
                         std::string_view message);
 
   /// Send @p error with the HTTP status its error code maps to.
   static void SendFailure(httplib::Response& res, const utils::Error& error);
 
-  /// Send a write refusal: the headers it asks for, its status, and its message split at the class token.
+  /// Send a write refusal as its error, closing the connection when the refusal asks for it.
   static void SendRefusal(httplib::Response& res, const WriteAdmission& refusal);
 
   /// Send the refusal for @p command when write admission denies it; true when the request was refused.
@@ -487,21 +488,21 @@ class HttpServer {
                                    const std::function<handlers::ReplicationHttpReply()>& handle);
 
   /**
-   * @brief Check whether a request carries the configured credential
+   * @brief Refusal for a request that lacks the configured credential
    *
    * When no password is configured (requirepass empty) every request is
-   * authorized. Otherwise the request must present a matching credential via
-   * the Authorization header, either "Bearer <password>" or
-   * "Basic base64(user:<password>)" (the username is ignored, mirroring TCP
-   * AUTH which only compares the password).
+   * authorized. Otherwise the Authorization header must carry the password as
+   * "Bearer <password>" or "Basic base64(user:<password>)" (the username is
+   * ignored, mirroring TCP AUTH which only compares the password).
    *
    * Called only from the route wrapper: handler bodies must not gate
    * themselves, because a gate that lives in a handler body can be omitted.
    *
    * @param req Incoming request
-   * @return true if authorized
+   * @return std::nullopt when authorized; the NOAUTH refusal without an
+   *         Authorization header, the WRONGPASS refusal for any other header
    */
-  bool IsAuthorized(const httplib::Request& req) const;
+  std::optional<utils::Error> Unauthorized(const httplib::Request& req) const;
 };
 
 }  // namespace nvecd::server

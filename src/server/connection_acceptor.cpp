@@ -20,6 +20,9 @@
 #include <filesystem>
 #include <thread>
 
+#include "server/error_reply.h"
+#include "server/refusals.h"
+#include "server/send_once.h"
 #include "server/server_types.h"
 #include "server/thread_pool.h"
 #include "utils/error.h"
@@ -72,6 +75,8 @@ class SlotGuard {
 ConnectionAcceptor::ConnectionAcceptor(ServerConfig config, ThreadPool* thread_pool)
     : config_(std::move(config)),
       thread_pool_(thread_pool),
+      refusal_writer_(
+          [](int client_fd, const utils::Error& refusal) { SendOnce(client_fd, FormatErrorReply(refusal)); }),
       budget_(std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(config_.max_connections, 0)))) {
   if (thread_pool_ == nullptr) {
     nvecd::utils::StructuredLog()
@@ -503,6 +508,7 @@ void ConnectionAcceptor::AcceptLoop() {
           .Field("active_connections", static_cast<uint64_t>(budget_->Used()))
           .Field("max_connections", static_cast<uint64_t>(budget_->Max()))
           .Warn();
+      refusal_writer_(client_fd, refusal::TooManyConnections());
       continue;
     }
     // Returned on every rejection below; once the fd is tracked, RemoveConnection() owns it.
@@ -511,8 +517,7 @@ void ConnectionAcceptor::AcceptLoop() {
     // ACL check (skip for Unix domain sockets -- filesystem permissions apply)
     if (!IsUnixSocket()) {
       if (!utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
-        const auto denied =
-            utils::MakeError(utils::ErrorCode::kNetworkIPNotAllowed, "Access denied by network.allow_cidrs");
+        const auto denied = refusal::AccessDenied();
         nvecd::utils::StructuredLog rejection;
         rejection.Event("server_warning")
             .Field("type", "connection_rejected_acl")
@@ -522,6 +527,7 @@ void ConnectionAcceptor::AcceptLoop() {
           rejection.Field("reason", utils::kAclEmptyReason);
         }
         rejection.Warn();
+        refusal_writer_(client_fd, denied);
         continue;
       }
     }
@@ -538,6 +544,7 @@ void ConnectionAcceptor::AcceptLoop() {
             .Field("connections", static_cast<uint64_t>(it->second))
             .Field("limit", static_cast<uint64_t>(config_.max_connections_per_ip))
             .Warn();
+        refusal_writer_(client_fd, refusal::TooManyConnectionsFromAddress());
         continue;
       }
     }

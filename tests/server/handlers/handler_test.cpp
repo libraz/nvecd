@@ -747,7 +747,8 @@ TEST_F(HandlerTest, DumpSave_LockModeDoesNotClearADurabilityLatchSetDuringTheSav
   const WriteAdmission refusal =
       EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kClient, ReadAdmissionState(*ctx_));
   EXPECT_FALSE(refusal.admitted);
-  EXPECT_THAT(refusal.message, HasSubstr("Persistence failure"));
+  EXPECT_EQ(refusal.error.code(), nvecd::utils::ErrorCode::kPersistenceFailed);
+  EXPECT_EQ(refusal.error.message(), "Writes are refused until restart");
 }
 
 TEST_F(HandlerTest, DumpSave_WithoutPath_UsesConfiguredDefaultFilename) {
@@ -828,6 +829,7 @@ TEST_F(HandlerTest, DumpLoad_IsSingleFlightAndTakesExclusiveSnapshotGate) {
   auto second_load = HandleDumpLoad(*ctx_, dump_path);
   ASSERT_FALSE(second_load.has_value());
   EXPECT_EQ(second_load.error().code(), nvecd::utils::ErrorCode::kSnapshotAlreadyInProgress);
+  EXPECT_EQ(second_load.error().message(), "Another snapshot is already in progress");
 
   active_query.unlock();
   ASSERT_TRUE(first_load.get().has_value());
@@ -877,16 +879,19 @@ TEST_F(HandlerTest, DumpLoad_JudgesAdmissionAgainUnderTheLoadSession) {
   // The dispatcher already admitted these; a role change has started since.
   struct Case {
     std::atomic<bool>* flag;
+    nvecd::utils::ErrorCode code;
     const char* message;
   };
-  for (const Case& refusal : {Case{&ctx_->role_change, "Role change in progress"},
-                              Case{&ctx_->replica_role, "DUMP LOAD is not allowed on a replica"}}) {
+  for (const Case& refusal :
+       {Case{&ctx_->role_change, nvecd::utils::ErrorCode::kWriteRefusedReadOnly, "Role change in progress"},
+        Case{&ctx_->replica_role, nvecd::utils::ErrorCode::kReplicationRoleConflict,
+             "DUMP LOAD is not allowed on a replica"}}) {
     refusal.flag->store(true);
     auto result = HandleDumpLoad(*ctx_, dump_path);
     refusal.flag->store(false);
 
     ASSERT_FALSE(result.has_value()) << refusal.message;
-    EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kReplicationRoleConflict);
+    EXPECT_EQ(result.error().code(), refusal.code);
     EXPECT_EQ(result.error().message(), refusal.message);
     EXPECT_TRUE(vector_store_->HasVector("unsaved"));
     EXPECT_FALSE(loading_.load());

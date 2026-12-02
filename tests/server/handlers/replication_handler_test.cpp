@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "server/error_reply.h"
 #include "utils/error_class.h"
 
 namespace {
@@ -229,12 +230,15 @@ TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
       {ControlError::kTimeout, "", "handover timed out; still primary", 504},
       {ControlError::kRejected, "lagging", "handover rejected: lagging; still primary", 409},
       {ControlError::kUnresolved, "", "handover unresolved; this node is now a replica", 504},
+      {ControlError::kShuttingDown, "", "Server is shutting down", 503},
   };
   // Class of each refusal: a caller mistake, a state conflict, or a failure of the peer or the link.
   const auto expected_code = [](ControlError error) {
     switch (error) {
       case ControlError::kSelf:
         return utils::ErrorCode::kInvalidArgument;
+      case ControlError::kShuttingDown:
+        return utils::ErrorCode::kServerShuttingDown;
       case ControlError::kCannotConnect:
       case ControlError::kTimeout:
       case ControlError::kUnresolved:
@@ -276,6 +280,31 @@ TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
       EXPECT_EQ(reply.body.value("code", ""), token);
     }
   }
+}
+
+TEST_F(ReplicationHandlerTest, ShuttingDownIsShutdownWhileACollisionStaysConflict) {
+  Install(&control_);
+
+  control_.result = Failure(ControlError::kShuttingDown, "");
+  auto tcp = HandleReplicationPromote(ctx_, false);
+  ASSERT_FALSE(tcp.has_value());
+  EXPECT_EQ(tcp.error().code(), utils::ErrorCode::kServerShuttingDown);
+  EXPECT_EQ(FormatErrorReply(tcp.error()), "ERROR SHUTDOWN Server is shutting down\r\n");
+  const auto http = HandleReplicationPromoteHttp(ctx_, "{}");
+  EXPECT_EQ(http.status, 503);
+  EXPECT_EQ(http.body.value("code", ""), "SHUTDOWN");
+  EXPECT_EQ(http.body.value("error", ""), "Server is shutting down");
+
+  control_.result = Failure(ControlError::kBusy, "");
+  auto busy = HandleReplicationPromote(ctx_, false);
+  ASSERT_FALSE(busy.has_value());
+  EXPECT_EQ(busy.error().code(), utils::ErrorCode::kReplicationRoleConflict);
+  EXPECT_EQ(FormatErrorReply(busy.error()), "ERROR CONFLICT role change in progress\r\n");
+  EXPECT_EQ(HandleReplicationPromoteHttp(ctx_, "{}").status, 409);
+
+  control_.result = Failure(ControlError::kInvalidState, "cannot change role: snapshot in progress");
+  EXPECT_EQ(FormatErrorReply(HandleReplicationPromote(ctx_, false).error()),
+            "ERROR CONFLICT cannot change role: snapshot in progress\r\n");
 }
 
 TEST_F(ReplicationHandlerTest, TcpSuccessShapes) {

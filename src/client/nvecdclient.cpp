@@ -46,9 +46,8 @@ namespace {
 // back to the exact same value on the server.
 constexpr int kFloatRoundTripPrecision = 9;
 
-// Error bodies of the refusals a role change produces; the server documents them as stable.
-constexpr std::string_view kReadOnlyReplicaPrefix = "READONLY Replica";
-constexpr std::string_view kReadOnlyRoleChangePrefix = "READONLY Role change";
+// Class token of a refusal that clears by waiting; the only one the client retries.
+constexpr std::string_view kReadOnlyToken = "READONLY";
 
 // Read-only retry backoff: doubles from the first value up to the cap.
 constexpr std::chrono::milliseconds kReadOnlyRetryFirstBackoff{50};
@@ -427,28 +426,31 @@ class NvecdClient::Impl {
     return RetryRefusedUnlocked(command, ErrorBody(*response), retry_ms);
   }
 
-  // Refusals a role change produces; any other READONLY reply is not transient.
+  // A READONLY refusal clears by waiting; LOADING, PERSISTENCE and every other class are not retried.
   static bool IsRetryableRefusal(const std::string& response) {
     if (!transport::IsErrorResponse(response)) {
       return false;
     }
     const std::string_view body = transport::ErrorBody(response);
-    return body.rfind(kReadOnlyReplicaPrefix, 0) == 0 || body.rfind(kReadOnlyRoleChangePrefix, 0) == 0;
+    return body.substr(0, body.find(' ')) == kReadOnlyToken;
   }
 
   // Reconnect, restore the session (AUTH, DEBUG ON) and resend until the command is not refused or the deadline passes.
   Expected<std::string, Error> RetryRefusedUnlocked(const std::string& command, std::string last_failure,
                                                     uint32_t retry_ms) const {
     using Clock = std::chrono::steady_clock;
-    const auto deadline = Clock::now() + std::chrono::milliseconds(retry_ms);
+    const auto started = Clock::now();
+    const auto deadline = started + std::chrono::milliseconds(retry_ms);
     const bool restore_debug = debug_mode_;
     std::chrono::milliseconds backoff = kReadOnlyRetryFirstBackoff;
     while (true) {
       DisconnectUnlocked();
       const auto now = Clock::now();
       if (now >= deadline) {
+        const auto retried = std::chrono::duration_cast<std::chrono::milliseconds>(now - started).count();
         return MakeUnexpected(
-            MakeError(ErrorCode::kClientReadOnly, "Still refused at the read-only retry deadline: " + last_failure));
+            MakeError(ErrorCode::kClientReadOnly, "Still refused at the read-only retry deadline: " + last_failure +
+                                                      " (retried for " + std::to_string(retried) + " ms)"));
       }
       std::this_thread::sleep_for(std::min<Clock::duration>(backoff, deadline - now));
       backoff = std::min(backoff * 2, kReadOnlyRetryMaxBackoff);

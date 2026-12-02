@@ -33,15 +33,7 @@ UNREAD_SCHEMA_KEYS: tuple[str, ...] = ()
 # a refusal or limit path that will construct it once that path carries a
 # code; an entry leaves the tuple by being wired up or removed. kSuccess is
 # exempt in the check itself, since it is not an error.
-ERROR_CODES_WITHOUT_CONSTRUCTOR = (
-    "kAuthRequired",
-    "kAuthWrongPassword",
-    "kMemoryLimitReached",
-    "kPersistenceFailed",
-    "kServerLoading",
-    "kServerShuttingDown",
-    "kWriteRefusedReadOnly",
-)
+ERROR_CODES_WITHOUT_CONSTRUCTOR: tuple[str, ...] = ()
 
 # Documentation pages whose vocabulary the server must produce verbatim.
 WIRE_DOCS = ("protocol.md", "http-api.md", "persistence.md")
@@ -76,6 +68,7 @@ WIRE_ERROR_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("src/storage/snapshot_fork.cpp", None),
     ("src/utils/path_utils.h", "ValidateDumpPath"),
     ("src/server/write_admission.cpp", None),
+    ("src/server/refusals.h", None),
     ("src/server/handlers/replication_handler.cpp", None),
     ("src/server/replication/manager.cpp", None),
 )

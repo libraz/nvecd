@@ -13,6 +13,7 @@
 
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
+#include "server/refusals.h"
 
 namespace nvecd::server::handlers {
 
@@ -81,6 +82,8 @@ utils::ErrorCode ControlFailureCode(ControlError error) {
     case ControlError::kRefused:
     case ControlError::kRejected:
       return utils::ErrorCode::kReplicationRoleConflict;
+    case ControlError::kShuttingDown:
+      return utils::ErrorCode::kServerShuttingDown;
     case ControlError::kCannotConnect:
     case ControlError::kTimeout:
     case ControlError::kUnresolved:
@@ -259,6 +262,9 @@ std::string ControlErrorMessage(const ControlResult& result) {
     case ControlError::kUnresolved:
       error_msg = "handover unresolved; this node is now a replica";
       break;
+    case ControlError::kShuttingDown:
+      error_msg = refusal::ShuttingDown().message();
+      break;
     case ControlError::kNone:
       break;
   }
@@ -280,6 +286,8 @@ int ControlErrorHttpStatus(ControlError error) {
     case ControlError::kTimeout:
     case ControlError::kUnresolved:
       return kHttpGatewayTimeout;
+    case ControlError::kShuttingDown:
+      return kHttpServiceUnavailable;
     case ControlError::kNone:
       break;
   }

@@ -82,6 +82,10 @@ const char* RefuseCodeName(RefuseCode code) {
       return "unknown-history";
     case RefuseCode::kBusy:
       return "busy";
+    case RefuseCode::kAcl:
+      return "acl";
+    case RefuseCode::kCapacity:
+      return "capacity";
   }
   return "unknown";
 }
@@ -266,13 +270,19 @@ utils::Expected<FullSyncFrame, utils::Error> DecodeFullSync(const uint8_t* data,
   return f;
 }
 
+RefuseFrame AcceptRefusalFrame(const utils::Error& refusal) {
+  RefuseFrame frame;
+  frame.code = refusal.code() == utils::ErrorCode::kNetworkIPNotAllowed ? RefuseCode::kAcl : RefuseCode::kCapacity;
+  return frame;
+}
+
 utils::Expected<RefuseFrame, utils::Error> DecodeRefuse(const uint8_t* data, size_t size) {
   Reader r(data, size);
   RefuseFrame f;
   const uint8_t code = r.U8();
   f.detail = r.Str(r.U16());
   if (!r.ok() || r.remaining() != 0 || code < static_cast<uint8_t>(RefuseCode::kMalformed) ||
-      code > static_cast<uint8_t>(RefuseCode::kBusy)) {
+      code > static_cast<uint8_t>(RefuseCode::kCapacity)) {
     return Malformed("Malformed REFUSE");
   }
   f.code = static_cast<RefuseCode>(code);

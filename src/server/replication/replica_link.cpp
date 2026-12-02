@@ -14,6 +14,7 @@
 #include <deque>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -38,6 +39,8 @@ constexpr auto kReconnectMin = std::chrono::seconds(1);
 constexpr auto kReconnectMax = std::chrono::seconds(30);
 /// Wait before a full sync whose snapshot could not be installed starts over.
 constexpr auto kFullSyncRetry = std::chrono::seconds(30);
+/// How long a failed HELLO waits for a refusal frame that is already on its way.
+constexpr auto kBufferedFrameGrace = std::chrono::milliseconds(1);
 /// Received RECORDS bytes the apply thread may lag behind before the reader stops reading.
 constexpr size_t kMaxQueuedRecordBytes = 64U * 1024U * 1024U;
 /// Name of the file a full-sync snapshot is received into, inside the snapshot directory.
@@ -161,6 +164,21 @@ utils::Expected<Decision, utils::Error> ReadDecision(int fd, uint32_t timeout_ms
         return utils::MakeUnexpected(ProtocolError("Unexpected frame before the handshake decision"));
     }
   }
+}
+
+/**
+ * @brief The refusal a primary wrote before closing, if it is already in the receive buffer
+ *
+ * A primary refuses at accept (acl, capacity) by writing one frame and
+ * closing, so the HELLO can fail to send while the refusal is buffered. Must
+ * run before the socket is shut down for reading.
+ */
+std::optional<RefuseFrame> BufferedRefusal(int fd) {
+  auto decision = ReadDecision(fd, 0, Clock::now() + kBufferedFrameGrace, {});
+  if (decision && decision->type == FrameType::kRefuse) {
+    return std::move(decision->refused);
+  }
+  return std::nullopt;
 }
 
 /// Whether the peer of @p fd has not closed or reset the connection.
@@ -372,7 +390,15 @@ struct ReplicaLink::Impl {
   SessionEnd Converse(Session& link, bool* reached_streaming) {
     const ReplicationState persisted = callbacks.state();
     const HelloFields hello = BuildHello(persisted);
-    if (!link.Send(EncodeFrame(hello))) {
+    // Sent without Session::Send, which shuts the socket down on failure: a
+    // refusal the primary wrote before closing must still be readable. No other
+    // thread sends on the session yet.
+    if (!SendAll(link.fd, EncodeFrame(hello))) {
+      auto refused = BufferedRefusal(link.fd);
+      link.Close();
+      if (refused) {
+        return Refused(*refused);
+      }
       SetState(kLinkStateDisconnected);
       return SessionEnd::kRetry;
     }
@@ -383,13 +409,7 @@ struct ReplicaLink::Impl {
       return SessionEnd::kRetry;
     }
     if (decision->type == FrameType::kRefuse) {
-      utils::StructuredLog()
-          .Event("replication_link_refused")
-          .Field("code", RefuseCodeName(decision->refused.code))
-          .Field("detail", decision->refused.detail)
-          .Warn();
-      SetState(std::string(kLinkStateRefusedPrefix) + RefuseCodeName(decision->refused.code));
-      return SessionEnd::kRetry;
+      return Refused(decision->refused);
     }
 
     const uint64_t primary_fingerprint = decision->type == FrameType::kContinue
@@ -407,6 +427,17 @@ struct ReplicaLink::Impl {
     link.Close();
     acker.join();
     return end;
+  }
+
+  /// Report a refusal in the link state; the reconnect loop tries again after the backoff.
+  SessionEnd Refused(const RefuseFrame& refused) {
+    utils::StructuredLog()
+        .Event("replication_link_refused")
+        .Field("code", RefuseCodeName(refused.code))
+        .Field("detail", refused.detail)
+        .Warn();
+    SetState(std::string(kLinkStateRefusedPrefix) + RefuseCodeName(refused.code));
+    return SessionEnd::kRetry;
   }
 
   void AckLoop(Session& link) {
@@ -785,6 +816,12 @@ ProbeResult ReplicaLink::Probe(const std::string& host, uint16_t port, const Hel
   HelloFields probe = hello;
   probe.flags |= kHelloFlagProbe;
   if (auto sent = SendAll(fd.Get(), EncodeFrame(probe)); !sent) {
+    if (auto refused = BufferedRefusal(fd.Get())) {
+      result.kind = ProbeResult::kRefused;
+      result.refuse_code = static_cast<uint8_t>(refused->code);
+      result.detail = refused->detail;
+      return result;
+    }
     result.detail = sent.error().message();
     return result;
   }

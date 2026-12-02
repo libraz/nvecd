@@ -12,8 +12,10 @@
 #include <vector>
 
 #include "server/http_status.h"
+#include "server/refusals.h"
 
 using nvecd::server::ErrorClassHttpStatus;
+using nvecd::server::ErrorClassRetryAfter;
 using nvecd::utils::ClassifyErrorCode;
 using nvecd::utils::ErrorClass;
 using nvecd::utils::ErrorClassToken;
@@ -329,4 +331,17 @@ TEST(ErrorClassTest, Shutdown) {
 
 TEST(ErrorClassTest, Internal) {
   ExpectRow(ErrorClass::kInternal);
+}
+
+TEST(ErrorClassTest, SnapshotBusyTextIsTheCodesDefaultText) {
+  EXPECT_EQ(ErrorCodeToString(ErrorCode::kSnapshotAlreadyInProgress), nvecd::server::refusal::SnapshotBusy().message());
+  EXPECT_EQ(nvecd::server::refusal::SnapshotBusy().message(), "Another snapshot is already in progress");
+}
+
+TEST(ErrorClassTest, RetryAfterIsSetOnlyForClassesThatClearByWaiting) {
+  for (const ErrorClass error_class : nvecd::utils::kAllErrorClasses) {
+    const bool waits = error_class == ErrorClass::kReadOnly || error_class == ErrorClass::kLoading ||
+                       error_class == ErrorClass::kServerBusy || error_class == ErrorClass::kRateLimit;
+    EXPECT_EQ(ErrorClassRetryAfter(error_class), waits) << ErrorClassToken(error_class);
+  }
 }

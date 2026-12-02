@@ -83,7 +83,7 @@ The password is every byte after the single space or tab that ends the `AUTH` ke
 +OK
 
 > AUTH wrong
-ERROR NOPERM ERR invalid password
+ERROR WRONGPASS Invalid password
 ```
 
 On a server with no password configured, `AUTH` succeeds and says so:
@@ -784,7 +784,7 @@ has_statistics: false
 END
 ```
 
-While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC`, `TOP` and `CTXGET` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR READONLY Persistence failure; writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
+While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC`, `TOP` and `CTXGET` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR PERSISTENCE Writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
 
 ### `REPLICATION`
 
@@ -965,7 +965,7 @@ The set of tokens is closed; each error carries exactly one of them.
 | `SHUTDOWN` | the server is shutting down |
 | `INTERNAL` | anything else |
 
-The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). The rows below are keyed by the message text. Where a row begins with `NOAUTH`, `LOADING`, `READONLY`, `NOMEMORY` or `CONFLICT`, that word is the token; every other row is sent behind the token whose meaning fits the cause.
+The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). The rows below are keyed by the message text. Where a row begins with an upper-case token (`NOAUTH`, `WRONGPASS`, `NOPERM`, `LOADING`, `READONLY`, `PERSISTENCE`, `NOMEMORY`, `SERVER_BUSY`, `SHUTDOWN`, `SNAPSHOT_BUSY`, `RATELIMIT` or `CONFLICT`), that word is the token; every other row is sent behind the token whose meaning fits the cause.
 
 | Text | Cause |
 |---|---|
@@ -979,10 +979,13 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Rate limit exceeded` | a TCP client address over the `api.rate_limiting` budget; Unix-socket connections are exempt |
 | `Internal server error` | the request raised an unexpected exception while it was processed |
 | `NOAUTH Authentication required` | write or admin command on an unauthenticated connection |
-| `ERR invalid password` | `AUTH` with the wrong password |
+| `WRONGPASS Invalid password` | `AUTH` with the wrong password |
+| `NOPERM Access denied by network.allow_cidrs` | a connection from an address outside `network.allow_cidrs`; the line is sent once when the connection is accepted, then the server closes it |
+| `SERVER_BUSY Too many connections (performance.max_connections)` | a connection beyond `performance.max_connections`; the line is sent once, best effort, then the server closes it |
+| `SERVER_BUSY Too many connections from this address (performance.max_connections_per_ip)` | a connection beyond `performance.max_connections_per_ip` for one address; sent and closed the same way |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` is publishing |
 | `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `CTXDEL` while a lock-mode `DUMP SAVE` holds the stores |
-| `READONLY Persistence failure; writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |
+| `PERSISTENCE Writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |
 | `READONLY Replica; writes go to the primary` | the same six writes on a replica; the server closes the connection after the reply, and the write can be resent to the primary |
 | `READONLY Role change in progress` | the same six writes, `DUMP SAVE` or `DUMP LOAD` while a `REPLICATION` command or a handover holds the role; nothing was applied, so it can be resent |
 | `CONFLICT DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica |
@@ -1073,15 +1076,10 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Context already holds a state for item: <id>` | reason of a `DUMP LOAD` failure: the snapshot carries the same item twice in one context |
 | `Snapshot verification failed for <path>: <reason>` | every `DUMP VERIFY` failure, with the same optional detail |
 | `Failed to read snapshot info from <path>: <reason>` | `DUMP INFO` could not read the header |
-| `Another snapshot load is already in progress` | a second concurrent `DUMP LOAD` |
-| `Another snapshot save is already in progress` | a lock-mode `DUMP SAVE` while another lock-mode save or a background save is running |
-| `A snapshot save is already in progress` | `DUMP LOAD` while a lock-mode save holds the store |
-| `Cannot load snapshot while a background save is in progress` | `DUMP LOAD` while a background save is running |
+| `SNAPSHOT_BUSY Another snapshot is already in progress` | a second snapshot operation while one is running: a `DUMP LOAD` or `DUMP SAVE` of either mode during another save or load; the process id and the kind of the running operation go to the `snapshot_refused` log line only |
 | `Role change in progress` | `DUMP LOAD` on a primary while a `REPLICATION` command or a handover holds the role; nothing is loaded, so resend once `REPLICATION STATUS` shows the role change finished |
-| `Background snapshot already in progress (pid: <n>)` | a fork-mode `DUMP SAVE` while a background save is running |
-| `Cannot save snapshot while a snapshot load is in progress` | `DUMP SAVE` during a load |
 | `Failed to save snapshot to <path>: <reason>` | a lock-mode `DUMP SAVE` that could not write or publish the file |
-| `Server is shutting down; snapshot operations are refused` | `DUMP SAVE` or `DUMP LOAD` after shutdown has begun |
+| `SHUTDOWN Server is shutting down` | `DUMP SAVE`, `DUMP LOAD` or a `REPLICATION` command that arrives after shutdown has begun, and a role change that shutdown interrupts |
 | `REPLICATION requires subcommand: STATUS\|FOLLOW\|PROMOTE\|HANDOVER` | `REPLICATION` arity |
 | `Unknown REPLICATION subcommand: <S>` | unknown `REPLICATION` subcommand |
 | `REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` arity |
@@ -1092,7 +1090,6 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `invalid timeout_ms` | `REPLICATION HANDOVER` timeout that is not a decimal from 1 to 600000 |
 | `replication is not enabled` | any `REPLICATION` command on a server without `wal.enabled` and `wal.include_vectors` |
 | `role change in progress` | a `REPLICATION` command while another one is running |
-| `cannot change role: shutting down` | `FOLLOW`, `PROMOTE` or `HANDOVER` after shutdown has begun |
 | `cannot change role: <reason>` | `FOLLOW`, `PROMOTE` or `HANDOVER` refused because the server has latched a durability failure (`durability failed`), is in a lock-mode save (`snapshot in progress`) or is loading a snapshot as a primary (`loading`), or because `FOLLOW` could not write the state file |
 | `cannot connect: <detail>` | `FOLLOW` could not reach the primary's replication listener |
 | `follow refused: <code>` | the primary refused `FOLLOW`; `<code>` is one of the refuse codes in [replication.md](./replication.md#when-the-link-fails) |
@@ -1129,6 +1126,30 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Invalid logging level (must be trace/debug/info/warn/error): <v>` | `SET logging.level` to an unknown level |
 
 Error codes are partitioned by module: 1000–1999 configuration, 2000–2999 event processing, 3000–3999 command parsing, 4000–4999 vector and similarity, 5000–5999 storage and snapshot, 6000–6999 network and server, 7000–7999 client, 8000–8999 cache. The TCP surface reports the message only; the [HTTP surface](./http-api.md) maps the code to a status.
+
+### Refusals by server state
+
+Each server state is refused with one token and one text, on every path that can reach it. The HTTP surface answers the same state with the same token and the status in the [HTTP API](./http-api.md#refusals-by-server-state).
+
+| State | Line |
+|---|---|
+| Role change in progress | `ERROR READONLY Role change in progress` |
+| Replica | `ERROR READONLY Replica; writes go to the primary`, then the connection closes |
+| Lock-mode snapshot | `ERROR READONLY Snapshot in progress` |
+| Persistence failure | `ERROR PERSISTENCE Writes are refused until restart` |
+| Memory limit | `ERROR NOMEMORY Memory limit reached; delete data or raise memory.limit_mb` |
+| Snapshot load publishing | `ERROR LOADING Snapshot load in progress` |
+| Shutdown | `ERROR SHUTDOWN Server is shutting down` |
+| `DUMP LOAD` on a replica | `ERROR CONFLICT DUMP LOAD is not allowed on a replica` |
+| Not authenticated | `ERROR NOAUTH Authentication required` |
+| Wrong password | `ERROR WRONGPASS Invalid password` |
+| Address outside `network.allow_cidrs` | `ERROR NOPERM Access denied by network.allow_cidrs`, sent at accept, then the connection closes |
+| Connection limit | `ERROR SERVER_BUSY Too many connections (performance.max_connections)` |
+| Per-address connection limit | `ERROR SERVER_BUSY Too many connections from this address (performance.max_connections_per_ip)` |
+| Rate limit | `ERROR RATELIMIT Rate limit exceeded` |
+| Snapshot operation already running | `ERROR SNAPSHOT_BUSY Another snapshot is already in progress` |
+
+A connection refused at accept gets its line written once, without waiting, and is then closed; the line can be lost if the peer is not reading. `READONLY` is the only token a client may resend on unchanged: nothing was applied. `LOADING` clears when the load finishes. `PERSISTENCE` and `SHUTDOWN` do not clear without an operator or a restart.
 
 ## nvecd-cli
 

@@ -86,13 +86,17 @@ curl -X POST http://127.0.0.1:8080/vecset \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4]}'
 ```
 
-With `Basic`, the username is ignored and only the password is compared, mirroring TCP `AUTH`, which validates the password alone. Both comparisons are constant-time. A missing or wrong credential is answered:
+With `Basic`, the username is ignored and only the password is compared, mirroring TCP `AUTH`, which validates the password alone. Both comparisons are constant-time. A request without an `Authorization` header is answered `NOAUTH`; any other header that is not the right Bearer or Basic credential, a wrong scheme included, is answered `WRONGPASS`:
 
 ```json
 {"code":"NOAUTH","error":"Authentication required"}
 ```
 
-with status `401`. The check runs before the handler reads any state or assembles any body.
+```json
+{"code":"WRONGPASS","error":"Invalid password"}
+```
+
+Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`. The check runs before the handler reads any state or assembles any body.
 
 ## Status codes
 
@@ -101,17 +105,17 @@ with status `401`. The check runs before the handler reads any state or assemble
 | `200` | success |
 | `204` | CORS preflight (`OPTIONS`) |
 | `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, a malformed query string on a route that reads an identifier from it, an identifier given both in the query string and in the body, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds`, `explain`, `events_norm`, `fusion` or `explore` value the matching TCP option rejects |
-| `401` | credentials missing or wrong on a gated route |
+| `401` | credentials missing (`NOAUTH`) or wrong (`WRONGPASS`) on a gated route, with `WWW-Authenticate: Bearer realm="nvecd"` |
 | `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
 | `404` | unknown route or method; an unknown item ID in the `vectors` mode of `/sim` (and in `fusion` mode when the item also has no co-occurrence candidate); a snapshot or configuration file not found. A `/sim` in `events` mode answers `200` with no results for an item it has never seen, because the mode does not consult the vector store |
 | `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`) |
 | `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `413` | request body larger than `performance.max_query_length` |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
-| `429` | rate limit exceeded |
+| `429` | rate limit exceeded, with `Retry-After: 1` |
 | `500` | any other handler error |
 | `502` | `/replication/follow` could not reach the primary (`cannot connect`) |
-| `503` | server is loading; a write route while a lock-mode snapshot holds the stores or after the persistence fail-stop latched (the `error` text is the TCP `READONLY` message); a write the WAL could not accept; a snapshot save or load refused because the server is shutting down; a write or `/dump/load` on a replica or during a role change, answered with `Retry-After: 1` (after `READONLY Replica` the server also closes the connection) |
+| `503` | a refusal of class `LOADING`, `READONLY`, `PERSISTENCE`, `SERVER_BUSY` or `SHUTDOWN` (see [Refusals by server state](#refusals-by-server-state)); `Retry-After: 1` is set on `LOADING`, `READONLY` and `SERVER_BUSY` only |
 | `504` | `/replication/handover` timed out or ended unresolved |
 | `507` | a write that grows the data while the node is at `memory.limit_mb` (`NOMEMORY`) |
 
@@ -155,6 +159,44 @@ The set of tokens is closed. The same tokens lead the `ERROR <TOKEN> <text>` lin
 
 A request to an unknown route is `NOTFOUND`, a malformed request or an unsupported method is `SYNTAX`, and an exception raised inside a handler is `INTERNAL`.
 
+### Refusals by server state
+
+Each state is refused with one `code` and one `error` text, the same as the TCP line in [Refusals by server state](./protocol.md#refusals-by-server-state). The status and the `Retry-After` header follow from the `code`.
+
+| State | Status | `code` | `error` | Headers |
+|---|---|---|---|---|
+| Role change in progress | `503` | `READONLY` | `Role change in progress` | `Retry-After: 1` |
+| Replica | `503` | `READONLY` | `Replica; writes go to the primary` | `Retry-After: 1`, `Connection: close` |
+| Lock-mode snapshot | `503` | `READONLY` | `Snapshot in progress` | `Retry-After: 1` |
+| Persistence failure | `503` | `PERSISTENCE` | `Writes are refused until restart` | none |
+| Memory limit | `507` | `NOMEMORY` | `Memory limit reached; delete data or raise memory.limit_mb` | none |
+| Snapshot load publishing | `503` | `LOADING` | `Snapshot load in progress` | `Retry-After: 1` |
+| Shutdown | `503` | `SHUTDOWN` | `Server is shutting down` | none |
+| `/dump/load` on a replica | `409` | `CONFLICT` | `DUMP LOAD is not allowed on a replica` | none |
+| No `Authorization` header | `401` | `NOAUTH` | `Authentication required` | `WWW-Authenticate: Bearer realm="nvecd"` |
+| Wrong credential | `401` | `WRONGPASS` | `Invalid password` | `WWW-Authenticate: Bearer realm="nvecd"` |
+| Address outside `network.allow_cidrs` | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | none |
+| Connection limit | `503` | `SERVER_BUSY` | `Too many connections (performance.max_connections)` | `Retry-After: 1`, `Connection: close` |
+| Per-address connection limit | `503` | `SERVER_BUSY` | `Too many connections from this address (performance.max_connections_per_ip)` | `Retry-After: 1`, `Connection: close` |
+| Rate limit | `429` | `RATELIMIT` | `Rate limit exceeded` | `Retry-After: 1` |
+| Snapshot operation already running | `409` | `SNAPSHOT_BUSY` | `Another snapshot is already in progress` | none |
+
+`Retry-After: 1` is set on the classes `READONLY`, `LOADING`, `SERVER_BUSY` and `RATELIMIT`, and on nothing else. A `503` without `Retry-After` (`PERSISTENCE`, `SHUTDOWN`) is not to be retried: `PERSISTENCE` needs a restart, and `SHUTDOWN` means this node is going away, so send the request to another node. A client decides on the `code` field, not on the status, because `503` covers both kinds.
+
+A connection refused by a connection limit is answered before the request is read, with one fixed response written once without waiting, and then closed:
+
+```text
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json
+Content-Length: <n>
+Retry-After: 1
+Connection: close
+
+{"code":"SERVER_BUSY","error":"Too many connections (performance.max_connections)"}
+```
+
+The response can be lost if the peer is not reading.
+
 ## Write routes
 
 ### `POST /event`
@@ -195,7 +237,7 @@ Sends several events in one request. Each element of `events` takes the fields o
 
 The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array or longer than 1000 elements is `400`, and no event is applied: `Missing required field: events`, `Field 'events' must be an array` or `events accepts at most 1000 items, got <n>`. An empty array is a valid batch: the answer is `200` with `accepted` and `rejected` at 0 and an empty `results`, so a sender does not need a branch for "nothing to send". A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
 
-Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>","code":"<TOKEN>"}` with the message and token `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message and token in its entry, while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
+Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>","code":"<TOKEN>"}` with the message and token `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with that refusal's message and token in its entry (`READONLY` for the save, `PERSISTENCE` for the latch), while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
 
 The rate limiter counts the request once. Statistics count each element as one `EVENT`, so the `event` entry of `commandstats` grows by the batch size; a request refused as a whole, including one without credentials, counts as one failed `EVENT`.
 
