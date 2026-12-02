@@ -40,7 +40,6 @@ class ReactorMemoryBudget {
   }
   void Release(size_t bytes) { used_bytes_.fetch_sub(bytes, std::memory_order_acq_rel); }
   size_t UsedBytes() const { return used_bytes_.load(std::memory_order_relaxed); }
-  size_t LimitBytes() const { return limit_bytes_; }
 
  private:
   const size_t limit_bytes_;
@@ -65,7 +64,6 @@ class IoReactor {
 
   utils::Expected<void, utils::Error> Start();
   void Stop();
-  bool IsRunning() const { return running_.load(std::memory_order_acquire); }
 
   /**
    * @brief Adopt a freshly accepted socket into the event loop.
@@ -89,7 +87,6 @@ class IoReactor {
   void Unregister(int fd, const ReactorConnection* expected_owner = nullptr);
   void ArmWrite(int fd);
   void DisarmWrite(int fd);
-  void DisarmRead(int fd);
   void SetReadEnabled(int fd, bool enabled);
   void SetCloseCallback(std::function<void(int)> callback);
   size_t ConnectionCount() const;

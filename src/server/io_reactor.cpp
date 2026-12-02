@@ -161,10 +161,6 @@ void IoReactor::DisarmWrite(int fd) {
   SetInterest(fd, reactor::event::kWritable, false, "disarm write");
 }
 
-void IoReactor::DisarmRead(int fd) {
-  SetReadEnabled(fd, false);
-}
-
 void IoReactor::SetReadEnabled(int fd, bool enabled) {
   SetInterest(fd, reactor::event::kReadable, enabled, "update read interest");
 }

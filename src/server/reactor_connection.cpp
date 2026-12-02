@@ -60,11 +60,9 @@ ReactorConnection::ReactorConnection(utils::FDGuard fd, IoReactor* reactor, Thre
 }
 
 ReactorConnection::~ReactorConnection() {
-  if (memory_budget_ != nullptr) {
-    std::lock_guard<std::mutex> read_lock(read_mutex_);
-    std::lock_guard<std::mutex> write_lock(write_mutex_);
-    memory_budget_->Release(accumulated_.size() + request_bytes_ + response_bytes_);
-  }
+  std::lock_guard<std::mutex> read_lock(read_mutex_);
+  std::lock_guard<std::mutex> write_lock(write_mutex_);
+  memory_budget_->Release(accumulated_.size() + request_bytes_ + response_bytes_);
   // fd_ closes itself: the guard is the single owner of the client socket.
 }
 
@@ -96,7 +94,7 @@ bool ReactorConnection::OnReadable() {
       bool paused = false;
       {
         std::lock_guard<std::mutex> lock(read_mutex_);
-        if (memory_budget_ != nullptr && !memory_budget_->TryAcquire(static_cast<size_t>(read))) {
+        if (!memory_budget_->TryAcquire(static_cast<size_t>(read))) {
           status = FrameStatus::kTooLarge;
         } else {
           accumulated_.append(chunk.data(), static_cast<size_t>(read));
@@ -119,7 +117,7 @@ bool ReactorConnection::OnReadable() {
     }
     if (read == 0) {
       read_eof_.store(true, std::memory_order_release);
-      reactor_->DisarmRead(Fd());
+      reactor_->SetReadEnabled(Fd(), false);
       break;
     }
     if (errno == EINTR)
@@ -194,8 +192,7 @@ ReactorConnection::FrameStatus ReactorConnection::ExtractFramesLocked(bool& queu
     std::string request = accumulated_.substr(0, end);
     // Framed request bytes move from accumulated_ to requests_; only
     // the delimiter leaves the logical buffered-byte accounting.
-    if (memory_budget_ != nullptr)
-      memory_budget_->Release(delimiter);
+    memory_budget_->Release(delimiter);
     accumulated_.erase(0, end + delimiter);
     if (!request.empty()) {
       received_frame_.store(true, std::memory_order_release);
@@ -225,8 +222,7 @@ bool ReactorConnection::OnWritable() {
         last_active_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
         response_offset_ += static_cast<size_t>(sent);
         response_bytes_ -= static_cast<size_t>(sent);
-        if (memory_budget_ != nullptr)
-          memory_budget_->Release(static_cast<size_t>(sent));
+        memory_budget_->Release(static_cast<size_t>(sent));
         if (response_offset_ == response.size()) {
           responses_.pop_front();
           response_offset_ = 0;
@@ -279,8 +275,7 @@ void ReactorConnection::DrainRequests() {
       }
       request = std::move(requests_.front());
       request_bytes_ -= request.size();
-      if (memory_budget_ != nullptr)
-        memory_budget_->Release(request.size());
+      memory_budget_->Release(request.size());
       requests_.pop_front();
       ResumeReadsLocked();
     }
@@ -302,8 +297,7 @@ void ReactorConnection::DrainRequests() {
       CloseAfterFlush();
       // The close is final: drop the backlog so the connection stops counting as busy.
       std::lock_guard<std::mutex> lock(read_mutex_);
-      if (memory_budget_ != nullptr)
-        memory_budget_->Release(request_bytes_);
+      memory_budget_->Release(request_bytes_);
       request_bytes_ = 0;
       requests_.clear();
       drain_scheduled_.store(false, std::memory_order_release);
@@ -321,8 +315,7 @@ bool ReactorConnection::EnqueueResponse(const std::string& response) {
   std::string framed = nvecd::server::NormalizeResponse(response);
   {
     std::lock_guard<std::mutex> lock(write_mutex_);
-    if (response_bytes_ + framed.size() > kMaxWriteQueueBytes ||
-        (memory_budget_ != nullptr && !memory_budget_->TryAcquire(framed.size()))) {
+    if (response_bytes_ + framed.size() > kMaxWriteQueueBytes || !memory_budget_->TryAcquire(framed.size())) {
       spdlog::warn("Reactor write buffer limit reached on fd {}", Fd());
       return false;
     }
@@ -349,7 +342,7 @@ bool ReactorConnection::HasPendingRequests() const {
 
 void ReactorConnection::CloseAfterFlush() {
   close_after_flush_.store(true, std::memory_order_release);
-  reactor_->DisarmRead(Fd());
+  reactor_->SetReadEnabled(Fd(), false);
   reactor_->ArmWrite(Fd());
 }
 

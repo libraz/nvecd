@@ -1,9 +1,6 @@
 /**
  * @file snapshot_scheduler.h
  * @brief Background snapshot scheduler for periodic auto-snapshots
- *
- * Reference: ../mygram-db/src/server/snapshot_scheduler.h
- * Reusability: 80% (removed MySQL/GTID/TableCatalog, adapted for nvecd stores)
  */
 
 #pragma once
@@ -18,6 +15,10 @@
 #include "utils/periodic_worker.h"
 
 namespace nvecd::server {
+
+/// Name pieces of automatic snapshot files.
+inline constexpr const char* kAutoSnapshotPrefix = "auto_";
+inline constexpr const char* kSnapshotExtension = ".nvec";
 
 /**
  * @brief Remove snapshot temporaries whose writing process no longer exists

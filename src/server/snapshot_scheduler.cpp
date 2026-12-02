@@ -1,9 +1,6 @@
 /**
  * @file snapshot_scheduler.cpp
  * @brief Implementation of SnapshotScheduler
- *
- * Reference: ../mygram-db/src/server/snapshot_scheduler.cpp
- * Reusability: 75% (removed MySQL/GTID/TableCatalog, uses ForkSnapshotWriter)
  */
 
 #include "server/snapshot_scheduler.h"
@@ -166,7 +163,7 @@ std::string SnapshotScheduler::AutoSnapshotFileName(std::chrono::system_clock::t
   std::tm tm_buf{};
   localtime_r(&timestamp, &tm_buf);
   std::ostringstream filename;
-  filename << "auto_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << ".nvec";
+  filename << kAutoSnapshotPrefix << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << kSnapshotExtension;
   return filename.str();
 }
 
@@ -255,7 +252,7 @@ bool SnapshotScheduler::CleanupOldSnapshots() {
     size_t kept = 0;
     for (const auto& candidate : storage::ListRecoveryCandidates(config_.dir, /*require_checkpoint=*/false)) {
       const std::filesystem::path path(candidate);
-      if (path.extension() != ".nvec" || path.filename().string().rfind("auto_", 0) != 0) {
+      if (path.extension() != kSnapshotExtension || path.filename().string().rfind(kAutoSnapshotPrefix, 0) != 0) {
         continue;
       }
       if (kept < retain_count && storage::RecoveryCheckpoint(candidate, require_checkpoint)) {

@@ -524,7 +524,7 @@ void ConnectionAcceptor::AcceptLoop() {
     }
 
     // Per-IP connection limit check
-    if (config_.max_connections_per_ip > 0 && !client_ip.empty() && client_ip != kUnixPeer) {
+    if (config_.max_connections_per_ip > 0 && IsIpPeer(client_ip)) {
       std::lock_guard<std::mutex> lock(fds_mutex_);
       auto it = per_ip_connections_.find(client_ip);
       if (it != per_ip_connections_.end() && it->second >= config_.max_connections_per_ip) {
@@ -560,7 +560,7 @@ void ConnectionAcceptor::AcceptLoop() {
       std::lock_guard<std::mutex> lock(fds_mutex_);
       active_fds_.insert(client_fd);
       slot.Commit();
-      if (!client_ip.empty() && client_ip != kUnixPeer) {
+      if (IsIpPeer(client_ip)) {
         per_ip_connections_[client_ip]++;
         fd_to_ip_[client_fd] = client_ip;
       }

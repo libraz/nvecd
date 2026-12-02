@@ -1,9 +1,6 @@
 /**
  * @file main.cpp
  * @brief Entry point for nvecd server
- *
- * Reference: ../mygram-db/src/main.cpp
- * Reusability: 40% (simplified for initial version)
  */
 
 #include <spdlog/sinks/basic_file_sink.h>
@@ -84,6 +81,55 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ApplyLoggingConfig(const nvecd
   return {};
 }
 
+void PrintUsage(const char* program) {
+  std::cout << "Usage: " << program << R"( [OPTIONS] [<config.yaml>]
+       )" << program
+            << R"( -c <config.yaml> [OPTIONS]
+
+Options:
+  -c, --config <file>            Configuration file path
+  -t, --config-test              Test configuration file and exit
+      --standby                  Start as a replica with no source, overwriting the
+                                 replication state (then REPLICATION FOLLOW ... DISCARD)
+  -h, --help                     Show this help message
+  -v, --version                  Show version information
+
+Configuration file format:
+  - YAML (.yaml, .yml) - recommended
+
+Example:
+  )" << program
+            << R"( -c /etc/nvecd/config.yaml
+  )" << program
+            << R"( examples/config.yaml
+)";
+}
+
+void PrintConfigSummary(const nvecd::config::Config& config) {
+  std::cout << "Configuration file is valid\n";
+  std::cout << "\nConfiguration summary:\n";
+  std::cout << "  Events:\n";
+  std::cout << "    ctx_buffer_size: " << config.events.ctx_buffer_size << "\n";
+  std::cout << "    decay_interval_sec: " << config.events.decay_interval_sec << "\n";
+  std::cout << "    decay_alpha: " << config.events.decay_alpha << "\n";
+  std::cout << "  Vectors:\n";
+  std::cout << "    default_dimension: " << config.vectors.default_dimension << "\n";
+  std::cout << "    distance_metric: " << config.vectors.distance_metric << "\n";
+  std::cout << "  Similarity:\n";
+  std::cout << "    default_top_k: " << config.similarity.default_top_k << "\n";
+  std::cout << "    max_top_k: " << config.similarity.max_top_k << "\n";
+  std::cout << "    fusion_alpha: " << config.similarity.fusion_alpha << "\n";
+  std::cout << "    fusion_beta: " << config.similarity.fusion_beta << "\n";
+  std::cout << "  API:\n";
+  std::cout << "    tcp.enable: " << (config.api.tcp.enable ? "true" : "false") << "\n";
+  std::cout << "    tcp.bind: " << config.api.tcp.bind << "\n";
+  std::cout << "    tcp.port: " << config.api.tcp.port << "\n";
+  std::cout << "    http.enable: " << (config.api.http.enable ? "true" : "false") << "\n";
+  std::cout << "  Performance:\n";
+  std::cout << "    thread_pool_size: " << config.perf.thread_pool_size << "\n";
+  std::cout << "    max_connections: " << config.perf.max_connections << "\n";
+}
+
 }  // namespace
 
 /**
@@ -111,23 +157,7 @@ int main(int argc, char* argv[]) {
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "-h" || arg == "--help") {
-      std::cout << "Usage: " << argv[0] << " [OPTIONS] [<config.yaml>]\n";
-      std::cout << "       " << argv[0] << " -c <config.yaml> [OPTIONS]\n";
-      std::cout << "\n";
-      std::cout << "Options:\n";
-      std::cout << "  -c, --config <file>            Configuration file path\n";
-      std::cout << "  -t, --config-test              Test configuration file and exit\n";
-      std::cout << "      --standby                  Start as a replica with no source, overwriting the\n";
-      std::cout << "                                 replication state (then REPLICATION FOLLOW ... DISCARD)\n";
-      std::cout << "  -h, --help                     Show this help message\n";
-      std::cout << "  -v, --version                  Show version information\n";
-      std::cout << "\n";
-      std::cout << "Configuration file format:\n";
-      std::cout << "  - YAML (.yaml, .yml) - recommended\n";
-      std::cout << "\n";
-      std::cout << "Example:\n";
-      std::cout << "  " << argv[0] << " -c /etc/nvecd/config.yaml\n";
-      std::cout << "  " << argv[0] << " examples/config.yaml\n";
+      PrintUsage(argv[0]);
       return 0;
     }
     if (arg == "-v" || arg == "--version") {
@@ -193,28 +223,7 @@ int main(int argc, char* argv[]) {
 
     // Config test mode: validate and exit
     if (config_test_mode) {
-      std::cout << "Configuration file is valid\n";
-      std::cout << "\nConfiguration summary:\n";
-      std::cout << "  Events:\n";
-      std::cout << "    ctx_buffer_size: " << config.events.ctx_buffer_size << "\n";
-      std::cout << "    decay_interval_sec: " << config.events.decay_interval_sec << "\n";
-      std::cout << "    decay_alpha: " << config.events.decay_alpha << "\n";
-      std::cout << "  Vectors:\n";
-      std::cout << "    default_dimension: " << config.vectors.default_dimension << "\n";
-      std::cout << "    distance_metric: " << config.vectors.distance_metric << "\n";
-      std::cout << "  Similarity:\n";
-      std::cout << "    default_top_k: " << config.similarity.default_top_k << "\n";
-      std::cout << "    max_top_k: " << config.similarity.max_top_k << "\n";
-      std::cout << "    fusion_alpha: " << config.similarity.fusion_alpha << "\n";
-      std::cout << "    fusion_beta: " << config.similarity.fusion_beta << "\n";
-      std::cout << "  API:\n";
-      std::cout << "    tcp.enable: " << (config.api.tcp.enable ? "true" : "false") << "\n";
-      std::cout << "    tcp.bind: " << config.api.tcp.bind << "\n";
-      std::cout << "    tcp.port: " << config.api.tcp.port << "\n";
-      std::cout << "    http.enable: " << (config.api.http.enable ? "true" : "false") << "\n";
-      std::cout << "  Performance:\n";
-      std::cout << "    thread_pool_size: " << config.perf.thread_pool_size << "\n";
-      std::cout << "    max_connections: " << config.perf.max_connections << "\n";
+      PrintConfigSummary(config);
       return 0;
     }
   } else {
