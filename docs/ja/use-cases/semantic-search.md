@@ -72,6 +72,7 @@ OK RESULTS 3
 doc_sorting 0.9992
 doc_indexing 0.9964
 doc_billing 0.2613
+END
 ```
 
 ## 関連度の下限としての `min_score`

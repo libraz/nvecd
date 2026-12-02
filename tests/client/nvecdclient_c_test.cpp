@@ -300,7 +300,7 @@ TEST_F(NvecdClientCTest, MetasetCommand) {
 //
 
 TEST_F(NvecdClientCTest, AuthCommand) {
-  // No requirepass configured: the server returns "+OK (no password required)".
+  // No requirepass configured: the server returns "OK AUTH no_password_required".
   NvecdClientConfig_C config = {};
   config.host = "127.0.0.1";
   config.port = port_;
@@ -751,8 +751,8 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   nvecd::testing::CannedResponseServer server({
       "OK ITEMDEL\r\n",
       "OK RESULTS 2\r\nitem-a 0.9\r\nitem-b 0.8\r\n# EXPLAIN 2\r\n"
-      "item-a event_score=3.0\r\nitem-b vector_score=0.8\r\n",
-      "OK RESULTS 1\r\npopular 12.5\r\n",
+      "item-a event_score=3.0\r\nitem-b vector_score=0.8\r\nEND\r\n",
+      "OK RESULTS 1\r\npopular 12.5\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
@@ -825,9 +825,9 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
 
 TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
   nvecd::testing::CannedResponseServer server({
-      "OK RESULTS 1\r\nitem-a 0.9\r\n# EXPLORE 2\r\ncold-a 0.6\r\ncold-b 0.25\r\n",
-      "OK RESULTS 0\r\n# EXPLORE 0\r\n",
-      "OK RESULTS 1\r\nitem-a 0.9\r\n",
+      "OK RESULTS 1\r\nitem-a 0.9\r\n# EXPLORE 2\r\ncold-a 0.6\r\ncold-b 0.25\r\nEND\r\n",
+      "OK RESULTS 0\r\n# EXPLORE 0\r\nEND\r\n",
+      "OK RESULTS 1\r\nitem-a 0.9\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 

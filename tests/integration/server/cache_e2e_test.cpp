@@ -258,7 +258,7 @@ TEST_F(CacheE2ETest, CacheTTLExpiration) {
 
   // Set a very short TTL
   auto set_resp = client.SendCommand("SET cache.ttl_seconds 1");
-  EXPECT_TRUE(set_resp.find("OK") != std::string::npos);
+  EXPECT_EQ(set_resp, "OK SET\r\n");
 
   // Query to populate cache.
   auto resp = client.SendCommand("SIM item1 10 mode=vectors");

@@ -193,4 +193,5 @@ SIM item42 10 mode=fusion adaptive=off
 
 ```text
 OK RESULTS 0
+END
 ```

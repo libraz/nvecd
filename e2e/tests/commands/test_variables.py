@@ -1,30 +1,81 @@
 """Tests for SET/GET/SHOW VARIABLES commands."""
 
+import re
+
 import pytest
 
 from lib.assertions import assert_error
+
+_VARIABLE_LINE = re.compile(r"^(\S+): (.*) \((mutable|immutable)\)$")
+
+
+def _show(nvecd, command: str) -> list[tuple[str, str, str]]:
+    """Run a SHOW VARIABLES command and return its (name, value, mutability) rows."""
+    resp = nvecd.tcp_command(command)
+    assert resp is not None
+    lines = resp.split("\r\n")
+    header = re.fullmatch(r"OK VARIABLES (\d+)", lines[0])
+    assert header, resp
+    count = int(header.group(1))
+    assert len(lines) == count + 2, resp
+    assert lines[-1] == "END", resp
+    rows = []
+    for line in lines[1:-1]:
+        match = _VARIABLE_LINE.match(line)
+        assert match, f"malformed variable line {line!r} in {resp!r}"
+        rows.append((match.group(1), match.group(2), match.group(3)))
+    assert [name for name, _, _ in rows] == sorted(name for name, _, _ in rows), resp
+    return rows
 
 
 @pytest.mark.commands
 class TestVariables:
     def test_set_get_variable(self, nvecd):
-        assert nvecd.tcp_command("SET cache.ttl_seconds 120") == "+OK"
-        assert nvecd.tcp_command("GET cache.ttl_seconds") == "$3\r\n120"
+        assert nvecd.tcp_command("SET cache.ttl_seconds 120") == "OK SET"
+        assert (
+            nvecd.tcp_command("GET cache.ttl_seconds")
+            == "OK VARIABLES 1\r\ncache.ttl_seconds: 120 (mutable)\r\nEND"
+        )
+
+    def test_get_immutable_variable_reports_it(self, nvecd):
+        resp = nvecd.tcp_command("GET cache.max_memory_mb")
+        assert resp is not None
+        assert resp.startswith("OK VARIABLES 1\r\ncache.max_memory_mb: "), resp
+        assert resp.endswith(" (immutable)\r\nEND"), resp
+
+    def test_unknown_variable_is_not_found(self, nvecd):
+        message = "Unknown variable: no.such_variable"
+        assert_error(nvecd.tcp_command("GET no.such_variable"), "NOTFOUND", message)
+        assert_error(nvecd.tcp_command("SET no.such_variable 1"), "NOTFOUND", message)
+
+    def test_show_variables_without_like_lists_every_variable(self, nvecd):
+        rows = _show(nvecd, "SHOW VARIABLES")
+        names = {name for name, _, _ in rows}
+        assert {"cache.ttl_seconds", "cache.max_memory_mb", "memory.limit_mb"} <= names
 
     def test_show_variables(self, nvecd):
-        assert nvecd.tcp_command("SET cache.ttl_seconds 130") == "+OK"
-        resp = nvecd.tcp_command("SHOW VARIABLES LIKE cache.%")
-        assert resp is not None
-        lines = resp.split("\r\n")
-        # RESP array: "*N" then N "$<len>" / "<name>=<value> (mutable)" pairs.
-        count = int(lines[0][1:])
-        assert count > 0
-        assert len(lines) == 1 + 2 * count
-        entries = lines[2::2]
-        for length, entry in zip(lines[1::2], entries):
-            assert length == f"${len(entry)}"
-            assert entry.startswith("cache.")
-        assert "cache.ttl_seconds=130 (mutable)" in entries
+        assert nvecd.tcp_command("SET cache.ttl_seconds 130") == "OK SET"
+        rows = _show(nvecd, "SHOW VARIABLES LIKE cache.%")
+        assert rows
+        assert all(name.startswith("cache.") for name, _, _ in rows)
+        assert ("cache.ttl_seconds", "130", "mutable") in rows
+
+    def test_like_underscore_matches_exactly_one_character(self, nvecd):
+        assert [name for name, _, _ in _show(nvecd, "SHOW VARIABLES LIKE cache.ttl_second_")] == [
+            "cache.ttl_seconds"
+        ]
+        assert _show(nvecd, "SHOW VARIABLES LIKE cache.ttl_second__") == []
+
+    def test_like_is_case_insensitive(self, nvecd):
+        assert [name for name, _, _ in _show(nvecd, "SHOW VARIABLES LIKE CACHE.TTL%")] == [
+            "cache.ttl_seconds"
+        ]
+
+    def test_like_without_a_wildcard_is_an_exact_match(self, nvecd):
+        assert nvecd.tcp_command("SHOW VARIABLES LIKE cache") == "OK VARIABLES 0\r\nEND"
+        assert [name for name, _, _ in _show(nvecd, "SHOW VARIABLES LIKE cache.ttl_seconds")] == [
+            "cache.ttl_seconds"
+        ]
 
     def test_show_variables_requires_like(self, nvecd):
         resp = nvecd.tcp_command("SHOW VARIABLES cache.%")

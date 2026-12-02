@@ -107,7 +107,7 @@ class TestEventStateTransitions:
 
         assert nvecd.event(ctx, gone, 0, action="DEL") == "OK EVENT"
         assert set(popularity(nvecd, tag)) == {kept}
-        assert nvecd.sim(kept, 100, mode="events") == "OK RESULTS 0"
+        assert nvecd.sim(kept, 100, mode="events") == "OK RESULTS 0\r\nEND"
 
     def test_set_after_del_counts_again(self, nvecd, labelled, tag):
         item, reference = labelled("ev_back"), labelled("ev_ref")

@@ -5,13 +5,10 @@
 
 #pragma once
 
-#include <algorithm>
-#include <charconv>
 #include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 
 namespace nvecd::server {
 
@@ -32,28 +29,13 @@ inline std::optional<RequestFrame> FindRequestFrame(std::string_view input) {
   return RequestFrame{newline - static_cast<size_t>(has_cr), 1 + static_cast<size_t>(has_cr)};
 }
 
-/// Parse a RESP bulk header line ("$<n>") into its payload length.
-inline std::optional<size_t> BulkPayloadLength(std::string_view line) {
-  if (line.size() < 2 || line.front() != '$') {
-    return std::nullopt;
-  }
-  size_t length = 0;
-  const char* const end = line.data() + line.size();
-  const auto [parsed_end, error] = std::from_chars(line.data() + 1, end, length);
-  if (error != std::errc{} || parsed_end != end) {
-    return std::nullopt;
-  }
-  return length;
-}
-
 /**
  * @brief Frame handler output as one CRLF-terminated wire reply
  *
  * Handlers mix bare LF and CRLF, so every line terminator becomes CRLF and an
- * unterminated last line gets one; no content line is dropped, including the
- * empty payload line of "$0". An ERROR reply is collapsed onto a single line
- * because clients end it at the first terminator. In a RESP reply ('$' or '*'
- * first) each bulk payload is copied verbatim so it keeps its declared length.
+ * unterminated last line gets one; no content line is dropped, including an
+ * empty one. An ERROR reply is collapsed onto a single line because clients end
+ * it at the first terminator.
  */
 inline std::string NormalizeResponse(std::string_view response) {
   std::string normalized;
@@ -76,7 +58,6 @@ inline std::string NormalizeResponse(std::string_view response) {
     return normalized;
   }
 
-  const bool resp = !response.empty() && (response.front() == '$' || response.front() == '*');
   size_t pos = 0;
   while (pos < response.size()) {
     const size_t newline = response.find('\n', pos);
@@ -92,19 +73,6 @@ inline std::string NormalizeResponse(std::string_view response) {
     }
     normalized += "\r\n";
     pos = newline == std::string_view::npos ? response.size() : newline + 1;
-
-    const auto payload_length = resp ? BulkPayloadLength(line) : std::nullopt;
-    if (payload_length) {
-      const size_t payload_end = pos + std::min(response.size() - pos, *payload_length);
-      normalized.append(response.substr(pos, payload_end - pos));
-      normalized += "\r\n";
-      pos = payload_end;
-      if (response.compare(pos, 2, "\r\n") == 0) {
-        pos += 2;
-      } else if (pos < response.size() && response[pos] == '\n') {
-        ++pos;
-      }
-    }
   }
   if (normalized.empty()) {
     normalized = "\r\n";

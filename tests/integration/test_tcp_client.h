@@ -14,7 +14,6 @@
 #include <csignal>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -80,17 +79,12 @@ class TcpClient {
     std::string request = command + "\r\n";
     send(sock_, request.c_str(), request.length(), 0);
 
-    const auto frame = nvecd::client::transport::FrameForCommand(command, debug_mode_);
-    nvecd::client::transport::ResponseScanner scanner(frame);
+    nvecd::client::transport::ResponseScanner scanner;
     while (true) {
       const auto length = nvecd::client::transport::ScanResponseLength(buffer_, scanner);
       if (length) {
         std::string response = buffer_.substr(0, *length);
         buffer_.erase(0, *length);
-        if (!response.empty() && response.back() == '\n' && response.find('\n') == response.size() - 1) {
-          const std::string_view body = nvecd::client::transport::LineText(response, 0, response.size());
-          nvecd::client::transport::UpdateDebugMode(body, debug_mode_);
-        }
         return response;
       }
       char chunk[65536];
@@ -108,12 +102,11 @@ class TcpClient {
  private:
   int sock_ = -1;
   std::string buffer_;
-  bool debug_mode_ = false;
 };
 
 /**
  * @brief Parse SIM/SIMV results into id/score pairs
- * Format: "OK RESULTS N\r\nid1 score1\r\nid2 score2\r\n"
+ * Format: "OK RESULTS N\r\nid1 score1\r\nid2 score2\r\n[blocks]END\r\n"; empty when malformed
  */
 inline std::vector<std::pair<std::string, float>> ParseSimResults(const std::string& response) {
   std::vector<std::pair<std::string, float>> results;
@@ -129,7 +122,7 @@ inline std::vector<std::pair<std::string, float>> ParseSimResults(const std::str
 }
 
 /**
- * @brief Get result count from SIM response
+ * @brief Get result count from SIM response, or -1 when it is malformed or lacks its END line
  */
 inline int GetResultCount(const std::string& response) {
   const auto parsed = nvecd::client::transport::ParseSearchResponse(response);

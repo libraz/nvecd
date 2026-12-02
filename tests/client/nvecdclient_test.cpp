@@ -141,29 +141,27 @@ TEST(NvecdClientFramingTest, SingleLineErrorCompleteOnNewline) {
 }
 
 TEST(NvecdClientFramingTest, ResultsHeaderAloneIsIncomplete) {
-  // The header arrived (and ends in \r\n) but no result rows have been read yet.
-  // The old "ends with \r\n" heuristic incorrectly treated this as complete.
+  // The header arrived (and ends in \r\n) but neither rows nor END have been read yet.
   EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\n"));
 }
 
-TEST(NvecdClientFramingTest, ResultsPartialRowsIsIncomplete) {
+TEST(NvecdClientFramingTest, ResultsWithoutEndAreIncomplete) {
   EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\n"));
-  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\n"));
+  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\n"));
 }
 
-TEST(NvecdClientFramingTest, ResultsAllRowsIsComplete) {
-  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\n"));
+TEST(NvecdClientFramingTest, ResultsAreCompleteAtTheEndLine) {
+  EXPECT_TRUE(
+      detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\nEND\r\n"));
+  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS 0\r\nEND\r\n"));
+  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 0\r\n"));
 }
 
-TEST(NvecdClientFramingTest, ResultsZeroCountCompleteAfterHeader) {
-  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS 0\r\n"));
-}
-
-TEST(NvecdClientFramingTest, ChunkedFeedCompletesOnlyWhenAllRowsArrive) {
+TEST(NvecdClientFramingTest, ChunkedFeedCompletesOnlyWhenEndArrives) {
   // Simulate a response delivered across TCP segments: the header arrives first
-  // (ending in \r\n), then each result row arrives separately.
+  // (ending in \r\n), then each result row, then END.
   const std::vector<std::string> chunks = {"OK RESULTS 3\r\n", "item789 0.9245\r\n", "item101 0.8932\r\n",
-                                           "item202 0.8567\r\n"};
+                                           "item202 0.8567\r\n", "END\r\n"};
   std::string buffer;
   for (size_t i = 0; i < chunks.size(); ++i) {
     buffer += chunks[i];
@@ -172,102 +170,134 @@ TEST(NvecdClientFramingTest, ChunkedFeedCompletesOnlyWhenAllRowsArrive) {
   }
 }
 
-TEST(NvecdClientFramingTest, MalformedCountTreatedAsComplete) {
-  // A non-numeric count must not block the read loop forever; the parser layer
-  // will then surface a protocol error.
-  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS abc\r\n"));
+TEST(NvecdClientFramingTest, MalformedCountStillWaitsForEnd) {
+  // The row count plays no part in framing: the header word opens the block and only END closes it.
+  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS abc\r\n"));
+  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS abc\r\nEND\r\n"));
 }
 
 TEST(NvecdClientFramingTest, CompleteResponseLengthPreservesCoalescedNextResponse) {
-  const std::string first = "OK RESULTS 1\r\nitem789 0.9245\r\n";
+  const std::string first = "OK RESULTS 1\r\nitem789 0.9245\r\nEND\r\n";
   const std::string second = "OK VECSET\r\n";
   const auto length = detail::CompleteResponseLength(first + second);
   ASSERT_TRUE(length.has_value());
   EXPECT_EQ(*length, first.size());
 }
 
+TEST(NvecdClientFramingTest, ResultRowStartingWithEndDoesNotEndTheReply) {
+  const std::string prefix = "OK RESULTS 2\r\nEND 0.5\r\n";
+  EXPECT_FALSE(transport::CompleteResponseLength(prefix).has_value());
+  EXPECT_FALSE(transport::CompleteResponseLength(prefix + "END 0.25\r\n").has_value());
+  const std::string whole = prefix + "END 0.25\r\nEND\r\n";
+  EXPECT_EQ(transport::CompleteResponseLength(whole), whole.size());
+
+  const std::string explore = "OK RESULTS 0\r\n# EXPLORE 1\r\nEND 1\r\n";
+  EXPECT_FALSE(transport::CompleteResponseLength(explore).has_value());
+  EXPECT_EQ(transport::CompleteResponseLength(explore + "END\r\n"), explore.size() + 5U);
+}
+
+TEST(NvecdClientFramingTest, RespLookingFirstLinesAreSingleLineReplies) {
+  for (const std::string line : {"$5\r\n", "*2\r\n", "$-1\r\n"}) {
+    const std::string next = "hello\r\n";
+    EXPECT_EQ(transport::CompleteResponseLength(line), line.size()) << line;
+    EXPECT_EQ(transport::CompleteResponseLength(line + next), line.size()) << line;
+  }
+}
+
+TEST(NvecdClientFramingTest, PlusOkOpensABlockAndOkWordsAreSingleLines) {
+  const std::string block = "+OK\n# section\nkey: 1\r\nEND\r\n";
+  EXPECT_FALSE(transport::CompleteResponseLength("+OK\r\n").has_value());
+  EXPECT_FALSE(transport::CompleteResponseLength(block.substr(0, block.size() - 5)).has_value());
+  EXPECT_EQ(transport::CompleteResponseLength(block + "OK\r\n"), block.size());
+
+  for (const std::string reply : {"OK SET\r\n", "OK AUTH\r\n", "OK AUTH no_password_required\r\n", "OK\r\n"}) {
+    EXPECT_EQ(transport::CompleteResponseLength(reply + "OK\r\n"), reply.size()) << reply;
+  }
+}
+
+TEST(NvecdClientFramingTest, ErrorReplyIsOneLine) {
+  const std::string error = "ERROR NOTFOUND Unknown variable: x\r\n";
+  EXPECT_EQ(transport::CompleteResponseLength(error + "OK\r\n"), error.size());
+}
+
 TEST(NvecdClientFramingTest, IncrementalScannerFindsTheSameFrameAtEverySplit) {
-  const std::vector<std::pair<std::string, transport::ResponseFrame>> cases = {
-      {"OK RESULTS 2\r\nitem1 0.9\r\nitem2 0.8\r\n", {}},
-      {"OK RESULTS 1\r\nitem1 0.9\r\n# DEBUG 2\r\nmode: vectors\r\nquery_time_us: 4\r\n",
-       transport::FrameForCommand("SIM item1 1", true)},
-      {"OK INFO\r\nversion: 1\r\nEND\r\n", transport::FrameForCommand("INFO", false)},
-      {"*2\r\n$3\r\none\r\n$3\r\ntwo\r\n", {}},
+  const std::vector<std::string> cases = {
+      "OK RESULTS 2\r\nitem1 0.9\r\nitem2 0.8\r\nEND\r\n",
+      "OK RESULTS 1\r\nitem1 0.9\r\n# DEBUG 2\r\nmode: vectors\r\nquery_time_us: 4\r\nEND\r\n",
+      "OK RESULTS 1\r\nEND 0.5\r\nEND\r\n",
+      "OK INFO\r\nversion: 1\r\nEND\r\n",
+      "+OK\nbody\r\nEND\r\n",
+      "*2\r\n",
+      "OK SET\r\n",
   };
 
-  for (const auto& [response, frame] : cases) {
+  for (const auto& response : cases) {
     for (size_t split = 1; split < response.size(); ++split) {
-      transport::ResponseScanner scanner(frame);
+      transport::ResponseScanner scanner;
       std::string accumulated = response.substr(0, split);
       EXPECT_FALSE(transport::ScanResponseLength(accumulated, scanner).has_value())
-          << "reported complete at split " << split;
+          << "reported complete at split " << split << " of " << response;
       accumulated.append(response.substr(split));
-      EXPECT_EQ(transport::ScanResponseLength(accumulated, scanner), response.size()) << "failed at split " << split;
+      EXPECT_EQ(transport::ScanResponseLength(accumulated, scanner), response.size())
+          << "failed at split " << split << " of " << response;
     }
 
-    transport::ResponseScanner scanner(frame);
+    transport::ResponseScanner scanner;
     std::string accumulated;
     for (size_t index = 0; index < response.size(); ++index) {
       accumulated.push_back(response[index]);
       const auto length = transport::ScanResponseLength(accumulated, scanner);
       if (index + 1 < response.size()) {
-        EXPECT_FALSE(length.has_value()) << "reported complete after byte " << index;
+        EXPECT_FALSE(length.has_value()) << "reported complete after byte " << index << " of " << response;
       } else {
         EXPECT_EQ(length, response.size());
       }
     }
-    EXPECT_EQ(std::max(scanner.scan_offset, scanner.value_scan_offset), response.size());
+    EXPECT_EQ(scanner.scan_offset, response.size());
   }
 }
 
-TEST(NvecdClientFramingTest, BulkAndArrayFramesWaitForTheDeclaredPayload) {
-  const std::string bulk = "$5\r\nhello\r\n";
-  for (size_t length = 0; length < bulk.size(); ++length) {
-    EXPECT_FALSE(detail::CompleteResponseLength(bulk.substr(0, length)).has_value()) << length;
-  }
-  EXPECT_EQ(*detail::CompleteResponseLength(bulk), bulk.size());
-
-  const std::string array = "*2\r\n$3\r\none\r\n$3\r\ntwo\r\n";
-  for (size_t length = 0; length < array.size(); ++length) {
-    EXPECT_FALSE(detail::CompleteResponseLength(array.substr(0, length)).has_value()) << length;
-  }
-  EXPECT_EQ(*detail::CompleteResponseLength(array), array.size());
+TEST(NvecdClientFramingTest, CoalescedRepliesKeepTheirTrailingBytes) {
+  const std::string search = "OK RESULTS 1\r\nitem 0.9\r\n# DEBUG 1\r\nmode: vectors\r\nEND\r\n";
+  const std::string next = "OK RESULTS 0\r\nEND\r\n";
+  transport::ResponseScanner scanner;
+  EXPECT_EQ(transport::ScanResponseLength(search + next, scanner), search.size());
+  EXPECT_EQ(transport::CompleteResponseLength(next), next.size());
 }
 
-TEST(NvecdClientFramingTest, DebugSimilarityWaitsForExplicitDebugBlockShape) {
-  const std::string response =
-      "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 4\r\nmode: vectors\r\nquery_time_us: 4\r\n"
-      "candidates: 1\r\nresults: 1\r\n";
-  const auto frame = transport::FrameForCommand("SIM item 1 mode=vectors", true);
-  EXPECT_FALSE(transport::CompleteResponseLength(response.substr(0, response.size() - 1), frame).has_value());
-  EXPECT_EQ(*transport::CompleteResponseLength(response, frame), response.size());
+TEST(NvecdClientFramingTest, FramingDoesNotDependOnTheCommandOrDebugState) {
+  // The same bytes frame the same way whichever command produced them and whatever DEBUG state was set.
+  const std::string with_debug = "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 1\r\nmode: vectors\r\nEND\r\n";
+  const std::string without_debug = "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n";
+  for (const std::string& reply : {with_debug, without_debug}) {
+    EXPECT_FALSE(transport::CompleteResponseLength(reply.substr(0, reply.size() - 1)).has_value());
+    EXPECT_EQ(transport::CompleteResponseLength(reply + "OK\r\n"), reply.size());
+  }
 }
 
-TEST(NvecdClientFramingTest, EveryMultiLineCommandIsClassifiedByItsVerbTokens) {
-  using transport::FrameForCommand;
-  EXPECT_TRUE(FrameForCommand("DUMP INFO /tmp/snap.dmp", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("dump   info /tmp/snap.dmp", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("DUMP STATUS", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("CACHE STATS", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("INFO", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("INFO server", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("CONFIG SHOW", false).end_terminated);
-  EXPECT_FALSE(FrameForCommand("DUMP SAVE /tmp/snap.dmp", false).end_terminated);
-  EXPECT_FALSE(FrameForCommand("DUMP VERIFY /tmp/snap.dmp", false).end_terminated);
-  EXPECT_FALSE(FrameForCommand("CACHE CLEAR", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("REPLICATION STATUS", false).end_terminated);
-  EXPECT_TRUE(FrameForCommand("replication status", false).end_terminated);
-  EXPECT_FALSE(FrameForCommand("REPLICATION PROMOTE", false).end_terminated);
+TEST(NvecdClientFramingTest, IsLongRunningCommandClassifiesByVerbTokens) {
+  using transport::IsLongRunningCommand;
+  EXPECT_TRUE(IsLongRunningCommand("DUMP SAVE"));
+  EXPECT_TRUE(IsLongRunningCommand("DUMP SAVE /tmp/snap.dmp"));
+  EXPECT_TRUE(IsLongRunningCommand("DUMP LOAD /tmp/snap.dmp"));
+  EXPECT_TRUE(IsLongRunningCommand("DUMP VERIFY /tmp/snap.dmp"));
+  EXPECT_FALSE(IsLongRunningCommand("DUMP INFO /tmp/snap.dmp"));
+  EXPECT_FALSE(IsLongRunningCommand("DUMP STATUS"));
+  EXPECT_TRUE(IsLongRunningCommand("REPLICATION FOLLOW db1 7000"));
+  EXPECT_TRUE(IsLongRunningCommand("REPLICATION PROMOTE"));
+  EXPECT_TRUE(IsLongRunningCommand("REPLICATION PROMOTE FORCE"));
+  EXPECT_TRUE(IsLongRunningCommand("REPLICATION HANDOVER db2 7001 600000"));
+  EXPECT_FALSE(IsLongRunningCommand("REPLICATION STATUS"));
+  EXPECT_FALSE(IsLongRunningCommand("SIM item 1"));
+  EXPECT_FALSE(IsLongRunningCommand("INFO"));
+  EXPECT_FALSE(IsLongRunningCommand(""));
 
-  EXPECT_TRUE(FrameForCommand("DUMP SAVE", false).long_running);
-  EXPECT_TRUE(FrameForCommand("DUMP LOAD /tmp/snap.dmp", false).long_running);
-  EXPECT_TRUE(FrameForCommand("DUMP VERIFY /tmp/snap.dmp", false).long_running);
-  EXPECT_FALSE(FrameForCommand("DUMP INFO /tmp/snap.dmp", false).long_running);
-  EXPECT_FALSE(FrameForCommand("SIM item 1", false).long_running);
-  EXPECT_TRUE(FrameForCommand("REPLICATION FOLLOW db1 7000", false).long_running);
-  EXPECT_TRUE(FrameForCommand("REPLICATION PROMOTE FORCE", false).long_running);
-  EXPECT_TRUE(FrameForCommand("REPLICATION HANDOVER db2 7001 600000", false).long_running);
-  EXPECT_FALSE(FrameForCommand("REPLICATION STATUS", false).long_running);
+  // Verb tokens are case-insensitive and tolerate extra whitespace.
+  EXPECT_TRUE(IsLongRunningCommand("dump   save /tmp/snap.dmp"));
+  EXPECT_TRUE(IsLongRunningCommand("  Dump\tLoad x"));
+  EXPECT_FALSE(IsLongRunningCommand("dump   info /tmp/snap.dmp"));
+  EXPECT_TRUE(IsLongRunningCommand("replication   follow db1 7000"));
+  EXPECT_FALSE(IsLongRunningCommand("replication   status"));
 }
 
 TEST(NvecdClientFramingTest, LongRunningCommandsWaitAtLeastAnHourAndHonourALongerTimeout) {
@@ -294,14 +324,13 @@ TEST(NvecdClientFramingTest, InfoWithAnArgumentStaysAlignedWithTheNextReply) {
 TEST(NvecdClientFramingTest, DumpInfoBlockIsCompleteOnlyAtEndUnderSplitDelivery) {
   const std::string reply = "OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n";
   const std::string next = "OK\r\n";
-  const auto frame = transport::FrameForCommand("DUMP INFO /tmp/snap.dmp", false);
 
   for (size_t split = 1; split < reply.size(); ++split) {
-    EXPECT_FALSE(transport::CompleteResponseLength(reply.substr(0, split), frame).has_value())
+    EXPECT_FALSE(transport::CompleteResponseLength(reply.substr(0, split)).has_value())
         << "block reported complete after " << split << " bytes";
   }
-  EXPECT_EQ(transport::CompleteResponseLength(reply, frame), reply.size());
-  EXPECT_EQ(transport::CompleteResponseLength(reply + next, frame), reply.size());
+  EXPECT_EQ(transport::CompleteResponseLength(reply), reply.size());
+  EXPECT_EQ(transport::CompleteResponseLength(reply + next), reply.size());
 }
 
 TEST(NvecdClientFramingTest, CtxgetReadsTheStateBlock) {
@@ -764,13 +793,10 @@ TEST(NvecdClientMovedFromTest, MovedFromClientIsSafeAndReportsNotConnected) {
   EXPECT_FALSE(target.IsConnected());
 }
 
-TEST(NvecdClientDebugModeTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
-  // DEBUG mode changes how the next SIM response is framed: the client waits
-  // for a "# DEBUG <n>" block after the result rows. Latching the mode on a
-  // refused DEBUG ON makes it wait for a block the server never sends, so the
-  // next search stalls until the receive deadline. Every error spelling has to
-  // count as a refusal, not just the one the server happens to emit today.
-  nvecd::testing::CannedResponseServer server({"(error) debug refused\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n"});
+TEST(NvecdClientDebugModeTest, ARefusedDebugCommandLeavesTheNextSearchReadable) {
+  // Every error spelling counts as a refusal; the search after it is framed by
+  // its own first line, so it is read whole whatever the DEBUG state is.
+  nvecd::testing::CannedResponseServer server({"(error) debug refused\r\n", "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -781,7 +807,6 @@ TEST(NvecdClientDebugModeTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
 
   EXPECT_FALSE(client.EnableDebug());
 
-  // Frames as an ordinary search only if the refusal left debug mode off.
   auto search = client.Simv({1.0F, 0.0F, 0.0F}, 1, "vectors");
   ASSERT_TRUE(search) << search.error().message();
   ASSERT_EQ(search->results.size(), 1U);
@@ -793,9 +818,9 @@ TEST(NvecdClientDebugModeTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
 TEST(NvecdClientDebugModeTest, DebugStateFollowsExactRepliesAcrossWhitespaceVariants) {
   nvecd::testing::CannedResponseServer server({
       "OK DEBUG_ON\r\n",
-      "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 1\r\nmode: vectors\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 1\r\nmode: vectors\r\nEND\r\n",
       "OK DEBUG_OFF\r\n",
-      "OK RESULTS 1\r\nitem 0.9000\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
@@ -822,7 +847,7 @@ TEST(NvecdClientDebugModeTest, DebugStateFollowsExactRepliesAcrossWhitespaceVari
 }
 
 TEST(NvecdClientDebugModeTest, SuccessfulLookingButNonExactDebugReplyDoesNotLatch) {
-  nvecd::testing::CannedResponseServer server({"OK DEBUG_ON extra\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n"});
+  nvecd::testing::CannedResponseServer server({"OK DEBUG_ON extra\r\n", "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -862,9 +887,10 @@ TEST(NvecdClientDebugModeTest, DebugTogglesFailUnlessTheReplyConfirmsTheNewState
 
 TEST(NvecdClientSimProtocolTest, RejectsMalformedCountsRowsAndNonFiniteScores) {
   const std::vector<std::pair<std::string, bool>> replies = {
-      {"OK RESULTS nope\r\n", false},          {"OK RESULTS 1 extra\r\nitem 0.9\r\n", false},
-      {"OK RESULTS 2\r\nitem 0.9\r\n", true},  {"OK RESULTS 1\r\nitem 0.9 extra\r\n", false},
-      {"OK RESULTS 1\r\nitem nan\r\n", false}, {"OK RESULTS 1\r\nitem inf\r\n", false},
+      {"OK RESULTS nope\r\nEND\r\n", false},          {"OK RESULTS 1 extra\r\nitem 0.9\r\nEND\r\n", false},
+      {"OK RESULTS 2\r\nitem 0.9\r\nEND\r\n", false}, {"OK RESULTS 1\r\nitem 0.9 extra\r\nEND\r\n", false},
+      {"OK RESULTS 1\r\nitem nan\r\nEND\r\n", false}, {"OK RESULTS 1\r\nitem inf\r\nEND\r\n", false},
+      {"OK RESULTS 2\r\nitem 0.9\r\n", true},
   };
 
   for (const auto& [reply, close_after_script] : replies) {
@@ -886,17 +912,46 @@ TEST(NvecdClientSimProtocolTest, RejectsMalformedCountsRowsAndNonFiniteScores) {
 TEST(NvecdClientSimProtocolTest, SharedParserRejectsExtraResultRowsAndMalformedDebugBlocks) {
   for (const std::string_view response : {
            "OK RESULTS 0\r\nextra 0.9",
+           "OK RESULTS 0\r\nextra 0.9\r\nEND\r\n",
            "OK RESULTS 1\r\nitem 0.9\r\nextra 0.8",
+           "OK RESULTS 1\r\nitem 0.9\r\nextra 0.8\r\nEND\r\n",
            "OK RESULTS 1\r\nitem 0.9\r\n# DEBUG 1\r\nfield: 1\r\nextra: 2",
+           "OK RESULTS 1\r\nitem 0.9\r\n# DEBUG 1\r\nfield: 1\r\nextra: 2\r\nEND\r\n",
            "OK RESULTS 1\r\nitem 0.9\r\n# DEBUG bad\r\n",
+           "OK RESULTS 1\r\nitem 0.9\r\n# DEBUG bad\r\nEND\r\n",
        }) {
     EXPECT_FALSE(transport::ParseSearchResponse(response)) << response;
   }
 }
 
+TEST(NvecdClientSimProtocolTest, ParseSearchResponseRequiresTheEndLineLastAndOnce) {
+  EXPECT_TRUE(transport::ParseSearchResponse("OK RESULTS 1\r\nitem 0.9\r\nEND\r\n"));
+  EXPECT_TRUE(transport::ParseSearchResponse("OK RESULTS 0\r\nEND\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 1\r\nitem 0.9\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 1\r\nitem 0.9\r\nEND\r\nOK\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 1\r\nitem 0.9\r\nEND\r\nEND\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 1\r\nitem 0.9\r\nEND 0.5\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 0\r\n"));
+}
+
+TEST(NvecdClientSimProtocolTest, ParseSearchResponseKeepsRowsNamedEnd) {
+  const auto parsed = transport::ParseSearchResponse("OK RESULTS 1\r\nEND 0.5\r\nEND\r\n");
+  ASSERT_TRUE(parsed);
+  ASSERT_EQ(parsed->results.size(), 1U);
+  EXPECT_EQ(parsed->results[0].id, "END");
+  EXPECT_FLOAT_EQ(parsed->results[0].score, 0.5F);
+
+  const auto explored = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\nEND 1\r\nEND\r\n");
+  ASSERT_TRUE(explored);
+  ASSERT_EQ(explored->explored.size(), 1U);
+  EXPECT_EQ(explored->explored[0].id, "END");
+  EXPECT_FLOAT_EQ(explored->explored[0].score, 1.0F);
+}
+
 TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
   nvecd::testing::CannedResponseServer server(
-      {"OK RESULTS 1\r\nitem 0.75\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\n"});
+      {"OK RESULTS 1\r\nitem 0.75\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -931,7 +986,7 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
 
 TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
   nvecd::testing::CannedResponseServer server(
-      {"OK RESULTS 1\r\npopular 12.5\r\n", "ERROR SYNTAX explain option is not supported\r\n"});
+      {"OK RESULTS 1\r\npopular 12.5\r\nEND\r\n", "ERROR SYNTAX explain option is not supported\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -1016,7 +1071,8 @@ TEST(NvecdClientFramingTest, CtxdelSendsTheCommand) {
 }
 
 TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) {
-  nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\n"});
+  nvecd::testing::CannedResponseServer server(
+      {"OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=3.0\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -1056,8 +1112,8 @@ TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) 
 
 TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
   nvecd::testing::CannedResponseServer server({
-      "OK RESULTS 1\r\nitem 0.9\r\n",
-      "OK RESULTS 1\r\nitem 0.5\r\n# EXPLORE 0\r\n",
+      "OK RESULTS 1\r\nitem 0.9\r\nEND\r\n",
+      "OK RESULTS 1\r\nitem 0.5\r\n# EXPLORE 0\r\nEND\r\n",
       "ERROR ARG Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)\r\n",
       "ERROR SYNTAX Invalid SIMV option: events_norm=popularity\r\n",
       "ERROR SYNTAX Invalid TOP option: fusion_method=rrf\r\n",
@@ -1134,7 +1190,7 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
 TEST(NvecdClientFramingTest, ParsesExplainBlock) {
   const std::string response =
       "OK RESULTS 2\r\nitem7 0.8421\r\nitem3 0.5010\r\n# EXPLAIN 2\r\n"
-      "item7 event_score=12.5\r\nitem3 vector_score=0.9\r\n# DEBUG 2\r\nmode: fusion\r\nquery_time_us: 4\r\n";
+      "item7 event_score=12.5\r\nitem3 vector_score=0.9\r\n# DEBUG 2\r\nmode: fusion\r\nquery_time_us: 4\r\nEND\r\n";
   const auto parsed = transport::ParseSearchResponse(response);
   ASSERT_TRUE(parsed);
   ASSERT_EQ(parsed->results.size(), 2U);
@@ -1148,7 +1204,7 @@ TEST(NvecdClientFramingTest, ParsesExplainBlock) {
   EXPECT_EQ(parsed->explain_block, "# EXPLAIN 2\r\nitem7 event_score=12.5\r\nitem3 vector_score=0.9\r\n");
   EXPECT_EQ(parsed->debug_block, "# DEBUG 2\r\nmode: fusion\r\nquery_time_us: 4\r\n");
 
-  const auto empty_explain = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLAIN 0\r\n");
+  const auto empty_explain = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLAIN 0\r\nEND\r\n");
   ASSERT_TRUE(empty_explain);
   EXPECT_TRUE(empty_explain->results.empty());
   EXPECT_TRUE(empty_explain->explain.empty());
@@ -1177,7 +1233,7 @@ TEST(NvecdClientFramingTest, ParsesExplainBlock) {
 TEST(NvecdClientFramingTest, ReadsTheExploreBlock) {
   const std::string response =
       "OK RESULTS 1\r\nitem7 0.8421\r\n# EXPLAIN 1\r\nitem7 event_score=12.5\r\n"
-      "# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n# DEBUG 1\r\nmode: fusion\r\n";
+      "# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n# DEBUG 1\r\nmode: fusion\r\nEND\r\n";
   const auto parsed = transport::ParseSearchResponse(response);
   ASSERT_TRUE(parsed);
   ASSERT_EQ(parsed->results.size(), 1U);
@@ -1192,33 +1248,27 @@ TEST(NvecdClientFramingTest, ReadsTheExploreBlock) {
   EXPECT_EQ(parsed->debug_block, "# DEBUG 1\r\nmode: fusion\r\n");
 
   // A context without seeds answers with an empty block, which is distinct from no block.
-  const auto empty_block = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 0\r\n");
+  const auto empty_block = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 0\r\nEND\r\n");
   ASSERT_TRUE(empty_block);
   EXPECT_TRUE(empty_block->explore_block);
   EXPECT_TRUE(empty_block->explored.empty());
-  const auto no_block = transport::ParseSearchResponse("OK RESULTS 0\r\n");
+  const auto no_block = transport::ParseSearchResponse("OK RESULTS 0\r\nEND\r\n");
   ASSERT_TRUE(no_block);
   EXPECT_FALSE(no_block->explore_block);
 
   // Rows are held to the result-row shape, and the block never precedes EXPLAIN.
-  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 2\r\ncold1 0.6\r\n"));
-  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1 nan\r\n"));
-  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1\r\n"));
-  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1 0.6\r\nextra 0.1\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 2\r\ncold1 0.6\r\nEND\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1 nan\r\nEND\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1\r\nEND\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1 0.6\r\nextra 0.1\r\nEND\r\n"));
   EXPECT_FALSE(transport::ParseSearchResponse(
-      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLORE 0\r\n# EXPLAIN 1\r\nitem event_score=1\r\n"));
-
-  EXPECT_TRUE(transport::FrameForCommand("REC reader 2 explore=0.1:5", false).explore);
-  EXPECT_TRUE(transport::FrameForCommand("rec reader 2  explore=", false).explore);
-  EXPECT_FALSE(transport::FrameForCommand("REC explore=0.1:5 2", false).explore);
-  EXPECT_FALSE(transport::FrameForCommand("SIM item 2 explore=0.1:5", false).explore);
-  EXPECT_FALSE(transport::FrameForCommand("REC reader 2", false).explore);
+      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLORE 0\r\n# EXPLAIN 1\r\nitem event_score=1\r\nEND\r\n"));
 
   // The reply after the block stays aligned with the next command.
   const std::string rec_reply =
       "OK RESULTS 1\r\nitem7 0.8421\r\n# EXPLAIN 1\r\nitem7 event_score=12.5\r\n"
-      "# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n";
-  nvecd::testing::CannedResponseServer server({rec_reply, "OK RESULTS 1\r\npopular 12.5\r\n"});
+      "# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\nEND\r\n";
+  nvecd::testing::CannedResponseServer server({rec_reply, "OK RESULTS 1\r\npopular 12.5\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
   ClientConfig config = CannedConfig(server);
   NvecdClient client(config);
@@ -1250,7 +1300,7 @@ TEST(NvecdClientFramingTest, ReadsTheExploreBlock) {
 }
 
 TEST(NvecdClientSimProtocolTest, ExplainOffDoesNotWaitForABlock) {
-  const std::string response = "OK RESULTS 1\r\nitem 0.9\r\n";
+  const std::string response = "OK RESULTS 1\r\nitem 0.9\r\nEND\r\n";
   nvecd::testing::CannedResponseServer server({response, response});
   ASSERT_GT(server.Port(), 0);
   ClientConfig config = CannedConfig(server);
@@ -1272,15 +1322,12 @@ TEST(NvecdClientSimProtocolTest, ExplainOffDoesNotWaitForABlock) {
   client.Disconnect();
 }
 
-TEST(NvecdClientFramingTest, RecAndTopAreFramedAsSearches) {
-  EXPECT_TRUE(transport::FrameForCommand("REC reader 2 mode=events explain=on", false).similarity_search);
-  EXPECT_TRUE(transport::FrameForCommand("TOP 4", false).similarity_search);
-
+TEST(NvecdClientFramingTest, RecAndTopRepliesAreReadWholeWithAndWithoutBlocks) {
   nvecd::testing::CannedResponseServer server({
       "OK DEBUG_ON\r\n",
-      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\n# DEBUG 1\r\nmode: events\r\n",
-      "OK RESULTS 0\r\n# EXPLAIN 0\r\n# DEBUG 0\r\n",
-      "OK RESULTS 0\r\n# DEBUG 1\r\nmode: popularity\r\n",
+      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=0.75\r\n# DEBUG 1\r\nmode: events\r\nEND\r\n",
+      "OK RESULTS 0\r\n# EXPLAIN 0\r\n# DEBUG 0\r\nEND\r\n",
+      "OK RESULTS 0\r\n# DEBUG 1\r\nmode: popularity\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
   ClientConfig config = CannedConfig(server);
@@ -1318,7 +1365,7 @@ TEST(NvecdClientFramingTest, RecAndTopAreFramedAsSearches) {
 TEST(NvecdClientConfigTest, NumericWireAndResponseParsingIgnoreGlobalDecimalLocale) {
   const std::locale comma_locale(std::locale::classic(), new CommaDecimalPunct());
   GlobalLocaleGuard restore_locale(comma_locale);
-  nvecd::testing::CannedResponseServer server({"OK VECSET\r\n", "OK RESULTS 1\r\nitem 0.75\r\n"});
+  nvecd::testing::CannedResponseServer server({"OK VECSET\r\n", "OK RESULTS 1\r\nitem 0.75\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -1766,8 +1813,7 @@ TEST_F(NvecdClientTest, MetasetEnablesFilteredSim) {
 //
 
 TEST_F(NvecdClientTest, AuthNoPasswordConfigured) {
-  // The test server has no requirepass set, so AUTH returns "+OK (no password
-  // required)". The client must accept the Redis-style "+OK" prefix.
+  // The test server has no requirepass set, so AUTH returns "OK AUTH no_password_required".
   ClientConfig config;
   config.host = "127.0.0.1";
   config.port = port_;
@@ -1821,6 +1867,36 @@ TEST_F(NvecdClientTest, CacheCommands) {
   EXPECT_TRUE(client.CacheClear()) << "CacheClear failed";
   EXPECT_TRUE(client.CacheEnable()) << "CacheEnable failed";
   EXPECT_TRUE(client.CacheDisable()) << "CacheDisable failed";
+}
+
+TEST(NvecdClientSimpleResponseTest, AuthAcceptsOkAuthReplies) {
+  for (const std::string& reply : {"OK AUTH\r\n", "OK AUTH no_password_required\r\n"}) {
+    nvecd::testing::CannedResponseServer server({reply});
+    ASSERT_GT(server.Port(), 0);
+
+    ClientConfig config = CannedConfig(server);
+    NvecdClient client(config);
+    ASSERT_TRUE(client.Connect());
+
+    const auto result = client.Auth("secret");
+    EXPECT_TRUE(result) << reply << ": " << (result ? "" : result.error().message());
+    client.Disconnect();
+  }
+}
+
+TEST(NvecdClientSimpleResponseTest, PlusOkIsNotASuccessStatus) {
+  nvecd::testing::CannedResponseServer server({"+OK\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config = CannedConfig(server);
+  config.timeout_ms = 1000;
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  const auto result = client.Auth("secret");
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), ErrorCode::kClientProtocolError);
+  client.Disconnect();
 }
 
 TEST(NvecdClientSimpleResponseTest, SuccessStatusRequiresATokenBoundary) {

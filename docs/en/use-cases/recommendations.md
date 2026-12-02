@@ -100,6 +100,7 @@ nvecd-cli -p 11017 SIM widget 10 mode=events
 OK RESULTS 2
 flange 9500.0000
 gasket 8000.0000
+END
 ```
 
 Scores in `mode=events` are the raw sums of the products. They are unbounded, they grow as more contexts hold the same pair, and they are comparable only within one result set — `9500` says nothing on its own.

@@ -201,7 +201,7 @@ TEST_F(SimilarityE2ETest, SimNonExistentId) {
   TcpClient client("127.0.0.1", port_);
 
   for (const char* mode : {"events", "vectors", "fusion"}) {
-    EXPECT_EQ(client.SendCommand(std::string("SIM nonexistent 10 mode=") + mode), "OK RESULTS 0\r\n") << mode;
+    EXPECT_EQ(client.SendCommand(std::string("SIM nonexistent 10 mode=") + mode), "OK RESULTS 0\r\nEND\r\n") << mode;
   }
 }
 
@@ -301,7 +301,7 @@ TEST_F(SimilarityE2ETest, EventSetViaTCP) {
 
   // SET replaces item2's score, so the pair is 100 * 100 and nothing of the 50 remains.
   resp = client.SendCommand("SIM item1 10 mode=events");
-  EXPECT_EQ(resp, "OK RESULTS 1\r\nitem2 10000.0000\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 1\r\nitem2 10000.0000\r\nEND\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -318,7 +318,7 @@ TEST_F(SimilarityE2ETest, EventDelViaTCP) {
   EXPECT_TRUE(ContainsOK(resp)) << "EVENT DEL should return OK";
 
   // DEL takes item2's score to 0, which retracts the pair.
-  EXPECT_EQ(client.SendCommand("SIM item1 10 mode=events"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(client.SendCommand("SIM item1 10 mode=events"), "OK RESULTS 0\r\nEND\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -330,7 +330,7 @@ TEST_F(SimilarityE2ETest, EmptyStoreSearch) {
 
   auto resp = client.SendCommand("SIM nonexistent 10 mode=events");
 
-  EXPECT_EQ(resp, "OK RESULTS 0\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 0\r\nEND\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -342,7 +342,32 @@ TEST_F(SimilarityE2ETest, EmptyStoreSimv) {
 
   auto resp = client.SendCommand("SIMV 10 1.0 0.0 0.0");
 
-  EXPECT_EQ(resp, "OK RESULTS 0\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 0\r\nEND\r\n");
+}
+
+// ---------------------------------------------------------------------------
+// A result row whose id is END is data, not the end of the reply
+// ---------------------------------------------------------------------------
+
+TEST_F(SimilarityE2ETest, ResultRowNamedEndDoesNotEndTheReply) {
+  TcpClient client("127.0.0.1", port_);
+
+  ASSERT_EQ(client.SendCommand("VECSET item1 1.0 0.0 0.0"), "OK VECSET\r\n");
+  ASSERT_EQ(client.SendCommand("VECSET END 0.95 0.05 0.0"), "OK VECSET\r\n");
+  ASSERT_EQ(client.SendCommand("VECSET item2 0.8 0.2 0.0"), "OK VECSET\r\n");
+
+  const auto resp = client.SendCommand("SIM item1 10 mode=vectors");
+  ASSERT_EQ(resp.rfind("OK RESULTS 2\r\nEND ", 0), 0U) << resp;
+  const std::string tail = "\r\nEND\r\n";
+  ASSERT_GE(resp.size(), tail.size());
+  EXPECT_EQ(resp.compare(resp.size() - tail.size(), tail.size(), tail), 0) << resp;
+  const auto results = ParseSimResults(resp);
+  ASSERT_EQ(results.size(), 2U) << resp;
+  EXPECT_EQ(results[0].first, "END");
+  EXPECT_EQ(results[1].first, "item2");
+
+  // The reply was consumed whole, so the next reply is not shifted.
+  EXPECT_EQ(client.SendCommand("VECSET after 1.0 1.0 0.0"), "OK VECSET\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -743,6 +768,6 @@ TEST_F(SimilarityE2ETest, SimOptionMatrix) {
     }
     ASSERT_EQ(response.compare(trailer, std::string("# DEBUG ").size(), "# DEBUG "), 0)
         << command << ": DEBUG must follow the expected response trailer: " << response;
-    EXPECT_EQ(parsed->debug_block, std::string_view(response).substr(trailer)) << command;
+    EXPECT_EQ(std::string(parsed->debug_block) + "END\r\n", response.substr(trailer)) << command;
   }
 }

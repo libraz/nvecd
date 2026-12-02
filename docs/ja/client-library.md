@@ -250,7 +250,7 @@ struct SaveResult {
 
 `SendCommand` はクラスがラップしていないコマンド（`SET`、`GET`、`SHOW VARIABLES` など）のための逃げ道です。末尾の CRLF を取り除いた応答を返し、内容の分類はしないため、`ERROR` で始まるかどうかは呼び出し側が判定します。NUL、CR、LF を含むコマンドは、1 バイトも送信されないうちに `kClientInvalidArgument` でクライアント側で拒否されるため、1 回の呼び出しは常にちょうど 1 行のコマンドをワイヤに載せます。
 
-`EnableDebug` と `DisableDebug` は接続のデバッグモードを切り替え、以降の成功したすべての `SIM`、`SIMV`、`REC`、`TOP` の応答に、`# EXPLAIN` ブロックがあればその後ろに `# DEBUG` ブロックが追加されます。型付きの検索メソッドは結果と EXPLAIN の行を返し、DEBUG ブロックは捨てます。そのフィールドを読むには `SendCommand` を使います。
+`EnableDebug` と `DisableDebug` は接続のデバッグモードを切り替え、以降の成功したすべての `SIM`、`SIMV`、`REC`、`TOP` の応答に `# DEBUG` ブロックが追加されます。位置は `# EXPLAIN` と `# EXPLORE` のブロックがあればその後ろ、末尾の `END` の前です。型付きの検索メソッドは結果と EXPLAIN の行を返し、DEBUG ブロックは捨てます。そのフィールドを読むには `SendCommand` を使います。
 
 ### エラー処理
 

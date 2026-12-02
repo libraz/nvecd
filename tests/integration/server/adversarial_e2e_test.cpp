@@ -375,7 +375,7 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
   // Step d: DEL takes item2's score to 0 in every context, which retracts its
   // pairs. item3 keeps 100 * 80 from each of its two contexts.
   resp = client.SendCommand("SIM item1 10 mode=events");
-  EXPECT_EQ(resp, "OK RESULTS 1\r\nitem3 16000.0000\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 1\r\nitem3 16000.0000\r\nEND\r\n");
 
   // Step e: Re-add item2 in fewer contexts (weaker co-occurrence)
   for (int i = 0; i < 3; ++i) {
@@ -386,7 +386,7 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
   // Step f: the re-added item2 counts only what was added after the DEL:
   // 100 * 50 in each of three contexts.
   resp = client.SendCommand("SIM item1 10 mode=events");
-  EXPECT_EQ(resp, "OK RESULTS 2\r\nitem3 16000.0000\r\nitem2 15000.0000\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 2\r\nitem3 16000.0000\r\nitem2 15000.0000\r\nEND\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -425,7 +425,7 @@ TEST_F(AdversarialE2ETest, DeleteAllItemsThenSearch) {
 
   // DEL takes every score to 0, which retracts every pair the ADDs contributed.
   auto resp = client.SendCommand("SIM del_item1 10 mode=events");
-  EXPECT_EQ(resp, "OK RESULTS 0\r\n");
+  EXPECT_EQ(resp, "OK RESULTS 0\r\nEND\r\n");
 
   // Every vector is zero, so all candidates tie at similarity 0 in id order.
   resp = client.SendCommand("SIM del_item1 10 mode=vectors");
@@ -434,7 +434,8 @@ TEST_F(AdversarialE2ETest, DeleteAllItemsThenSearch) {
             "del_item2 0.0000\r\n"
             "del_item3 0.0000\r\n"
             "del_item4 0.0000\r\n"
-            "del_item5 0.0000\r\n");
+            "del_item5 0.0000\r\n"
+            "END\r\n");
 
   // INFO should still work
   info = client.SendCommand("INFO");

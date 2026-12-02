@@ -296,7 +296,8 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
     ASSERT_EQ(tcp.SendCommand("EVENT gone_" + side + " ADD " + side + "_b 20"), "OK EVENT\r\n");
     ASSERT_EQ(tcp.SendCommand("EVENT keep_" + side + " ADD " + side + "_a 3"), "OK EVENT\r\n");
     ASSERT_EQ(tcp.SendCommand("EVENT keep_" + side + " ADD " + side + "_b 4"), "OK EVENT\r\n");
-    ASSERT_EQ(tcp.SendCommand("SIM " + side + "_a 10 mode=events"), "OK RESULTS 1\r\n" + side + "_b 212.0000\r\n");
+    ASSERT_EQ(tcp.SendCommand("SIM " + side + "_a 10 mode=events"),
+              "OK RESULTS 1\r\n" + side + "_b 212.0000\r\nEND\r\n");
   }
   ASSERT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "4");
 
@@ -309,11 +310,12 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   // Each side keeps exactly what its other context contributed: 3 * 4, and scores 3 and 4.
   EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "2");
   for (const std::string side : {"tcp", "http"}) {
-    EXPECT_EQ(tcp.SendCommand("SIM " + side + "_a 10 mode=events"), "OK RESULTS 1\r\n" + side + "_b 12.0000\r\n");
-    EXPECT_EQ(tcp.SendCommand("REC gone_" + side + " 10 mode=events"), "OK RESULTS 0\r\n");
+    EXPECT_EQ(tcp.SendCommand("SIM " + side + "_a 10 mode=events"),
+              "OK RESULTS 1\r\n" + side + "_b 12.0000\r\nEND\r\n");
+    EXPECT_EQ(tcp.SendCommand("REC gone_" + side + " 10 mode=events"), "OK RESULTS 0\r\nEND\r\n");
   }
   EXPECT_EQ(tcp.SendCommand("TOP 10"),
-            "OK RESULTS 4\r\nhttp_b 4.0000\r\ntcp_b 4.0000\r\nhttp_a 3.0000\r\ntcp_a 3.0000\r\n");
+            "OK RESULTS 4\r\nhttp_b 4.0000\r\ntcp_b 4.0000\r\nhttp_a 3.0000\r\ntcp_a 3.0000\r\nEND\r\n");
 
   // Removing a context that does not exist succeeds on both surfaces and changes nothing.
   EXPECT_EQ(tcp.SendCommand("CTXDEL gone_tcp"), "OK CTXDEL\r\n");
@@ -533,7 +535,7 @@ TEST_P(VocabularyE2EUnknownId, SearchByAnUnknownIdIsAnEmptyResult) {
   const std::string subject = SubjectOf(row.command, false);
 
   if (row.surface == "tcp") {
-    EXPECT_EQ(tcp_->SendCommand(TcpLine(row.command, subject, "mode=" + row.detail)), "OK RESULTS 0\r\n");
+    EXPECT_EQ(tcp_->SendCommand(TcpLine(row.command, subject, "mode=" + row.detail)), "OK RESULTS 0\r\nEND\r\n");
     return;
   }
   const auto reply = Post(PathOf(row.command), HttpBody(row.command, subject, {{"mode", row.detail}}));
@@ -551,7 +553,7 @@ TEST_F(VocabularyE2E, SearchByADeletedIdIsAnEmptyResult) {
   SeedSearchData();
   ASSERT_EQ(tcp_->SendCommand("VECDEL a"), "OK VECDEL\r\n");
 
-  EXPECT_EQ(tcp_->SendCommand("SIM a 10 mode=vectors"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(tcp_->SendCommand("SIM a 10 mode=vectors"), "OK RESULTS 0\r\nEND\r\n");
   const auto reply = Post("/sim", {{"id", "a"}, {"top_k", 10}, {"mode", "vectors"}});
   ASSERT_EQ(reply.status, 200) << reply.body.dump();
   EXPECT_EQ(reply.body["count"], 0);
@@ -745,7 +747,7 @@ INSTANTIATE_TEST_SUITE_P(Matrix, VocabularyE2EMinScore, ::testing::ValuesIn(kMin
 TEST_F(VocabularyE2E, NegativeZeroMinScoreFloorsLikeZero) {
   Seed({"VECSET a 1.0 0.0 0.0", "VECSET n -1.0 0.1 0.0"});
 
-  EXPECT_EQ(tcp_->SendCommand("SIM a 10 mode=vectors min_score=-0"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(tcp_->SendCommand("SIM a 10 mode=vectors min_score=-0"), "OK RESULTS 0\r\nEND\r\n");
   const auto reply = Post("/sim", {{"id", "a"}, {"top_k", 10}, {"mode", "vectors"}, {"min_score", -0.0}});
   ASSERT_EQ(reply.status, 200) << reply.body.dump();
   EXPECT_EQ(reply.body["count"], 0);

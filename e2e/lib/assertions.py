@@ -39,8 +39,8 @@ def assert_block(resp: str | None, header: str) -> list[str]:
 def parse_results(resp: str | None) -> list[tuple[str, float]]:
     """Parse ``OK RESULTS <n>`` and its n ``<id> <score>`` rows.
 
-    Anything after the rows must be a ``# `` block (EXPLAIN, DEBUG), which its
-    own helper reads.
+    The reply ends with a line that is exactly ``END``; anything between the rows
+    and it must be a ``# `` block (EXPLAIN, EXPLORE, DEBUG), which its own helper reads.
     """
     lines = _reply_lines(resp)
     header = re.fullmatch(r"OK RESULTS (\d+)", lines[0])
@@ -53,7 +53,8 @@ def parse_results(resp: str | None) -> list[tuple[str, float]]:
         assert match, f"malformed result line {line!r} in {resp!r}"
         rows.append((match.group(1), float(match.group(2))))
     tail = lines[1 + count :]
-    assert not tail or tail[0].startswith("# "), resp
+    assert tail and tail[-1] == "END", resp
+    assert tail[0] == "END" or tail[0].startswith("# "), resp
     return rows
 
 
@@ -69,7 +70,7 @@ def explain_rows(resp: str | None) -> list[str]:
     assert len(body) == count, resp
     tail = lines[start + 1 + count :]
     # REC with explore= puts its EXPLORE block between EXPLAIN and DEBUG.
-    assert not tail or tail[0].startswith(("# EXPLORE ", "# DEBUG ")), resp
+    assert tail and (tail[0] == "END" or tail[0].startswith(("# EXPLORE ", "# DEBUG "))), resp
     return body
 
 

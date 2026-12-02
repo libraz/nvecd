@@ -13,6 +13,7 @@ $ printf 'VECSET item1 0.1 0.2 0.3 0.4\nSIM item1 5 mode=vectors\n' | nc 127.0.0
 OK VECSET
 OK RESULTS 1
 item2 0.9940
+END
 ```
 
 対話的に操作する場合は `telnet` を使います。
@@ -46,15 +47,34 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 `performance.max_query_length`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
 
-応答の形は 5 種類です。
+応答の枠は 1 行目だけで決まります。1 行目が次の表にある応答は、ちょうど `END` だけの行が現れるまで続きます。`END` という名前のアイテムの結果行 `END 0.5` のように、`END` で始まるだけの行では終わりません。
 
-| 形 | 例 | 使うコマンド |
+| 1 行目 | 本文（このあとに `END`） | 使うコマンド |
 |---|---|---|
-| ステータス行 | `OK VECSET` | 書き込み系、`CACHE`、`DEBUG` |
-| 結果セット | `OK RESULTS <n>` に続く `<id> <score>` 行 | `SIM`、`SIMV`、`REC`、`TOP` |
-| ブロック | `+OK` または `OK <VERB>`、本文行、`END` | `INFO`、`CONFIG`、`DUMP INFO`、`DUMP STATUS`、`CACHE STATS`、`CTXGET` |
-| RESP バルク／配列 | `$<len>` と値、`*<n>` と `$<len>`／値の組 | `GET`、`SHOW VARIABLES` |
-| エラー | `ERROR <TOKEN> <text>` | すべての失敗 |
+| `OK RESULTS <n>` | `<id> <score>` の行が `<n>` 行、続いて `# EXPLAIN`、`# EXPLORE`、`# DEBUG` の各ブロック（あるもののみ） | `SIM`、`SIMV`、`REC`、`TOP` |
+| `OK VARIABLES <n>` | `<name>: <value> (mutable\|immutable)` の行が `<n>` 行 | `GET`、`SHOW VARIABLES` |
+| `OK CTXGET <n>` | `<id> <score> <timestamp>` の行が `<n>` 行 | `CTXGET` |
+| `OK CACHE_STATS` | `key: value` の行 | `CACHE STATS` |
+| `OK INFO` | `key: value` の行をまとめたセクション | `INFO` |
+| `OK DUMP_INFO <filepath>` | `key: value` の行 | `DUMP INFO` |
+| `OK DUMP_STATUS` | `key: value` の行 | `DUMP STATUS` |
+| `OK REPLICATION` | `key: value` の行 | `REPLICATION STATUS` |
+| `+OK` | ヘルプ、設定、検証結果のテキスト | `CONFIG HELP`、`CONFIG SHOW`、`CONFIG VERIFY` |
+
+それ以外の応答はすべてちょうど 1 行です。
+
+| 行 | 使うコマンド |
+|---|---|
+| `OK EVENT`、`OK VECSET`、`OK VECDEL`、`OK METASET`、`OK ITEMDEL`、`OK CTXDEL` | 書き込み系 |
+| `OK SET` | `SET` |
+| `OK AUTH`、`OK AUTH no_password_required` | `AUTH` |
+| `OK DEBUG_ON`、`OK DEBUG_OFF` | `DEBUG` |
+| `OK CACHE_CLEARED`、`OK CACHE_ENABLED`、`OK CACHE_DISABLED` | `CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
+| `OK DUMP_SAVED <filepath>`、`OK DUMP_SAVE_STARTED <filepath>`、`OK DUMP_LOADED <filepath>`、`OK DUMP_VERIFIED <filepath>` | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY` |
+| `OK FOLLOW ...`、`OK PROMOTE ...`、`OK HANDOVER ...` | `REPLICATION FOLLOW`、`REPLICATION PROMOTE`、`REPLICATION HANDOVER` |
+| `ERROR <TOKEN> <text>` | すべての失敗 |
+
+したがってクライアントは、送ったコマンドも接続の `DEBUG` 状態も知らずに応答の終わりを見つけられます。
 
 スコアは小数点以下ちょうど 4 桁で描画されます（`0.9940`）。HTTP 面も同じ精度に丸めるため、同一のクエリに対して両者は同じ数値を報告します。
 
@@ -80,7 +100,7 @@ AUTH <password>
 
 ```text
 > AUTH s3cret
-+OK
+OK AUTH
 
 > AUTH wrong
 ERROR WRONGPASS Invalid password
@@ -90,7 +110,7 @@ ERROR WRONGPASS Invalid password
 
 ```text
 > AUTH anything
-+OK (no password required)
+OK AUTH no_password_required
 ```
 
 ## 書き込みコマンド
@@ -267,7 +287,7 @@ item2 0 1730000100
 END
 ```
 
-識別子に空白や改行は含められないので、行が `END` の行と衝突することはありません。応答を 1 行目だけで読み切るクライアントは、この応答を `END` で終わるブロックとして扱う必要があります。
+識別子に空白や改行は含められないので、行が `END` の行と衝突することはありません。
 
 読み取りは何も変えません。並び順は動かず、WAL には書かれず、クエリキャッシュを通らず、イベントとしても数えられません。コマンドグループは `ctxget` で、`INFO` と `/metrics` が報告します。スナップショットの読み込みの反映中は、検索コマンドと同じく `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の形は `GET /context` です。
 
@@ -307,10 +327,12 @@ SIM <id> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] 
 > SIM item1 5 mode=vectors
 OK RESULTS 1
 item2 0.9940
+END
 
 > SIM item1 5 mode=fusion adaptive=on min_score=0.5
 OK RESULTS 1
 item2 0.9947
+END
 ```
 
 `candidate_limit=` は認識したうえで明示的に拒否されます。これを使うクライアントは、絞り込まれていない答えを受け取るのではなく、はっきり失敗します。
@@ -332,6 +354,7 @@ ERROR SYNTAX Invalid SIM option: bogus=1
 ```text
 > SIM nosuch 5
 OK RESULTS 0
+END
 ```
 
 `mode=vectors` の検索にはその ID のベクトルが必要です。`mode=fusion` は、ID にベクトルがなければ共起の候補だけで順位を付けます。`mode=events` はベクトルストアを参照しません。HTTP のルートでは同じ選択を `mode` で指定し、空の `results` 配列を付けた `200` を返します。
@@ -351,10 +374,12 @@ SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|<id>...] [diversi
 OK RESULTS 2
 item1 1.0000
 item2 0.9940
+END
 
 > SIMV 3 filter=active:true 0.1 0.2 0.3 0.4
 OK RESULTS 1
 item1 1.0000
+END
 ```
 
 クエリベクトルの次元はストアの次元と一致しなければなりません。
@@ -424,12 +449,14 @@ OK EVENT
 > REC carol 10 mode=events
 OK RESULTS 1
 flange 4750.0000
+END
 
 > REC carol 10 mode=events exclude_seen=off
 OK RESULTS 3
 gasket 5000.0000
 widget 5000.0000
 flange 4750.0000
+END
 ```
 
 carol の 2 つのアイテムは同じタイムスタンプで重み 100 なので、どちらも重み 0.5 のシードです。`flange` は dave のコンテキストで `widget` と 100 × 95 = 9500 で共起し、スコアは 0.5 × 9500 = 4750 です。2 つのシードどうしは carol のコンテキストで 100 × 100 = 10000 で共起するので、`exclude_seen=off` ではそれぞれが相手の近傍として 0.5 × 10000 = 5000 で返ります。
@@ -451,6 +478,7 @@ TOP <top_k> [filter=<expr>] [exclude=<id>|<id>...] [diversify=<field>:<n>]
 OK RESULTS 2
 widget 300.0000
 gasket 180.0000
+END
 ```
 
 人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、スコアが `1e-6` 以下になったアイテムは外れます。`events.decay_interval_sec: 0` ではスコアは古びません。刈り込みは人気に影響しません。どのコンテキストでも正のスコアを持たないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
@@ -471,7 +499,7 @@ gasket 180.0000
 
 ### `explain=`
 
-`SIM` または `REC` に `explain=on` を付けると、各スコアを成分に分けたブロックが付きます。結果の行は変わりません。
+`SIM` または `REC` に `explain=on` を付けると、各スコアを成分に分けたブロックが応答の `END` 行の前に付きます。結果の行は変わりません。
 
 ```text
 > SIM item1 2 explain=on
@@ -481,9 +509,10 @@ item3 0.0000
 # EXPLAIN 2
 item7 event_score=10000.0000 event_score_normalized=1.0000 vector_score=0.9940 vector_score_normalized=1.0000 event_weight=0.4000 vector_weight=0.6000
 item3 vector_score=0.6667 vector_score_normalized=0.0000 event_weight=0.4000 vector_weight=0.6000
+END
 ```
 
-このブロックは `explain=on` を付けた要求が成功したときに必ず付きます。結果が 0 件なら `# EXPLAIN 0` になり、`ERROR` には付きません。応答はブロックの有無を知らせないため、受け取る側は `# DEBUG` と同じく自分の要求からブロックの有無を判断します。`explore=` を付けた `REC` では `# EXPLAIN` の後ろに `# EXPLORE` ブロックが続き、`DEBUG ON` の接続では最後に `# DEBUG` が付きます。
+このブロックは `explain=on` を付けた要求が成功したときに必ず付きます。結果が 0 件なら `# EXPLAIN 0` になり、`ERROR` には付きません。`explore=` を付けた `REC` では `# EXPLAIN` の後ろに `# EXPLORE` ブロックが続き、`DEBUG ON` の接続ではその後ろ、`END` の前に `# DEBUG` が付きます。
 
 ブロックは結果の行ごとに 1 行で、順序も同じです。
 
@@ -509,16 +538,16 @@ flange 4750.0000
 # EXPLORE 2
 cold1 0.6100
 cold2 0.5800
+END
 ```
 
 - `OK RESULTS <n>` が数えるのは主結果の行だけです。`# EXPLORE <e>` は探索行の数で、各行は結果行と同じ `<id> <score>` の形です。
 - 探索行のスコアはコンテキストのクエリベクトルとの類似度で、`mode=vectors` の行と同じ尺度です。行はこのスコアの高い順に並び、同点は ID の昇順です。
-- このブロックは `explore=` を付けた `REC` が成功したときに必ず付き、埋まった枠がなければ `# EXPLORE 0` になります。未知のコンテキストやシードのないコンテキストは `OK RESULTS 0` の後に `# EXPLORE 0` を返します。オプションのない要求にはブロックが付かず、`ERROR` にも付きません。
-- 応答はブロックの有無を知らせません。`# EXPLAIN` と同じく、受け取る側は自分の要求からブロックの有無を判断します。
-- ブロックの順序は、結果行、`# EXPLAIN`（`explain=on` のとき）、`# EXPLORE`、`# DEBUG`（`DEBUG ON` の接続）です。`# EXPLAIN` は主結果の行だけを対象とし、探索行には内訳が付きません。
+- このブロックは `explore=` を付けた `REC` が成功したときに必ず付き、埋まった枠がなければ `# EXPLORE 0` になります。未知のコンテキストやシードのないコンテキストは `OK RESULTS 0` の後に `# EXPLORE 0` と `END` を返します。オプションのない要求にはブロックが付かず、`ERROR` にも付きません。
+- ブロックの順序は、結果行、`# EXPLAIN`（`explain=on` のとき）、`# EXPLORE`、`# DEBUG`（`DEBUG ON` の接続）で、最後に `END` が来ます。`# EXPLAIN` は主結果の行だけを対象とし、探索行には内訳が付きません。
 - `min_score=` は主結果の行だけに適用され、探索行を落とすことはありません。2 つは尺度が異なるためです。
 
-このオプションを知らないクライアントは `# EXPLORE` を枠付けできず、次の応答の先頭として読んでしまいます。`explore=` は、このブロックを読めるクライアントからだけ送ってください。
+このブロックを解釈しないクライアントも、応答の終わりは `END` で見つけられます。
 
 ### `filter=` の文法
 
@@ -542,6 +571,7 @@ cold2 0.5800
 > SIM item1 5 mode=vectors filter=active:true,price>10
 OK RESULTS 1
 item2 0.9940
+END
 
 > SIM item1 5 mode=vectors filter=bogus
 ERROR SYNTAX Invalid filter condition: 'bogus'
@@ -719,14 +749,14 @@ ERROR NOPERM Configuration file is not accessible
 ### `DUMP`
 
 ```text
-DUMP SAVE [filename]
-DUMP LOAD <filename>
-DUMP VERIFY <filename>
-DUMP INFO <filename>
+DUMP SAVE [filepath]
+DUMP LOAD <filepath>
+DUMP VERIFY <filepath>
+DUMP INFO <filepath>
 DUMP STATUS
 ```
 
-ファイル名はすべて `snapshot.dir` の内側で解決され、そこから逃げ出すパスは `ERROR ARG Invalid filepath: path traversal detected` で拒否されます。ファイル名を省略できるのは `DUMP SAVE` だけで、その場合は `snapshot.default_filename` に書き込み、これも同じ検証を通ります。`LOAD`、`VERIFY`、`INFO` は空のパスをそれぞれ固有のメッセージで拒否します。
+`<filepath>` はすべて `snapshot.dir` の内側で解決され、そこから逃げ出すパスは `ERROR ARG Invalid filepath: path traversal detected` で拒否されます。パスを省略できるのは `DUMP SAVE` だけで、その場合は `snapshot.default_filename` に書き込み、これも同じ検証を通ります。`LOAD`、`VERIFY`、`INFO` は空のパスをそれぞれ固有のメッセージで拒否します。
 
 `DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO` は下層で起きたことを解決済みのパスを含む 1 つのメッセージに包むため、ファイルが存在しない場合と壊れている場合はメッセージの形ではなく理由の側で区別します。
 
@@ -782,6 +812,12 @@ file_size: 465
 timestamp: 1795872917
 has_statistics: false
 END
+
+> DUMP VERIFY nvecd.nvec
+OK DUMP_VERIFIED /var/lib/nvecd/snapshots/nvecd.nvec
+
+> DUMP LOAD nvecd.nvec
+OK DUMP_LOADED /var/lib/nvecd/snapshots/nvecd.nvec
 ```
 
 `lock` モードの保存がストアを掴んでいる間は、`EVENT`、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`CTXDEL` が `ERROR READONLY Snapshot in progress` で拒否されます。読み込みの反映中は、これらに加えて `SIM`、`SIMV`、`REC`、`TOP`、`CTXGET` が `ERROR LOADING Snapshot load in progress` で拒否されます。診断コマンドと管理コマンドは動き続け、競合はそれぞれが報告します。受け付けた書き込みの WAL 追記が失敗すると、サーバーはフェイルストップ状態に入り、再起動するまで同じ 6 つの書き込みを `ERROR PERSISTENCE Writes are refused until restart` で拒否します。仕組みは [persistence.md](./persistence.md) で扱います。
@@ -875,7 +911,7 @@ DEBUG OFF
 OK DEBUG_ON
 ```
 
-有効な間は、すべての `SIM`、`SIMV`、`REC`、`TOP` の応答が結果の後ろに追加のブロックを運びます。
+有効な間は、すべての `SIM`、`SIMV`、`REC`、`TOP` の応答が `END` 行の前に追加のブロックを運びます。
 
 ```text
 > SIM item1 3 mode=vectors
@@ -885,9 +921,17 @@ mode: vectors
 query_time_us: 2
 candidates: 0
 results: 0
+END
 ```
 
-`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vectors`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。`explore=` を付けた `REC` では、どちらも探索枠を取った後に残る主結果の行を数え、`# EXPLORE` の行は数えません。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
+`# DEBUG 4` は続くフィールド数を表します。`mode` は検索モード（`SIMV` では `vectors`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。`explore=` を付けた `REC` では、どちらも探索枠を取った後に残る主結果の行を数え、`# EXPLORE` の行は数えません。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
+
+`DEBUG OFF` で無効に戻します。
+
+```text
+> DEBUG OFF
+OK DEBUG_OFF
+```
 
 ### 実行時変数
 
@@ -897,42 +941,42 @@ GET <variable>
 SHOW VARIABLES [LIKE <pattern>]
 ```
 
-`SET` は `+OK` を返し、`GET` は RESP のバルク文字列を返します。変更可能な変数は `logging.level`、`logging.json`、`cache.enabled`、`cache.min_query_cost_ms`、`cache.ttl_seconds`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の 8 つだけで、既知のその他の変数は読み取れますが書き込みは拒否されます。
+`SET` は `OK SET` を返し、`GET` はその変数 1 行だけの `SHOW VARIABLES` 形式の応答を返します。変更可能な変数は `logging.level`、`logging.json`、`cache.enabled`、`cache.min_query_cost_ms`、`cache.ttl_seconds`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の 8 つだけで、既知のその他の変数は読み取れますが書き込みは拒否されます。未知の変数への `GET` と `SET` は `ERROR NOTFOUND` を返します。
 
 ```text
 > SET cache.ttl_seconds 600
-+OK
+OK SET
 
 > GET cache.enabled
-$4
-true
+OK VARIABLES 1
+cache.enabled: true (mutable)
+END
 
 > SET vectors.default_dimension 8
 ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
 
 > GET nosuch
-ERROR ARG Unknown variable: nosuch
+ERROR NOTFOUND Unknown variable: nosuch
 ```
 
 真偽値は `true`／`false`、`on`／`off`、`yes`／`no` を小文字、先頭大文字、全大文字のいずれでも受け付け、加えて `1`／`0` も受け付けます。保存されるのは `true` または `false` の正規形です。
 
-`SHOW VARIABLES` は `<name>=<value> (mutable|immutable)` 行の RESP 配列を返します。`LIKE` は前方一致のパターンを取ります。最初の `%` から後ろはすべて捨てられ、残りがそのまま接頭辞として照合されるため、`cache.%` は `cache.` の変数を、`%cache` はすべての変数を列挙します。
+`SHOW VARIABLES` は `OK VARIABLES <n>` に続けて、変数ごとに `<name>: <value> (mutable|immutable)` の行を名前順に返し、最後に `END` を返します。`LIKE` は名前全体と照合します。`%` は空を含む任意の文字列に、`_` はちょうど 1 文字に一致し、エスケープ文字はありません。英字は ASCII の大文字と小文字を区別せずに照合します。`cache.%` は `cache.` の変数を、`%ttl%` は名前に `ttl` を含むすべての変数を列挙します。`cache` のようにワイルドカードを含まないパターンは、ちょうどその名前の変数にだけ一致します。
 
 ```text
 > SHOW VARIABLES LIKE cache.%
-*6
-$42
-cache.compression_enabled=true (immutable)
-$28
-cache.enabled=true (mutable)
-$40
-cache.eviction_batch_size=10 (immutable)
-$34
-cache.max_memory_mb=32 (immutable)
-$36
-cache.min_query_cost_ms=10 (mutable)
-$31
-cache.ttl_seconds=600 (mutable)
+OK VARIABLES 6
+cache.compression_enabled: true (immutable)
+cache.enabled: true (mutable)
+cache.eviction_batch_size: 10 (immutable)
+cache.max_memory_mb: 32 (immutable)
+cache.min_query_cost_ms: 10 (mutable)
+cache.ttl_seconds: 600 (mutable)
+END
+
+> SHOW VARIABLES LIKE cache
+OK VARIABLES 0
+END
 ```
 
 入力では `performance.` の接頭辞を `perf.` と綴ることもでき、`GET`、`SET`、`LIKE` のいずれでも通じますが、内省は常に `performance.` の綴りで報告します。変数の一覧と可変性は [configuration.md](./configuration.md) にあります。

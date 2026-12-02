@@ -72,6 +72,7 @@ OK RESULTS 3
 doc_sorting 0.9992
 doc_indexing 0.9964
 doc_billing 0.2613
+END
 ```
 
 ## `min_score` as a relevance cutoff

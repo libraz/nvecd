@@ -43,7 +43,7 @@ class TestItemdel:
         assert doomed not in result_ids(nvecd.simv([1.0, 0.0, 0.0], 100))
         assert doomed not in result_ids(nvecd.top(100, filter_expr=f"suite:{scene['tag']}"))
         for mode in ("events", "vectors", "fusion"):
-            assert nvecd.sim(doomed, 10, mode=mode) == "OK RESULTS 0", mode
+            assert nvecd.sim(doomed, 10, mode=mode) == "OK RESULTS 0\r\nEND", mode
 
     def test_registration_writes_are_refused(self, nvecd, scene):
         doomed = scene["doomed"]

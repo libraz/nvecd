@@ -11,6 +11,7 @@
 #include "cache/similarity_cache_controller.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
+#include "utils/response_words.h"
 
 namespace nvecd::server::handlers {
 
@@ -32,7 +33,7 @@ utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, 
 
 utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext& ctx) {
   std::ostringstream oss;
-  oss << "OK CACHE_STATS\n";
+  oss << utils::kOkPrefix << utils::kReplyCacheStats << "\n";
 
   if (ctx.cache_controller == nullptr) {
     return utils::MakeUnexpected(
@@ -62,7 +63,7 @@ utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext
   oss << "avg_hit_latency_ms: " << std::fixed << std::setprecision(3) << stats.AverageCacheHitLatency() << "\n";
   oss << "avg_miss_latency_ms: " << std::fixed << std::setprecision(3) << stats.AverageCacheMissLatency() << "\n";
   oss << "total_time_saved_ms: " << std::fixed << std::setprecision(2) << stats.TotalTimeSaved() << "\n";
-  oss << "END\r\n";
+  oss << utils::kEndLine << "\r\n";
 
   return oss.str();
 }

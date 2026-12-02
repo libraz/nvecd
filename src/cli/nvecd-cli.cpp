@@ -26,6 +26,7 @@
 #include "client/nvecdclient.h"
 #include "client/protocol_transport.h"
 #include "utils/fd_guard.h"
+#include "utils/response_words.h"
 
 // Try to use readline if available
 #ifdef HAVE_READLINE
@@ -312,7 +313,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return token_count == 1 ? Complete(text, {"STATS", "CLEAR", "ENABLE", "DISABLE"}) : nullptr;
   }
 
-  // DUMP SAVE|LOAD|VERIFY|INFO [filename] | DUMP STATUS
+  // DUMP SAVE [filepath] | LOAD|VERIFY|INFO <filepath> | DUMP STATUS
   if (command == "DUMP") {
     if (token_count == 1) {
       return Complete(text, {"SAVE", "LOAD", "VERIFY", "INFO", "STATUS"});
@@ -347,7 +348,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return nullptr;
   }
 
-  // CONFIG SHOW [path] | HELP [path] | VERIFY <config_file>
+  // CONFIG SHOW [path] | HELP [path] | VERIFY <filepath>
   if (command == "CONFIG") {
     if (token_count == 1) {
       return Complete(text, {"SHOW", "HELP", "VERIFY"});
@@ -494,7 +495,6 @@ class NvecdClient {
     // Move-assigning an empty guard closes the descriptor this client owns.
     sock_ = nvecd::utils::FDGuard{};
     response_buffer_.clear();
-    debug_mode_ = false;
   }
 
   [[nodiscard]] bool IsConnected() const { return sock_.Get() >= 0; }
@@ -528,15 +528,15 @@ class NvecdClient {
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
     char buffer[kReceiveBufferSize];
 
-    const auto frame = nvecd::client::transport::FrameForCommand(command, debug_mode_);
-    nvecd::client::transport::ResponseScanner scanner(frame);
+    const bool long_running = nvecd::client::transport::IsLongRunningCommand(command);
+    nvecd::client::transport::ResponseScanner scanner;
     // Snapshot save/load/verify can legitimately outlast the interactive deadline.
-    if (frame.long_running) {
+    if (long_running) {
       nvecd::client::transport::SetReceiveTimeout(sock_.Get(),
                                                   nvecd::client::transport::AdminReceiveTimeoutMs(kCliTimeoutMs));
     }
-    const nvecd::utils::ScopeGuard restore_timeout([this, &frame]() {
-      if (frame.long_running && IsConnected()) {
+    const nvecd::utils::ScopeGuard restore_timeout([this, long_running]() {
+      if (long_running && IsConnected()) {
         nvecd::client::transport::SetReceiveTimeout(sock_.Get(), kCliTimeoutMs);
       }
     });
@@ -584,8 +584,6 @@ class NvecdClient {
     while (!response.empty() && (response.back() == '\n' || response.back() == '\r')) {
       response.pop_back();
     }
-
-    nvecd::client::transport::UpdateDebugMode(response, debug_mode_);
 
     return response;
   }
@@ -672,12 +670,12 @@ class NvecdClient {
 
       // Every failure that drops the socket ends the session; no later command could succeed.
       if (!IsConnected()) {
-        PrintResponse(response, false);
+        PrintResponse(response);
         std::cout << "\nConnection to server lost. Exiting...\n";
         break;
       }
 
-      PrintResponse(response, nvecd::client::transport::FrameForCommand(line, false).similarity_search);
+      PrintResponse(response);
     }
   }
 
@@ -693,15 +691,14 @@ class NvecdClient {
    */
   [[nodiscard]] int RunSingleCommand(const std::string& command) const {
     std::string response = SendCommand(command);
-    const bool valid_response =
-        PrintResponse(response, nvecd::client::transport::FrameForCommand(command, false).similarity_search);
+    const bool valid_response = PrintResponse(response);
     return !valid_response || nvecd::client::transport::IsErrorResponse(response) ? 1 : 0;
   }
 
   [[nodiscard]] bool Authenticate(const std::string& password) const {
     const std::string response = SendCommand("AUTH " + password);
     if (nvecd::client::transport::IsErrorResponse(response)) {
-      PrintResponse(response, false);
+      PrintResponse(response);
       return false;
     }
     return true;
@@ -727,15 +724,15 @@ class NvecdClient {
     std::cout << "  INFO                               - Show server statistics" << '\n';
     std::cout << "  CONFIG SHOW [path]                 - Show current configuration" << '\n';
     std::cout << "  CONFIG HELP [path]                 - Show configuration help" << '\n';
-    std::cout << "  CONFIG VERIFY <file>               - Validate a configuration file" << '\n';
+    std::cout << "  CONFIG VERIFY <filepath>           - Validate a configuration file" << '\n';
     std::cout << "  CACHE STATS                        - Show cache statistics" << '\n';
     std::cout << "  CACHE CLEAR                        - Clear all cache entries" << '\n';
     std::cout << "  CACHE ENABLE                       - Enable the similarity cache" << '\n';
     std::cout << "  CACHE DISABLE                      - Disable the similarity cache" << '\n';
-    std::cout << "  DUMP SAVE [filename]               - Save snapshot to disk" << '\n';
-    std::cout << "  DUMP LOAD <filename>               - Load snapshot from disk" << '\n';
-    std::cout << "  DUMP VERIFY <filename>             - Verify snapshot integrity" << '\n';
-    std::cout << "  DUMP INFO <filename>               - Show snapshot metadata" << '\n';
+    std::cout << "  DUMP SAVE [filepath]               - Save snapshot to disk" << '\n';
+    std::cout << "  DUMP LOAD <filepath>               - Load snapshot from disk" << '\n';
+    std::cout << "  DUMP VERIFY <filepath>             - Verify snapshot integrity" << '\n';
+    std::cout << "  DUMP INFO <filepath>               - Show snapshot metadata" << '\n';
     std::cout << "  DUMP STATUS                        - Show snapshot save progress" << '\n';
     std::cout << "  REPLICATION STATUS                 - Show role, lag and connected replicas" << '\n';
     std::cout << "  REPLICATION FOLLOW <host> <port> [DISCARD] - Become a replica of a primary" << '\n';
@@ -763,11 +760,11 @@ class NvecdClient {
     std::cout << "  help      - Show this help" << '\n';
   }
 
-  static bool PrintResponse(const std::string& response, bool search_response) {
-    // Parse response type
-    if (search_response && !nvecd::client::transport::IsErrorResponse(response)) {
-      // Search response: OK RESULTS <count>, then <count> "<id> <score>" lines.
-      // EXPLAIN and DEBUG blocks after them are printed line by line; EXPLORE rows are numbered like results.
+  static bool PrintResponse(const std::string& response) {
+    const std::string_view first_line = std::string_view(response).substr(0, response.find_first_of("\r\n"));
+    if (nvecd::utils::ReplyWord(first_line) == nvecd::utils::kReplyResults) {
+      // Search response: OK RESULTS <count>, <count> "<id> <score>" lines, optional blocks, END.
+      // EXPLAIN and DEBUG blocks are printed line by line; EXPLORE rows are numbered like results.
       const auto parsed = nvecd::client::transport::ParseSearchResponse(response);
       if (!parsed) {
         std::cout << "(error) Invalid search response" << '\n' << std::flush;
@@ -810,7 +807,6 @@ class NvecdClient {
   Config config_;
   mutable nvecd::utils::FDGuard sock_;
   mutable std::string response_buffer_;
-  mutable bool debug_mode_{false};
 };
 
 void PrintUsage(const char* program_name) {

@@ -14,6 +14,7 @@
 #include <string>
 
 #include "cache/similarity_cache_controller.h"
+#include "utils/error.h"
 
 using namespace nvecd::config;
 
@@ -260,7 +261,9 @@ TEST(RuntimeVariableManagerTest, GetVariable_UnknownVariable_ReturnsError) {
   auto manager = *RuntimeVariableManager::Create(config);
 
   auto val = manager->GetVariable("nonexistent.variable");
-  EXPECT_FALSE(val);
+  ASSERT_FALSE(val);
+  EXPECT_EQ(val.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(val.error().message(), "Unknown variable: nonexistent.variable");
 }
 
 // ============================================================================
@@ -477,7 +480,34 @@ TEST(RuntimeVariableManagerTest, SetVariable_UnknownVariable_Fails) {
   auto manager = *RuntimeVariableManager::Create(config);
 
   auto result = manager->SetVariable("nonexistent.variable", "value");
-  EXPECT_FALSE(result);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(result.error().message(), "Unknown variable: nonexistent.variable");
+}
+
+TEST(RuntimeVariableManagerTest, SetVariable_ImmutableVariable_IsInvalidArgumentNotNotFound) {
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+
+  auto result = manager->SetVariable("api.tcp.port", "9999");
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
+}
+
+// ============================================================================
+// CanonicalName
+// ============================================================================
+
+TEST(RuntimeVariableManagerTest, CanonicalName_ExpandsOnlyTheLeadingLegacyPrefix) {
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf.thread_pool_size"), "performance.thread_pool_size");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf.%"), "performance.%");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf."), "performance.");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("performance.thread_pool_size"), "performance.thread_pool_size");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("logging.level"), "logging.level");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("x.perf.y"), "x.perf.y");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("PERF.x"), "PERF.x");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf"), "perf");
+  EXPECT_EQ(RuntimeVariableManager::CanonicalName(""), "");
 }
 
 // ============================================================================

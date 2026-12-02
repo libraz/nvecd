@@ -26,7 +26,7 @@ def _raw_session(nvecd, timeout: float = 10.0) -> socket.socket:
     sock.settimeout(timeout)
     sock.sendall(f"AUTH {nvecd.password}\r\n".encode())
     response = _read_until(sock, b"\r\n")
-    assert response.startswith((b"OK", b"+OK")), response
+    assert response.startswith(b"OK AUTH"), response
     return sock
 
 

@@ -36,6 +36,7 @@
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
 #include "utils/error.h"
+#include "utils/response_words.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 #include "vectors/metadata_store.h"
@@ -1108,6 +1109,8 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
     response += handlers::FormatSimDebugBlock(mode, outcome->elapsed_ms, static_cast<int>(outcome->candidate_count),
                                               static_cast<int>(outcome->results.size()));
   }
+  response += utils::kEndLine;
+  response += "\r\n";
   return response;
 }
 
@@ -1117,11 +1120,11 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleCtxget(const
     return utils::MakeUnexpected(states.error());
   }
   std::ostringstream oss;
-  oss << "OK CTXGET " << states->size() << "\r\n";
+  oss << utils::kOkPrefix << utils::kReplyCtxget << ' ' << states->size() << "\r\n";
   for (const auto& state : *states) {
     oss << state.item_id << ' ' << state.score << ' ' << state.timestamp << "\r\n";
   }
-  oss << "END\r\n";
+  oss << utils::kEndLine << "\r\n";
   return oss.str();
 }
 
@@ -1135,7 +1138,7 @@ std::string RequestDispatcher::FormatOK(const std::string& msg) {
 
 std::string RequestDispatcher::FormatSimResults(const std::vector<std::pair<std::string, float>>& results) {
   std::ostringstream oss;
-  oss << "OK RESULTS " << results.size() << "\r\n";
+  oss << utils::kOkPrefix << utils::kReplyResults << ' ' << results.size() << "\r\n";
   for (const auto& [id, score] : results) {
     // Use the shared fixed-precision policy so scores render identically on the
     // TCP and HTTP surfaces.
@@ -1152,12 +1155,12 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
                                                                          ConnectionContext& conn_ctx) const {
   if (ctx_.requirepass.empty()) {
     // No password configured - auth not needed
-    return std::string("+OK (no password required)\r\n");
+    return std::string("OK AUTH no_password_required\r\n");
   }
 
   if (utils::ConstantTimeEquals(cmd.variable_value, ctx_.requirepass)) {
     conn_ctx.authenticated = true;
-    return std::string("+OK\r\n");
+    return std::string("OK AUTH\r\n");
   }
 
   return utils::MakeUnexpected(refusal::WrongPassword());

@@ -20,13 +20,13 @@ utils::Expected<std::string, utils::Error> HandleDebugOff(ConnectionContext& ctx
 }
 
 std::string FormatSimDebugBlock(const std::string& mode, double query_time_ms, int candidate_count, int result_count) {
-  // Emitted only when the connection has DEBUG mode enabled. The block is
-  // appended after the normal SIM/SIMV response and uses CRLF line endings to
-  // match the rest of the protocol. Fields mirror the documented debug output:
-  // a timing figure and the candidate/result counts for the query.
+  // Emitted only when the connection has DEBUG mode enabled. The block follows
+  // the result rows and any EXPLAIN/EXPLORE block, before the reply's END line,
+  // with CRLF line endings. Fields mirror the documented debug output: a timing
+  // figure and the candidate/result counts for the query.
   const auto query_time_us = static_cast<long long>(query_time_ms * 1000.0);
   std::ostringstream oss;
-  // The field count makes the appended block self-framing for stateful clients.
+  // The field count lets a parser step over the block without knowing its fields.
   oss << "# DEBUG 4\r\n";
   oss << "mode: " << mode << "\r\n";
   oss << "query_time_us: " << query_time_us << "\r\n";

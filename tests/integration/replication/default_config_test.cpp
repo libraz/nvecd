@@ -112,9 +112,11 @@ TEST_F(DefaultConfigTest, DefaultServerReportsReplicationAndMemoryDefaultsThroug
   EXPECT_NE(shown.find("port: 11019"), std::string::npos) << shown;
   EXPECT_NE(shown.find("initial_role: \"primary\""), std::string::npos) << shown;
 
-  EXPECT_EQ(Send(node, "GET replication.wal_retain_mb"), "$4\r\n1024\r\n");
-  EXPECT_EQ(Send(node, "GET replication.max_lag_mb"), "$4\r\n4096\r\n");
-  EXPECT_EQ(Send(node, "GET memory.limit_mb"), "$1\r\n0\r\n");
+  EXPECT_EQ(Send(node, "GET replication.wal_retain_mb"),
+            "OK VARIABLES 1\r\nreplication.wal_retain_mb: 1024 (mutable)\r\nEND\r\n");
+  EXPECT_EQ(Send(node, "GET replication.max_lag_mb"),
+            "OK VARIABLES 1\r\nreplication.max_lag_mb: 4096 (mutable)\r\nEND\r\n");
+  EXPECT_EQ(Send(node, "GET memory.limit_mb"), "OK VARIABLES 1\r\nmemory.limit_mb: 0 (mutable)\r\nEND\r\n");
   EXPECT_EQ(InfoField(node, "memory_limited"), "0");
 }
 
@@ -140,8 +142,8 @@ TEST_F(DefaultConfigTest, DefaultServerKeepsExistingRepliesAndHttpStatuses) {
   EXPECT_EQ(Send(node, "VECSET item1 1.0 0.0 0.0"), "OK VECSET\r\n");
   EXPECT_EQ(Send(node, "VECSET item2 1.0 2.0"), "ERROR ARG Vector dimension mismatch: expected 3, got 2\r\n");
   EXPECT_EQ(Send(node, "EVENT ctx1 ADD item1 100 timestamp=1000"), "OK EVENT\r\n");
-  EXPECT_EQ(Send(node, "SIM nonexistent 10 mode=vectors"), "OK RESULTS 0\r\n");
-  EXPECT_EQ(Send(node, "SIM nonexistent 10 mode=events"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Send(node, "SIM nonexistent 10 mode=vectors"), "OK RESULTS 0\r\nEND\r\n");
+  EXPECT_EQ(Send(node, "SIM nonexistent 10 mode=events"), "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(Send(node, "METASET item1 category:a"), "OK METASET\r\n");
   EXPECT_EQ(Send(node, "VECDEL item1"), "OK VECDEL\r\n");
   EXPECT_EQ(Send(node, "CTXGET nobody"), "OK CTXGET 0\r\nEND\r\n");

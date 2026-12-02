@@ -328,4 +328,5 @@ An item that genuinely has no candidates on either side returns an empty result:
 
 ```text
 OK RESULTS 0
+END
 ```

@@ -14,6 +14,9 @@ correspondence rather than spot-checking one sentence:
   in a string literal of the source that produces it, never only in a comment;
 * the protocol error table lists exactly the ERROR messages a TCP client can
   receive, and the metric, cache-statistics and IVF figures match the code;
+* the words that make a TCP reply multi-line are the same in
+  src/utils/response_words.h, both protocol.md framing tables and the e2e
+  client;
 * the English and Japanese guides state the same set of facts;
 * every error code is reachable from a `MakeError` call site.
 """
@@ -34,6 +37,10 @@ UNREAD_SCHEMA_KEYS: tuple[str, ...] = ()
 # code; an entry leaves the tuple by being wired up or removed. kSuccess is
 # exempt in the check itself, since it is not an error.
 ERROR_CODES_WITHOUT_CONSTRUCTOR: tuple[str, ...] = ()
+
+# The owner of the multi-line reply words and the e2e client that mirrors them.
+RESPONSE_WORDS = Path("src/utils/response_words.h")
+E2E_CLIENT = Path("e2e/lib/nvecd_client.py")
 
 # Documentation pages whose vocabulary the server must produce verbatim.
 WIRE_DOCS = ("protocol.md", "http-api.md", "persistence.md")
@@ -546,6 +553,77 @@ def walk_schema_sections(schema: dict):
     yield from visit(schema, "")
 
 
+def multi_line_reply_words(source_root: Path) -> list[str]:
+    """The words of kMultiLineReplyWords, in table order."""
+    text = (source_root / RESPONSE_WORDS).read_text(encoding="utf-8")
+    constants = dict(re.findall(r'constexpr std::string_view (k\w+) = "([^"]*)";', text))
+    table = re.search(r"kMultiLineReplyWords = \{(.*?)\};", text, re.DOTALL)
+    if table is None:
+        fail(f"{RESPONSE_WORDS} has no kMultiLineReplyWords table")
+        return []
+    words = []
+    for name in re.findall(r"k\w+", table.group(1)):
+        if name not in constants:
+            fail(f"kMultiLineReplyWords names an undefined constant: {name}")
+            continue
+        words.append(constants[name])
+    if not words:
+        fail("kMultiLineReplyWords is empty")
+    return words
+
+
+def markdown_tables(text: str) -> list[list[str]]:
+    """The first cell of every row of each table, outside fenced blocks."""
+    tables: list[list[str]] = []
+    current: list[str] = []
+    for line in strip_code(text).split("\n"):
+        if line.startswith("|"):
+            cell = line.split("|")[1].strip()
+            if not re.fullmatch(r"-+", cell):
+                current.append(cell)
+        elif current:
+            tables.append(current)
+            current = []
+    if current:
+        tables.append(current)
+    return tables
+
+
+def check_reply_words(source_root: Path) -> None:
+    """One table of multi-line reply words, mirrored by the docs and the e2e client."""
+    words = multi_line_reply_words(source_root)
+    if not words:
+        return
+    if len(set(words)) != len(words):
+        fail(f"kMultiLineReplyWords repeats a word: {words}")
+
+    for language in ("en", "ja"):
+        text = (source_root / "docs" / language / "protocol.md").read_text(encoding="utf-8")
+        framing = [table for table in markdown_tables(text) if "`+OK`" in table]
+        if len(framing) != 1:
+            fail(f"{language}/protocol.md needs exactly one framing table with a `+OK` row")
+            continue
+        documented = []
+        for cell in framing[0]:
+            match = re.fullmatch(r"`OK ([A-Z_]+)[^`]*`", cell)
+            if match:
+                documented.append(match.group(1))
+        if sorted(documented) != sorted(words):
+            fail(
+                f"{language}/protocol.md framing table lists {sorted(documented)}, "
+                f"{RESPONSE_WORDS} lists {sorted(words)}"
+            )
+
+    client = (source_root / E2E_CLIENT).read_text(encoding="utf-8")
+    match = re.search(r"^MULTI_LINE_REPLY_WORDS = \((.*?)\)", client, re.MULTILINE | re.DOTALL)
+    if match is None:
+        fail(f"{E2E_CLIENT} has no MULTI_LINE_REPLY_WORDS tuple")
+        return
+    mirrored = re.findall(r'"([^"]*)"', match.group(1))
+    if mirrored != words:
+        fail(f"{E2E_CLIENT} MULTI_LINE_REPLY_WORDS is {mirrored}, {RESPONSE_WORDS} lists {words}")
+
+
 def check_wire_vocabulary(source_root: Path) -> None:
     """Every documented field, status word and JSON key exists in the source."""
     code_parts = []
@@ -558,6 +636,7 @@ def check_wire_vocabulary(source_root: Path) -> None:
         for literal in literals:
             literal_words.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", literal))
     sources = "\n".join(code_parts)
+    reply_words = set(multi_line_reply_words(source_root))
     without_literals = re.sub(r'"(?:[^"\\\n]|\\.)*"', "", sources)
     identifiers = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", without_literals))
     magics = {
@@ -614,6 +693,8 @@ def check_wire_vocabulary(source_root: Path) -> None:
                     if f'"OK {status}' in sources:
                         continue
                     if f'FormatOK("{status}")' in sources:
+                        continue
+                    if status in reply_words:
                         continue
                     fail(
                         f"{language}/{name} shows a response the server cannot "
@@ -1127,6 +1208,7 @@ def main() -> int:
     check_schema_wiring(source_root)
     check_source_scanner()
     check_wire_vocabulary(source_root)
+    check_reply_words(source_root)
     check_protocol_error_table(source_root)
     check_metrics_exposition(source_root)
     check_cache_stats_fields(source_root)

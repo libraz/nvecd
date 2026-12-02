@@ -19,25 +19,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "utils/response_words.h"
 #include "utils/wire_limits.h"
 
 namespace nvecd::client::transport {
-
-struct ResponseFrame {
-  bool end_terminated = false;
-  bool debug_similarity = false;
-  bool similarity_search = false;
-  bool explain = false;  ///< The request's final explain= token asks for an EXPLAIN block
-  bool explore = false;  ///< A REC request carries explore=, so an EXPLORE block follows a success
-  bool long_running =
-      false;  ///< Snapshot save/load/verify, role changes: the server may take far longer than a query to reply
-};
 
 /**
  * @brief Incremental state for scanning one response from a socket.
@@ -45,38 +35,16 @@ struct ResponseFrame {
  * A scanner belongs to one request and is reused after every recv(). Its
  * cursor advances only through newly received bytes, so a large, segmented
  * response is scanned once instead of from its beginning after each packet.
+ * The first line decides the framing (utils::IsMultiLineReplyHeader); the
+ * command that was sent and the connection's DEBUG state play no part.
  */
 struct ResponseScanner {
-  enum class Mode {
-    kHeader,
-    kEndLines,
-    kResultLines,
-    kExplainHeader,
-    kExplainLines,
-    kExploreHeader,
-    kExploreLines,
-    kDebugHeader,
-    kDebugLines,
-    kValue,
-    kDone
-  };
+  enum class Mode { kHeader, kEndLines, kDone };
 
-  explicit ResponseScanner(ResponseFrame response_frame = {}) : frame(response_frame) {}
-
-  ResponseFrame frame;
   Mode mode = Mode::kHeader;
   size_t scan_offset = 0;
   size_t line_start = 0;
-  size_t lines_remaining = 0;
   size_t completed_length = 0;
-
-  // State used by the RESP-like bulk-string/array fallback.
-  size_t value_cursor = 0;
-  size_t value_scan_offset = 0;
-  size_t pending_bulk_header_end = 0;
-  size_t pending_bulk_payload_end = 0;
-  bool pending_bulk = false;
-  std::vector<size_t> array_items_remaining;
 };
 
 struct ParsedSearchResult {
@@ -85,7 +53,7 @@ struct ParsedSearchResult {
 };
 
 /**
- * @brief Strictly parsed search response, with optional EXPLAIN, EXPLORE and DEBUG blocks.
+ * @brief Strictly parsed search response, with optional EXPLAIN, EXPLORE and DEBUG blocks before END.
  *
  * The explanation lines and the block views refer to the original response
  * string and remain valid for as long as that string does.
@@ -106,7 +74,7 @@ struct ParsedSearchResponse {
 constexpr size_t kMaxBufferedResponseBytes = 64U * 1024U * 1024U;
 
 // Receive deadline for snapshot save/load/verify and REPLICATION role changes,
-// which can legitimately outlast a query by far (ResponseFrame::long_running).
+// which can legitimately outlast a query by far (IsLongRunningCommand).
 constexpr uint32_t kAdminTimeoutMs = 3600U * 1000U;
 
 /// Receive deadline for a long-running command: never shorter than the configured timeout.
@@ -139,8 +107,7 @@ inline bool EqualsAsciiIgnoreCase(std::string_view lhs, std::string_view rhs) {
   return true;
 }
 
-/// Line prefixes of a search reply: the result header and the blocks that may follow the rows.
-inline constexpr std::string_view kResultsPrefix = "OK RESULTS ";
+/// Line prefixes of the blocks that may follow a search reply's rows.
 inline constexpr std::string_view kExplainPrefix = "# EXPLAIN ";
 inline constexpr std::string_view kExplorePrefix = "# EXPLORE ";
 inline constexpr std::string_view kDebugPrefix = "# DEBUG ";
@@ -164,74 +131,10 @@ inline bool HasResponsePrefixToken(std::string_view response, std::string_view p
 }
 
 /**
- * @brief Call @p visit with each option token of a search command, split on spaces as the server does.
- *
- * @return false when @p verb is not a search verb, in which case @p visit is never called.
- */
-template <typename Visit>
-bool VisitSearchOptionTokens(std::string_view command, std::string_view verb, Visit visit) {
-  while (!command.empty() && std::isspace(static_cast<unsigned char>(command.front())) != 0) {
-    command.remove_prefix(1);
-  }
-  while (!command.empty() && std::isspace(static_cast<unsigned char>(command.back())) != 0) {
-    command.remove_suffix(1);
-  }
-
-  size_t positional_count = 0;
-  if (EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "REC")) {
-    positional_count = 2;
-  } else if (EqualsAsciiIgnoreCase(verb, "SIMV") || EqualsAsciiIgnoreCase(verb, "TOP")) {
-    positional_count = 1;
-  } else {
-    return false;
-  }
-
-  size_t token_index = 0;
-  while (!command.empty()) {
-    const size_t separator = command.find(' ');
-    const std::string_view token = command.substr(0, separator);
-    command = separator == std::string_view::npos ? std::string_view{} : command.substr(separator + 1);
-    if (token.empty()) {
-      continue;
-    }
-    ++token_index;
-    if (token_index > positional_count + 1) {
-      visit(token);
-    }
-  }
-  return true;
-}
-
-/// Whether the server will append an EXPLAIN block: the last explain= option wins.
-inline bool CommandRequestsExplain(std::string_view command, std::string_view verb) {
-  bool explain = false;
-  VisitSearchOptionTokens(command, verb, [&explain](std::string_view token) {
-    constexpr std::string_view kExplainOption = "explain=";
-    if (token.substr(0, kExplainOption.size()) == kExplainOption) {
-      explain = token.substr(kExplainOption.size()) == "on";
-    }
-  });
-  return explain;
-}
-
-/// Whether the server will append an EXPLORE block: a REC with any explore= option.
-inline bool CommandRequestsExplore(std::string_view command, std::string_view verb) {
-  bool explore = false;
-  if (EqualsAsciiIgnoreCase(verb, "REC")) {
-    VisitSearchOptionTokens(command, verb, [&explore](std::string_view token) {
-      constexpr std::string_view kExploreOption = "explore=";
-      explore = explore || token.substr(0, kExploreOption.size()) == kExploreOption;
-    });
-  }
-  return explore;
-}
-
-/**
  * @brief Update per-connection DEBUG state only from the server's exact reply.
  *
- * DEBUG is connection state. The reply is its authority: a generic OK or a
- * successful-looking reply with extra bytes must not change response framing,
- * or the read loop waits for a DEBUG block the server never sends.
+ * DEBUG is connection state that a client repeats after a reconnect; it does
+ * not change response framing.
  */
 inline void UpdateDebugMode(std::string_view response, bool& debug_mode) {
   if (response == "OK DEBUG_ON") {
@@ -269,41 +172,19 @@ inline std::string_view ErrorBody(std::string_view response) {
 }
 
 /**
- * @brief Classify a command's reply framing.
+ * @brief Whether the server may take far longer than a query to answer @p command.
  *
- * This is the one table of multi-line replies: the verb tokens decide, so
- * "DUMP INFO <file>" frames like "DUMP INFO", "INFO <anything>" frames like
- * "INFO" (the server ignores its arguments), and extra whitespace between
- * tokens does not change the answer. The final explain= option determines
- * whether a search response includes an EXPLAIN block, and an explore= option
- * on REC adds an EXPLORE block.
+ * Snapshot save/load/verify and REPLICATION role changes qualify; the verb
+ * tokens decide, case-insensitively and regardless of extra whitespace.
  */
-inline ResponseFrame FrameForCommand(std::string_view command, bool debug_mode) {
-  const std::string_view full_command = command;
+inline bool IsLongRunningCommand(std::string_view command) {
   const std::string_view verb = NextToken(command);
   const std::string_view subcommand = NextToken(command);
-
-  ResponseFrame frame;
-  const bool info = EqualsAsciiIgnoreCase(verb, "INFO");
-  const bool config = EqualsAsciiIgnoreCase(verb, "CONFIG");
-  const bool cache = EqualsAsciiIgnoreCase(verb, "CACHE");
-  const bool dump = EqualsAsciiIgnoreCase(verb, "DUMP");
-  const bool ctxget = EqualsAsciiIgnoreCase(verb, "CTXGET");
-  const bool replication = EqualsAsciiIgnoreCase(verb, "REPLICATION");
-  frame.similarity_search = EqualsAsciiIgnoreCase(verb, "SIM") || EqualsAsciiIgnoreCase(verb, "SIMV") ||
-                            EqualsAsciiIgnoreCase(verb, "REC") || EqualsAsciiIgnoreCase(verb, "TOP");
-  frame.end_terminated =
-      info || config || ctxget || (cache && EqualsAsciiIgnoreCase(subcommand, "STATS")) ||
-      (dump && (EqualsAsciiIgnoreCase(subcommand, "INFO") || EqualsAsciiIgnoreCase(subcommand, "STATUS"))) ||
-      (replication && EqualsAsciiIgnoreCase(subcommand, "STATUS"));
-  frame.debug_similarity = debug_mode && frame.similarity_search;
-  frame.explain = CommandRequestsExplain(full_command, verb);
-  frame.explore = CommandRequestsExplore(full_command, verb);
-  frame.long_running =
-      (dump && (EqualsAsciiIgnoreCase(subcommand, "SAVE") || EqualsAsciiIgnoreCase(subcommand, "LOAD") ||
-                EqualsAsciiIgnoreCase(subcommand, "VERIFY"))) ||
-      (replication && !EqualsAsciiIgnoreCase(subcommand, "STATUS"));
-  return frame;
+  if (EqualsAsciiIgnoreCase(verb, "DUMP")) {
+    return EqualsAsciiIgnoreCase(subcommand, "SAVE") || EqualsAsciiIgnoreCase(subcommand, "LOAD") ||
+           EqualsAsciiIgnoreCase(subcommand, "VERIFY");
+  }
+  return EqualsAsciiIgnoreCase(verb, "REPLICATION") && !EqualsAsciiIgnoreCase(subcommand, "STATUS");
 }
 
 /// Parses the whole of @p text as a number; no sign prefix, whitespace or trailing bytes are accepted.
@@ -365,7 +246,7 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
   const std::string_view status = NextToken(header);
   const std::string_view results_token = NextToken(header);
   const std::string_view count_token = NextToken(header);
-  if (status != "OK" || results_token != "RESULTS" || count_token.empty() || !NextToken(header).empty()) {
+  if (status != "OK" || results_token != utils::kReplyResults || count_token.empty() || !NextToken(header).empty()) {
     return std::nullopt;
   }
   const auto parsed_count = ParseNumber<size_t>(count_token);
@@ -403,10 +284,6 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     return std::nullopt;
   }
 
-  if (cursor == response.size()) {
-    return parsed;
-  }
-
   const auto parse_block_count = [](std::string_view block_header, std::string_view block_name, size_t& field_count) {
     if (NextToken(block_header) != "#" || NextToken(block_header) != block_name) {
       return false;
@@ -422,9 +299,21 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     field_count = *parsed_field_count;
     return true;
   };
+  // Advances past @p line_count lines, whatever they hold.
+  const auto skip_lines = [&response, &cursor, &line, &next](size_t line_count, std::vector<std::string_view>* kept) {
+    for (size_t index = 0; index < line_count; ++index) {
+      if (!ReadResponseLine(response, cursor, line, next)) {
+        return false;
+      }
+      if (kept != nullptr) {
+        kept->push_back(line);
+      }
+      cursor = next;
+    }
+    return true;
+  };
 
-  const size_t first_block_start = cursor;
-  size_t debug_start = first_block_start;
+  size_t block_start = cursor;
   if (!ReadResponseLine(response, cursor, line, next)) {
     return std::nullopt;
   }
@@ -435,18 +324,11 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     }
     cursor = next;
     parsed.explain.reserve(field_count);
-    for (size_t field = 0; field < field_count; ++field) {
-      if (!ReadResponseLine(response, cursor, line, next)) {
-        return std::nullopt;
-      }
-      parsed.explain.push_back(line);
-      cursor = next;
+    if (!skip_lines(field_count, &parsed.explain)) {
+      return std::nullopt;
     }
-    parsed.explain_block = response.substr(first_block_start, cursor - first_block_start);
-    if (cursor == response.size()) {
-      return parsed;
-    }
-    debug_start = cursor;
+    parsed.explain_block = response.substr(block_start, cursor - block_start);
+    block_start = cursor;
     if (!ReadResponseLine(response, cursor, line, next)) {
       return std::nullopt;
     }
@@ -461,358 +343,68 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
       return std::nullopt;
     }
     parsed.explore_block = true;
-    if (cursor == response.size()) {
-      return parsed;
-    }
-    debug_start = cursor;
+    block_start = cursor;
     if (!ReadResponseLine(response, cursor, line, next)) {
       return std::nullopt;
     }
   }
 
-  if (!parse_block_count(line, "DEBUG", field_count)) {
-    return std::nullopt;
-  }
-
-  cursor = next;
-  for (size_t field = 0; field < field_count; ++field) {
-    if (!ReadResponseLine(response, cursor, line, next)) {
+  if (line.rfind(kDebugPrefix, 0) == 0) {
+    if (!parse_block_count(line, "DEBUG", field_count)) {
       return std::nullopt;
     }
     cursor = next;
+    if (!skip_lines(field_count, nullptr)) {
+      return std::nullopt;
+    }
+    parsed.debug_block = response.substr(block_start, cursor - block_start);
+    if (!ReadResponseLine(response, cursor, line, next)) {
+      return std::nullopt;
+    }
   }
-  if (cursor != response.size()) {
+
+  if (line != utils::kEndLine || next != response.size()) {
     return std::nullopt;
   }
-  parsed.debug_block = response.substr(debug_start);
   return parsed;
 }
 
-inline std::optional<size_t> ScanValueLength(const std::string& buffer, ResponseScanner& scanner) {
-  constexpr unsigned kMaxNestingDepth = 8;
-  const auto completed_value = [&scanner](size_t end) -> bool {
-    while (!scanner.array_items_remaining.empty()) {
-      size_t& remaining = scanner.array_items_remaining.back();
-      --remaining;
-      if (remaining > 0) {
-        scanner.value_cursor = end;
-        scanner.value_scan_offset = end;
-        return false;
-      }
-      scanner.array_items_remaining.pop_back();
-    }
-    scanner.completed_length = end;
-    return true;
-  };
-  // Marks the line consumed; yields the response length once the value is complete.
-  const auto consume_line = [&scanner, &completed_value](size_t line_end) -> std::optional<size_t> {
-    scanner.value_cursor = line_end;
-    if (completed_value(line_end)) {
-      return scanner.completed_length;
-    }
-    return std::nullopt;
-  };
-
-  while (true) {
-    if (scanner.pending_bulk) {
-      const size_t payload_end = scanner.pending_bulk_payload_end;
-      if (payload_end >= buffer.size()) {
-        return std::nullopt;
-      }
-      size_t value_end = scanner.pending_bulk_header_end;
-      if (buffer[payload_end] == '\n') {
-        value_end = payload_end + 1;
-      } else if (buffer[payload_end] == '\r') {
-        if (payload_end + 1 >= buffer.size()) {
-          return std::nullopt;
-        }
-        if (buffer[payload_end + 1] == '\n') {
-          value_end = payload_end + 2;
-        }
-      }
-      scanner.pending_bulk = false;
-      scanner.value_cursor = value_end;
-      scanner.value_scan_offset = value_end;
-      if (completed_value(value_end)) {
-        return scanner.completed_length;
-      }
-      continue;
-    }
-
-    const size_t line_start = scanner.value_cursor;
-    const size_t search_start = std::max(scanner.value_scan_offset, line_start);
-    const size_t newline = buffer.find('\n', search_start);
-    if (newline == std::string::npos) {
-      scanner.value_scan_offset = buffer.size();
-      return std::nullopt;
-    }
-    const size_t line_end = newline + 1;
-    const std::string_view line = LineText(buffer, line_start, line_end);
-    scanner.value_scan_offset = line_end;
-
-    if (scanner.array_items_remaining.size() > kMaxNestingDepth) {
-      if (const auto done = consume_line(line_end)) {
-        return done;
-      }
-      continue;
-    }
-
-    if (line.empty()) {
-      if (const auto done = consume_line(line_end)) {
-        return done;
-      }
-      continue;
-    }
-
-    if (line.front() == '$') {
-      const auto length = ParseNumber<int64_t>(line.substr(1));
-      if (!length || *length <= -1 ||
-          static_cast<uint64_t>(*length) > std::numeric_limits<size_t>::max() - line_end - 2) {
-        if (const auto done = consume_line(line_end)) {
-          return done;
-        }
-        continue;
-      }
-      scanner.pending_bulk = true;
-      scanner.pending_bulk_header_end = line_end;
-      scanner.pending_bulk_payload_end = line_end + static_cast<size_t>(*length);
-      continue;
-    }
-
-    if (line.front() == '*') {
-      const auto count = ParseNumber<int64_t>(line.substr(1));
-      if (!count || *count <= 0 || static_cast<uint64_t>(*count) > std::numeric_limits<size_t>::max()) {
-        if (const auto done = consume_line(line_end)) {
-          return done;
-        }
-        continue;
-      }
-      scanner.array_items_remaining.push_back(static_cast<size_t>(*count));
-      scanner.value_cursor = line_end;
-      scanner.value_scan_offset = line_end;
-      continue;
-    }
-
-    if (const auto done = consume_line(line_end)) {
-      return done;
-    }
-  }
-}
-
+/**
+ * @brief Length of the first complete response in @p buffer, or nullopt while it is incomplete.
+ *
+ * A first line that utils::IsMultiLineReplyHeader accepts opens a reply that
+ * ends at the first line that is exactly utils::kEndLine, so a result row
+ * "END <score>" does not end it. Any other first line is the whole reply.
+ */
 inline std::optional<size_t> ScanResponseLength(const std::string& buffer, ResponseScanner& scanner) {
-  const auto finish = [&scanner](size_t length) {
-    scanner.completed_length = length;
-    scanner.mode = ResponseScanner::Mode::kDone;
-    return std::optional<size_t>(length);
-  };
-  const auto next_line = [&buffer, &scanner](std::string_view& line) -> std::optional<size_t> {
+  if (scanner.mode == ResponseScanner::Mode::kDone) {
+    return scanner.completed_length;
+  }
+  while (true) {
     const size_t newline = buffer.find('\n', scanner.scan_offset);
     if (newline == std::string::npos) {
       scanner.scan_offset = buffer.size();
       return std::nullopt;
     }
-    const size_t end = newline + 1;
-    line = LineText(buffer, scanner.line_start, end);
-    scanner.scan_offset = end;
-    scanner.line_start = end;
-    return end;
-  };
-
-  if (scanner.mode == ResponseScanner::Mode::kDone) {
-    return scanner.completed_length;
-  }
-
-  // Mode after the explore block, or kDone when nothing follows it.
-  const auto after_explore = [&scanner]() {
-    return scanner.frame.debug_similarity ? ResponseScanner::Mode::kDebugHeader : ResponseScanner::Mode::kDone;
-  };
-  // Mode after the explain block, or kDone when nothing follows it.
-  const auto after_explain = [&scanner, &after_explore]() {
-    return scanner.frame.explore ? ResponseScanner::Mode::kExploreHeader : after_explore();
-  };
-  // Mode after the result rows, or kDone when nothing follows them.
-  const auto after_results = [&scanner, &after_explain]() {
-    return scanner.frame.explain ? ResponseScanner::Mode::kExplainHeader : after_explain();
-  };
-
-  while (true) {
-    std::string_view line;
-    switch (scanner.mode) {
-      case ResponseScanner::Mode::kHeader: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        if (IsErrorResponse(line)) {
-          return finish(*line_end);
-        }
-        if (scanner.frame.end_terminated) {
-          scanner.mode = ResponseScanner::Mode::kEndLines;
-          continue;
-        }
-        if (line.rfind(kResultsPrefix, 0) == 0) {
-          const auto count = ParseNumber<int64_t>(line.substr(kResultsPrefix.size()));
-          if (!count || *count < 0) {
-            return finish(*line_end);
-          }
-          scanner.lines_remaining = static_cast<size_t>(*count);
-          if (scanner.lines_remaining == 0) {
-            scanner.mode = after_results();
-            if (scanner.mode == ResponseScanner::Mode::kDone) {
-              return finish(*line_end);
-            }
-          } else {
-            scanner.mode = ResponseScanner::Mode::kResultLines;
-          }
-          continue;
-        }
-        scanner.mode = ResponseScanner::Mode::kValue;
-        scanner.value_cursor = 0;
-        scanner.value_scan_offset = 0;
-        continue;
-      }
-      case ResponseScanner::Mode::kEndLines: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        if (line == "END") {
-          return finish(*line_end);
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kResultLines: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        --scanner.lines_remaining;
-        if (scanner.lines_remaining == 0) {
-          scanner.mode = after_results();
-          if (scanner.mode == ResponseScanner::Mode::kDone) {
-            return finish(*line_end);
-          }
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kExplainHeader: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        if (line.rfind(kExplainPrefix, 0) != 0) {
-          return finish(*line_end);
-        }
-        const auto field_count = ParseNumber<int64_t>(line.substr(kExplainPrefix.size()));
-        if (!field_count || *field_count < 0) {
-          return finish(*line_end);
-        }
-        scanner.lines_remaining = static_cast<size_t>(*field_count);
-        if (scanner.lines_remaining == 0) {
-          scanner.mode = after_explain();
-          if (scanner.mode == ResponseScanner::Mode::kDone) {
-            return finish(*line_end);
-          }
-        } else {
-          scanner.mode = ResponseScanner::Mode::kExplainLines;
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kExplainLines: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        --scanner.lines_remaining;
-        if (scanner.lines_remaining == 0) {
-          scanner.mode = after_explain();
-          if (scanner.mode == ResponseScanner::Mode::kDone) {
-            return finish(*line_end);
-          }
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kExploreHeader: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        if (line.rfind(kExplorePrefix, 0) != 0) {
-          return finish(*line_end);
-        }
-        const auto row_count = ParseNumber<int64_t>(line.substr(kExplorePrefix.size()));
-        if (!row_count || *row_count < 0) {
-          return finish(*line_end);
-        }
-        scanner.lines_remaining = static_cast<size_t>(*row_count);
-        if (scanner.lines_remaining == 0) {
-          scanner.mode = after_explore();
-          if (scanner.mode == ResponseScanner::Mode::kDone) {
-            return finish(*line_end);
-          }
-        } else {
-          scanner.mode = ResponseScanner::Mode::kExploreLines;
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kExploreLines: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        --scanner.lines_remaining;
-        if (scanner.lines_remaining == 0) {
-          scanner.mode = after_explore();
-          if (scanner.mode == ResponseScanner::Mode::kDone) {
-            return finish(*line_end);
-          }
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kDebugHeader: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        if (line.rfind(kDebugPrefix, 0) != 0) {
-          return finish(*line_end);
-        }
-        const auto field_count = ParseNumber<int64_t>(line.substr(kDebugPrefix.size()));
-        if (!field_count || *field_count < 0) {
-          return finish(*line_end);
-        }
-        scanner.lines_remaining = static_cast<size_t>(*field_count);
-        if (scanner.lines_remaining == 0) {
-          return finish(*line_end);
-        }
-        scanner.mode = ResponseScanner::Mode::kDebugLines;
-        continue;
-      }
-      case ResponseScanner::Mode::kDebugLines: {
-        const auto line_end = next_line(line);
-        if (!line_end) {
-          return std::nullopt;
-        }
-        --scanner.lines_remaining;
-        if (scanner.lines_remaining == 0) {
-          return finish(*line_end);
-        }
-        continue;
-      }
-      case ResponseScanner::Mode::kValue: {
-        if (const auto length = ScanValueLength(buffer, scanner)) {
-          return finish(*length);
-        }
-        return std::nullopt;
-      }
-      case ResponseScanner::Mode::kDone:
-        return scanner.completed_length;
+    const size_t line_end = newline + 1;
+    const std::string_view line = LineText(buffer, scanner.line_start, line_end);
+    scanner.scan_offset = line_end;
+    scanner.line_start = line_end;
+    const bool opens_block = scanner.mode == ResponseScanner::Mode::kHeader && utils::IsMultiLineReplyHeader(line);
+    if (opens_block) {
+      scanner.mode = ResponseScanner::Mode::kEndLines;
+      continue;
+    }
+    if (scanner.mode == ResponseScanner::Mode::kHeader || line == utils::kEndLine) {
+      scanner.mode = ResponseScanner::Mode::kDone;
+      scanner.completed_length = line_end;
+      return line_end;
     }
   }
 }
 
-inline std::optional<size_t> CompleteResponseLength(const std::string& buffer, ResponseFrame frame = {}) {
-  ResponseScanner scanner(frame);
+inline std::optional<size_t> CompleteResponseLength(const std::string& buffer) {
+  ResponseScanner scanner;
   return ScanResponseLength(buffer, scanner);
 }
 

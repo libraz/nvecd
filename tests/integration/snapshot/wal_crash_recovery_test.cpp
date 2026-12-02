@@ -36,7 +36,7 @@ nvecd::config::Config MakeConfig(const std::filesystem::path& root, CrashBoundar
 }
 
 bool Accepted(const std::string& response) {
-  return response.rfind("OK", 0) == 0 || response.rfind("+OK", 0) == 0;
+  return response.rfind("OK", 0) == 0;
 }
 
 [[noreturn]] void RunUntilKilled(const nvecd::config::Config& config, CrashBoundary boundary, int ready_fd) {

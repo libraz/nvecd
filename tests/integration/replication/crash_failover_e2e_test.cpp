@@ -288,7 +288,7 @@ TEST_F(CrashFailoverE2ETest, KilledPrimaryIsReplacedByItsReplicaAndRejoinsAfterD
   ASSERT_TRUE(WaitForLinkState(old_primary, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(old_primary, replica));
   EXPECT_TRUE(NodesEquivalent(replica, old_primary));
-  EXPECT_EQ(Send(old_primary, "SIM " + sent[held] + " 5 mode=vectors"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Send(old_primary, "SIM " + sent[held] + " 5 mode=vectors"), "OK RESULTS 0\r\nEND\r\n");
 }
 
 }  // namespace

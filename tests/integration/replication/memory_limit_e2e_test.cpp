@@ -38,7 +38,7 @@ class MemoryLimitE2ETest : public ReplicationFixture {
 
   ::testing::AssertionResult SetLimitAndWait(const std::string& limit_mb, const std::string& limited) {
     const std::string reply = Send(node_, "SET memory.limit_mb " + limit_mb);
-    if (reply != "+OK\r\n") {
+    if (reply != "OK SET\r\n") {
       return ::testing::AssertionFailure() << "SET memory.limit_mb " << limit_mb << ": " << reply;
     }
     return WaitUntil([&] { return InfoField(node_, "memory_limited") == limited; }, kReplicationWaitDeadline,

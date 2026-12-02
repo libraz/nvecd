@@ -34,7 +34,7 @@ class TestRec:
         assert nvecd.rec(ids["user"], 100, mode=mode) == nvecd.sim(ids["a"], 100, mode=mode)
 
     def test_unknown_context_is_empty(self, nvecd, ids):
-        assert nvecd.rec(unique_id("rec_unknown"), 10) == "OK RESULTS 0"
+        assert nvecd.rec(unique_id("rec_unknown"), 10) == "OK RESULTS 0\r\nEND"
 
     def test_seen_items_are_excluded_by_default(self, nvecd, ids):
         assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
@@ -60,7 +60,7 @@ class TestRec:
     def test_vectors_mode_without_vector_seeds_is_empty(self, nvecd, ids):
         """Seeds without a vector leave nothing to search with, which is not an error."""
         assert nvecd.event(ids["user"], ids["novec"], 100) == "OK EVENT"
-        assert nvecd.rec(ids["user"], 10, mode="vectors") == "OK RESULTS 0"
+        assert nvecd.rec(ids["user"], 10, mode="vectors") == "OK RESULTS 0\r\nEND"
 
     def test_explain_lists_components_and_seeds(self, nvecd, ids):
         assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
@@ -79,7 +79,7 @@ class TestRec:
     def test_explain_on_an_empty_result_is_an_empty_block(self, nvecd, ids):
         resp = nvecd.rec(unique_id("rec_unknown"), 10, explain=True)
         assert resp is not None
-        assert resp.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLAIN 0", resp
+        assert resp.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLAIN 0\nEND", resp
 
     def test_explain_off_appends_nothing(self, nvecd, ids):
         assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
@@ -88,8 +88,8 @@ class TestRec:
 
     def test_an_operand_spelled_like_explain_is_not_the_option(self, nvecd):
         """Operand slots hold ids even when they read explain=on, so no EXPLAIN block follows."""
-        assert nvecd.tcp_command("REC explain=on 1") == "OK RESULTS 0"
-        assert nvecd.tcp_command("SIM explain=on 1 mode=events") == "OK RESULTS 0"
+        assert nvecd.tcp_command("REC explain=on 1") == "OK RESULTS 0\r\nEND"
+        assert nvecd.tcp_command("SIM explain=on 1 mode=events") == "OK RESULTS 0\r\nEND"
 
     def test_seeds_limits_the_seed_count(self, nvecd, ids, new_item):
         """max_seeds=1 keeps only the latest arrival, so only its neighbours score."""
@@ -192,7 +192,7 @@ class TestRec:
         # A context without seeds still answers the block.
         empty = nvecd.rec(unique_id("rec_unknown"), top_k, explore=(0.5, 0))
         assert empty is not None
-        assert empty.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLORE 0", empty
+        assert empty.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLORE 0\nEND", empty
 
         message = "explore ratio 1.5 is out of range (0 to 1)"
         assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), "ARG", message)

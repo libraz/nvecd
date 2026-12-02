@@ -146,7 +146,7 @@ class WriteAdmissionE2ETest : public ReplicationFixture, public ::testing::WithP
 
   ::testing::AssertionResult LimitMemory(size_t index) {
     const std::string reply = Send(index, "SET memory.limit_mb 1");
-    if (reply != "+OK\r\n") {
+    if (reply != "OK SET\r\n") {
       return ::testing::AssertionFailure() << "SET memory.limit_mb 1: " << reply;
     }
     return WaitUntil([&] { return InfoField(index, "memory_limited") == "1"; }, kReplicationWaitDeadline,

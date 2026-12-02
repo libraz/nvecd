@@ -35,12 +35,11 @@ utils::Expected<std::string, utils::Error> HandleDebugOn(ConnectionContext& ctx)
 utils::Expected<std::string, utils::Error> HandleDebugOff(ConnectionContext& ctx);
 
 /**
- * @brief Build the debug block appended to SIM/SIMV responses in debug mode.
+ * @brief Build the debug block placed before the END line of a search reply in debug mode.
  *
  * Produces a concise "# DEBUG" block with the search mode, query timing, and
- * candidate/result counts. Only appended when the connection has DEBUG mode
- * enabled. Uses CRLF line endings to stay consistent with the rest of the
- * protocol framing.
+ * candidate/result counts. Only added when the connection has DEBUG mode
+ * enabled. Uses CRLF line endings like the rest of the reply.
  *
  * @param mode Search mode label (e.g. "events", "vectors", "fusion", "popularity")
  * @param query_time_ms Total query execution time in milliseconds

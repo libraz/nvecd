@@ -237,7 +237,7 @@ TEST_F(ReplicationE2ETest, NormalizedScoresMatchOnTheReplica) {
   const std::string request = "SIM s 10 mode=events events_norm=popularity";
   // niche 2 / sqrt(3 * 2) leads hub 3 / sqrt(3 * 8), the reverse of the raw order.
   const std::string primary_reply = Send(0, request);
-  ASSERT_EQ(primary_reply, "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\n");
+  ASSERT_EQ(primary_reply, "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\nEND\r\n");
 
   std::map<std::string, float> primary_scores;
   for (const auto& [id, score] : ParseSimResults(primary_reply)) {

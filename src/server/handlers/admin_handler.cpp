@@ -13,6 +13,7 @@
 #include "config/config.h"
 #include "config/config_help.h"
 #include "utils/path_utils.h"
+#include "utils/response_words.h"
 #include "utils/structured_log.h"
 
 namespace nvecd::server::handlers {
@@ -21,7 +22,7 @@ namespace {
 
 /// Frame @p body as a multi-line OK reply.
 std::string OkBlock(const std::string& body) {
-  return "+OK\n" + body + "END\r\n";
+  return std::string(utils::kMultiLineOkLine) + "\n" + body + std::string(utils::kEndLine) + "\r\n";
 }
 
 }  // namespace

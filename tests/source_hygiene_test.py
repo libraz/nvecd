@@ -11,6 +11,9 @@
 * A TCP error line is spelled in one place, src/server/error_reply.h: no other
   string literal in src/ starts with "ERROR ", except the client transport's
   parser of that prefix.
+* Client response framing never reads a search option: no string literal in
+  src/client/protocol_transport.h is a search option name from the parser's
+  option table, alone or followed by "=".
 """
 
 from collections import defaultdict
@@ -37,6 +40,12 @@ MEGABYTE_OWNER = Path("src/config/config.h")
 # Built by concatenation so this file does not match its own pattern.
 ERROR_LINE_LITERAL = re.compile(r'(?<![\\\w])"' + "ERROR" + " ")
 ERROR_LINE_OWNERS = {Path("src/server/error_reply.h"), Path("src/client/protocol_transport.h")}
+
+COMMAND_PARSER = Path("src/server/command_parser.cpp")
+CLIENT_TRANSPORT = Path("src/client/protocol_transport.h")
+# One {"<name>", kOpt...} row of the parser's search option table.
+OPTION_ROW = re.compile(r'\{"(\w+)",\s*kOpt\w+\}')
+STRING_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 
 
 def fail(message: str) -> None:
@@ -98,6 +107,18 @@ def check_error_line_owner(root: Path) -> None:
         for match in ERROR_LINE_LITERAL.finditer(code):
             line = code.count("\n", 0, match.start()) + 1
             fail(f"{relative}:{line}: error line spelled outside src/server/error_reply.h")
+
+
+def check_transport_reads_no_option(root: Path) -> None:
+    options = set(OPTION_ROW.findall((root / COMMAND_PARSER).read_text(encoding="utf-8")))
+    if not options:
+        fail(f"{COMMAND_PARSER}: search option table not found")
+        return
+    code = strip_comments((root / CLIENT_TRANSPORT).read_text(encoding="utf-8"))
+    for match in STRING_LITERAL.finditer(code):
+        if match.group(1).partition("=")[0] in options:
+            line = code.count("\n", 0, match.start()) + 1
+            fail(f"{CLIENT_TRANSPORT}:{line}: search option literal {match.group(0)} in response framing")
 
 
 def strip_comments_and_strings(text: str) -> str:
@@ -188,6 +209,7 @@ def main() -> int:
     check_single_owners(root)
     check_duplicate_anonymous_helpers(root)
     check_error_line_owner(root)
+    check_transport_reads_no_option(root)
 
     if failures:
         print(f"source hygiene failures ({len(failures)}):", file=sys.stderr)

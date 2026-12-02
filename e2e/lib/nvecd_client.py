@@ -1,4 +1,4 @@
-"""Persistent, length-framed nvecd TCP client for E2E tests."""
+"""Persistent, first-line-framed nvecd TCP client for E2E tests."""
 
 from __future__ import annotations
 
@@ -6,7 +6,22 @@ import re
 import socket
 from typing import Any
 
-_END_TERMINATED = ("INFO", "CONFIG", "CACHE STATS", "DUMP INFO", "DUMP STATUS", "CTXGET")
+# Words whose "OK <WORD>" first line opens a reply that runs up to a line that is exactly END.
+# Same order as kMultiLineReplyWords in src/utils/response_words.h.
+MULTI_LINE_REPLY_WORDS = (
+    "RESULTS",
+    "VARIABLES",
+    "CTXGET",
+    "CACHE_STATS",
+    "INFO",
+    "DUMP_INFO",
+    "DUMP_STATUS",
+    "REPLICATION",
+)
+
+_MULTI_LINE_OK_LINE = b"+OK"
+_OK_PREFIX = b"OK "
+_END_LINE = b"END"
 
 
 def _line_end(data: bytes, start: int = 0) -> int | None:
@@ -18,55 +33,8 @@ def _line(data: bytes, start: int, end: int) -> bytes:
     return data[start : end - 1].removesuffix(b"\r")
 
 
-def _decimal(value: bytes) -> int | None:
-    try:
-        return int(value.decode("ascii"))
-    except (UnicodeDecodeError, ValueError):
-        return None
-
-
-def _complete_value_length(data: bytes, start: int = 0, depth: int = 0) -> int | None:
-    line_end = _line_end(data, start)
-    if line_end is None:
-        return None
-    header = _line(data, start, line_end)
-    if not header or depth > 8:
-        return line_end
-    if header.startswith(b"$"):
-        length = _decimal(header[1:])
-        if length is None or length < -1:
-            return line_end
-        if length == -1:
-            return line_end
-        payload_end = line_end + length
-        if payload_end >= len(data):
-            return None
-        if data[payload_end : payload_end + 2] == b"\r\n":
-            return payload_end + 2
-        if data[payload_end : payload_end + 1] == b"\n":
-            return payload_end + 1
-        return line_end
-    if header.startswith(b"*"):
-        count = _decimal(header[1:])
-        if count is None or count < -1:
-            return line_end
-        cursor = line_end
-        for _ in range(max(0, count)):
-            cursor = _complete_value_length(data, cursor, depth + 1)
-            if cursor is None:
-                return None
-        return cursor
-    return line_end
-
-
-# Positional operands before the options: SIM/REC take <id|ctx> <top_k>, SIMV/TOP take <top_k>.
-_SEARCH_OPERANDS = {"SIM": 2, "REC": 2, "SIMV": 1, "TOP": 1}
-
 _EXPLAIN_OPTION = "explain="
 _EXPLORE_OPTION = "explore="
-_EXPLAIN_PREFIX = b"# EXPLAIN "
-_EXPLORE_PREFIX = b"# EXPLORE "
-_DEBUG_PREFIX = b"# DEBUG "
 _EXPLORE_HEADER = re.compile(r"# EXPLORE (\d+)")
 _RESULT_ROW = re.compile(r"^(\S+) (-?\d+\.\d{4})$")
 
@@ -74,65 +42,6 @@ _RESULT_ROW = re.compile(r"^(\S+) (-?\d+\.\d{4})$")
 def _on_off(flag: bool) -> str:
     """Wire spelling of a boolean option value."""
     return "on" if flag else "off"
-
-
-def _option_value(command: str, option: str) -> tuple[str | None, str | None]:
-    """A search command's verb and the last value of ``option``, read with the server's rules.
-
-    Tokens split on the literal space the wire uses. The verb and its operands
-    are skipped, so an id spelled like an option is not one. The key is
-    case-sensitive and the last occurrence wins.
-    """
-    tokens = [token for token in command.strip().split(" ") if token]
-    if not tokens:
-        return None, None
-    verb = tokens[0].upper()
-    operands = _SEARCH_OPERANDS.get(verb)
-    if operands is None:
-        return None, None
-    value = None
-    for token in tokens[1 + operands :]:
-        if token.startswith(option):
-            value = token[len(option) :]
-    return verb, value
-
-
-def _explain_requested(command: str) -> bool:
-    """Whether the server will append an EXPLAIN block.
-
-    Only the exact value ``on`` produces a block. Verbs that refuse
-    ``explain=`` answer ERROR, which ends the frame before any block.
-    """
-    return _option_value(command, _EXPLAIN_OPTION)[1] == "on"
-
-
-def _explore_requested(command: str) -> bool:
-    """Whether the server will append an EXPLORE block: any ``explore=`` on a REC.
-
-    The block follows every successful REC that carries the option, even with
-    no explored rows; a value the server refuses answers ERROR instead.
-    """
-    verb, value = _option_value(command, _EXPLORE_OPTION)
-    return verb == "REC" and value is not None
-
-
-def _counted_block_end(data: bytes, cursor: int, prefix: bytes) -> int | None:
-    """End of a ``<prefix><n>`` header plus its n lines; a foreign header ends the frame."""
-    header_end = _line_end(data, cursor)
-    if header_end is None:
-        return None
-    header = _line(data, cursor, header_end)
-    if not header.startswith(prefix):
-        return header_end
-    count = _decimal(header[len(prefix) :])
-    if count is None or count < 0:
-        return header_end
-    cursor = header_end
-    for _ in range(count):
-        cursor = _line_end(data, cursor)
-        if cursor is None:
-            return None
-    return cursor
 
 
 def _search_options(
@@ -177,48 +86,41 @@ def explore_rows(resp: str | None) -> list[tuple[str, float]] | None:
             assert match, f"malformed explore line {row!r} in {resp!r}"
             rows.append((match.group(1), float(match.group(2))))
         tail = lines[index + 1 + count :]
-        assert not tail or tail[0].startswith("# DEBUG "), resp
+        assert tail and (tail[0] == "END" or tail[0].startswith("# DEBUG ")), resp
         return rows
     return None
 
 
-def _complete_response_length(data: bytes, command: str, debug_mode: bool = False) -> int | None:
+def _opens_end_terminated_reply(header: bytes) -> bool:
+    """Whether a first line (without its terminator) opens a reply that ends at END."""
+    if header == _MULTI_LINE_OK_LINE:
+        return True
+    if not header.startswith(_OK_PREFIX):
+        return False
+    word = header[len(_OK_PREFIX) :].split(b" ", 1)[0]
+    return word.decode("ascii", errors="replace") in MULTI_LINE_REPLY_WORDS
+
+
+def _complete_response_length(data: bytes) -> int | None:
+    """Length of the first complete reply in ``data``, or None while it is still partial.
+
+    The first line alone decides the shape: ``+OK`` or ``OK <WORD>`` with WORD in
+    MULTI_LINE_REPLY_WORDS runs up to the first line that is exactly ``END``;
+    every other reply, errors included, is that one line.
+    """
     first_end = _line_end(data)
     if first_end is None:
         return None
-    header = _line(data, 0, first_end)
-    is_error = header.startswith((b"ERROR", b"-ERR", b"(error)"))
-    upper = command.strip().upper()
-    end_terminated = any(
-        upper == prefix or upper.startswith(prefix + " ") for prefix in _END_TERMINATED
-    )
-    if end_terminated and not is_error:
-        for terminator in (b"\nEND\r\n", b"\nEND\n"):
-            position = data.find(terminator)
-            if position >= 0:
-                return position + len(terminator)
-        return None
-    if header.startswith(b"OK RESULTS "):
-        count = _decimal(header[len(b"OK RESULTS ") :])
-        if count is None or count < 0:
-            return first_end
-        cursor = first_end
-        for _ in range(count):
-            cursor = _line_end(data, cursor)
-            if cursor is None:
-                return None
-        if _explain_requested(command):
-            cursor = _counted_block_end(data, cursor, _EXPLAIN_PREFIX)
-            if cursor is None:
-                return None
-        if _explore_requested(command):
-            cursor = _counted_block_end(data, cursor, _EXPLORE_PREFIX)
-            if cursor is None:
-                return None
-        if debug_mode:
-            cursor = _counted_block_end(data, cursor, _DEBUG_PREFIX)
-        return cursor
-    return _complete_value_length(data)
+    if not _opens_end_terminated_reply(_line(data, 0, first_end)):
+        return first_end
+    cursor = first_end
+    while True:
+        line_end = _line_end(data, cursor)
+        if line_end is None:
+            return None
+        if _line(data, cursor, line_end) == _END_LINE:
+            return line_end
+        cursor = line_end
 
 
 def _metadata_literal(value: Any) -> str:
@@ -229,7 +131,7 @@ def _metadata_literal(value: Any) -> str:
 
 
 class NvecdClient:
-    """Persistent nvecd client with command-aware response framing."""
+    """Persistent nvecd client; replies are framed by their first line alone."""
 
     def __init__(
         self,
@@ -242,7 +144,6 @@ class NvecdClient:
         self.password = password
         self._socket: socket.socket | None = None
         self._buffer = b""
-        self._debug_mode = False
 
     def connect(self, timeout: float = 30.0) -> None:
         if self._socket is not None:
@@ -261,7 +162,6 @@ class NvecdClient:
             self._socket.close()
         self._socket = None
         self._buffer = b""
-        self._debug_mode = False
 
     def ping(self) -> bool:
         """Check both process protocol readiness and response framing."""
@@ -276,14 +176,9 @@ class NvecdClient:
         self._socket.settimeout(timeout)
         self._socket.sendall((command + "\r\n").encode("utf-8"))
         while True:
-            length = _complete_response_length(self._buffer, command, self._debug_mode)
+            length = _complete_response_length(self._buffer)
             if length is not None:
                 response, self._buffer = self._buffer[:length], self._buffer[length:]
-                upper = command.strip().upper()
-                if upper == "DEBUG ON" and response.startswith((b"OK", b"+OK")):
-                    self._debug_mode = True
-                elif upper == "DEBUG OFF" and response.startswith((b"OK", b"+OK")):
-                    self._debug_mode = False
                 return response.decode("utf-8", errors="replace").strip()
             chunk = self._socket.recv(65536)
             if not chunk:

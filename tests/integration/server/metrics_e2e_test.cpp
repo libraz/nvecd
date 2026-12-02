@@ -349,7 +349,7 @@ TEST_F(MetricsE2ETest, CacheStatsFollowOperations) {
 
   ASSERT_TRUE(ContainsOK(client.SendCommand("CACHE ENABLE")));
   // Admit every result regardless of cost, so the repeat is a guaranteed hit.
-  ASSERT_EQ(client.SendCommand("SET cache.min_query_cost_ms 0").rfind("+OK", 0), 0U);
+  ASSERT_EQ(client.SendCommand("SET cache.min_query_cost_ms 0").rfind("OK SET", 0), 0U);
 
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET cache_a 1.0 0.0 0.0 0.0")));
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET cache_b 0.9 0.1 0.0 0.0")));
@@ -392,8 +392,8 @@ TEST_F(MetricsE2ETest, MemoryLimitAndReplicationFiguresOnAStandaloneServer) {
   EXPECT_EQ(ParseResponseField(info, "replication_handover_state"), "none");
   EXPECT_EQ(Counter(info, "replication_replicas"), 0U);
 
-  ASSERT_EQ(client.SendCommand("SET memory.limit_mb 64").rfind("+OK", 0), 0U);
+  ASSERT_EQ(client.SendCommand("SET memory.limit_mb 64").rfind("OK SET", 0), 0U);
   EXPECT_EQ(Counter(client.SendCommand("INFO"), "memory_limit_bytes"), 64ULL * 1024 * 1024);
-  ASSERT_EQ(client.SendCommand("SET memory.limit_mb 0").rfind("+OK", 0), 0U);
+  ASSERT_EQ(client.SendCommand("SET memory.limit_mb 0").rfind("OK SET", 0), 0U);
   EXPECT_EQ(Counter(client.SendCommand("INFO"), "memory_limit_bytes"), 0U);
 }

@@ -250,7 +250,7 @@ Under the default `snapshot.mode: fork`, `completed` is false and `filepath` is 
 
 `SendCommand` is the escape hatch for commands the class does not wrap, such as `SET`, `GET` and `SHOW VARIABLES`. It returns the response with the trailing CRLF stripped and does not classify it, so a caller checks for an `ERROR` prefix itself. A command containing NUL, CR or LF is rejected locally with `kClientInvalidArgument` before any byte is sent, so one call always puts exactly one command line on the wire.
 
-`EnableDebug` and `DisableDebug` toggle the connection's debug mode, which appends a `# DEBUG` block to every subsequent successful `SIM`, `SIMV`, `REC` and `TOP` response, after the `# EXPLAIN` block when there is one. The typed search methods return the results and the EXPLAIN lines and discard the DEBUG block; read its fields through `SendCommand`.
+`EnableDebug` and `DisableDebug` toggle the connection's debug mode, which adds a `# DEBUG` block to every subsequent successful `SIM`, `SIMV`, `REC` and `TOP` response, after any `# EXPLAIN` and `# EXPLORE` block and before the closing `END`. The typed search methods return the results and the EXPLAIN lines and discard the DEBUG block; read its fields through `SendCommand`.
 
 ### Error handling
 

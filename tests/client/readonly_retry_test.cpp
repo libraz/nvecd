@@ -50,7 +50,7 @@ void ExpectResentOnARestoredSession(bool replica_refusal, bool authenticated, bo
   for (int connection = 0; connection < 2; ++connection) {
     auto& replies = connection == 0 ? first : second;
     if (authenticated) {
-      replies.emplace_back("+OK\r\n");
+      replies.emplace_back("OK AUTH\r\n");
       expected_commands.emplace_back(kAuthLine);
     }
     if (debug) {
@@ -178,9 +178,9 @@ TEST(ReadOnlyRetryTest, DeadlineReturnsClientReadOnlyAndLeavesTheClientDisconnec
 }
 
 TEST(ReadOnlyRetryTest, ARejectedReauthIsReturnedWithoutRetrying) {
-  CannedResponseServer server({Session{{"+OK\r\n", kReplicaRefusal}, true},
+  CannedResponseServer server({Session{{"OK AUTH\r\n", kReplicaRefusal}, true},
                                Session{{"ERROR WRONGPASS Invalid password\r\n"}, false},
-                               Session{{"+OK\r\n", "OK\r\n"}}});
+                               Session{{"OK AUTH\r\n", "OK\r\n"}}});
   ASSERT_GT(server.Port(), 0);
 
   NvecdClient client(ConfigFor(server, kGenerousRetryMs));
@@ -196,8 +196,8 @@ TEST(ReadOnlyRetryTest, ARejectedReauthIsReturnedWithoutRetrying) {
 }
 
 TEST(ReadOnlyRetryTest, AReauthLostInTransitIsRetriedLikeAFailedReconnect) {
-  CannedResponseServer server(
-      {Session{{"+OK\r\n", kReplicaRefusal}, true}, Session{{""}, true}, Session{{"+OK\r\n", "OK\r\n"}, false}});
+  CannedResponseServer server({Session{{"OK AUTH\r\n", kReplicaRefusal}, true}, Session{{""}, true},
+                               Session{{"OK AUTH\r\n", "OK\r\n"}, false}});
   ASSERT_GT(server.Port(), 0);
 
   NvecdClient client(ConfigFor(server, kGenerousRetryMs));
@@ -261,7 +261,7 @@ TEST(ReadOnlyRetryTest, TheSetterTakesEffectFromTheNextCommand) {
 
 TEST(ReadOnlyRetryTest, ConnectAndDisconnectForgetThePassword) {
   CannedResponseServer server(
-      {Session{{"+OK\r\n"}, false}, Session{{kReplicaRefusal}, true}, Session{{"OK\r\n"}, false}});
+      {Session{{"OK AUTH\r\n"}, false}, Session{{kReplicaRefusal}, true}, Session{{"OK\r\n"}, false}});
   ASSERT_GT(server.Port(), 0);
 
   NvecdClient client(ConfigFor(server, kGenerousRetryMs));

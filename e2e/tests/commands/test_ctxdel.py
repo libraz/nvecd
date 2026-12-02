@@ -49,7 +49,7 @@ class TestCtxdel:
         """REC seeds from the context; with its states removed there is nothing to seed."""
         assert result_ids(nvecd.rec(scene["ctx"], 100, mode="events")) == [scene["items"]["d"]]
         assert nvecd.ctxdel(scene["ctx"]) == "OK CTXDEL"
-        assert nvecd.rec(scene["ctx"], 100, mode="events") == "OK RESULTS 0"
+        assert nvecd.rec(scene["ctx"], 100, mode="events") == "OK RESULTS 0\r\nEND"
 
     def test_co_occurrence_is_retracted(self, nvecd, scene):
         a, b, c, d = (scene["items"][name] for name in ("a", "b", "c", "d"))
@@ -57,8 +57,8 @@ class TestCtxdel:
         assert nvecd.ctxdel(scene["ctx"]) == "OK CTXDEL"
         # Only the pair a-d came from the context that survives.
         assert result_ids(nvecd.sim(a, 100, mode="events")) == [d]
-        assert nvecd.sim(b, 100, mode="events") == "OK RESULTS 0"
-        assert nvecd.sim(c, 100, mode="events") == "OK RESULTS 0"
+        assert nvecd.sim(b, 100, mode="events") == "OK RESULTS 0\r\nEND"
+        assert nvecd.sim(c, 100, mode="events") == "OK RESULTS 0\r\nEND"
 
     def test_popularity_is_retracted(self, nvecd, scene):
         a, b, c, d, r = (scene["items"][name] for name in ("a", "b", "c", "d", "r"))
@@ -103,7 +103,7 @@ class TestCtxdelHttp:
         assert popularity_order(nvecd, scene).count(b) == 1
         assert nvecd_http.ctxdel(scene["ctx"]) == (200, {"status": "ok"})
         assert b not in popularity_order(nvecd, scene)
-        assert nvecd.rec(scene["ctx"], 100, mode="events") == "OK RESULTS 0"
+        assert nvecd.rec(scene["ctx"], 100, mode="events") == "OK RESULTS 0\r\nEND"
 
     def test_is_idempotent_and_accepts_an_unknown_context(self, nvecd_http, scene):
         assert nvecd_http.ctxdel(scene["ctx"]) == (200, {"status": "ok"})

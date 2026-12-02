@@ -12,7 +12,9 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -20,6 +22,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <regex>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -47,6 +50,7 @@
 #include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
 #include "utils/error.h"
+#include "utils/error_class.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 #include "version.h"
@@ -1100,24 +1104,191 @@ TEST_F(HandlerTest, DumpVerify_ValidFile_Succeeds) {
 // Variable Handler Tests (real RuntimeVariableManager from fixture)
 // ============================================================================
 
+namespace {
+
+/// A parsed "OK VARIABLES <n>" reply: the announced count and the variable names in reply order.
+struct VariablesReply {
+  size_t announced = 0;
+  std::vector<std::string> names;
+  bool well_formed = false;
+};
+
+/// Split @p reply into its CRLF lines and check the VARIABLES framing (header, one line per name, END last).
+VariablesReply ParseVariablesReply(const std::string& reply) {
+  VariablesReply parsed;
+  std::vector<std::string> lines;
+  size_t start = 0;
+  while (start < reply.size()) {
+    const size_t end = reply.find("\r\n", start);
+    if (end == std::string::npos) {
+      return parsed;
+    }
+    lines.push_back(reply.substr(start, end - start));
+    start = end + 2;
+  }
+  const std::string header = "OK VARIABLES ";
+  if (lines.size() < 2 || lines.front().rfind(header, 0) != 0 || lines.back() != "END") {
+    return parsed;
+  }
+  parsed.announced = std::stoul(lines.front().substr(header.size()));
+  for (size_t index = 1; index + 1 < lines.size(); ++index) {
+    const size_t colon = lines[index].find(": ");
+    if (colon == std::string::npos) {
+      return parsed;
+    }
+    parsed.names.push_back(lines[index].substr(0, colon));
+  }
+  parsed.well_formed = parsed.announced == parsed.names.size();
+  return parsed;
+}
+
+/// Reference SQL LIKE (ASCII case-insensitive, no escape) kept apart from the handler's matcher, built on std::regex.
+bool ReferenceLike(const std::string& name, const std::string& pattern) {
+  std::string expression;
+  for (const char character : pattern) {
+    if (character == '%') {
+      expression += ".*";
+    } else if (character == '_') {
+      expression += ".";
+    } else if (character == '.') {
+      expression += "\\.";
+    } else {
+      expression += character;
+    }
+  }
+  return std::regex_match(name, std::regex(expression, std::regex::icase));
+}
+
+/// The names in the manager's variable table that the reference LIKE selects for @p pattern, in sorted order.
+std::vector<std::string> ExpectedLikeNames(const nvecd::config::RuntimeVariableManager& manager,
+                                           const std::string& pattern) {
+  const std::string canonical = nvecd::config::RuntimeVariableManager::CanonicalName(pattern);
+  std::vector<std::string> names;
+  for (const auto& [name, info] : manager.GetAllVariables()) {
+    (void)info;
+    if (ReferenceLike(name, canonical)) {
+      names.push_back(name);
+    }
+  }
+  return names;
+}
+
+/// One row of the LIKE model: how the pattern is derived from a real variable name.
+struct LikeCase {
+  std::string wildcard;     ///< none, percent, underscore, both
+  std::string position;     ///< leading, middle, trailing
+  std::string letter_case;  ///< same, different
+  std::string expect;       ///< match, no_match
+  std::string alias;        ///< none, perf
+};
+
+/// Build the LIKE pattern for @p c from the variable name @p target.
+std::string BuildLikePattern(const LikeCase& c, const std::string& target) {
+  const size_t n = target.size();
+  const size_t head = 13;  // keeps the "performance." prefix intact for the alias rows
+  std::string pattern = target;
+  if (c.wildcard == "percent") {
+    pattern = c.position == "leading"  ? "%" + target.substr(3)
+              : c.position == "middle" ? target.substr(0, head) + "%" + target.substr(n - 3)
+                                       : target.substr(0, n - 3) + "%";
+  } else if (c.wildcard == "underscore") {
+    pattern = c.position == "leading"  ? "_" + target.substr(1)
+              : c.position == "middle" ? target.substr(0, n / 2) + "_" + target.substr(n / 2 + 1)
+                                       : target.substr(0, n - 1) + "_";
+  } else if (c.wildcard == "both") {
+    pattern = c.position == "leading"  ? "%_" + target.substr(n - 4)
+              : c.position == "middle" ? target.substr(0, head) + "%_" + target.substr(n - 3)
+                                       : target.substr(0, n - 4) + "_%";
+  }
+  if (c.expect == "no_match") {
+    // A character no variable name contains, in place of the last literal one.
+    const size_t last_literal = pattern.find_last_not_of("%_");
+    pattern[last_literal] = '#';
+  }
+  size_t case_from = 0;
+  if (c.alias == "perf" && pattern.rfind("performance.", 0) == 0) {
+    pattern = "perf." + pattern.substr(std::string("performance.").size());
+    case_from = std::string("perf.").size();
+  }
+  if (c.letter_case == "different") {
+    for (size_t index = case_from; index < pattern.size(); ++index) {
+      pattern[index] = static_cast<char>(std::toupper(static_cast<unsigned char>(pattern[index])));
+    }
+  }
+  return pattern;
+}
+
+}  // namespace
+
 TEST_F(HandlerTest, HandleSet_WithManager_SetsVariable) {
   auto result = HandleSet(variable_manager_.get(), "logging.level", "debug");
   ASSERT_TRUE(result.has_value());
-  EXPECT_THAT(*result, HasSubstr("OK"));
+  EXPECT_EQ(*result, "OK SET\r\n");
+  EXPECT_EQ(*variable_manager_->GetVariable("logging.level"), "debug");
 }
 
 TEST_F(HandlerTest, HandleGet_WithManager_GetsVariable) {
   auto result = HandleGet(variable_manager_.get(), "logging.level");
   ASSERT_TRUE(result.has_value());
-  // Response is a bulk string with the value
-  EXPECT_THAT(*result, HasSubstr("$"));
+  EXPECT_EQ(*result, "OK VARIABLES 1\r\nlogging.level: " + *variable_manager_->GetVariable("logging.level") +
+                         " (mutable)\r\nEND\r\n");
+}
+
+TEST_F(HandlerTest, HandleGet_ImmutableVariable_ReportsImmutable) {
+  auto result = HandleGet(variable_manager_.get(), "api.tcp.port");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(*result, "OK VARIABLES 1\r\napi.tcp.port: " + *variable_manager_->GetVariable("api.tcp.port") +
+                         " (immutable)\r\nEND\r\n");
+}
+
+TEST_F(HandlerTest, HandleGet_LegacyAlias_ReportsCanonicalName) {
+  auto result = HandleGet(variable_manager_.get(), "perf.thread_pool_size");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->rfind("OK VARIABLES 1\r\nperformance.thread_pool_size: ", 0), 0U) << *result;
+  EXPECT_THAT(*result, HasSubstr(" (immutable)\r\nEND\r\n"));
+}
+
+TEST_F(HandlerTest, UnknownVariable_IsNotFoundOnGetAndSet) {
+  const auto get = HandleGet(variable_manager_.get(), "no.such.variable");
+  ASSERT_FALSE(get.has_value());
+  EXPECT_EQ(get.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(get.error().message(), "Unknown variable: no.such.variable");
+  EXPECT_EQ(nvecd::utils::ClassifyErrorCode(get.error().code()), nvecd::utils::ErrorClass::kNotFound);
+
+  const auto set = HandleSet(variable_manager_.get(), "no.such.variable", "1");
+  ASSERT_FALSE(set.has_value());
+  EXPECT_EQ(set.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(set.error().message(), "Unknown variable: no.such.variable");
+  EXPECT_EQ(nvecd::utils::ClassifyErrorCode(set.error().code()), nvecd::utils::ErrorClass::kNotFound);
 }
 
 TEST_F(HandlerTest, HandleShowVariables_WithManager_ReturnsList) {
   auto result = HandleShowVariables(variable_manager_.get());
   ASSERT_TRUE(result.has_value());
-  // Response starts with array count
-  EXPECT_THAT(*result, HasSubstr("*"));
+  const auto parsed = ParseVariablesReply(*result);
+  ASSERT_TRUE(parsed.well_formed) << *result;
+  const auto all = variable_manager_->GetAllVariables();
+  EXPECT_EQ(parsed.announced, all.size());
+  // The table is a sorted map, so the reply order is the map order.
+  std::vector<std::string> expected;
+  for (const auto& [name, info] : all) {
+    (void)info;
+    expected.push_back(name);
+  }
+  EXPECT_EQ(parsed.names, expected);
+  EXPECT_THAT(*result, HasSubstr("\r\nlogging.level: "));
+  EXPECT_THAT(*result, HasSubstr("api.tcp.port: "));
+}
+
+TEST_F(HandlerTest, HandleShowVariables_LineShowsValueAndMutability) {
+  ASSERT_TRUE(variable_manager_->SetVariable("logging.level", "warn"));
+  auto result = HandleShowVariables(variable_manager_.get(), "logging.level");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(*result, "OK VARIABLES 1\r\nlogging.level: warn (mutable)\r\nEND\r\n");
+  result = HandleShowVariables(variable_manager_.get(), "api.tcp.port");
+  ASSERT_TRUE(result.has_value());
+  EXPECT_THAT(*result, HasSubstr("\r\napi.tcp.port: "));
+  EXPECT_THAT(*result, HasSubstr(" (immutable)\r\nEND\r\n"));
 }
 
 TEST_F(HandlerTest, HandleShowVariables_WithPattern_FiltersResults) {
@@ -1125,14 +1296,92 @@ TEST_F(HandlerTest, HandleShowVariables_WithPattern_FiltersResults) {
   ASSERT_TRUE(result.has_value());
   const auto expected_variables = variable_manager_->GetAllVariables("logging.");
   ASSERT_FALSE(expected_variables.empty());
-  const size_t header_end = result->find("\r\n");
-  ASSERT_NE(header_end, std::string::npos);
-  EXPECT_EQ(result->substr(0, header_end), "*" + std::to_string(expected_variables.size()));
+  const auto parsed = ParseVariablesReply(*result);
+  ASSERT_TRUE(parsed.well_formed) << *result;
+  EXPECT_EQ(parsed.announced, expected_variables.size());
   for (const auto& [name, info] : expected_variables) {
     (void)info;
-    EXPECT_THAT(*result, HasSubstr(name + "="));
+    EXPECT_THAT(*result, HasSubstr("\r\n" + name + ": "));
   }
   EXPECT_EQ(result->find("cache."), std::string::npos);
+}
+
+TEST_F(HandlerTest, HandleShowVariables_LikeSemantics) {
+  const auto names_for = [this](const std::string& pattern) {
+    auto result = HandleShowVariables(variable_manager_.get(), pattern);
+    EXPECT_TRUE(result.has_value());
+    const auto parsed = ParseVariablesReply(result.value_or(std::string()));
+    EXPECT_TRUE(parsed.well_formed) << pattern;
+    return parsed.names;
+  };
+  using Names = std::vector<std::string>;
+
+  // No wildcard is an exact match over the whole name, so a bare group name finds nothing.
+  auto bare = HandleShowVariables(variable_manager_.get(), "cache");
+  ASSERT_TRUE(bare.has_value());
+  EXPECT_EQ(*bare, "OK VARIABLES 0\r\nEND\r\n");
+
+  // '%' matches an empty run as well as a long one.
+  EXPECT_EQ(names_for("logging.level%"), Names({"logging.level"}));
+  EXPECT_EQ(names_for("%logging.level"), Names({"logging.level"}));
+  EXPECT_EQ(names_for("cache.%"), Names({"cache.compression_enabled", "cache.enabled", "cache.eviction_batch_size",
+                                         "cache.max_memory_mb", "cache.min_query_cost_ms", "cache.ttl_seconds"}));
+  EXPECT_EQ(names_for("%"), names_for(""));
+
+  // '_' matches exactly one character.
+  EXPECT_EQ(names_for("logging.jso_"), Names({"logging.json"}));
+  EXPECT_EQ(names_for("logging.js_"), Names());
+  EXPECT_EQ(names_for("logging.json_"), Names());
+  EXPECT_EQ(names_for("snapshot.___"), Names({"snapshot.dir"}));
+
+  // Matching ignores ASCII case.
+  EXPECT_EQ(names_for("LOGGING.LEVEL"), Names({"logging.level"}));
+  EXPECT_EQ(names_for("Cache.Ttl_Seconds"), Names({"cache.ttl_seconds"}));
+
+  // The legacy "perf." spelling lists the performance rows.
+  const Names performance = {"performance.connection_timeout_sec",
+                             "performance.max_connections",
+                             "performance.max_connections_per_ip",
+                             "performance.max_query_length",
+                             "performance.reactor_max_total_buffered_bytes",
+                             "performance.recv_buffer_size",
+                             "performance.send_buffer_size",
+                             "performance.shutdown_timeout_ms",
+                             "performance.thread_pool_size"};
+  EXPECT_EQ(names_for("perf.%"), performance);
+  EXPECT_EQ(names_for("performance.%"), performance);
+}
+
+TEST_F(HandlerTest, HandleShowVariables_LikeMatchesTheReferenceForEveryModelRow) {
+  // Pairwise rows over wildcard kind, wildcard position, letter case, expected outcome and alias.
+  const std::vector<LikeCase> rows = {
+      {"none", "middle", "different", "match", "perf"},     {"both", "leading", "same", "match", "none"},
+      {"percent", "trailing", "same", "no_match", "perf"},  {"underscore", "trailing", "different", "match", "none"},
+      {"none", "trailing", "same", "no_match", "none"},     {"underscore", "leading", "different", "no_match", "none"},
+      {"percent", "middle", "same", "match", "none"},       {"both", "middle", "different", "no_match", "perf"},
+      {"percent", "middle", "different", "match", "perf"},  {"none", "leading", "same", "no_match", "none"},
+      {"underscore", "middle", "same", "no_match", "perf"}, {"both", "trailing", "same", "match", "perf"},
+      {"percent", "leading", "same", "no_match", "none"},
+  };
+  for (const LikeCase& c : rows) {
+    const std::string target = c.alias == "perf" ? "performance.max_connections" : "similarity.max_top_k";
+    const std::string pattern = BuildLikePattern(c, target);
+    SCOPED_TRACE(c.wildcard + "/" + c.position + "/" + c.letter_case + "/" + c.expect + "/" + c.alias + " -> " +
+                 pattern);
+
+    const auto expected = ExpectedLikeNames(*variable_manager_, pattern);
+    if (c.expect == "match") {
+      EXPECT_NE(std::find(expected.begin(), expected.end(), target), expected.end());
+    } else {
+      EXPECT_TRUE(expected.empty());
+    }
+
+    auto result = HandleShowVariables(variable_manager_.get(), pattern);
+    ASSERT_TRUE(result.has_value());
+    const auto parsed = ParseVariablesReply(*result);
+    ASSERT_TRUE(parsed.well_formed) << *result;
+    EXPECT_EQ(parsed.names, expected);
+  }
 }
 
 TEST_F(HandlerTest, HandleSet_ImmutableVariable_ReturnsError) {

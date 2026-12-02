@@ -494,7 +494,7 @@ END
 
 HTTP の `GET /config` が返すのはずっと狭い要約で、バインドアドレス、ポート、パスワード、CIDR リストそのものはいずれも伏せられます。したがって運用上の内省は TCP 面の役割です。どちらも [protocol.md](./protocol.md) と [http-api.md](./http-api.md) で説明しています。
 
-`CONFIG VERIFY <file>` は別のファイルを適用せずに検証します。パスは稼働中の設定ファイルがあったディレクトリの内側、設定ファイルなしで起動したサーバーでは `snapshot.dir` の内側で解決され、そのルートの外側にあるものは拒否されます。
+`CONFIG VERIFY <filepath>` は別のファイルを適用せずに検証します。パスは稼働中の設定ファイルがあったディレクトリの内側、設定ファイルなしで起動したサーバーでは `snapshot.dir` の内側で解決され、そのルートの外側にあるものは拒否されます。
 
 ## 実行中に設定を変更する
 
@@ -515,14 +515,15 @@ HTTP の `GET /config` が返すのはずっと狭い要約で、バインドア
 
 ```text
 > SET cache.ttl_seconds 600
-+OK
+OK SET
 
 > SET logging.level debug
-+OK
+OK SET
 
 > GET cache.enabled
-$4
-true
+OK VARIABLES 1
+cache.enabled: true (mutable)
+END
 ```
 
 真偽値は `true`／`false`、`on`／`off`、`1`／`0`、`yes`／`no` を受け付け、`true` または `false` の正規形で保存されるため、別名で書いた値は正規形で読み出されます。`SHOW VARIABLES LIKE <prefix>%` は名前と値と可変性を一覧します。入力では `performance.` の接頭辞を `perf.` と綴ることもできますが、内省は常に `performance.` で報告します。

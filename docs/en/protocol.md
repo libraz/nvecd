@@ -13,6 +13,7 @@ $ printf 'VECSET item1 0.1 0.2 0.3 0.4\nSIM item1 5 mode=vectors\n' | nc 127.0.0
 OK VECSET
 OK RESULTS 1
 item2 0.9940
+END
 ```
 
 With `telnet`, for an interactive session:
@@ -46,15 +47,34 @@ A response is a sequence of CRLF-terminated lines with exactly one trailing CRLF
 
 A request longer than `performance.max_query_length` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
 
-Responses take five shapes:
+A response is framed by its first line alone. A reply whose first line is listed below continues up to the first line that is exactly `END`; a line that only begins with `END`, such as the result row `END 0.5` for an item named `END`, does not end it.
 
-| Shape | Example | Used by |
+| First line | Body, then `END` | Used by |
 |---|---|---|
-| Status line | `OK VECSET` | writes, `CACHE`, `DEBUG` |
-| Result set | `OK RESULTS <n>` followed by `<id> <score>` lines | `SIM`, `SIMV`, `REC`, `TOP` |
-| Block | `+OK` or `OK <VERB>`, body lines, then `END` | `INFO`, `CONFIG`, `DUMP INFO`, `DUMP STATUS`, `CACHE STATS`, `CTXGET` |
-| RESP bulk or array | `$<len>` then the value; `*<n>` then `$<len>`/value pairs | `GET`, `SHOW VARIABLES` |
-| Error | `ERROR <TOKEN> <text>` | any failure |
+| `OK RESULTS <n>` | `<n>` lines of `<id> <score>`, then any `# EXPLAIN`, `# EXPLORE` and `# DEBUG` block | `SIM`, `SIMV`, `REC`, `TOP` |
+| `OK VARIABLES <n>` | `<n>` lines of `<name>: <value> (mutable\|immutable)` | `GET`, `SHOW VARIABLES` |
+| `OK CTXGET <n>` | `<n>` lines of `<id> <score> <timestamp>` | `CTXGET` |
+| `OK CACHE_STATS` | `key: value` lines | `CACHE STATS` |
+| `OK INFO` | sections of `key: value` lines | `INFO` |
+| `OK DUMP_INFO <filepath>` | `key: value` lines | `DUMP INFO` |
+| `OK DUMP_STATUS` | `key: value` lines | `DUMP STATUS` |
+| `OK REPLICATION` | `key: value` lines | `REPLICATION STATUS` |
+| `+OK` | help text, configuration or verification result | `CONFIG HELP`, `CONFIG SHOW`, `CONFIG VERIFY` |
+
+Every other reply is exactly one line:
+
+| Line | Used by |
+|---|---|
+| `OK EVENT`, `OK VECSET`, `OK VECDEL`, `OK METASET`, `OK ITEMDEL`, `OK CTXDEL` | writes |
+| `OK SET` | `SET` |
+| `OK AUTH`, `OK AUTH no_password_required` | `AUTH` |
+| `OK DEBUG_ON`, `OK DEBUG_OFF` | `DEBUG` |
+| `OK CACHE_CLEARED`, `OK CACHE_ENABLED`, `OK CACHE_DISABLED` | `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
+| `OK DUMP_SAVED <filepath>`, `OK DUMP_SAVE_STARTED <filepath>`, `OK DUMP_LOADED <filepath>`, `OK DUMP_VERIFIED <filepath>` | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY` |
+| `OK FOLLOW ...`, `OK PROMOTE ...`, `OK HANDOVER ...` | `REPLICATION FOLLOW`, `REPLICATION PROMOTE`, `REPLICATION HANDOVER` |
+| `ERROR <TOKEN> <text>` | any failure |
+
+A client therefore needs neither the command it sent nor the connection's `DEBUG` state to find the end of a reply.
 
 Scores are rendered with exactly four decimal places (`0.9940`). The HTTP surface rounds to the same precision, so the two surfaces report the same number for the same query.
 
@@ -80,7 +100,7 @@ The password is every byte after the single space or tab that ends the `AUTH` ke
 
 ```text
 > AUTH s3cret
-+OK
+OK AUTH
 
 > AUTH wrong
 ERROR WRONGPASS Invalid password
@@ -90,7 +110,7 @@ On a server with no password configured, `AUTH` succeeds and says so:
 
 ```text
 > AUTH anything
-+OK (no password required)
+OK AUTH no_password_required
 ```
 
 ## Write commands
@@ -267,7 +287,7 @@ item2 0 1730000100
 END
 ```
 
-The identifiers cannot contain a space or a newline, so a row never collides with the `END` line. A client that reads a reply by its first line alone must treat this reply as a block that ends at `END`.
+The identifiers cannot contain a space or a newline, so a row never collides with the `END` line.
 
 Reading changes nothing: it does not move a state in the order, is not written to the WAL, does not pass through the query cache and is not counted as an event. The command group is `ctxget`, which `INFO` and `/metrics` report. While a snapshot load is publishing, it is refused with `ERROR LOADING Snapshot load in progress`, like the search commands. The HTTP form is `GET /context`.
 
@@ -307,10 +327,12 @@ When an option appears more than once, the last occurrence wins.
 > SIM item1 5 mode=vectors
 OK RESULTS 1
 item2 0.9940
+END
 
 > SIM item1 5 mode=fusion adaptive=on min_score=0.5
 OK RESULTS 1
 item2 0.9947
+END
 ```
 
 `candidate_limit=` is recognised and explicitly refused, so a client using it fails loudly instead of getting an unbounded answer:
@@ -332,6 +354,7 @@ An ID with no vector and no co-occurrence neighbours, including one nvecd has ne
 ```text
 > SIM nosuch 5
 OK RESULTS 0
+END
 ```
 
 A `mode=vectors` search needs a vector for the ID, and `mode=fusion` ranks the co-occurrence candidates alone when the ID has none. `mode=events` never consults the vector store. The HTTP routes take the same choice as `mode` and answer `200` with an empty `results` array.
@@ -351,10 +374,12 @@ Searches by a query vector rather than by an existing ID. Every option token mus
 OK RESULTS 2
 item1 1.0000
 item2 0.9940
+END
 
 > SIMV 3 filter=active:true 0.1 0.2 0.3 0.4
 OK RESULTS 1
 item1 1.0000
+END
 ```
 
 The query vector's dimension must match the store's:
@@ -424,12 +449,14 @@ OK EVENT
 > REC carol 10 mode=events
 OK RESULTS 1
 flange 4750.0000
+END
 
 > REC carol 10 mode=events exclude_seen=off
 OK RESULTS 3
 gasket 5000.0000
 widget 5000.0000
 flange 4750.0000
+END
 ```
 
 Both of carol's items have weight 100 at the same timestamp, so each is a seed of weight 0.5. `flange` co-occurs with `widget` at 100 × 95 = 9500 in dave's context and scores 0.5 × 9500 = 4750. The two seeds co-occur with each other at 100 × 100 = 10000 in carol's context, so with `exclude_seen=off` each comes back as the other's neighbour at 0.5 × 10000 = 5000.
@@ -451,6 +478,7 @@ Returns the most popular items, score descending and ties by ascending ID. An it
 OK RESULTS 2
 widget 300.0000
 gasket 180.0000
+END
 ```
 
 Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha`, an item whose score falls to `1e-6` or below drops out, and with `events.decay_interval_sec: 0` the score does not age. Pruning does not touch it. An item that no context holds at a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
@@ -471,7 +499,7 @@ Diversifying changes which rows remain, never their scores. When one group domin
 
 ### `explain=`
 
-`explain=on` on `SIM` or `REC` appends a block that breaks each score into its parts. The result rows do not change:
+`explain=on` on `SIM` or `REC` adds a block, before the reply's `END` line, that breaks each score into its parts. The result rows do not change:
 
 ```text
 > SIM item1 2 explain=on
@@ -481,9 +509,10 @@ item3 0.0000
 # EXPLAIN 2
 item7 event_score=10000.0000 event_score_normalized=1.0000 vector_score=0.9940 vector_score_normalized=1.0000 event_weight=0.4000 vector_weight=0.6000
 item3 vector_score=0.6667 vector_score_normalized=0.0000 event_weight=0.4000 vector_weight=0.6000
+END
 ```
 
-The block follows every successful reply to an `explain=on` request, as `# EXPLAIN 0` when there are no results, and never an `ERROR`. The reply does not announce it, so a reader decides from its own request whether to expect it, the same way as `# DEBUG`. A `REC` with `explore=` puts its `# EXPLORE` block after `# EXPLAIN`, and on a `DEBUG ON` connection `# DEBUG` comes last.
+The block follows every successful reply to an `explain=on` request, as `# EXPLAIN 0` when there are no results, and never an `ERROR`. A `REC` with `explore=` puts its `# EXPLORE` block after `# EXPLAIN`, and on a `DEBUG ON` connection `# DEBUG` comes after both, before `END`.
 
 The block has one line per result row, in the same order:
 
@@ -509,16 +538,16 @@ flange 4750.0000
 # EXPLORE 2
 cold1 0.6100
 cold2 0.5800
+END
 ```
 
 - `OK RESULTS <n>` counts the main rows only. `# EXPLORE <e>` gives the number of exploration rows, and each row has the `<id> <score>` form of a result row.
 - An exploration row's score is its similarity to the context's query vector, on the scale of a `mode=vectors` row. Rows are ordered by that score, highest first, ties by ascending ID.
-- The block follows every successful `REC` that carried `explore=`, as `# EXPLORE 0` when no slot was filled. An unknown context or one without seeds answers `OK RESULTS 0` followed by `# EXPLORE 0`. A request without the option never gets the block, and an `ERROR` never carries it.
-- The reply does not announce the block; as with `# EXPLAIN`, a reader decides from its own request whether to expect it.
-- The blocks come in the order result rows, `# EXPLAIN` (with `explain=on`), `# EXPLORE`, `# DEBUG` (on a `DEBUG ON` connection). `# EXPLAIN` covers the main rows only; an exploration row carries no breakdown.
+- The block follows every successful `REC` that carried `explore=`, as `# EXPLORE 0` when no slot was filled. An unknown context or one without seeds answers `OK RESULTS 0` followed by `# EXPLORE 0` and `END`. A request without the option never gets the block, and an `ERROR` never carries it.
+- The blocks come in the order result rows, `# EXPLAIN` (with `explain=on`), `# EXPLORE`, `# DEBUG` (on a `DEBUG ON` connection), then `END`. `# EXPLAIN` covers the main rows only; an exploration row carries no breakdown.
 - `min_score=` applies to the main rows only and never drops an exploration row, because the two are on different scales.
 
-A client that does not know the option does not frame `# EXPLORE` and reads it as the start of the next reply. Send `explore=` only from a client that reads the block.
+A client that does not parse the block still finds the end of the reply at `END`.
 
 ### The `filter=` grammar
 
@@ -542,6 +571,7 @@ A filter expression is a comma-separated list of conditions, all of which must m
 > SIM item1 5 mode=vectors filter=active:true,price>10
 OK RESULTS 1
 item2 0.9940
+END
 
 > SIM item1 5 mode=vectors filter=bogus
 ERROR SYNTAX Invalid filter condition: 'bogus'
@@ -719,14 +749,14 @@ ERROR NOPERM Configuration file is not accessible
 ### `DUMP`
 
 ```text
-DUMP SAVE [filename]
-DUMP LOAD <filename>
-DUMP VERIFY <filename>
-DUMP INFO <filename>
+DUMP SAVE [filepath]
+DUMP LOAD <filepath>
+DUMP VERIFY <filepath>
+DUMP INFO <filepath>
 DUMP STATUS
 ```
 
-Every filename is resolved inside `snapshot.dir`; a path that escapes it is refused with `ERROR ARG Invalid filepath: path traversal detected`. Only `DUMP SAVE` may omit its filename — it then writes `snapshot.default_filename`, which goes through the same validation. `LOAD`, `VERIFY` and `INFO` each reject an empty filepath with their own message.
+Every filepath is resolved inside `snapshot.dir`; a path that escapes it is refused with `ERROR ARG Invalid filepath: path traversal detected`. Only `DUMP SAVE` may omit its filepath — it then writes `snapshot.default_filename`, which goes through the same validation. `LOAD`, `VERIFY` and `INFO` each reject an empty filepath with their own message.
 
 `DUMP LOAD`, `DUMP VERIFY` and `DUMP INFO` wrap whatever went wrong underneath into one message naming the resolved path, so a missing file and a corrupt file are told apart by the reason rather than by the message shape.
 
@@ -782,6 +812,12 @@ file_size: 465
 timestamp: 1795872917
 has_statistics: false
 END
+
+> DUMP VERIFY nvecd.nvec
+OK DUMP_VERIFIED /var/lib/nvecd/snapshots/nvecd.nvec
+
+> DUMP LOAD nvecd.nvec
+OK DUMP_LOADED /var/lib/nvecd/snapshots/nvecd.nvec
 ```
 
 While a lock-mode save holds the stores, `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` and `CTXDEL` are refused with `ERROR READONLY Snapshot in progress`; while a load is publishing, those and `SIM`, `SIMV`, `REC`, `TOP` and `CTXGET` are refused with `ERROR LOADING Snapshot load in progress`. Diagnostic and admin commands keep working and report their own conflicts. A failed WAL append for an admitted write latches the server into a fail-stop state, in which the same six writes are refused with `ERROR PERSISTENCE Writes are refused until restart` until it is restarted. [persistence.md](./persistence.md) covers the mechanics.
@@ -875,7 +911,7 @@ Debug mode is a property of the connection that issued it, not of the server, an
 OK DEBUG_ON
 ```
 
-While it is on, every `SIM`, `SIMV`, `REC` and `TOP` response carries an extra block after the results:
+While it is on, every `SIM`, `SIMV`, `REC` and `TOP` response carries an extra block before its `END` line:
 
 ```text
 > SIM item1 3 mode=vectors
@@ -885,9 +921,17 @@ mode: vectors
 query_time_us: 2
 candidates: 0
 results: 0
+END
 ```
 
-`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vectors` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a `REC` with `explore=` both count the main rows left after the exploration slots were taken, never the `# EXPLORE` rows. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
+`# DEBUG 4` names the number of fields that follow. `mode` is the search mode (`vectors` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a `REC` with `explore=` both count the main rows left after the exploration slots were taken, never the `# EXPLORE` rows. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
+
+`DEBUG OFF` turns it off again:
+
+```text
+> DEBUG OFF
+OK DEBUG_OFF
+```
 
 ### Runtime variables
 
@@ -897,42 +941,42 @@ GET <variable>
 SHOW VARIABLES [LIKE <pattern>]
 ```
 
-`SET` returns `+OK`; `GET` returns a RESP bulk string. Only eight variables are mutable — `logging.level`, `logging.json`, `cache.enabled`, `cache.min_query_cost_ms`, `cache.ttl_seconds`, `replication.wal_retain_mb`, `replication.max_lag_mb` and `memory.limit_mb` — and every other known variable is readable but rejects a write.
+`SET` returns `OK SET`; `GET` returns the variable as a one-row `SHOW VARIABLES` reply. Only eight variables are mutable — `logging.level`, `logging.json`, `cache.enabled`, `cache.min_query_cost_ms`, `cache.ttl_seconds`, `replication.wal_retain_mb`, `replication.max_lag_mb` and `memory.limit_mb` — and every other known variable is readable but rejects a write. `GET` and `SET` of an unknown variable answer `ERROR NOTFOUND`.
 
 ```text
 > SET cache.ttl_seconds 600
-+OK
+OK SET
 
 > GET cache.enabled
-$4
-true
+OK VARIABLES 1
+cache.enabled: true (mutable)
+END
 
 > SET vectors.default_dimension 8
 ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
 
 > GET nosuch
-ERROR ARG Unknown variable: nosuch
+ERROR NOTFOUND Unknown variable: nosuch
 ```
 
 Boolean values accept `true`/`false`, `on`/`off` and `yes`/`no` in lower, Capitalised or UPPER case, plus `1`/`0`, and are stored canonically as `true` or `false`.
 
-`SHOW VARIABLES` returns a RESP array of `<name>=<value> (mutable|immutable)` lines. `LIKE` takes a prefix: everything from the first `%` on is discarded and the rest is matched as a literal prefix, so `cache.%` lists the `cache.` variables and `%cache` lists every variable.
+`SHOW VARIABLES` returns `OK VARIABLES <n>`, one `<name>: <value> (mutable|immutable)` line per variable sorted by name, then `END`. `LIKE` matches the whole name: `%` matches any run of characters, including none, `_` matches exactly one character, and there is no escape character. Letters match regardless of ASCII case. `cache.%` lists the `cache.` variables, `%ttl%` lists every variable whose name contains `ttl`, and a pattern without a wildcard, such as `cache`, matches only a variable of exactly that name.
 
 ```text
 > SHOW VARIABLES LIKE cache.%
-*6
-$42
-cache.compression_enabled=true (immutable)
-$28
-cache.enabled=true (mutable)
-$40
-cache.eviction_batch_size=10 (immutable)
-$34
-cache.max_memory_mb=32 (immutable)
-$36
-cache.min_query_cost_ms=10 (mutable)
-$31
-cache.ttl_seconds=600 (mutable)
+OK VARIABLES 6
+cache.compression_enabled: true (immutable)
+cache.enabled: true (mutable)
+cache.eviction_batch_size: 10 (immutable)
+cache.max_memory_mb: 32 (immutable)
+cache.min_query_cost_ms: 10 (mutable)
+cache.ttl_seconds: 600 (mutable)
+END
+
+> SHOW VARIABLES LIKE cache
+OK VARIABLES 0
+END
 ```
 
 The `performance.` prefix is also accepted as `perf.` on input, by `GET`, `SET` and `LIKE` alike, but introspection always reports the `performance.` spelling. The full variable list and its mutability is in [configuration.md](./configuration.md).

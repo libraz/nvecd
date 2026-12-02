@@ -71,6 +71,7 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 OK RESULTS 2\r\n
 flange 9500.0000\r\n
 gasket 8000.0000\r\n
+END\r\n
 ```
 
 ワイヤ上のスコアは常に小数点以下 4 桁です。CLI はそれをシェルの既定の浮動小数点精度で表示し直すので、上のブロックでは `9500`、ワイヤ上では `9500.0000` になります。

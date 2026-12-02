@@ -266,7 +266,7 @@ TEST_F(ResyncE2ETest, FullSyncCutAfterSnapshotEndServesOnlyTheSnapshotImageUntil
   EXPECT_TRUE(StartsWith(Send(replica, "SIM base0 5 mode=vectors"), "OK RESULTS"));
   EXPECT_TRUE(
       StartsWith(Send(replica, "SIM base" + std::to_string(kWideVectorCount - 1) + " 5 mode=vectors"), "OK RESULTS"));
-  EXPECT_EQ(Send(replica, "SIM post0 5 mode=vectors"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Send(replica, "SIM post0 5 mode=vectors"), "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(StatusNumber(replica, "replication_full_syncs"), 0U);
 
   proxy_.SetUpstream(kLoopback, Node(0).replication_port);

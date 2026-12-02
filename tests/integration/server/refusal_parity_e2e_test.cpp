@@ -223,7 +223,7 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
         Node(node).config.security.requirepass = kPassword;
         ASSERT_TRUE(StartNode(node));
         auto client = Connect(node);
-        ASSERT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "+OK\r\n");
+        ASSERT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "OK AUTH\r\n");
         ASSERT_EQ(client->SendCommand(kSeedVector), "OK VECSET\r\n");
         return;
       }
@@ -241,7 +241,7 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
         node = AddNode(NodeRole::kStandalone);
         ASSERT_TRUE(StartNode(node));
         ASSERT_EQ(Send(node, kSeedVector), "OK VECSET\r\n");
-        ASSERT_EQ(Send(node, "SET memory.limit_mb 1"), "+OK\r\n");
+        ASSERT_EQ(Send(node, "SET memory.limit_mb 1"), "OK SET\r\n");
         ASSERT_TRUE(WaitUntil([&] { return InfoField(node, "memory_limited") == "1"; }, kReplicationWaitDeadline,
                               "INFO memory_limited == 1"));
         return;
@@ -274,7 +274,7 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
     }
     std::string command = row.kind == Kind::kRead ? kTcpRead : row.kind == Kind::kWrite ? kTcpWrite : kTcpDumpLoad;
     if (row.creds == Creds::kRight) {
-      EXPECT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "+OK\r\n");
+      EXPECT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "OK AUTH\r\n");
     } else if (row.creds == Creds::kWrong) {
       command = "AUTH wrong";
     }

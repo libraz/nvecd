@@ -131,6 +131,9 @@ class RuntimeVariableManager {
    */
   static bool IsMutable(const std::string& variable_name);
 
+  /// The reported spelling of @p variable_name: the input-only "perf." prefix becomes "performance.".
+  static std::string CanonicalName(const std::string& variable_name);
+
   /**
    * @brief Set the cache controller used for all runtime configuration updates
    * @param controller Pointer to SimilarityCacheController (non-owning)

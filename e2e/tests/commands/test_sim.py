@@ -38,7 +38,7 @@ class TestSim:
     @pytest.mark.parametrize("mode", ["events", "vectors", "fusion"])
     def test_sim_unknown_id_is_empty(self, nvecd, mode):
         resp = nvecd.sim("nonexistent_item_xyz", 10, mode=mode)
-        assert resp == "OK RESULTS 0"
+        assert resp == "OK RESULTS 0\r\nEND"
 
     def test_sim_exclude_drops_named_ids(self, nvecd):
         assert result_ids(nvecd.sim("sim_a", 10, mode="events", exclude=["sim_b"])) == ["sim_c"]

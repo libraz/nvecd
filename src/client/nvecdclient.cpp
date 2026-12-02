@@ -31,6 +31,7 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
+#include "utils/response_words.h"
 #include "utils/wire_limits.h"
 
 using namespace nvecd::utils;
@@ -260,7 +261,7 @@ Expected<std::vector<ContextState>, Error> ParseContextStates(std::string_view r
   const std::string_view status = transport::NextToken(header);
   const std::string_view verb = transport::NextToken(header);
   const auto count = transport::ParseNumber<int64_t>(transport::NextToken(header));
-  if (status != "OK" || verb != "CTXGET" || !count || *count < 0 || !transport::NextToken(header).empty()) {
+  if (status != "OK" || verb != utils::kReplyCtxget || !count || *count < 0 || !transport::NextToken(header).empty()) {
     return malformed();
   }
 
@@ -289,7 +290,7 @@ Expected<std::vector<ContextState>, Error> ParseContextStates(std::string_view r
     states.push_back(std::move(state));
   }
 
-  if (!transport::ReadResponseLine(response, next, line, next) || line != "END" || next != response.size()) {
+  if (!transport::ReadResponseLine(response, next, line, next) || line != utils::kEndLine || next != response.size()) {
     return malformed();
   }
   return states;
@@ -506,15 +507,15 @@ class NvecdClient::Impl {
     // search response (or coalesce several responses), so loop until length-
     // aware framing reports a complete response. See detail::IsResponseComplete.
     std::string response;
-    const transport::ResponseFrame frame = transport::FrameForCommand(command, debug_mode_);
-    transport::ResponseScanner scanner(frame);
+    const bool long_running = transport::IsLongRunningCommand(command);
+    transport::ResponseScanner scanner;
     // Snapshot save/load/verify can legitimately outlast the configured deadline;
     // wait at least an hour, longer when timeout_ms asks for more.
-    if (frame.long_running) {
+    if (long_running) {
       transport::SetReceiveTimeout(sock_, transport::AdminReceiveTimeoutMs(config_.timeout_ms));
     }
-    const ScopeGuard restore_timeout([this, &frame]() {
-      if (frame.long_running && sock_ >= 0) {
+    const ScopeGuard restore_timeout([this, long_running]() {
+      if (long_running && sock_ >= 0) {
         transport::SetReceiveTimeout(sock_, config_.timeout_ms);
       }
     });
@@ -971,19 +972,18 @@ class NvecdClient::Impl {
   // Extract the human-readable body of an error response for the Error message.
   static std::string ErrorBody(const std::string& response) { return std::string(transport::ErrorBody(response)); }
 
-  // Validate a generic success response, accepting both "OK ..." and the
-  // Redis-style "+OK ..." prefix (AUTH returns "+OK").
+  // Validate a generic "OK ..." success response.
   static Expected<void, Error> CheckOkResponse(const std::string& response) {
     if (transport::IsErrorResponse(response)) {
       return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(response)));
     }
-    if (!transport::HasResponsePrefixToken(response, "OK") && !transport::HasResponsePrefixToken(response, "+OK")) {
+    if (!transport::HasResponsePrefixToken(response, "OK")) {
       return MakeUnexpected(MakeError(ErrorCode::kClientProtocolError, "Unexpected response: " + response));
     }
     return {};
   }
 
-  // Success only when the reply is the one UpdateDebugMode latches on, so the result matches the framing state.
+  // Success only when the reply is the one UpdateDebugMode latches on, so a reconnect restores the confirmed state.
   static Expected<void, Error> CheckDebugToggleResponse(const std::string& response, std::string_view confirmed) {
     if (auto ok = CheckOkResponse(response); !ok) {
       return ok;
@@ -1020,7 +1020,7 @@ class NvecdClient::Impl {
   mutable int sock_ = -1;
   mutable std::vector<char> receive_buffer_;
   mutable std::string response_buffer_;
-  mutable bool debug_mode_ = false;
+  mutable bool debug_mode_ = false;    ///< Repeated as DEBUG ON after a reconnect; framing ignores it
   mutable std::string auth_password_;  ///< Last successful Auth(); guarded by round_trip_mutex_
   std::atomic<uint32_t> readonly_retry_ms_;
 };

@@ -38,6 +38,7 @@
 #include "server/wal_codec.h"
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
+#include "utils/error_class.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 
@@ -315,8 +316,15 @@ TEST_F(RequestDispatcherTest, AuthSuccess) {
   conn_ctx.authenticated = false;
 
   auto response = Dispatch("AUTH correct_password\r\n", conn_ctx);
-  EXPECT_NE(response.find("OK"), std::string::npos);
+  EXPECT_EQ(response, "OK AUTH\r\n");
   EXPECT_TRUE(conn_ctx.authenticated);
+}
+
+TEST_F(RequestDispatcherTest, AuthWithoutConfiguredPasswordSaysSo) {
+  ConnectionContext conn_ctx;
+  conn_ctx.authenticated = false;
+
+  EXPECT_EQ(Dispatch("AUTH anything\r\n", conn_ctx), "OK AUTH no_password_required\r\n");
 }
 
 TEST_F(RequestDispatcherTest, AuthPreservesLeadingTrailingAndRepeatedSpaces) {
@@ -328,7 +336,7 @@ TEST_F(RequestDispatcherTest, AuthPreservesLeadingTrailingAndRepeatedSpaces) {
   // One delimiter separates AUTH from the opaque password; the remaining
   // whitespace belongs to the configured secret and must survive parsing.
   auto response = Dispatch("AUTH  leading  and trailing \r\n", conn_ctx);
-  EXPECT_NE(response.find("OK"), std::string::npos);
+  EXPECT_EQ(response, "OK AUTH\r\n");
   EXPECT_TRUE(conn_ctx.authenticated);
 }
 
@@ -887,7 +895,7 @@ TEST_F(RequestDispatcherRetractTest, EvictingAStateInvalidatesCachedAnswersForTh
   ASSERT_EQ(event_store_->GetStatistics().states_evicted, 1U);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIM oldest 20 mode=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("SIM oldest 20 mode=events\r\n"), "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -909,7 +917,7 @@ TEST_F(RequestDispatcherRetractTest, EvictingAContextInvalidatesCachedAnswersFor
   ASSERT_EQ(event_store_->GetStatistics().contexts_evicted, 1U);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIM a 10 mode=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("SIM a 10 mode=events\r\n"), "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -939,7 +947,7 @@ TEST_F(RequestDispatcherTest, FilteredSimCacheInvalidatesAfterMetadataGeneration
   metadata_store_->Set("item", {{"status", std::string("draft")}});
   ctx_->metadata_generation.fetch_add(1, std::memory_order_acq_rel);
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIMV 5 filter=status:active 1 0\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("SIMV 5 filter=status:active 1 0\r\n"), "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -1078,7 +1086,7 @@ TEST_F(RequestDispatcherTest, MinScoreLeavesExploredRowsAlone) {
 
   // A threshold above every score empties the main rows and still leaves the explored row.
   const auto emptied = Dispatch("REC user 2 mode=vectors min_score=0.999 explore=0.5:0\r\n");
-  EXPECT_EQ(emptied, "OK RESULTS 0\r\n# EXPLORE 1\r\ncold 0.7071\r\n");
+  EXPECT_EQ(emptied, "OK RESULTS 0\r\n# EXPLORE 1\r\ncold 0.7071\r\nEND\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ExploreBlockFollowsExplain) {
@@ -1097,13 +1105,16 @@ TEST_F(RequestDispatcherTest, ExploreBlockFollowsExplain) {
   ASSERT_NE(debug, std::string::npos) << response;
   EXPECT_LT(explain, explore);
   EXPECT_LT(explore, debug);
+  EXPECT_EQ(response.substr(response.size() - 5), "END\r\n") << response;
+  EXPECT_LT(debug, response.size() - 5);
   // DEBUG counts the main rows only.
   EXPECT_NE(response.find("candidates: 1\r\nresults: 1\r\n"), std::string::npos) << response;
 
   // The block is present whenever the request carried explore=, with no row to report too.
-  EXPECT_EQ(Dispatch("REC nobody 5 explore=0.5:0\r\n"), "OK RESULTS 0\r\n# EXPLORE 0\r\n");
-  EXPECT_EQ(Dispatch("REC nobody 5 explain=on explore=0:0\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n# EXPLORE 0\r\n");
-  EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5 explore=0.5:0\r\n"), "OK RESULTS 0\r\n# EXPLORE 0\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5 explain=on explore=0:0\r\n"),
+            "OK RESULTS 0\r\n# EXPLAIN 0\r\n# EXPLORE 0\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\nEND\r\n");
   const auto without = Dispatch("REC user 2 mode=vectors explain=on\r\n");
   EXPECT_EQ(without.find("# EXPLORE"), std::string::npos) << without;
 }
@@ -1221,7 +1232,7 @@ TEST_F(RequestDispatcherTest, NanMetadataStaysAStringAndNeverMatchesARange) {
   EXPECT_EQ(std::get<std::string>(metadata_store_->Get("item")->at("price")), "nan");
 
   const std::string reply = Dispatch("SIMV 5 filter=price>5 1 0\r\n");
-  EXPECT_EQ(reply, "OK RESULTS 0\r\n") << reply;
+  EXPECT_EQ(reply, "OK RESULTS 0\r\nEND\r\n") << reply;
 }
 
 // ============================================================================
@@ -1446,12 +1457,44 @@ TEST_F(RequestDispatcherTest, SchemaInvalidConfigVerifyIsOneErrorLineAndInfoStay
 }
 
 TEST_F(RequestDispatcherTest, ConfigShowReportsTheRunningValueAfterSet) {
-  ASSERT_NE(Dispatch("SET logging.level warn\r\n").find("OK"), std::string::npos);
+  ASSERT_EQ(Dispatch("SET logging.level warn\r\n"), "OK SET\r\n");
   const std::string shown = Dispatch("CONFIG SHOW logging.level\r\n");
   const std::string got = Dispatch("GET logging.level\r\n");
   Dispatch("SET logging.level info\r\n");
   EXPECT_NE(shown.find("warn"), std::string::npos) << shown;
-  EXPECT_NE(got.find("warn"), std::string::npos) << got;
+  EXPECT_EQ(got, "OK VARIABLES 1\r\nlogging.level: warn (mutable)\r\nEND\r\n");
+}
+
+TEST_F(RequestDispatcherTest, GetNamesTheCanonicalSpellingAndMutability) {
+  const std::string legacy = Dispatch("GET perf.thread_pool_size\r\n");
+  EXPECT_EQ(legacy.rfind("OK VARIABLES 1\r\nperformance.thread_pool_size: ", 0), 0U) << legacy;
+  const std::string suffix = " (immutable)\r\nEND\r\n";
+  ASSERT_GE(legacy.size(), suffix.size());
+  EXPECT_EQ(legacy.substr(legacy.size() - suffix.size()), suffix) << legacy;
+}
+
+TEST_F(RequestDispatcherTest, ShowVariablesListsSortedRowsThenEnd) {
+  const std::string all = Dispatch("SHOW VARIABLES\r\n");
+  const size_t count = variable_manager_->GetAllVariables().size();
+  EXPECT_EQ(all.rfind("OK VARIABLES " + std::to_string(count) + "\r\n", 0), 0U) << all;
+  EXPECT_EQ(all.substr(all.size() - 5), "END\r\n");
+
+  EXPECT_EQ(Dispatch("SHOW VARIABLES LIKE cache\r\n"), "OK VARIABLES 0\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("SHOW VARIABLES LIKE logging.l%\r\n"),
+            "OK VARIABLES 1\r\nlogging.level: info (mutable)\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("SHOW VARIABLES LIKE logging.%\r\n").rfind("OK VARIABLES 3\r\nlogging.file: ", 0), 0U);
+}
+
+TEST_F(RequestDispatcherTest, UnknownVariableIsNotFoundOnGetAndSet) {
+  EXPECT_EQ(Dispatch("GET no.such.variable\r\n"), "ERROR NOTFOUND Unknown variable: no.such.variable\r\n");
+  EXPECT_EQ(Dispatch("SET no.such.variable 1\r\n"), "ERROR NOTFOUND Unknown variable: no.such.variable\r\n");
+
+  const auto get = variable_manager_->GetVariable("no.such.variable");
+  const auto set = variable_manager_->SetVariable("no.such.variable", "1");
+  ASSERT_FALSE(get.has_value());
+  ASSERT_FALSE(set.has_value());
+  EXPECT_EQ(nvecd::utils::ClassifyErrorCode(get.error().code()), nvecd::utils::ErrorClass::kNotFound);
+  EXPECT_EQ(nvecd::utils::ClassifyErrorCode(set.error().code()), nvecd::utils::ErrorClass::kNotFound);
 }
 
 // ============================================================================
@@ -1613,7 +1656,7 @@ TEST_F(RequestDispatcherTest, EventVerbsMoveOneStatePerItem) {
   EXPECT_EQ(states[1].item_id, "item");
   EXPECT_EQ(states[1].score, 70);
   EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 700.0F);
-  EXPECT_EQ(Dispatch("TOP 1\r\n"), "OK RESULTS 1\r\nitem 70.0000\r\n");
+  EXPECT_EQ(Dispatch("TOP 1\r\n"), "OK RESULTS 1\r\nitem 70.0000\r\nEND\r\n");
 
   // ADD saturates at 100.
   ASSERT_EQ(Dispatch("EVENT u ADD item 90 timestamp=1002\r\n"), "OK EVENT\r\n");
@@ -1624,7 +1667,7 @@ TEST_F(RequestDispatcherTest, EventVerbsMoveOneStatePerItem) {
   ASSERT_EQ(Dispatch("EVENT u SET item 20 timestamp=1003\r\n"), "OK EVENT\r\n");
   EXPECT_EQ(event_store_->GetStates("u")[1].score, 20);
   EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 200.0F);
-  EXPECT_EQ(Dispatch("TOP 1\r\n"), "OK RESULTS 1\r\nitem 20.0000\r\n");
+  EXPECT_EQ(Dispatch("TOP 1\r\n"), "OK RESULTS 1\r\nitem 20.0000\r\nEND\r\n");
 
   // DEL takes the score to 0 and keeps the state.
   ASSERT_EQ(Dispatch("EVENT u DEL item timestamp=1004\r\n"), "OK EVENT\r\n");
@@ -1633,7 +1676,7 @@ TEST_F(RequestDispatcherTest, EventVerbsMoveOneStatePerItem) {
   EXPECT_EQ(states[1].item_id, "item");
   EXPECT_EQ(states[1].score, 0);
   EXPECT_FLOAT_EQ(co_index_->GetScore("item", "other"), 0.0F);
-  EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 1\r\nother 10.0000\r\n");
+  EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 1\r\nother 10.0000\r\nEND\r\n");
 }
 
 TEST_F(RequestDispatcherTest, NoOpEventWritesNoWalRecord) {
@@ -1679,7 +1722,7 @@ TEST_F(RequestDispatcherTest, CtxdelRetractsEverythingTheContextContributed) {
   ASSERT_EQ(Dispatch("EVENT u2 ADD a 3\r\n"), "OK EVENT\r\n");
   ASSERT_EQ(Dispatch("EVENT u2 ADD b 4\r\n"), "OK EVENT\r\n");
   ASSERT_FLOAT_EQ(co_index_->GetScore("a", "b"), 212.0F);
-  ASSERT_EQ(Dispatch("SIM a 5 mode=events\r\n"), "OK RESULTS 1\r\nb 212.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM a 5 mode=events\r\n"), "OK RESULTS 1\r\nb 212.0000\r\nEND\r\n");
 
   EXPECT_EQ(Dispatch("CTXDEL u1\r\n"), "OK CTXDEL\r\n");
 
@@ -1688,9 +1731,9 @@ TEST_F(RequestDispatcherTest, CtxdelRetractsEverythingTheContextContributed) {
   EXPECT_EQ(event_store_->GetStates("u2").size(), 2U);
   EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 12.0F);
   // The cached SIM row for "a" is dropped with the retraction.
-  EXPECT_EQ(Dispatch("SIM a 5 mode=events\r\n"), "OK RESULTS 1\r\nb 12.0000\r\n");
-  EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 2\r\nb 4.0000\r\na 3.0000\r\n");
-  EXPECT_EQ(Dispatch("REC u1 5 mode=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("SIM a 5 mode=events\r\n"), "OK RESULTS 1\r\nb 12.0000\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 2\r\nb 4.0000\r\na 3.0000\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("REC u1 5 mode=events\r\n"), "OK RESULTS 0\r\nEND\r\n");
 
   // The id is free again: a later event starts a fresh context.
   EXPECT_EQ(Dispatch("EVENT u1 ADD a 1\r\n"), "OK EVENT\r\n");
@@ -1884,11 +1927,11 @@ TEST_F(RequestDispatcherTest, RecReturnsRowsInSimFormat) {
   ASSERT_EQ(decayed_rows->results[0].item_id, "x_b");
   ASSERT_EQ(undecayed_rows->results[0].item_id, "x_a");  // tie broken by id: decay must change the order
 
-  EXPECT_EQ(Dispatch("REC u 5 mode=events\r\n"), "OK RESULTS 2\r\nx_b 8.0000\r\nx_a 2.0000\r\n");
+  EXPECT_EQ(Dispatch("REC u 5 mode=events\r\n"), "OK RESULTS 2\r\nx_b 8.0000\r\nx_a 2.0000\r\nEND\r\n");
 }
 
 TEST_F(RequestDispatcherTest, RecOfUnknownContextIsEmpty) {
-  EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\nEND\r\n");
 }
 
 TEST_F(RequestDispatcherTest, TopReturnsPopularityOrder) {
@@ -1896,8 +1939,8 @@ TEST_F(RequestDispatcherTest, TopReturnsPopularityOrder) {
   ASSERT_EQ(Dispatch("EVENT u1 ADD high 10\r\n"), "OK EVENT\r\n");
   ASSERT_EQ(Dispatch("EVENT u2 ADD mid 5\r\n"), "OK EVENT\r\n");
 
-  EXPECT_EQ(Dispatch("TOP 3\r\n"), "OK RESULTS 3\r\nhigh 10.0000\r\nmid 5.0000\r\nlow 1.0000\r\n");
-  EXPECT_EQ(Dispatch("TOP 3 exclude=high\r\n"), "OK RESULTS 2\r\nmid 5.0000\r\nlow 1.0000\r\n");
+  EXPECT_EQ(Dispatch("TOP 3\r\n"), "OK RESULTS 3\r\nhigh 10.0000\r\nmid 5.0000\r\nlow 1.0000\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("TOP 3 exclude=high\r\n"), "OK RESULTS 2\r\nmid 5.0000\r\nlow 1.0000\r\nEND\r\n");
 
   // DEBUG names the mode TOP actually ran, the label HTTP /top reports.
   ConnectionContext conn_ctx;
@@ -1911,14 +1954,14 @@ TEST_F(RequestDispatcherTest, ExcludeBypassesCache) {
   ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
   ASSERT_TRUE(co_index_->SetScore("query", "n2", 2.0F).has_value());
 
-  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\nEND\r\n");
   ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
-  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\nEND\r\n");
   const auto hits_before = cache_->GetStatistics().cache_hits;
   ASSERT_GT(hits_before, 0U);
 
   for (int run = 0; run < 2; ++run) {
-    EXPECT_EQ(Dispatch("SIM query 5 mode=events exclude=n1\r\n"), "OK RESULTS 1\r\nn2 2.0000\r\n");
+    EXPECT_EQ(Dispatch("SIM query 5 mode=events exclude=n1\r\n"), "OK RESULTS 1\r\nn2 2.0000\r\nEND\r\n");
   }
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
   EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
@@ -1929,31 +1972,33 @@ TEST_F(RequestDispatcherTest, ExplainBlockFollowsResults) {
   ASSERT_TRUE(co_index_->SetScore("query", "n2", 2.0F).has_value());
 
   const auto lines = SplitResponseLines(Dispatch("SIM query 5 mode=events explain=on\r\n"));
-  ASSERT_EQ(lines.size(), 6U);
+  ASSERT_EQ(lines.size(), 7U);
   EXPECT_EQ(lines[0], "OK RESULTS 2");
   EXPECT_EQ(lines[1], "n1 4.0000");
   EXPECT_EQ(lines[2], "n2 2.0000");
   EXPECT_EQ(lines[3], "# EXPLAIN 2");
   EXPECT_EQ(lines[4], "n1 event_score=4.0000 event_score_normalized=4.0000 event_weight=1.0000 vector_weight=0.0000");
   EXPECT_EQ(lines[5], "n2 event_score=2.0000 event_score_normalized=2.0000 event_weight=1.0000 vector_weight=0.0000");
+  EXPECT_EQ(lines[6], "END");
 
   // A context search names the seeds behind each row.
   ASSERT_EQ(Dispatch("EVENT u ADD seed_a 5\r\n"), "OK EVENT\r\n");
   ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
   const auto rec_lines = SplitResponseLines(Dispatch("REC u 5 mode=events explain=on\r\n"));
-  ASSERT_EQ(rec_lines.size(), 4U);
+  ASSERT_EQ(rec_lines.size(), 5U);
   EXPECT_EQ(rec_lines[1], "x_a 10.0000");
   EXPECT_EQ(rec_lines[2], "# EXPLAIN 1");
   EXPECT_EQ(rec_lines[3],
             "x_a event_score=10.0000 event_score_normalized=10.0000 event_weight=1.0000 vector_weight=0.0000 "
             "seeds=seed_a");
+  EXPECT_EQ(rec_lines[4], "END");
 }
 
 TEST_F(RequestDispatcherTest, ExplainBlockIsEmittedForZeroRows) {
-  EXPECT_EQ(Dispatch("REC nobody 5 explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n");
+  EXPECT_EQ(Dispatch("REC nobody 5 explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\nEND\r\n");
 
   // An unknown id is an empty result with an empty block.
-  EXPECT_EQ(Dispatch("SIM ghost 5 mode=vectors explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n");
+  EXPECT_EQ(Dispatch("SIM ghost 5 mode=vectors explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\nEND\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ExplainBypassesCache) {
@@ -1966,7 +2011,7 @@ TEST_F(RequestDispatcherTest, ExplainBypassesCache) {
   EXPECT_EQ(cache_->GetStatistics().cache_hits, 0U);
 
   // The same query without explain is cached, so the bypass above is the option's doing.
-  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 1\r\nn1 4.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 1\r\nn1 4.0000\r\nEND\r\n");
   EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
 }
 
@@ -1981,7 +2026,7 @@ TEST_F(RequestDispatcherTest, DiversifiedEntryIsInvalidatedByMetaset) {
 
   const std::string request = "SIM query 5 mode=vectors diversify=brand:1\r\n";
   const std::string warm = Dispatch(request);
-  ASSERT_EQ(SplitResponseLines(warm).size(), 3U) << warm;  // a1 and b1: one row per brand
+  ASSERT_EQ(SplitResponseLines(warm).size(), 4U) << warm;  // header, a1 and b1 (one row per brand), END
   ASSERT_EQ(Dispatch(request), warm);
   const auto hits_warm = cache_->GetStatistics().cache_hits;
   ASSERT_GT(hits_warm, 0U);
@@ -1990,7 +2035,7 @@ TEST_F(RequestDispatcherTest, DiversifiedEntryIsInvalidatedByMetaset) {
   ASSERT_EQ(Dispatch("METASET a2 brand:z\r\n"), "OK METASET\r\n");
   const std::string after = Dispatch(request);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_warm);
-  EXPECT_EQ(SplitResponseLines(after).size(), 4U) << after;  // a1, a2, b1
+  EXPECT_EQ(SplitResponseLines(after).size(), 5U) << after;  // header, a1, a2, b1, END
 }
 
 TEST_F(RequestDispatcherTest, RecAndTopAreNeverCached) {
@@ -1998,7 +2043,7 @@ TEST_F(RequestDispatcherTest, RecAndTopAreNeverCached) {
   ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
 
   for (int run = 0; run < 2; ++run) {
-    EXPECT_EQ(Dispatch("REC u 5 mode=events\r\n"), "OK RESULTS 1\r\nx_a 10.0000\r\n");
+    EXPECT_EQ(Dispatch("REC u 5 mode=events\r\n"), "OK RESULTS 1\r\nx_a 10.0000\r\nEND\r\n");
     EXPECT_NE(Dispatch("TOP 3\r\n").find("OK RESULTS"), std::string::npos);
   }
   EXPECT_EQ(cache_->GetStatistics().current_entries, 0U);
@@ -2020,4 +2065,7 @@ TEST_F(RequestDispatcherTest, DebugBlockFollowsExplainBlock) {
   EXPECT_EQ(results_at, 0U);
   EXPECT_LT(results_at, explain_at);
   EXPECT_LT(explain_at, debug_at);
+  ASSERT_GE(response.size(), 5U);
+  EXPECT_EQ(response.substr(response.size() - 5), "END\r\n") << response;
+  EXPECT_LT(debug_at, response.size() - 5);
 }

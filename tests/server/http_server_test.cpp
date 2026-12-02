@@ -1926,7 +1926,7 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
 
   // The accepting side of the same options answers on both surfaces.
   EXPECT_EQ(dispatcher.Dispatch("REC u 5 events_norm=popularity fusion_method=rrf explore=0.1:5\r\n", conn),
-            "OK RESULTS 0\r\n# EXPLORE 0\r\n");
+            "OK RESULTS 0\r\n# EXPLORE 0\r\nEND\r\n");
   auto ok = client_->Post("/rec",
                           json({{"ctx", "u"},
                                 {"top_k", 5},

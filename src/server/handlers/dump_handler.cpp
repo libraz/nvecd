@@ -33,6 +33,7 @@
 #include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
 #include "utils/path_utils.h"
+#include "utils/response_words.h"
 #include "utils/structured_log.h"
 #include "vectors/vector_store.h"
 
@@ -506,14 +507,14 @@ utils::Expected<std::string, utils::Error> HandleDumpInfo(const std::string& dum
   }
 
   std::ostringstream result;
-  result << "OK DUMP_INFO " << resolved_path << "\r\n";
+  result << utils::kOkPrefix << utils::kReplyDumpInfo << ' ' << resolved_path << "\r\n";
   result << "version: " << info.version << "\r\n";
   result << "stores: " << info.store_count << "\r\n";
   result << "flags: " << info.flags << "\r\n";
   result << "file_size: " << info.file_size << "\r\n";
   result << "timestamp: " << info.timestamp << "\r\n";
   result << "has_statistics: " << (info.has_statistics ? "true" : "false") << "\r\n";
-  result << "END\r\n";
+  result << utils::kEndLine << "\r\n";
 
   return result.str();
 }
@@ -521,7 +522,9 @@ utils::Expected<std::string, utils::Error> HandleDumpInfo(const std::string& dum
 utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx) {
   if (ctx.fork_snapshot_writer == nullptr) {
     // No fork writer — return idle status
-    return std::string("OK DUMP_STATUS\r\nstatus: idle\r\nEND\r\n");
+    std::ostringstream idle;
+    idle << utils::kOkPrefix << utils::kReplyDumpStatus << "\r\nstatus: idle\r\n" << utils::kEndLine << "\r\n";
+    return idle.str();
   }
 
   // Reap any finished child
@@ -530,7 +533,7 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
   auto status = ctx.fork_snapshot_writer->GetStatus();
 
   std::ostringstream result;
-  result << "OK DUMP_STATUS\r\n";
+  result << utils::kOkPrefix << utils::kReplyDumpStatus << "\r\n";
 
   switch (status.status) {
     case storage::SnapshotStatus::kIdle:
@@ -558,7 +561,7 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
       break;
   }
 
-  result << "END\r\n";
+  result << utils::kEndLine << "\r\n";
   return result.str();
 }
 

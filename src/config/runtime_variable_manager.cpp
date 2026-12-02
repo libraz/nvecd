@@ -188,7 +188,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   // Check if variable exists
   auto var_iter = kVariableMutability.find(canonical_name);
   if (var_iter == kVariableMutability.end()) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Unknown variable: " + variable_name));
+    return MakeUnexpected(MakeError(ErrorCode::kNotFound, "Unknown variable: " + variable_name));
   }
 
   // Check if variable is mutable
@@ -296,7 +296,7 @@ Expected<std::string, Error> RuntimeVariableManager::GetVariable(const std::stri
   std::shared_lock lock(mutex_);
   const auto canonical_name = CanonicalVariableName(variable_name);
   if (kVariableMutability.find(canonical_name) == kVariableMutability.end()) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Unknown variable: " + variable_name));
+    return MakeUnexpected(MakeError(ErrorCode::kNotFound, "Unknown variable: " + variable_name));
   }
   auto value = GetVariableInternal(canonical_name);
   if (!value) {
@@ -330,6 +330,10 @@ std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(cons
 bool RuntimeVariableManager::IsMutable(const std::string& variable_name) {
   auto var_iter = kVariableMutability.find(CanonicalVariableName(variable_name));
   return (var_iter != kVariableMutability.end()) && var_iter->second;
+}
+
+std::string RuntimeVariableManager::CanonicalName(const std::string& variable_name) {
+  return CanonicalVariableName(variable_name);
 }
 
 void RuntimeVariableManager::SetCacheController(cache::SimilarityCacheController* controller) {

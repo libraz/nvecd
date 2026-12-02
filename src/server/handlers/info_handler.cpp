@@ -22,6 +22,7 @@
 #include "storage/wal.h"
 #include "utils/memory_utils.h"
 #include "utils/number_format.h"
+#include "utils/response_words.h"
 #include "vectors/vector_store.h"
 #include "version.h"
 
@@ -134,7 +135,7 @@ void RecordCompletedSnapshot(const HandlerContext& ctx, const storage::SnapshotR
 utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx) {
   std::ostringstream oss;
 
-  oss << "OK INFO\n\n";
+  oss << utils::kOkPrefix << utils::kReplyInfo << "\n\n";
 
   // Server section
   oss << "# Server\n";
@@ -218,7 +219,7 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
   oss << "snapshot_last_duration_ms: " << maintenance.snapshot_last_duration_ms << "\n";
   oss << "\n";
   oss << FormatReplicationSection(GatherReplicationStatus(ctx));
-  oss << "END\r\n";
+  oss << utils::kEndLine << "\r\n";
 
   return oss.str();
 }

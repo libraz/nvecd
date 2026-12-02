@@ -144,12 +144,10 @@ TEST(NvecdCliTest, OneShotSecretAuthAndCommandUseOneConnection) {
   std::filesystem::remove_all(directory);
 }
 
-TEST(NvecdCliTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
-  // DEBUG mode changes how the next SIM response is framed: the CLI waits for a
-  // "# DEBUG <n>" block after the result rows. Latching the mode on a refused
-  // DEBUG ON makes it wait for a block the server never sends, so the next
-  // search stalls until the receive deadline instead of printing its results.
-  nvecd::testing::CannedResponseServer server({"(error) debug refused\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n"});
+TEST(NvecdCliTest, ARefusedDebugCommandLeavesTheNextSearchReadable) {
+  // Framing comes from each reply's first line, so a refused DEBUG ON cannot
+  // make the next search wait for a block; it prints its results at once.
+  nvecd::testing::CannedResponseServer server({"(error) debug refused\r\n", "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run =
@@ -161,7 +159,8 @@ TEST(NvecdCliTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
 
 TEST(NvecdCliTest, DebugBlockAfterSearchResultsIsPrintedVerbatim) {
   nvecd::testing::CannedResponseServer server(
-      {"OK DEBUG_ON\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 2\r\nvector_score: 0.5\r\nevent_score: 0.25\r\n"});
+      {"OK DEBUG_ON\r\n",
+       "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 2\r\nvector_score: 0.5\r\nevent_score: 0.25\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run =
@@ -175,9 +174,10 @@ TEST(NvecdCliTest, DebugBlockAfterSearchResultsIsPrintedVerbatim) {
 
 TEST(NvecdCliTest, PrintsTheExploreBlock) {
   nvecd::testing::CannedResponseServer server({
-      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=2\r\n# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n",
-      "OK RESULTS 0\r\n# EXPLORE 0\r\n",
-      "OK RESULTS 1\r\npopular 12.5\r\n",
+      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=2\r\n# EXPLORE 2\r\ncold1 0.61\r\ncold2 "
+      "0.4\r\nEND\r\n",
+      "OK RESULTS 0\r\n# EXPLORE 0\r\nEND\r\n",
+      "OK RESULTS 1\r\npopular 12.5\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
@@ -215,28 +215,55 @@ TEST(NvecdCliTest, HelpListsTheRankingOptions) {
   EXPECT_NE(run.output.find("      [explore=<ratio>:<max_popularity>]\n"), std::string::npos) << run.output;
 }
 
-TEST(NvecdCliTest, DebugStateTracksRepliesAcrossWhitespaceVariantsAndCommands) {
+TEST(NvecdCliTest, DebugStateDoesNotChangeFramingAcrossWhitespaceVariantsAndCommands) {
+  // A search reply is read whole with or without a DEBUG block, whatever DEBUG
+  // spelling came before, and the reply after it is unaffected.
   nvecd::testing::CannedResponseServer server({
       "OK DEBUG_ON\r\n",
-      "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 1\r\nmode: vectors\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 1\r\nmode: vectors\r\nEND\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n",
       "OK DEBUG_OFF\r\n",
-      "OK RESULTS 1\r\nitem 0.9000\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 1\r\nmode: popularity\r\nEND\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n",
+      "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
-  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
-                                "DEBUG\tON\nSIM item 1 mode=vectors\nDEBUG  OFF\nSIM item 1 mode=vectors\n");
+  const CliRun run =
+      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
+                 "DEBUG\tON\nSIM item 1 mode=vectors\nSIM item 1 mode=vectors\nDEBUG  OFF\nSIM item 1 mode=vectors\n"
+                 "TOP 1\nREC reader 1\n");
 
   EXPECT_EQ(run.output.find("SERVER_TIMEOUT"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("Debug mode enabled"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("Debug mode disabled"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("mode: vectors"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("mode: popularity"), std::string::npos) << run.output;
   constexpr std::string_view kResultLine = "item (score: 0.9)";
-  const size_t first_result = run.output.find(kResultLine);
-  ASSERT_NE(first_result, std::string::npos) << run.output;
-  EXPECT_NE(run.output.find(kResultLine, first_result + kResultLine.size()), std::string::npos) << run.output;
+  size_t found = 0;
+  for (size_t at = run.output.find(kResultLine); at != std::string::npos;
+       at = run.output.find(kResultLine, at + kResultLine.size())) {
+    ++found;
+  }
+  EXPECT_EQ(found, 5U) << run.output;
+  EXPECT_EQ(run.output.find("Invalid search response"), std::string::npos) << run.output;
+  EXPECT_EQ(server.Commands().size(), 7U);
+}
+
+TEST(NvecdCliTest, SearchPrintingFollowsTheReplyNotTheCommand) {
+  // A RESULTS reply is printed as a search whichever command produced it, and
+  // the END line is not printed.
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nEND 0.5\r\nEND\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "INFO"});
+  EXPECT_EQ(run.exit_code, 0) << run.output;
+  EXPECT_NE(run.output.find("(1 results)\n1) END (score: 0.5)\n"), std::string::npos) << run.output;
+  EXPECT_EQ(run.output.find("\nEND\n"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, MalformedSearchResultHasNonzeroExitStatus) {
-  nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nitem not-a-score\r\n"});
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 1\r\nitem not-a-score\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "SIMV", "1", "0.5"});
@@ -330,7 +357,7 @@ TEST(NvecdCliTest, InteractiveSessionExitsWhenTheServerClosesMidResponse) {
 
 TEST(NvecdCliTest, DumpInfoPrintsTheWholeBlockAndTheNextReplyStaysAligned) {
   nvecd::testing::CannedResponseServer server(
-      {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK RESULTS 1\r\nitem 0.9000\r\n"});
+      {"OK DUMP_INFO /tmp/snap.dmp\r\nversion: 1\r\nstores: 3\r\nEND\r\n", "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
@@ -338,6 +365,27 @@ TEST(NvecdCliTest, DumpInfoPrintsTheWholeBlockAndTheNextReplyStaysAligned) {
 
   EXPECT_NE(run.output.find("stores: 3"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("item (score: 0.9)"), std::string::npos) << run.output;
+}
+
+TEST(NvecdCliTest, HelpNamesFilepathArguments) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
+  EXPECT_NE(run.output.find("  CONFIG VERIFY <filepath>           - Validate a configuration file\n"),
+            std::string::npos)
+      << run.output;
+  EXPECT_NE(run.output.find("  DUMP SAVE [filepath]               - Save snapshot to disk\n"), std::string::npos)
+      << run.output;
+  EXPECT_NE(run.output.find("  DUMP LOAD <filepath>               - Load snapshot from disk\n"), std::string::npos)
+      << run.output;
+  EXPECT_NE(run.output.find("  DUMP VERIFY <filepath>             - Verify snapshot integrity\n"), std::string::npos)
+      << run.output;
+  EXPECT_NE(run.output.find("  DUMP INFO <filepath>               - Show snapshot metadata\n"), std::string::npos)
+      << run.output;
+  EXPECT_EQ(run.output.find("<filename>"), std::string::npos) << run.output;
+  EXPECT_EQ(run.output.find("[filename]"), std::string::npos) << run.output;
+  EXPECT_EQ(run.output.find("<file>"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, HelpListsReplicationCommands) {
@@ -355,7 +403,7 @@ TEST(NvecdCliTest, ReplicationStatusPrintsTheWholeSectionAndTheNextReplyStaysAli
   nvecd::testing::CannedResponseServer server(
       {"OK REPLICATION\n\n# Replication\nrole: primary\n"
        "replica0:addr=10.0.0.2:7001,state=streaming,acked_sequence=4,lag_records=0,lag_ms=0\nEND\r\n",
-       "OK RESULTS 1\r\nitem 0.9000\r\n"});
+       "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},

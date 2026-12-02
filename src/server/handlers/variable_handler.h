@@ -18,7 +18,7 @@ namespace nvecd::server::handlers {
  * @param manager RuntimeVariableManager instance
  * @param variable_name Variable name (e.g., "logging.level")
  * @param value New value
- * @return Response string or error
+ * @return "OK SET" or error
  */
 utils::Expected<std::string, utils::Error> HandleSet(config::RuntimeVariableManager* manager,
                                                      const std::string& variable_name, const std::string& value);
@@ -26,8 +26,10 @@ utils::Expected<std::string, utils::Error> HandleSet(config::RuntimeVariableMana
 /**
  * @brief Handle SHOW VARIABLES command
  * @param manager RuntimeVariableManager instance
- * @param pattern Optional LIKE pattern filter
- * @return Response string or error
+ * @param pattern Optional LIKE pattern over the whole name: '%' matches any run, '_' one
+ *        character, ASCII case-insensitive; empty lists every variable
+ * @return "OK VARIABLES <n>", one "<name>: <value> (mutable|immutable)" line per match
+ *         sorted by name, then "END"; or error
  */
 utils::Expected<std::string, utils::Error> HandleShowVariables(config::RuntimeVariableManager* manager,
                                                                const std::string& pattern = "");
@@ -36,7 +38,7 @@ utils::Expected<std::string, utils::Error> HandleShowVariables(config::RuntimeVa
  * @brief Handle GET command (single variable)
  * @param manager RuntimeVariableManager instance
  * @param variable_name Variable name
- * @return Response string or error
+ * @return The SHOW VARIABLES reply holding the one variable, or error
  */
 utils::Expected<std::string, utils::Error> HandleGet(config::RuntimeVariableManager* manager,
                                                      const std::string& variable_name);

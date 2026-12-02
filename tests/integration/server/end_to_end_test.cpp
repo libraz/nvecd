@@ -168,7 +168,7 @@ TEST_F(EndToEndTest, Sim_Fusion) {
 TEST_F(EndToEndTest, Sim_UnknownId_IsEmptyInEveryMode) {
   TcpClient client("127.0.0.1", port_);
   for (const char* mode : {"events", "vectors", "fusion"}) {
-    EXPECT_EQ(client.SendCommand(std::string("SIM nonexistent 10 mode=") + mode), "OK RESULTS 0\r\n") << mode;
+    EXPECT_EQ(client.SendCommand(std::string("SIM nonexistent 10 mode=") + mode), "OK RESULTS 0\r\nEND\r\n") << mode;
   }
 }
 
@@ -278,15 +278,17 @@ TEST_F(EndToEndTest, DebugOn_Off) {
 
 TEST_F(EndToEndTest, SetGet_Variable) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("SET cache.ttl_seconds 60"), "+OK\r\n");
-  EXPECT_EQ(client.SendCommand("GET cache.ttl_seconds"), "$2\r\n60\r\n");
+  EXPECT_EQ(client.SendCommand("SET cache.ttl_seconds 60"), "OK SET\r\n");
+  EXPECT_EQ(client.SendCommand("GET cache.ttl_seconds"),
+            "OK VARIABLES 1\r\ncache.ttl_seconds: 60 (mutable)\r\nEND\r\n");
 }
 
 TEST_F(EndToEndTest, ShowVariables) {
   TcpClient client("127.0.0.1", port_);
   auto resp = client.SendCommand("SHOW VARIABLES");
-  // Returns array format: *N\r\n...
-  EXPECT_EQ(resp.rfind('*', 0), 0U);
+  EXPECT_EQ(resp.rfind("OK VARIABLES ", 0), 0U) << resp;
+  EXPECT_NE(resp.find("\r\ncache.ttl_seconds: "), std::string::npos) << resp;
+  EXPECT_EQ(resp.compare(resp.size() - 5, 5, "END\r\n"), 0);
 }
 
 // ---------------------------------------------------------------------------

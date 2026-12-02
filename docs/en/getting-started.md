@@ -71,6 +71,7 @@ An item that has never appeared in an event has no entry in the index at all:
 OK RESULTS 2\r\n
 flange 9500.0000\r\n
 gasket 8000.0000\r\n
+END\r\n
 ```
 
 Scores are always rendered with four decimal places on the wire. The CLI reprints them at the shell's default float precision, which is why the block above shows `9500` and the wire shows `9500.0000`.

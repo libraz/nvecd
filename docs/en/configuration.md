@@ -494,7 +494,7 @@ END
 
 `GET /config` over HTTP returns a much narrower summary — bind addresses, ports, the password and the CIDR list itself are all withheld — so operational introspection belongs on the TCP surface. Both are described in [protocol.md](./protocol.md) and [http-api.md](./http-api.md).
 
-`CONFIG VERIFY <file>` validates another file without applying it. The path is resolved inside the directory the running configuration came from, or inside `snapshot.dir` for a server started without a configuration file, and anything outside that root is refused.
+`CONFIG VERIFY <filepath>` validates another file without applying it. The path is resolved inside the directory the running configuration came from, or inside `snapshot.dir` for a server started without a configuration file, and anything outside that root is refused.
 
 ## Changing configuration at runtime
 
@@ -515,14 +515,15 @@ Every other key on this page is readable through `GET` and `SHOW VARIABLES` but 
 
 ```text
 > SET cache.ttl_seconds 600
-+OK
+OK SET
 
 > SET logging.level debug
-+OK
+OK SET
 
 > GET cache.enabled
-$4
-true
+OK VARIABLES 1
+cache.enabled: true (mutable)
+END
 ```
 
 Booleans accept `true`/`false`, `on`/`off`, `1`/`0` and `yes`/`no`, and are stored canonically as `true` or `false`, so a value written with an alias reads back in the canonical spelling. `SHOW VARIABLES LIKE <prefix>%` lists names with their values and mutability. The `performance.` prefix is also accepted as `perf.` on input, but introspection always reports `performance.`.

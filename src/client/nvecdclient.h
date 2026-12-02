@@ -28,22 +28,22 @@ namespace detail {
 /**
  * @brief Determine whether a received response is complete (framing).
  *
- * The nvecd wire protocol uses line-delimited text responses. Most responses
- * are a single line terminated by a newline. Search commands, however, send a
- * multi-line response framed by a header:
+ * The nvecd wire protocol uses line-delimited text responses. The first line
+ * decides the framing: "OK <WORD> ..." with WORD in utils::kMultiLineReplyWords,
+ * or a bare "+OK", opens a reply that runs up to the first line that is exactly
+ * "END"; every other reply is that one line. A search reply, for example:
  *
  * @code
  *   OK RESULTS <count>\r\n
  *   <id1> <score1>\r\n
  *   ...
  *   <idN> <scoreN>\r\n
+ *   END\r\n
  * @endcode
  *
  * A single recv() may return only part of a response or several responses at
- * once. The shared parser understands result counts, RESP bulk lengths and
- * arrays, END-terminated administrative responses, and DEBUG result blocks.
- * It returns the exact byte length of the first complete response so trailing
- * bytes remain available for the next command.
+ * once. The returned length covers exactly the first complete response so
+ * trailing bytes remain available for the next command.
  *
  * @param buffer Accumulated bytes received so far.
  * @return true if @p buffer contains at least one complete response.

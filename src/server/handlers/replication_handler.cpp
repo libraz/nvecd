@@ -14,6 +14,7 @@
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
 #include "server/refusals.h"
+#include "utils/response_words.h"
 
 namespace nvecd::server::handlers {
 
@@ -298,7 +299,10 @@ utils::Expected<std::string, utils::Error> HandleReplicationStatus(const Handler
   if (ctx.replication == nullptr) {
     return utils::MakeUnexpected(ControlFailure(NotEnabled()));
   }
-  return "OK REPLICATION\n\n" + FormatReplicationSection(ctx.replication->GetStatus()) + "END\r\n";
+  std::ostringstream oss;
+  oss << utils::kOkPrefix << utils::kReplyReplication << "\n\n"
+      << FormatReplicationSection(ctx.replication->GetStatus()) << utils::kEndLine << "\r\n";
+  return oss.str();
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContext& ctx, const std::string& host,

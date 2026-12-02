@@ -631,7 +631,7 @@ TEST(FeedRecovery, RankingOptionsAnswerTheSameAfterRestart) {
     }
 
     // Raw, hub (3) leads niche (2); normalized, niche 2 / sqrt(3 * 2) leads hub 3 / sqrt(3 * 8).
-    ASSERT_EQ(a.Dispatch(requests[0]), "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\n");
+    ASSERT_EQ(a.Dispatch(requests[0]), "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\nEND\r\n");
     std::vector<std::string> live;
     for (const auto& request : requests) {
       live.push_back(a.Dispatch(request));

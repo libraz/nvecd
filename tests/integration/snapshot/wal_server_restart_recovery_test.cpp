@@ -236,7 +236,7 @@ TEST(WalServerRestartRecovery, SnapshotPlusWalTailRecoveredOnRestart) {
       // Every record at or below the checkpoint was applied zero times.
       const std::string info = client.SendCommand("INFO");
       EXPECT_NE(info.find("wal_replay_records_skipped: 0"), std::string::npos) << info;
-      EXPECT_EQ(client.SendCommand("SIM item_d 10 mode=vectors"), "OK RESULTS 0\r\n");
+      EXPECT_EQ(client.SendCommand("SIM item_d 10 mode=vectors"), "OK RESULTS 0\r\nEND\r\n");
     }
 
     server.Stop();
@@ -328,7 +328,7 @@ TEST(WalServerRestartRecovery, LoggedVecdelOfAbsentVectorRecoversWithoutAGapRepo
   ASSERT_EQ(recovered.size(), 3U) << "restart over a VECDEL of an absent vector failed";
   EXPECT_NE(recovered[0].find("wal_replay_records_skipped: 0"), std::string::npos) << recovered[0];
   EXPECT_NE(recovered[0].find("vector_count: 0"), std::string::npos) << recovered[0];
-  EXPECT_EQ(recovered[1], "OK RESULTS 0\r\n");
+  EXPECT_EQ(recovered[1], "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(recovered[2], "OK VECDEL\r\n");
 
   fs::remove_all(root);

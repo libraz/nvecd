@@ -80,7 +80,7 @@ class ErrorClassE2E : public NvecdTestFixture {
 
     // A fixed dimension for ARG, a deleted id for GONE and an unreadable snapshot for CORRUPT.
     TcpClient setup("127.0.0.1", port_);
-    ASSERT_EQ(setup.SendCommand(std::string("AUTH ") + kPassword), "+OK\r\n");
+    ASSERT_EQ(setup.SendCommand(std::string("AUTH ") + kPassword), "OK AUTH\r\n");
     ASSERT_EQ(setup.SendCommand("VECSET pinned 1.0 0.0 0.0"), "OK VECSET\r\n");
     ASSERT_EQ(setup.SendCommand("EVENT c ADD gone 1"), "OK EVENT\r\n");
     ASSERT_EQ(setup.SendCommand("ITEMDEL gone"), "OK ITEMDEL\r\n");
@@ -93,7 +93,7 @@ class ErrorClassE2E : public NvecdTestFixture {
   std::unique_ptr<TcpClient> Tcp(bool credentials = true) {
     auto client = std::make_unique<TcpClient>("127.0.0.1", port_);
     if (credentials) {
-      EXPECT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "+OK\r\n");
+      EXPECT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "OK AUTH\r\n");
     }
     return client;
   }
