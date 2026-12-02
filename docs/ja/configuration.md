@@ -14,14 +14,17 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 | フラグ | 意味 |
 |---|---|
-| `-c`、`--config <file>` | 設定ファイルのパス |
-| `-t`、`--config-test` | ファイルを検証し、要約を表示して終了する |
+| `-c <file>`、`--config <file>`、`--config=<file>` | 設定ファイルのパス |
+| `-t`、`--config-test` | ファイルを検証し、設定を表示して終了する |
+| `--standby` | 接続先のないレプリカとして起動する（[replication.md](./replication.md) を参照） |
 | `-h`、`--help` | 使い方を表示して終了する |
 | `-v`、`--version` | バージョンを表示して終了する |
 
-パスは位置引数としても渡せます。設定ファイルを 2 つ与えるとエラーになります。ファイルをまったく指定せずに起動した場合、サーバーは以下の表に示す組み込みの既定値で動作しますが、例外が 1 つあります。`network.allow_cidrs` は空の全拒否リストではなく `["127.0.0.1/32"]` になるため、ファイルなしで起動したサーバーはローカルのクライアントだけを受け付けます。ファイルなしの `--config-test` はエラーです。
+パスは位置引数としても渡せます。設定ファイルを 2 つ与えるとエラーになります。ファイルをまったく指定せずに起動した場合、サーバーは以下の表に示す組み込みの既定値で動作するため、ローカルのクライアントだけを受け付けます（`network.allow_cidrs` の既定値は `["127.0.0.1/32"]` です）。ファイルなしの `--config-test` はエラーです。
 
-`examples/config.yaml` は同じスキーマから描画されており、`network.allow_cidrs` が例の値 `["127.0.0.1/32"]` を示すのを除いて、すべてのキーを既定値のまま載せています。
+コマンドラインの誤りは stderr に 1 行を出力し、終了ステータス 2 で終了します。`nvecd: unknown option '<arg>' (see nvecd --help)`、`nvecd: option '<arg>' requires a file path (see nvecd --help)`、`nvecd: more than one configuration file given (see nvecd --help)`、そしてファイルなしの `-t` では `nvecd: option '<arg>' requires a configuration file (see nvecd --help)` です。ファイルの読み込み、解析、検証に失敗した場合の終了ステータスは 1 で、サーバーの起動中に起きた失敗もすべて同じです。その場合は stderr に `Error: <message>` を出力します。たとえば `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied` です。
+
+`examples/config.yaml` は同じスキーマから描画されており、すべてのキーを既定値のまま載せています。
 
 ## 検証の流れ
 
@@ -102,7 +105,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 | `max_top_k` | int | 1000 | 類似検索で許可する結果件数の上限 (1-10000) |
 | `fusion_vector_weight` | float | 0.6 | fusion モードにおけるベクトル類似度成分の重み (0.0-1.0) |
 | `fusion_event_weight` | float | 0.4 | fusion モードにおける共起成分の重み (0.0-1.0) |
-| `sample_size` | int | 10000 | 近似検索のランダムサンプリング件数。サンプリングは生存しているベクトルがこの値の 2 倍を超え、かつクエリに filter が無い場合にのみ有効になる（0 = サンプリングしない）。上限は、その比較に使う 32 ビットカウンタ内に 2 倍した値が収まる最大値 (0-2147483647) |
+| `sample_size` | int | 0 | 近似検索のランダムサンプリング件数。サンプリングは生存しているベクトルがこの値の 2 倍を超え、かつクエリに filter が無い場合にのみ有効になる（0 = サンプリングしない）。上限は、その比較に使う 32 ビットカウンタ内に 2 倍した値が収まる最大値 (0-2147483647) |
 | `ivf_nlist` | int | 256 | IVF 索引のボロノイセル（クラスタ）数（0 = 自動で sqrt(n)） (0-65536) |
 | `ivf_nprobe` | int | 8 | クエリ時に探索するクラスタ数 (1-65536) |
 | `ivf_train_threshold` | int | 10000 | IVF 索引を自動学習するまでに必要な最小ベクトル数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (1-4294967295) |
@@ -126,7 +129,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 - HNSW 系のキーは `index_type: hnsw` のときにだけ検証されます。`hnsw_m` は 2 以上、2 つの `ef` はどちらも 0 より大きい必要があります。
 - `fusion_vector_weight` と `fusion_event_weight` は独立した 2 つの数値であり、ひとつの配分を分け合う関係ではありません。合計が 1 になる必要はありません。両方を 0 にすることはできません。統合検索に順位付けの根拠がなくなるため、検証で拒否されます。
 
-`sample_size` がサンプリングを始めるのはフィルタのない走査だけで、しかも生存しているベクトル（削除済みの行は数えません）がその値の 2 倍を超えた場合に限ります。flat の経路では `filter=` 付きのクエリは全行を走査します。準備のできた ANN 索引があれば、索引から答えます。[vector-search.md](./vector-search.md) を参照してください。
+`sample_size` の既定値は 0 なので、flat の走査はコーパスの大きさによらず厳密で、サンプリングは任意に有効にするものです。正の値を設定したときにサンプリングを始めるのはフィルタのない走査だけで、しかも生存しているベクトル（削除済みの行は数えません）がその値の 2 倍を超えた場合に限ります。flat の経路では `filter=` 付きのクエリは全行を走査します。準備のできた ANN 索引があれば、索引から答えます。[vector-search.md](./vector-search.md) を参照してください。
 
 `hnsw_max_elements` は起動時に確保されます。上限の 10,000,000 は単純な容量の上限です。索引はスナップショットから読むのではなく、読み込み時にベクトルストアから再構築されるため、ローダーによる制約はありません。
 
@@ -145,6 +148,8 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- END GENERATED: options snapshot -->
 
 `interval_sec` と `retain` は負であってはならず、`mode` は 2 つの値のいずれかである必要があります。
+
+起動時にサーバーは `dir` が存在しなければ親ディレクトリごと作成し、作成した各ディレクトリのモードは `0700` です。すでに存在するディレクトリのモードは変更しません。そのうえで書き込めることを確かめます。どちらかに失敗すると起動を中止し、`Error: snapshot.dir <path>: <reason>` を出力して終了ステータス 1 で終了します。たとえば `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied` です。
 
 `default_filename` はクライアントが渡したパスとまったく同じように検証されるため、絶対パスやディレクトリから逃げる名前は `dir` に対して解決されるのではなく拒否されます。値が空の場合はタイムスタンプ付きの名前にフォールバックします。`retain` は名前で選びます。数えて刈り取るのは `dir` 内の `auto_*.nvec` という名前、つまりスケジューラが書く名前のファイルだけなので、明示的な `DUMP SAVE` が作ったファイルは、そうした名前を付けない限り削除されません。
 
@@ -193,7 +198,7 @@ api:
     port: 8080
 ```
 
-HTTP の `/info` と `GET /config` の `tcp_enabled` は、このキーの値を報告します。Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enabled` と `api.http.enabled` を false のままにします。`nvecd-cli -s <path>` は、`nc -U` と同じくソケット経由で接続します。
+Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enabled` と `api.http.enabled` を false のままにします。`nvecd-cli -s <path>` は、`nc -U` と同じくソケット経由で接続します。
 
 ### `api.http`
 
@@ -238,17 +243,19 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 <!-- BEGIN GENERATED: options network -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `allow_cidrs` | list | [] | 接続を許可する CIDR のリスト（空 = すべて拒否） |
+| `allow_cidrs` | list | ["127.0.0.1/32"] | 接続を許可する CIDR のリスト（空 = すべて拒否） |
 | `monitoring_allow_cidrs` | list | [] | HTTP のヘルスプローブと /metrics だけに接続を許可する CIDR のリスト（空 = なし） |
 <!-- END GENERATED: options network -->
 
-このリストはフェイルクローズです。空のリストはすべてのアドレスを拒否するため、これを省いた構成は TCP も HTTP もいっさい受け付けません。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナーとすべての HTTP ルートに適用され、Unix ソケットには適用されません。
+このリストの既定値は `["127.0.0.1/32"]` で、設定ファイルの有無によりません。そのため、リストにほかの範囲を載せるまで、サーバーはローカルのクライアントだけを受け付けます。検査はフェイルクローズで、明示的な空のリスト（`allow_cidrs: []`）はすべてのアドレスを拒否しますが、サーバーは起動します。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナーとすべての HTTP ルートに適用され、Unix ソケットには適用されません。
 
-リストが空で、TCP か HTTP のリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否した接続やリクエストには理由 `allow_cidrs_empty` を付けます。設定ファイルなしで起動したサーバーだけは、このリストを埋めます。許可されるのは `127.0.0.1/32` のみです。
+リストが空で、TCP か HTTP のリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否した接続やリクエストには理由 `allow_cidrs_empty` を付けます。
 
-`monitoring_allow_cidrs` が許可するのは 5 つの HTTP ルートだけです。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` です。このリストに入っていて `allow_cidrs` に入っていないアドレスには、それ以外のすべてのルートで `403` を返します。リストは既定で空で、検査は fail-closed です。TCP ポートと Unix ソケットは、このリストを参照しません。エントリの検証は `allow_cidrs` と同じで、起動時の警告 `network_acl_empty` が見るのは `allow_cidrs` だけです。このキーは `GET /config` に `monitoring_allow_cidrs_configured` として要約されます。
+コンテナ内のサーバーや別ホストのクライアントは、ループバックの既定値の外にいます。ポートを公開しただけでは許可されません。外部から到達できるようにするには、`allow_cidrs` にクライアントの範囲を設定し、`api.tcp.bind` と `api.http.bind` にはコンテナのネットワークが公開するアドレスを設定します。
 
-同じマシンから試すには、ループバックアドレスを許可します。
+`monitoring_allow_cidrs` が許可するのは 5 つの HTTP ルートだけです。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` です。このリストに入っていて `allow_cidrs` に入っていないアドレスには、それ以外のすべてのルートで `403` を返します。リストは既定で空で、検査は fail-closed です。TCP ポートと Unix ソケットは、このリストを参照しません。エントリの検証は `allow_cidrs` と同じで、起動時の警告 `network_acl_empty` が見るのは `allow_cidrs` だけです。
+
+ループバックの既定値を保ったまま範囲を足すには、ループバックアドレスも並べます。
 
 ```yaml
 network:
@@ -308,7 +315,9 @@ network:
 
 `requirepass` を設定すると両方の面が同時に閉じます。TCP 接続は書き込みや管理のコマンドの前に `AUTH` を発行する必要があり、対象の HTTP ルートは `Authorization: Bearer <password>` またはパスワードが一致する `Basic` 資格情報を要求します。読み取りコマンドとヘルスチェックは両方の面で開放されたままです。この値は `CONFIG SHOW` と実行時変数 `security.requirepass` で `***` に伏せられます。長さは 4096 バイトまでで、CR、LF、NUL を含んではなりません。これは `nvecd-cli` がパスワードファイルに課す規則と同じで、どちらかに反する値は読み込みを失敗させます。
 
-パスワードは平文の YAML ファイルに置かれるため、それを守るのはファイルの権限です。
+環境変数 `NVECD_SECURITY_REQUIREPASS` を設定すると、ファイルの値を上書きします。変数が未設定または空のときは、ファイルの値のままです。上書きした値は上記の長さと文字の規則を含め、ファイルの値とまったく同じ検証を受け、失敗すれば終了ステータス 1 で終了します。起動ログに記録されるのはキーと変数の名前（`config_secret_from_env`）だけで、値は出力されません。
+
+平文の YAML ファイルに置いたパスワードを守るのはファイルの権限だけです。環境変数で渡せば、パスワードをファイルに書かずに済みます。
 
 ## `wal`
 
@@ -325,7 +334,7 @@ network:
 | `include_vectors` | bool | true | VECSET の WAL レコードにベクトル本体を永続化する（VECSET に付けたメタデータはどちらでも記録される）。無効化してよいのは、ベクトルの耐久性をスナップショットで満たせる場合だけ |
 <!-- END GENERATED: options wal -->
 
-`enabled` が true のとき `dir` は空であってはなりません。`sync_on_write` が true の間は `sync_interval_ms` は効きません。ここが永続性と書き込みスループットの取引になります。
+`enabled` が true のとき `dir` は空であってはなりません。WAL が有効なとき、サーバーは起動時に `dir` を `snapshot.dir` と同じ方法で作成し（親ディレクトリを含め、モードは `0700`、書き込めるかも確認します）、作成できなければ `Error: wal.dir <path>: <reason>` を出力して起動を中止します。WAL が無効なときはディレクトリを作りません。`sync_on_write` が true の間は `sync_interval_ms` は効きません。ここが永続性と書き込みスループットの取引になります。
 
 `include_vectors` は復旧に直接影響します。false にすると `VECSET` はレコードを書かず（一緒に送られたメタデータだけが同等の `METASET` として記録されます）、再起動後に復元されるベクトルは最後のスナップショットまでになります。スナップショットに含まれないベクトルを参照するログ中の `VECDEL` は読み飛ばされ、その回数が数えられ、`INFO` の `wal_replay_records_skipped` として報告されます。`METASET` はベクトルの有無にかかわらず再適用されます。これを切るのは、ベクトルデータの永続性の境界をスナップショットに置くという判断であり、結果として生じる欠落で復旧を失敗させるのではなくサーバーを起動可能に保ちます。
 
@@ -343,7 +352,7 @@ network:
 | `initial_role` | string | "primary" | レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enabled が true のときは必須 (`primary` `replica`) |
 <!-- END GENERATED: options replication -->
 
-`initial_role` を読むのは、ノードにレプリケーションの状態がまだ無い間だけです。それ以降は保存された状態が役割を決めます。`listen.enabled` が true のとき、`initial_role` を明示し、`wal.enabled` と `wal.include_vectors` をどちらも true にしていなければ読み込みは失敗します。レプリカは先行書き込みログからデータを組み立て直すためです。`password` は `CONFIG SHOW` と実行時変数 `replication.password` で `***` に伏せられます。`wal_retain_mb` と `max_lag_mb` は実行時に変更できます。
+`initial_role` を読むのは、ノードにレプリケーションの状態がまだ無い間だけです。それ以降は保存された状態が役割を決めます。`listen.enabled` が true のとき、`initial_role` を明示し、`wal.enabled` と `wal.include_vectors` をどちらも true にしていなければ読み込みは失敗します。レプリカは先行書き込みログからデータを組み立て直すためです。`password` は `CONFIG SHOW`、`GET /config`、実行時変数 `replication.password` で `***` に伏せられます。環境変数 `NVECD_REPLICATION_PASSWORD` はこの値を上書きします。変数が未設定または空のときはファイルの値のままで、上書きした値はファイルの値と同じ検証を受け、起動ログには変数の名前だけが記録されて値は出力されません。`wal_retain_mb` と `max_lag_mb` は実行時に変更できます。
 
 ### `replication.listen`
 
@@ -383,7 +392,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-これ以外はすべて既定値になります。`network` セクションがないとサーバーは起動し、`network_acl_empty` をログに出力して、すべての接続を拒否します。
+これ以外はすべて既定値になります。`network` セクションがなければ `allow_cidrs` は `["127.0.0.1/32"]` になり、サーバーはローカルのクライアントだけを受け付けます。
 
 ## 堅牢寄りの設定
 
@@ -470,15 +479,17 @@ logging:
   file: "/var/log/nvecd/nvecd.log"
 ```
 
-再起動する前に検証します。`--config-test` はファイルを読んで検証するだけで `logging.file` は開かないため、稼働中のサーバーの横で設定を検査してもそのサーバーのログには触れません。
+再起動する前に検証します。`--config-test` はファイルを読んで検証するだけで `logging.file` は開かないため、稼働中のサーバーの横で設定を検査してもそのサーバーのログには触れません。成功すると `Configuration file is valid`、空行、`CONFIG SHOW` が表示するテキスト（秘密の値は `***`）を出力し、終了ステータス 0 で終了します。
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
 Configuration file is valid
 
-Configuration summary:
-  Events:
-    context_buffer_size: 100
+api:
+  ...
+security:
+  auth_enabled: true
+  requirepass: ***
 ...
 ```
 
@@ -500,7 +511,7 @@ END
 
 `requirepass` は `***` として現れ、その隣にファイルにもスキーマにも対応するものがない派生値の `auth_enabled` フラグが並びます。`CONFIG HELP <path>` は 1 つのキーの型、既定値、許容値、説明を表示します。読み出し元はローダーが検証に使うのと同じスキーマです。
 
-HTTP の `GET /config` が返すのはずっと狭い要約で、バインドアドレス、ポート、パスワード、CIDR リストそのものはいずれも伏せられます。したがって運用上の内省は TCP 面の役割です。どちらも [protocol.md](./protocol.md) と [http-api.md](./http-api.md) で説明しています。
+HTTP の `GET /config` は同じツリーを JSON で返し、`security.requirepass` と `replication.password` は `***` と表示されます。`nvecd -t` も同じ内容を表示します。3 つの面は 1 つの伏せ字規則を通るため、どの面でも秘密の値は隠れます。説明は [protocol.md](./protocol.md) と [http-api.md](./http-api.md) にあります。
 
 `CONFIG VERIFY <filepath>` は別のファイルを適用せずに検証します。引数がなければ `CONFIG VERIFY requires 1 argument: <filepath>` です。パスは稼働中の設定ファイルがあったディレクトリの内側、設定ファイルなしで起動したサーバーでは `snapshot.dir` の内側で解決され、そのルートの外側にあるものは拒否されます。
 
@@ -543,6 +554,6 @@ ERROR ARG Invalid cache.enabled value: maybe (must be true, false, on, off, yes,
 
 整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` で、`cache.ttl_sec` と `cache.min_query_cost_ms` は `(must be 0 or greater)` です。
 
-`SHOW VARIABLES LIKE <prefix>%` は名前と値と可変性を一覧します。入力では `performance.` の接頭辞を `perf.` と綴ることもできますが、内省は常に `performance.` で報告します。
+`SHOW VARIABLES LIKE <prefix>%` は名前と値と可変性を一覧します。
 
 実行時の変更はファイルに書き戻されないため、再起動すると設定ファイルの値に戻ります。`CACHE ENABLE` と `CACHE DISABLE` は `cache.enabled` を設定する短縮形で、HTTP の `/cache/enable` と `/cache/disable` も同じことをします。

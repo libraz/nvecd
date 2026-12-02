@@ -1136,11 +1136,10 @@ bool ReferenceLike(const std::string& name, const std::string& pattern) {
 /// The names in the manager's variable table that the reference LIKE selects for @p pattern, in sorted order.
 std::vector<std::string> ExpectedLikeNames(const nvecd::config::RuntimeVariableManager& manager,
                                            const std::string& pattern) {
-  const std::string canonical = nvecd::config::RuntimeVariableManager::CanonicalName(pattern);
   std::vector<std::string> names;
   for (const auto& [name, info] : manager.GetAllVariables()) {
     (void)info;
-    if (ReferenceLike(name, canonical)) {
+    if (ReferenceLike(name, pattern)) {
       names.push_back(name);
     }
   }
@@ -1153,13 +1152,13 @@ struct LikeCase {
   std::string position;     ///< leading, middle, trailing
   std::string letter_case;  ///< same, different
   std::string expect;       ///< match, no_match
-  std::string alias;        ///< none, perf
+  std::string family;       ///< similarity, performance
 };
 
 /// Build the LIKE pattern for @p c from the variable name @p target.
 std::string BuildLikePattern(const LikeCase& c, const std::string& target) {
   const size_t n = target.size();
-  const size_t head = 13;  // keeps the "performance." prefix intact for the alias rows
+  const size_t head = 13;  // keeps the "performance." prefix intact for the performance rows
   std::string pattern = target;
   if (c.wildcard == "percent") {
     pattern = c.position == "leading"  ? "%" + target.substr(3)
@@ -1179,13 +1178,8 @@ std::string BuildLikePattern(const LikeCase& c, const std::string& target) {
     const size_t last_literal = pattern.find_last_not_of("%_");
     pattern[last_literal] = '#';
   }
-  size_t case_from = 0;
-  if (c.alias == "perf" && pattern.rfind("performance.", 0) == 0) {
-    pattern = "perf." + pattern.substr(std::string("performance.").size());
-    case_from = std::string("perf.").size();
-  }
   if (c.letter_case == "different") {
-    for (size_t index = case_from; index < pattern.size(); ++index) {
+    for (size_t index = 0; index < pattern.size(); ++index) {
       pattern[index] = static_cast<char>(std::toupper(static_cast<unsigned char>(pattern[index])));
     }
   }
@@ -1215,11 +1209,21 @@ TEST_F(HandlerTest, HandleGet_ImmutableVariable_ReportsImmutable) {
                          " (immutable)\r\nEND\r\n");
 }
 
-TEST_F(HandlerTest, HandleGet_LegacyAlias_ReportsCanonicalName) {
-  auto result = HandleGet(variable_manager_.get(), "perf.thread_pool_size");
+TEST_F(HandlerTest, HandleGet_PerformanceVariable_ReportsImmutable) {
+  auto result = HandleGet(variable_manager_.get(), "performance.thread_pool_size");
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->rfind("OK VARIABLES 1\r\nperformance.thread_pool_size: ", 0), 0U) << *result;
   EXPECT_THAT(*result, HasSubstr(" (immutable)\r\nEND\r\n"));
+}
+
+TEST_F(HandlerTest, HandleGetAndSet_PerfPrefixIsUnknown) {
+  const auto get = HandleGet(variable_manager_.get(), "perf.thread_pool_size");
+  ASSERT_FALSE(get.has_value());
+  EXPECT_EQ(get.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(get.error().message(), "Unknown variable: perf.thread_pool_size");
+  const auto set = HandleSet(variable_manager_.get(), "perf.thread_pool_size", "2");
+  ASSERT_FALSE(set.has_value());
+  EXPECT_EQ(set.error().code(), nvecd::utils::ErrorCode::kNotFound);
 }
 
 TEST_F(HandlerTest, UnknownVariable_IsNotFoundOnGetAndSet) {
@@ -1312,7 +1316,7 @@ TEST_F(HandlerTest, HandleShowVariables_LikeSemantics) {
   EXPECT_EQ(names_for("LOGGING.LEVEL"), Names({"logging.level"}));
   EXPECT_EQ(names_for("Cache.Ttl_Sec"), Names({"cache.ttl_sec"}));
 
-  // The legacy "perf." spelling lists the performance rows.
+  // A "perf." pattern matches nothing; "performance." lists the performance rows.
   const Names performance = {"performance.connection_timeout_sec",
                              "performance.max_connections",
                              "performance.max_connections_per_ip",
@@ -1322,25 +1326,31 @@ TEST_F(HandlerTest, HandleShowVariables_LikeSemantics) {
                              "performance.send_buffer_bytes",
                              "performance.shutdown_timeout_ms",
                              "performance.thread_pool_size"};
-  EXPECT_EQ(names_for("perf.%"), performance);
+  EXPECT_EQ(names_for("perf.%"), Names());
   EXPECT_EQ(names_for("performance.%"), performance);
 }
 
 TEST_F(HandlerTest, HandleShowVariables_LikeMatchesTheReferenceForEveryModelRow) {
-  // Pairwise rows over wildcard kind, wildcard position, letter case, expected outcome and alias.
+  // Pairwise rows over wildcard kind, wildcard position, letter case, expected outcome and variable family.
   const std::vector<LikeCase> rows = {
-      {"none", "middle", "different", "match", "perf"},     {"both", "leading", "same", "match", "none"},
-      {"percent", "trailing", "same", "no_match", "perf"},  {"underscore", "trailing", "different", "match", "none"},
-      {"none", "trailing", "same", "no_match", "none"},     {"underscore", "leading", "different", "no_match", "none"},
-      {"percent", "middle", "same", "match", "none"},       {"both", "middle", "different", "no_match", "perf"},
-      {"percent", "middle", "different", "match", "perf"},  {"none", "leading", "same", "no_match", "none"},
-      {"underscore", "middle", "same", "no_match", "perf"}, {"both", "trailing", "same", "match", "perf"},
-      {"percent", "leading", "same", "no_match", "none"},
+      {"none", "middle", "different", "match", "performance"},
+      {"both", "leading", "same", "match", "similarity"},
+      {"percent", "trailing", "same", "no_match", "performance"},
+      {"underscore", "trailing", "different", "match", "similarity"},
+      {"none", "trailing", "same", "no_match", "similarity"},
+      {"underscore", "leading", "different", "no_match", "similarity"},
+      {"percent", "middle", "same", "match", "similarity"},
+      {"both", "middle", "different", "no_match", "performance"},
+      {"percent", "middle", "different", "match", "performance"},
+      {"none", "leading", "same", "no_match", "similarity"},
+      {"underscore", "middle", "same", "no_match", "performance"},
+      {"both", "trailing", "same", "match", "performance"},
+      {"percent", "leading", "same", "no_match", "similarity"},
   };
   for (const LikeCase& c : rows) {
-    const std::string target = c.alias == "perf" ? "performance.max_connections" : "similarity.max_top_k";
+    const std::string target = c.family == "performance" ? "performance.max_connections" : "similarity.max_top_k";
     const std::string pattern = BuildLikePattern(c, target);
-    SCOPED_TRACE(c.wildcard + "/" + c.position + "/" + c.letter_case + "/" + c.expect + "/" + c.alias + " -> " +
+    SCOPED_TRACE(c.wildcard + "/" + c.position + "/" + c.letter_case + "/" + c.expect + "/" + c.family + " -> " +
                  pattern);
 
     const auto expected = ExpectedLikeNames(*variable_manager_, pattern);

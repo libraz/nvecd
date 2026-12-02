@@ -79,13 +79,11 @@ utils::Expected<std::string, utils::Error> HandleShowVariables(config::RuntimeVa
         utils::MakeError(utils::ErrorCode::kInternalError, "RuntimeVariableManager not initialized"));
   }
 
-  // The pattern takes the same "perf." input alias as a variable name.
-  const std::string canonical_pattern = config::RuntimeVariableManager::CanonicalName(pattern);
   const auto variables = manager->GetAllVariables();
   std::ostringstream lines;
   size_t count = 0;
   for (const auto& [name, info] : variables) {
-    if (pattern.empty() || MatchLikePattern(name, canonical_pattern)) {
+    if (pattern.empty() || MatchLikePattern(name, pattern)) {
       AppendVariableLine(lines, name, info.value, info.mutable_);
       ++count;
     }
@@ -111,8 +109,7 @@ utils::Expected<std::string, utils::Error> HandleGet(config::RuntimeVariableMana
 
   std::ostringstream oss;
   oss << utils::kOkPrefix << utils::kReplyVariables << " 1\r\n";
-  AppendVariableLine(oss, config::RuntimeVariableManager::CanonicalName(variable_name), *result,
-                     config::RuntimeVariableManager::IsMutable(variable_name));
+  AppendVariableLine(oss, variable_name, *result, config::RuntimeVariableManager::IsMutable(variable_name));
   oss << utils::kEndLine << "\r\n";
   return oss.str();
 }

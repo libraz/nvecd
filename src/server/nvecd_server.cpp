@@ -32,6 +32,7 @@
 #include "storage/wal_checkpoint.h"
 #include "utils/error.h"
 #include "utils/network_utils.h"
+#include "utils/path_utils.h"
 #include "utils/structured_log.h"
 #include "version.h"
 
@@ -465,13 +466,15 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   handler_ctx_.dump_dir = config_.snapshot.dir;
   handler_ctx_.requirepass = config_.security.requirepass;
 
-  // Create snapshot directory if it doesn't exist
-  std::error_code ec;
-  std::filesystem::create_directories(config_.snapshot.dir, ec);
-  if (ec) {
-    spdlog::warn("Failed to create snapshot directory {}: {}", config_.snapshot.dir, ec.message());
-  } else {
-    spdlog::info("Snapshot directory: {}", config_.snapshot.dir);
+  // Create the storage directories (mode 0700) and prove they are writable.
+  if (auto ensured = utils::EnsurePrivateDirectory("snapshot.dir", config_.snapshot.dir); !ensured) {
+    return ensured;
+  }
+  spdlog::info("Snapshot directory: {}", config_.snapshot.dir);
+  if (config_.wal.enabled) {
+    if (auto ensured = utils::EnsurePrivateDirectory("wal.dir", config_.wal.dir); !ensured) {
+      return ensured;
+    }
   }
 
   // Reclaim temporaries left by a previous run that was killed outright. No
@@ -498,7 +501,9 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   //   1. Load the latest checkpointed snapshot (if any) into the stores. This
   //      restores all state up to the snapshot's WAL checkpoint sequence; the
   //      WAL was truncated against that snapshot, so its records alone would not
-  //      reconstruct the pre-snapshot state.
+  //      reconstruct the pre-snapshot state. With no checkpointed snapshot, a
+  //      sidecar-less one is adopted at checkpoint 0 only if the WAL is empty,
+  //      which needs the WAL opened first.
   //   2. Open() recovers CurrentSequence from existing WAL files, floored at
   //      the loaded checkpoint.
   //   3. Replay() re-applies records strictly after the snapshot's checkpoint
@@ -565,17 +570,6 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   }
 
   if (config_.wal.enabled) {
-    // 1. Load the latest checkpointed snapshot, if one exists.
-    RecoverySnapshot loaded_snapshot;
-    if (!sync_pending) {
-      auto loaded = load_newest_valid_snapshot(/*require_checkpoint=*/true);
-      if (!loaded) {
-        return utils::MakeUnexpected(loaded.error());
-      }
-      loaded_snapshot = *loaded;
-    }
-
-    // 2. Open the WAL (recovers CurrentSequence from existing files).
     storage::WriteAheadLog::Config wal_config;
     wal_config.directory = config_.wal.dir;
     wal_config.max_file_size = config_.wal.max_file_size_bytes;
@@ -584,13 +578,58 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
     // The checkpoint floors the sequence so a WAL emptied by truncation never
     // reissues numbers the snapshot already covers.
+    auto open_wal = [&](uint64_t floor) -> utils::Expected<void, utils::Error> {
+      auto wal_open = wal_.Open(wal_config, floor);
+      if (!wal_open) {
+        // Durability was requested but the WAL is unavailable: fail startup rather
+        // than silently degrading to non-durable operation.
+        spdlog::error("Failed to open WAL at {}: {}", config_.wal.dir, wal_open.error().message());
+      }
+      return wal_open;
+    };
+
+    // 1. Load the latest checkpointed snapshot, if one exists.
+    RecoverySnapshot loaded_snapshot;
+    bool wal_opened = false;
+    if (!sync_pending) {
+      auto loaded = load_newest_valid_snapshot(/*require_checkpoint=*/true);
+      if (!loaded) {
+        return utils::MakeUnexpected(loaded.error());
+      }
+      loaded_snapshot = *loaded;
+
+      if (loaded_snapshot.path.empty()) {
+        const auto unbound = storage::ListRecoveryCandidates(config_.snapshot.dir, /*require_checkpoint=*/false);
+        if (!unbound.empty()) {
+          if (auto opened = open_wal(0); !opened) {
+            return opened;
+          }
+          wal_opened = true;
+          if (wal_.CurrentSequence() > 0) {
+            wal_.Close();
+            return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotLoadFailed,
+                                                          "snapshot " + unbound.front() +
+                                                              " has no WAL checkpoint and wal.dir " + config_.wal.dir +
+                                                              " holds records; move one of them aside"));
+          }
+          auto adopted = load_newest_valid_snapshot(/*require_checkpoint=*/false);
+          if (!adopted) {
+            return utils::MakeUnexpected(adopted.error());
+          }
+          if (auto bound = storage::WriteWalCheckpoint(adopted->path, 0); !bound) {
+            return bound;
+          }
+          loaded_snapshot = *adopted;
+        }
+      }
+    }
+
+    // 2. Open the WAL (recovers CurrentSequence from existing files).
     const uint64_t checkpoint = loaded_snapshot.checkpoint;
-    auto wal_open = wal_.Open(wal_config, checkpoint);
-    if (!wal_open) {
-      // Durability was requested but the WAL is unavailable: fail startup rather
-      // than silently degrading to non-durable operation.
-      spdlog::error("Failed to open WAL at {}: {}", config_.wal.dir, wal_open.error().message());
-      return utils::MakeUnexpected(wal_open.error());
+    if (!wal_opened) {
+      if (auto opened = open_wal(checkpoint); !opened) {
+        return opened;
+      }
     }
 
     // 3. Replay only records beyond the loaded snapshot's checkpoint. Without a

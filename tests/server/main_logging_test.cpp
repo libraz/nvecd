@@ -4,10 +4,13 @@
  *
  * Runs the real binary: a configuration check leaves an existing log untouched,
  * an unopenable log file is a reported startup error rather than an abort, and
- * normal startup appends to the log instead of erasing it.
+ * normal startup appends to the log instead of erasing it. Command-line usage
+ * errors, the configuration check output and startup failures are checked on the
+ * process's own stdout, stderr and exit status.
  */
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -15,13 +18,21 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#include "config/config.h"
+#include "config/config_help.h"
 
 namespace {
 
@@ -55,11 +66,13 @@ class MainLoggingTest : public ::testing::Test {
   }
   void TearDown() override { fs::remove_all(root_); }
 
-  fs::path WriteConfig(const fs::path& log_file, const std::string& extra_sections = "") const {
+  fs::path WriteConfig(const fs::path& log_file, const std::string& extra_sections = "",
+                       const fs::path& snapshot_dir = {}) const {
     const fs::path config = root_ / "config.yaml";
+    const fs::path snapshots = snapshot_dir.empty() ? root_ / "snapshots" : snapshot_dir;
     std::ofstream(config) << "api:\n  tcp:\n    bind: \"127.0.0.1\"\n    port: " << port_
                           << "\n  http:\n    enabled: false\n"
-                          << "snapshot:\n  dir: \"" << (root_ / "snapshots").string() << "\"\n"
+                          << "snapshot:\n  dir: \"" << snapshots.string() << "\"\n"
                           << "logging:\n  file: \"" << log_file.string() << "\"\n"
                           << extra_sections;
     return config;
@@ -111,6 +124,91 @@ class MainLoggingTest : public ::testing::Test {
     return status;
   }
 
+  struct Captured {
+    int status = 0;
+    std::string out;
+    std::string err;
+  };
+
+  /// Start the binary with @p args and @p env set in the child only; stdout and stderr go to files under root_.
+  pid_t Launch(const std::vector<std::string>& args,
+               const std::vector<std::pair<std::string, std::string>>& env = {}) const {
+    const std::string out_path = (root_ / "child.out").string();
+    const std::string err_path = (root_ / "child.err").string();
+    const pid_t child = ::fork();
+    if (child == 0) {
+      const int out_fd = ::open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      const int err_fd = ::open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      if (out_fd < 0 || err_fd < 0 || ::dup2(out_fd, STDOUT_FILENO) < 0 || ::dup2(err_fd, STDERR_FILENO) < 0) {
+        _exit(126);
+      }
+      for (const auto& [name, value] : env) {
+        ::setenv(name.c_str(), value.c_str(), 1);
+      }
+      std::vector<char*> argv;
+      argv.push_back(const_cast<char*>(NVECD_BINARY));
+      for (const auto& arg : args) {
+        argv.push_back(const_cast<char*>(arg.c_str()));
+      }
+      argv.push_back(nullptr);
+      ::execv(NVECD_BINARY, argv.data());
+      _exit(127);
+    }
+    return child;
+  }
+
+  /// Wait for @p child and return its status with everything it wrote.
+  Captured Reap(pid_t child) const {
+    Captured result;
+    ::waitpid(child, &result.status, 0);
+    result.out = Read(root_ / "child.out");
+    result.err = Read(root_ / "child.err");
+    return result;
+  }
+
+  Captured RunCaptured(const std::vector<std::string>& args,
+                       const std::vector<std::pair<std::string, std::string>>& env = {}) const {
+    return Reap(Launch(args, env));
+  }
+
+  /// One request line sent to port_; returns the reply up to and including the first CRLF.
+  std::string Exchange(const std::string& line) const {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<uint16_t>(port_));
+    ::inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+    std::string reply;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) {
+      timeval timeout{5, 0};
+      ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+      static_cast<void>(::send(fd, line.data(), line.size(), 0));
+      char buffer[256];
+      while (reply.find("\r\n") == std::string::npos) {
+        const ssize_t got = ::recv(fd, buffer, sizeof(buffer), 0);
+        if (got <= 0) {
+          break;
+        }
+        reply.append(buffer, static_cast<size_t>(got));
+      }
+    }
+    ::close(fd);
+    return reply;
+  }
+
+  /// Run the server on @p config with @p env in the child only; @p while_running runs once it accepts.
+  Captured RunServer(const fs::path& config, const std::vector<std::pair<std::string, std::string>>& env,
+                     const std::function<void()>& while_running) const {
+    const pid_t child = Launch({"-c", config.string()}, env);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!Accepting() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    while_running();
+    ::kill(child, SIGTERM);
+    return Reap(child);
+  }
+
   /// Whether the server accepts a TCP connection on port_.
   bool Accepting() const {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -154,7 +252,7 @@ TEST_F(MainLoggingTest, StartupAppendsToTheExistingLog) {
 
 TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmpty) {
   const auto log = root_ / "empty_acl.log";
-  const std::string contents = RunUntilAccepting(WriteConfig(log), log);
+  const std::string contents = RunUntilAccepting(WriteConfig(log, "network:\n  allow_cidrs: []\n"), log);
 
   const auto count = [&](const std::string& needle) {
     size_t found = 0;
@@ -174,12 +272,136 @@ TEST_F(MainLoggingTest, NoAclWarningWhenAllowCidrsIsConfigured) {
   EXPECT_EQ(contents.find("network_acl_empty"), std::string::npos) << contents;
 }
 
+TEST_F(MainLoggingTest, NoAclWarningWithTheDefaultAllowCidrs) {
+  const auto log = root_ / "default_acl.log";
+  const std::string contents = RunUntilAccepting(WriteConfig(log), log);
+  EXPECT_NE(contents.find("Server is running"), std::string::npos) << contents;
+  EXPECT_EQ(contents.find("network_acl_empty"), std::string::npos) << contents;
+}
+
 TEST_F(MainLoggingTest, RepeatedConfigPathIsAnError) {
   const auto config = WriteConfig(root_ / "nvecd.log").string();
   for (const auto& args : {std::vector<std::string>{"-t", config, "-c", config},
                            std::vector<std::string>{"-t", "-c", config, "-c", config}}) {
-    const int status = Run(args);
-    ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_EQ(WEXITSTATUS(status), 1);
+    const auto result = RunCaptured(args);
+    ASSERT_TRUE(WIFEXITED(result.status));
+    EXPECT_EQ(WEXITSTATUS(result.status), 2);
+    EXPECT_EQ(result.err, "nvecd: more than one configuration file given (see nvecd --help)\n");
   }
+}
+
+TEST_F(MainLoggingTest, UnknownOptionExitsTwo) {
+  const auto result = RunCaptured({"--bogus"});
+  ASSERT_TRUE(WIFEXITED(result.status));
+  EXPECT_EQ(WEXITSTATUS(result.status), 2);
+  EXPECT_EQ(result.err, "nvecd: unknown option '--bogus' (see nvecd --help)\n");
+}
+
+TEST_F(MainLoggingTest, UnknownOptionUsageErrorsExitTwo) {
+  struct Row {
+    std::vector<std::string> args;
+    std::string message;
+  };
+  const std::string suffix = " (see nvecd --help)\n";
+  const std::vector<Row> rows = {
+      {{"-x"}, "nvecd: unknown option '-x'"},
+      {{"-c=some.yaml"}, "nvecd: unknown option '-c=some.yaml'"},
+      {{"-c"}, "nvecd: option '-c' requires a file path"},
+      {{"--config"}, "nvecd: option '--config' requires a file path"},
+      {{"--config="}, "nvecd: option '--config' requires a file path"},
+      {{"a.yaml", "b.yaml"}, "nvecd: more than one configuration file given"},
+      {{"-c", "a.yaml", "--config=b.yaml"}, "nvecd: more than one configuration file given"},
+      {{"--config=a.yaml", "b.yaml"}, "nvecd: more than one configuration file given"},
+      {{"-t"}, "nvecd: option '-t' requires a configuration file"},
+      {{"--config-test"}, "nvecd: option '--config-test' requires a configuration file"},
+  };
+  for (const auto& row : rows) {
+    std::string label;
+    for (const auto& arg : row.args) {
+      label += arg + " ";
+    }
+    SCOPED_TRACE(label);
+    const auto result = RunCaptured(row.args);
+    ASSERT_TRUE(WIFEXITED(result.status));
+    EXPECT_EQ(WEXITSTATUS(result.status), 2);
+    EXPECT_EQ(result.err, row.message + suffix);
+    EXPECT_EQ(result.out.find("nvecd server starting"), std::string::npos) << "usage errors precede startup";
+  }
+}
+
+TEST_F(MainLoggingTest, ConfigTestPrintsTheShowBlock) {
+  const auto config_path = WriteConfig(root_ / "nvecd.log", "security:\n  requirepass: \"hunter2-secret\"\n");
+  const auto result = RunCaptured({"-t", "-c", config_path.string()});
+  ASSERT_TRUE(WIFEXITED(result.status));
+  EXPECT_EQ(WEXITSTATUS(result.status), 0);
+  EXPECT_EQ(result.err, "");
+
+  auto loaded = nvecd::config::LoadConfig(config_path.string());
+  ASSERT_TRUE(loaded) << loaded.error().message();
+  auto shown = nvecd::config::FormatConfigForDisplay(*loaded);
+  ASSERT_TRUE(shown) << shown.error().message();
+  const std::string expected = "Configuration file is valid\n\n" + *shown;
+  ASSERT_GE(result.out.size(), expected.size()) << result.out;
+  EXPECT_EQ(result.out.substr(result.out.size() - expected.size()), expected);
+  EXPECT_NE(result.out.find("requirepass: \"***\""), std::string::npos) << result.out;
+  EXPECT_EQ(result.out.find("hunter2-secret"), std::string::npos) << result.out;
+}
+
+TEST_F(MainLoggingTest, ConfigEqualsFormIsAccepted) {
+  const auto config_path = WriteConfig(root_ / "nvecd.log");
+  const auto equals = RunCaptured({"-t", "--config=" + config_path.string()});
+  ASSERT_TRUE(WIFEXITED(equals.status));
+  EXPECT_EQ(WEXITSTATUS(equals.status), 0);
+  EXPECT_NE(equals.out.find("Configuration file is valid\n\n"), std::string::npos) << equals.out;
+
+  const auto separate = RunCaptured({"-t", "-c", config_path.string()});
+  ASSERT_TRUE(WIFEXITED(separate.status));
+  const auto block = [](const std::string& out) { return out.substr(out.find("Configuration file is valid\n")); };
+  EXPECT_EQ(block(equals.out), block(separate.out));
+}
+
+TEST_F(MainLoggingTest, StartFailureIsPrintedToStderr) {
+  // A regular file in the way: neither directory can be created beneath it.
+  std::ofstream(root_ / "not_a_directory") << "x";
+  const fs::path blocked = root_ / "not_a_directory" / "dir";
+  const std::string reason = std::strerror(ENOTDIR);
+
+  const auto snapshot = RunCaptured({"-c", WriteConfig(root_ / "nvecd.log", "", blocked).string()});
+  ASSERT_TRUE(WIFEXITED(snapshot.status)) << "terminated by signal " << WTERMSIG(snapshot.status);
+  EXPECT_EQ(WEXITSTATUS(snapshot.status), 1);
+  EXPECT_EQ(snapshot.err, "Error: snapshot.dir " + blocked.string() + ": " + reason + "\n");
+
+  const auto wal = RunCaptured(
+      {"-c",
+       WriteConfig(root_ / "nvecd.log", "wal:\n  enabled: true\n  dir: \"" + blocked.string() + "\"\n").string()});
+  ASSERT_TRUE(WIFEXITED(wal.status)) << "terminated by signal " << WTERMSIG(wal.status);
+  EXPECT_EQ(WEXITSTATUS(wal.status), 1);
+  EXPECT_EQ(wal.err, "Error: wal.dir " + blocked.string() + ": " + reason + "\n");
+}
+
+TEST_F(MainLoggingTest, SecretsFromEnvironmentReachTheServer) {
+  constexpr const char* kSecret = "env-only-secret-value";
+  const auto config_path = WriteConfig(root_ / "nvecd.log");
+
+  std::string authenticated;
+  std::string wrong;
+  const auto result = RunServer(config_path, {{"NVECD_SECURITY_REQUIREPASS", kSecret}}, [&] {
+    wrong = Exchange("AUTH not-the-secret\r\n");
+    authenticated = Exchange(std::string("AUTH ") + kSecret + "\r\n");
+  });
+
+  EXPECT_EQ(authenticated, "OK AUTH\r\n");
+  EXPECT_EQ(wrong.rfind("ERROR ", 0), 0U) << wrong;
+  // The line is emitted once logging is configured, so it lands in logging.file beside the other startup lines.
+  const std::string log = Read(root_ / "nvecd.log");
+  const auto line_start = log.find("config_secret_from_env");
+  ASSERT_NE(line_start, std::string::npos) << log;
+  const std::string line = log.substr(line_start, log.find('\n', line_start) - line_start);
+  EXPECT_NE(line.find("security.requirepass"), std::string::npos) << line;
+  EXPECT_NE(line.find("NVECD_SECURITY_REQUIREPASS"), std::string::npos) << line;
+  EXPECT_LT(log.find("Configuration loaded successfully"), line_start) << log;
+  EXPECT_NE(result.out.find("config_secret_from_env"), std::string::npos) << result.out;
+  EXPECT_EQ(result.out.find(kSecret), std::string::npos) << result.out;
+  EXPECT_EQ(result.err.find(kSecret), std::string::npos) << result.err;
+  EXPECT_EQ(log.find(kSecret), std::string::npos) << log;
 }

@@ -380,6 +380,7 @@ add_executable(main_logging_test
   server/main_logging_test.cpp
 )
 target_link_libraries(main_logging_test
+  nvecd_config
   gtest
   gtest_main
 )

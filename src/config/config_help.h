@@ -117,6 +117,16 @@ class ConfigSchemaExplorer {
 bool IsSensitiveField(const std::string& path);
 
 /**
+ * @brief The configuration as JSON with sensitive fields masked
+ *
+ * The single masked view shared by CONFIG SHOW, GET /config and `nvecd -t`.
+ *
+ * @param config Configuration object
+ * @return JSON object with sensitive values replaced by "***"
+ */
+nlohmann::json ConfigToDisplayJson(const Config& config);
+
+/**
  * @brief Format current config for display (mask sensitive fields)
  *
  * @param config Configuration object

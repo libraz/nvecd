@@ -173,6 +173,7 @@ class TikTok1MScaleTest : public NvecdTestFixture {
     config_.perf.max_connections_per_ip = 0;  // Unlimited per-IP
     config_.perf.thread_pool_size = 16;
     config_.events.context_buffer_size = 1000;
+    config_.similarity.sample_size = 10000;  // Approximate scan over the large corpus
 
     server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
     ASSERT_TRUE(server_->Start().has_value());
@@ -1060,6 +1061,7 @@ class TikTok1MScaleIvfTest : public NvecdTestFixture {
     config_.perf.max_connections_per_ip = 0;
     config_.perf.thread_pool_size = 16;
     config_.events.context_buffer_size = 1000;
+    config_.similarity.sample_size = 10000;  // Approximate scan over the large corpus
 
     // Enable IVF — train after bulk load completes
     config_.similarity.index_type = "ivf";

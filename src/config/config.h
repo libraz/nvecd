@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,7 +38,7 @@ constexpr uint32_t kDefaultTopK = 100;
 constexpr uint32_t kMaxTopK = 1000;
 constexpr double kFusionVectorWeight = 0.6;
 constexpr double kFusionEventWeight = 0.4;
-constexpr uint32_t kSampleSize = 10000;  ///< Default sample size for approximate search (0 = exact)
+constexpr uint32_t kSampleSize = 0;  ///< Default sample size for approximate search (0 = exact)
 
 // Cache defaults
 constexpr size_t kBytesPerMB = 1024 * 1024;  // Bytes in one megabyte
@@ -209,7 +210,8 @@ struct ApiConfig {
  * @brief Network security configuration
  */
 struct NetworkConfig {
-  std::vector<std::string> allow_cidrs;  ///< Allowed CIDR ranges (empty = deny all, fail-closed)
+  /// Allowed CIDR ranges (default loopback only; an explicit empty list denies all)
+  std::vector<std::string> allow_cidrs = {"127.0.0.1/32"};
   /// Extra CIDR ranges admitted to the HTTP health probes and /metrics only (empty = none)
   std::vector<std::string> monitoring_allow_cidrs;
 };
@@ -299,13 +301,50 @@ struct Config {
   MemoryConfig memory;            ///< Memory guard configuration
 };
 
+/// Reads one environment variable; std::nullopt when unset.
+using EnvironmentLookup = std::function<std::optional<std::string>(const char* name)>;
+
+/// The process environment (std::getenv).
+std::optional<std::string> ProcessEnvironment(const char* name);
+
+/// One secret taken from the environment: the config path and the variable name, never the value.
+struct EnvironmentSecret {
+  std::string key;
+  std::string source;
+
+  bool operator==(const EnvironmentSecret& other) const { return key == other.key && source == other.source; }
+};
+
+/**
+ * @brief Overlay secrets from the environment
+ *
+ * NVECD_SECURITY_REQUIREPASS sets security.requirepass and NVECD_REPLICATION_PASSWORD
+ * sets replication.password. An unset or empty variable keeps the current value.
+ * Logs nothing; pass the result to LogEnvironmentSecrets once logging is configured.
+ *
+ * @param config Configuration to modify
+ * @param lookup Environment reader
+ * @return The secrets that were applied, in the order above
+ */
+std::vector<EnvironmentSecret> ApplyEnvironmentSecrets(Config& config,
+                                                       const EnvironmentLookup& lookup = ProcessEnvironment);
+
+/// One INFO config_secret_from_env event per entry (key and source fields).
+void LogEnvironmentSecrets(const std::vector<EnvironmentSecret>& secrets);
+
 /**
  * @brief Load configuration from YAML file
  *
+ * Environment secrets are applied before validation.
+ *
  * @param path Path to YAML configuration file
+ * @param lookup Environment reader for secrets
+ * @param secrets_used When non-null, receives the secrets taken from the environment
  * @return Expected<Config, Error> with configuration or error
  */
-utils::Expected<Config, utils::Error> LoadConfig(const std::string& path);
+utils::Expected<Config, utils::Error> LoadConfig(const std::string& path,
+                                                 const EnvironmentLookup& lookup = ProcessEnvironment,
+                                                 std::vector<EnvironmentSecret>* secrets_used = nullptr);
 
 /**
  * @brief Validate configuration

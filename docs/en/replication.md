@@ -49,7 +49,7 @@ Failed to load config: replication.initial_role must be set when replication.lis
 Failed to load config: replication.listen.enabled requires wal.enabled and wal.include_vectors to be true
 ```
 
-The node creates `wal.dir` itself. When it cannot, startup stops with `Failed to start server: Failed to create WAL directory <dir>: <reason>`.
+The node creates `wal.dir` itself. When it cannot, startup stops with `Error: wal.dir <dir>: <reason>` and exit status 1.
 
 Start both nodes, then point the replica at the primary:
 
@@ -82,7 +82,7 @@ A replica that has never completed a sync holds no data it can serve. Until the 
 nvecd --standby /etc/nvecd/config.yaml
 ```
 
-It keeps the history in the state file and clears the source and any unfinished handover. The node takes no writes: it stays a replica until it is promoted with `PROMOTE` or a handover to it, and `REPLICATION FOLLOW` gives it a primary to follow. Use it to bring a failed primary back without it accepting writes on the old history (see [Unplanned failover](#unplanned-failover)). It requires the same WAL settings as a listener; without them startup stops with `Failed to start server: --standby requires wal.enabled and wal.include_vectors to be true`.
+It keeps the history in the state file and clears the source and any unfinished handover. The node takes no writes: it stays a replica until it is promoted with `PROMOTE` or a handover to it, and `REPLICATION FOLLOW` gives it a primary to follow. Use it to bring a failed primary back without it accepting writes on the old history (see [Unplanned failover](#unplanned-failover)). It requires the same WAL settings as a listener; without them startup stops with `Error: --standby requires wal.enabled and wal.include_vectors to be true`.
 
 ### A node with a WAL and no listener
 
@@ -320,7 +320,7 @@ A replica whose last full sync did not finish starts in `loading` after a restar
 
 ## Security
 
-`replication.password` is one value per node. As a primary, the node requires a connecting replica to present it, unless it is empty. As a replica, the node sends it to the primary it follows. Give every node in a set the same value.
+`replication.password` is one value per node. As a primary, the node requires a connecting replica to present it, unless it is empty. As a replica, the node sends it to the primary it follows. Give every node in a set the same value. `NVECD_REPLICATION_PASSWORD` in the environment overrides the file value, so the password need not be written into the configuration file; an unset or empty variable leaves the file value, and the log names the variable, never its value.
 
 The password and every record travel in plaintext. The replication port has no TLS. Keep it on a private network or inside a tunnel.
 

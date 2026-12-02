@@ -64,10 +64,10 @@ Loading a snapshot under smaller limits than it was written with does the same w
 ```yaml
 similarity:
   index_type: "flat"
-  sample_size: 10000
+  sample_size: 0
 ```
 
-`flat` scans vectors and returns the exact top-k as long as `sample_size` is 0, the query carries a `filter=`, or the live vectors number at most twice `sample_size`; above that an unfiltered query scores a random sample (see `sample_size` below). It is the default, it needs no build step and no training, and it is the right answer for a corpus small enough that a scan fits the latency budget. Its cost is linear in both corpus size and dimension.
+`flat` scans vectors and returns the exact top-k as long as `sample_size` is 0, which is the default, the query carries a `filter=`, or the live vectors number at most twice `sample_size`; with a positive `sample_size`, an unfiltered query above that size scores a random sample (see `sample_size` below). It is the default, it needs no build step and no training, and it is the right answer for a corpus small enough that a scan fits the latency budget. Its cost is linear in both corpus size and dimension.
 
 `hnsw` builds a navigable graph. Recall is tuned by `hnsw_ef_search`, the search width at query time: higher means more of the graph explored, higher recall and more latency. `hnsw_m` and `hnsw_ef_construction` govern the graph itself and take effect at build time, so changing them means rebuilding. `hnsw_max_elements` reserves capacity at startup; left at 0 the graph grows on demand.
 
@@ -75,7 +75,7 @@ similarity:
 
 Choose the knob value from the recall you need rather than the latency you want. The [recall floors in Benchmarks](./benchmarks.md#approximate-index-recall) give the shape of both curves on clustered data: recall rises steeply at first and then flattens, so the last few points of recall cost disproportionately more latency than the first. Verify the setting on your own vectors — recall depends on how clustered the corpus is, and a corpus of near-orthogonal vectors is one where no approximate index pays for itself.
 
-`sample_size` is an independent approximation that applies to the scanning path. Once the live vectors, deleted rows not counted, exceed twice its value, an unfiltered query scores a random sample of about that many live rows instead of the whole corpus; a query with `filter=` always scans every row. Floyd sampling draws the rows without walking the whole corpus, so both selection and distance work scale with the sample size. The sampled rows are scattered across the matrix, though, so query cost still rises with corpus size rather than staying constant. Set it to 0 for exact answers.
+`sample_size` is an opt-in approximation that applies to the scanning path; it is 0 (exact) by default. With a positive value, once the live vectors, deleted rows not counted, exceed twice its value, an unfiltered query scores a random sample of about that many live rows instead of the whole corpus; a query with `filter=` always scans every row. Floyd sampling draws the rows without walking the whole corpus, so both selection and distance work scale with the sample size. The sampled rows are scattered across the matrix, though, so query cost still rises with corpus size rather than staying constant. Leave it at 0 for exact answers.
 
 ## Tuning the query cache
 

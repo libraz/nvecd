@@ -62,7 +62,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **RRF (reciprocal rank fusion)** — `fusion_method=rrf` on `SIM` and `REC`. A fusion search that replaces each candidate's min–max value with `61 / (60 + r)`, where `r` is its competition rank in its own list, so only order and not score magnitude enters the blend. The top of each list maps to 1. See [Fusion](./fusion.md#rank-based-fusion).
 
-**sampling** — Approximate scanning controlled by `similarity.sample_size`: once the live vectors exceed twice that value, an unfiltered flat scan scores a random sample rather than every vector; a flat scan with `filter=` covers every row. Setting it to 0 makes the flat path exact; a ready `hnsw` or `ivf` index stays approximate. See [Vector search](./vector-search.md).
+**sampling** — Opt-in approximate scanning controlled by `similarity.sample_size`, which is 0 (off) by default: with a positive value, once the live vectors exceed twice that value, an unfiltered flat scan scores a random sample rather than every vector; a flat scan with `filter=` covers every row. At 0 the flat path is exact; a ready `hnsw` or `ivf` index stays approximate. See [Vector search](./vector-search.md).
 
 **score** — Two distinct things. On an `EVENT`, an integer weight in the range 0 to 100 that a client assigns to an interaction. In a `SIM` or `SIMV` result, the ranking value the search produced, rendered on the wire with four decimal places. See [TCP protocol](./protocol.md).
 

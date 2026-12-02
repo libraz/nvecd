@@ -344,6 +344,7 @@ TEST_F(ConnectionAcceptorUnixTest, SocketFileRemovedOnStop) {
 
 TEST_F(ConnectionAcceptorUnixTest, AcceptsUnixConnection) {
   nvecd::config::Config config;
+  config.snapshot.dir = (test_directory_ / "snapshots").string();
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
   config.api.unix_socket.path = socket_path_;
@@ -372,6 +373,7 @@ TEST_F(ConnectionAcceptorUnixTest, AcceptsUnixConnection) {
 
 TEST_F(ConnectionAcceptorUnixTest, UnixConnectionsDoNotUseBogusIpRateLimitKey) {
   nvecd::config::Config config;
+  config.snapshot.dir = (test_directory_ / "snapshots").string();
   config.api.tcp.port = 0;
   config.api.unix_socket.path = socket_path_;
   config.perf.max_connections = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
@@ -533,6 +535,7 @@ TEST_F(ConnectionAcceptorUnixTest, RacingAcceptorsNeverExceedTheSharedBudget) {
 
 TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixListeners) {
   nvecd::config::Config config;
+  config.snapshot.dir = (test_directory_ / "snapshots").string();
   config.api.tcp.port = 0;
   config.api.unix_socket.path = socket_path_;
   config.perf.max_connections = 2;
@@ -570,6 +573,7 @@ TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixLi
 
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {
   nvecd::config::Config config;
+  config.snapshot.dir = (test_directory_ / "snapshots").string();
   config.api.tcp.enabled = false;
   config.api.unix_socket.path = socket_path_;
   config.perf.thread_pool_size = 2;
@@ -592,6 +596,7 @@ TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledWithUnstartableUnixSocketFailsToStart) {
   std::ofstream(socket_path_) << "not a socket";
   nvecd::config::Config config;
+  config.snapshot.dir = (test_directory_ / "snapshots").string();
   config.api.tcp.enabled = false;
   config.api.unix_socket.path = socket_path_;
   config.perf.thread_pool_size = 2;

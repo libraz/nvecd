@@ -11,9 +11,12 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "config/config.h"
+#include "config/config_help.h"
 #include "server/nvecd_server.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -27,6 +30,8 @@ namespace {
 volatile std::sig_atomic_t g_shutdown_requested = 0;
 
 constexpr int kShutdownPollIntervalMs = 100;  // Main loop poll interval
+constexpr int kExitUsage = 2;                 // Command-line usage error
+constexpr std::string_view kConfigEquals = "--config=";
 
 /**
  * @brief Signal handler for graceful shutdown
@@ -87,7 +92,7 @@ void PrintUsage(const char* program) {
             << R"( -c <config.yaml> [OPTIONS]
 
 Options:
-  -c, --config <file>            Configuration file path
+  -c, --config <file>            Configuration file path (also --config=<file>)
   -t, --config-test              Test configuration file and exit
       --standby                  Start as a replica with no source, overwriting the
                                  replication state (then REPLICATION FOLLOW ... DISCARD)
@@ -103,31 +108,6 @@ Example:
   )" << program
             << R"( examples/config.yaml
 )";
-}
-
-void PrintConfigSummary(const nvecd::config::Config& config) {
-  std::cout << "Configuration file is valid\n";
-  std::cout << "\nConfiguration summary:\n";
-  std::cout << "  Events:\n";
-  std::cout << "    context_buffer_size: " << config.events.context_buffer_size << "\n";
-  std::cout << "    decay_interval_sec: " << config.events.decay_interval_sec << "\n";
-  std::cout << "    decay_factor: " << config.events.decay_factor << "\n";
-  std::cout << "  Vectors:\n";
-  std::cout << "    index_presize_dimension: " << config.vectors.index_presize_dimension << "\n";
-  std::cout << "    distance_metric: " << config.vectors.distance_metric << "\n";
-  std::cout << "  Similarity:\n";
-  std::cout << "    default_top_k: " << config.similarity.default_top_k << "\n";
-  std::cout << "    max_top_k: " << config.similarity.max_top_k << "\n";
-  std::cout << "    fusion_vector_weight: " << config.similarity.fusion_vector_weight << "\n";
-  std::cout << "    fusion_event_weight: " << config.similarity.fusion_event_weight << "\n";
-  std::cout << "  API:\n";
-  std::cout << "    tcp.enabled: " << (config.api.tcp.enabled ? "true" : "false") << "\n";
-  std::cout << "    tcp.bind: " << config.api.tcp.bind << "\n";
-  std::cout << "    tcp.port: " << config.api.tcp.port << "\n";
-  std::cout << "    http.enabled: " << (config.api.http.enabled ? "true" : "false") << "\n";
-  std::cout << "  Performance:\n";
-  std::cout << "    thread_pool_size: " << config.perf.thread_pool_size << "\n";
-  std::cout << "    max_connections: " << config.perf.max_connections << "\n";
 }
 
 }  // namespace
@@ -153,6 +133,12 @@ int main(int argc, char* argv[]) {
   nvecd::server::ServerOptions server_options;
   const char* config_path = nullptr;
 
+  std::string test_flag;
+  const auto usage_error = [](const std::string& what) {
+    std::cerr << "nvecd: " << what << " (see nvecd --help)\n";
+    return kExitUsage;
+  };
+
   // Handle help and version flags first
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -167,37 +153,41 @@ int main(int argc, char* argv[]) {
     }
     if (arg == "-t" || arg == "--config-test") {
       config_test_mode = true;
+      test_flag = arg;
     } else if (arg == "--standby") {
       server_options.standby = true;
-    } else if (arg == "-c" || arg == "--config") {
-      if (i + 1 >= argc) {
-        std::cerr << "Error: " << arg << " requires a file path\n";
-        return 1;
+    } else if (arg == "-c" || arg == "--config" || arg.rfind(kConfigEquals, 0) == 0) {
+      const bool inline_value = arg.rfind(kConfigEquals, 0) == 0;
+      const char* value = nullptr;
+      if (inline_value) {
+        value = argv[i] + kConfigEquals.size();
+        if (*value == '\0') {
+          return usage_error("option '--config' requires a file path");
+        }
+      } else {
+        if (i + 1 >= argc) {
+          return usage_error("option '" + arg + "' requires a file path");
+        }
+        value = argv[++i];
       }
       if (config_path != nullptr) {
-        std::cerr << "Error: Multiple config files specified\n";
-        return 1;
+        return usage_error("more than one configuration file given");
       }
-      config_path = argv[++i];
+      config_path = value;
     } else if (arg[0] != '-') {
       // Positional argument: config file path
-      if (config_path == nullptr) {
-        config_path = argv[i];
-      } else {
-        std::cerr << "Error: Multiple config files specified\n";
-        return 1;
+      if (config_path != nullptr) {
+        return usage_error("more than one configuration file given");
       }
+      config_path = argv[i];
     } else {
-      std::cerr << "Error: Unknown option: " << arg << "\n";
-      std::cerr << "Use -h or --help for usage information\n";
-      return 1;
+      return usage_error("unknown option '" + arg + "'");
     }
   }
   // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
   if (config_test_mode && config_path == nullptr) {
-    std::cerr << "Error: --config-test requires a configuration file (-c <file> or positional path)\n";
-    return 1;
+    return usage_error("option '" + test_flag + "' requires a configuration file");
   }
 
   spdlog::info("nvecd server starting...");
@@ -208,7 +198,8 @@ int main(int argc, char* argv[]) {
   nvecd::config::Config config;
   if (config_path != nullptr) {
     spdlog::info("Loading configuration from: {}", config_path);
-    auto config_result = nvecd::config::LoadConfig(config_path);
+    std::vector<nvecd::config::EnvironmentSecret> secrets_used;
+    auto config_result = nvecd::config::LoadConfig(config_path, nvecd::config::ProcessEnvironment, &secrets_used);
     if (!config_result) {
       spdlog::error("Failed to load config: {}", config_result.error().message());
       return 1;
@@ -220,19 +211,30 @@ int main(int argc, char* argv[]) {
       return 1;
     }
     spdlog::info("Configuration loaded successfully");
+    nvecd::config::LogEnvironmentSecrets(secrets_used);
 
     // Config test mode: validate and exit
     if (config_test_mode) {
-      PrintConfigSummary(config);
+      auto display = nvecd::config::FormatConfigForDisplay(config);
+      if (!display) {
+        std::cerr << "Error: " << display.error().message() << "\n";
+        return 1;
+      }
+      std::cout << "Configuration file is valid\n\n" << *display;
       return 0;
     }
   } else {
     spdlog::info("No configuration file specified, using defaults");
     // Config struct is default-initialized from config.h defaults.
-    // Only override: restrict network access to localhost when no config file is specified.
-    config.network.allow_cidrs = {"127.0.0.1/32"};
+    const auto secrets_used = nvecd::config::ApplyEnvironmentSecrets(config);
+    auto valid = nvecd::config::ValidateConfig(config);
+    if (!valid) {
+      spdlog::error("Failed to validate config: {}", valid.error().message());
+      return 1;
+    }
     // Defaults carry no logging.file, so this cannot fail.
     static_cast<void>(ApplyLoggingConfig(config, /*open_file_sink=*/true));
+    nvecd::config::LogEnvironmentSecrets(secrets_used);
   }
 
   // Create and start server
@@ -241,6 +243,7 @@ int main(int argc, char* argv[]) {
   auto start_result = server.Start();
   if (!start_result) {
     spdlog::error("Failed to start server: {}", start_result.error().message());
+    std::cerr << "Error: " << start_result.error().message() << "\n";
     return 1;
   }
 

@@ -636,28 +636,15 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
 
 ```json
 {
-  "network": {
-    "tcp_enabled": true,
-    "http_enabled": true,
-    "allow_cidrs_configured": true,
-    "monitoring_allow_cidrs_configured": false
-  },
-  "events": {
-    "context_buffer_size": 50,
-    "max_contexts": 0,
-    "max_neighbors_per_item": 0,
-    "min_support": 0.0,
-    "decay_interval_sec": 3600,
-    "retract_on_evict": false,
-    "seed_recency_floor": 1e-6
-  },
-  "vectors": {"index_presize_dimension": 4},
-  "similarity": {"default_top_k": 100, "fusion_vector_weight": 0.6},
-  "notes": "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details."
+  "cache": {"enabled": true, "max_memory_mb": 32, "ttl_sec": 3600},
+  "network": {"allow_cidrs": ["127.0.0.1/32"], "monitoring_allow_cidrs": []},
+  "replication": {"initial_role": "primary", "password": "***"},
+  "security": {"auth_enabled": true, "requirepass": "***"},
+  "similarity": {"default_top_k": 100, "sample_size": 0}
 }
 ```
 
-This is a deliberately narrow summary: bind addresses, ports, the password and the CIDR list itself are not exposed, and `allow_cidrs_configured` reports only whether the list is non-empty. `CONFIG SHOW` over TCP prints the full running configuration.
+The body is the running configuration as one JSON object, the tree `CONFIG SHOW` prints as YAML, with one member per section and no `status` envelope; the sample is abridged to a few sections. `security.requirepass` and `replication.password` are shown as `***`, and `security.auth_enabled` reports whether a password is set.
 
 ### `GET /cache/stats`
 

@@ -152,6 +152,8 @@ The consequence is direct: **a vector written while that setting was off cannot 
 
 ![Selecting the newest checkpointed snapshot, loading it, then replaying only the WAL records after the checkpointed sequence](../images/recovery.svg)
 
+Before recovery, the server creates `snapshot.dir`, and `wal.dir` when the WAL is enabled, if they are missing, parents included, each created directory with mode `0700`. A directory it cannot create or write to aborts startup with `Error: snapshot.dir <path>: <reason>` (or `wal.dir`) and exit status 1.
+
 With the WAL enabled, startup runs this sequence, and the order is load-bearing.
 
 1. **Select a snapshot.** The server lists regular files in `snapshot.dir` whose extension is `.nvec` or `.dmp` and which have a `.walseq` sidecar beside them, newest modification time first. For each candidate it validates the sidecar, then deserializes the snapshot into a staged set of stores and publishes them only on success. The first candidate that survives both wins.
@@ -161,7 +163,7 @@ With the WAL enabled, startup runs this sequence, and the order is load-bearing.
 
 The ANN index is rebuilt from the restored vector store afterwards. Both the snapshot load and the replay repopulate the store directly rather than through the incremental add path, so the index would otherwise be empty or hold only the replayed tail.
 
-A snapshot **without** a sidecar is not a candidate at all while the WAL is enabled, because nothing says where replay should begin. A **stale** sidecar — one whose recorded size or CRC32 does not match the snapshot beside it — is rejected with a warning and the server moves to the next-newest candidate. When candidates exist and every one of them fails, startup fails rather than silently starting on empty stores; when the directory holds no candidate at all, the server starts empty.
+A snapshot **without** a sidecar is not a candidate while any snapshot with a sidecar exists, because nothing says where replay should begin. When no snapshot has a sidecar and the WAL is enabled, the WAL decides. If it holds no records, the newest valid snapshot is loaded and given a sidecar with checkpoint 0, and replay then starts at sequence 1. If it holds records, the server cannot tell which of them the snapshot already contains, so startup fails with `snapshot <file> has no WAL checkpoint and wal.dir <dir> holds records; move one of them aside`. Move the snapshot or the WAL segments out of the way to proceed. A **stale** sidecar — one whose recorded size or CRC32 does not match the snapshot beside it — is rejected with a warning and the server moves to the next-newest candidate. When candidates exist and every one of them fails, startup fails rather than silently starting on empty stores; when the directory holds no candidate at all, the server starts empty.
 
 With the WAL disabled, the same candidate scan runs without the sidecar requirement, the newest valid snapshot is loaded, and nothing is replayed.
 
@@ -258,7 +260,7 @@ Temporary files left by a writer whose process no longer exists are reclaimed at
 
 ## File permissions and path restrictions
 
-Snapshot temporary files, WAL segments and checkpoint sidecars are created mode `0600`. The WAL directory is created mode `0700`.
+Snapshot temporary files, WAL segments and checkpoint sidecars are created mode `0600`. Directories the server creates for `snapshot.dir` and `wal.dir`, parents included, are mode `0700`; the mode of an existing directory is not changed.
 
 Before writing, the parent directory must be owned by the server's effective user and must not be writable by group or others, and no ancestor directory may be group- or world-writable without the sticky bit. Once validated, the directory is held open as a descriptor and every later operation — creating the temporary, renaming it into place, fsyncing — is performed relative to that descriptor, so replacing a directory in the path after validation cannot redirect the write.
 

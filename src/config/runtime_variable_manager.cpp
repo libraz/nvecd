@@ -30,17 +30,6 @@ using utils::MakeUnexpected;
 
 namespace {
 
-// Configuration files and the JSON schema use `performance.*`.  Accept the
-// historical `perf.*` spelling on the command surface, but expose only the
-// schema spelling from SHOW VARIABLES and related introspection.
-std::string CanonicalVariableName(const std::string& variable_name) {
-  constexpr std::string_view kLegacyPrefix = "perf.";
-  if (variable_name.compare(0, kLegacyPrefix.size(), kLegacyPrefix) == 0) {
-    return "performance." + variable_name.substr(kLegacyPrefix.size());
-  }
-  return variable_name;
-}
-
 const char* BoolText(bool value) {
   return value ? "true" : "false";
 }
@@ -183,9 +172,8 @@ void RuntimeVariableManager::InitializeRuntimeValues() {
 }
 
 Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& variable_name, const std::string& value) {
-  const auto canonical_name = CanonicalVariableName(variable_name);
   // Check if variable exists
-  auto var_iter = kVariableMutability.find(canonical_name);
+  auto var_iter = kVariableMutability.find(variable_name);
   if (var_iter == kVariableMutability.end()) {
     return MakeUnexpected(MakeError(ErrorCode::kNotFound, "Unknown variable: " + variable_name));
   }
@@ -207,55 +195,54 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   // setting when multiple CONFIG SET requests arrive concurrently.
   std::scoped_lock set_lock(set_mutex_);
 
-  if (canonical_name == "logging.level") {
+  if (variable_name == "logging.level") {
     canonical_value = value;
     result = ApplyLoggingLevel(value);
     store_typed_value = [this, &canonical_value] { base_config_.logging.level = canonical_value; };
-  } else if (canonical_name == "logging.json") {
-    auto json_enabled = ParseBool(canonical_name, value);
+  } else if (variable_name == "logging.json") {
+    auto json_enabled = ParseBool(variable_name, value);
     if (!json_enabled) {
       return MakeUnexpected(json_enabled.error());
     }
     canonical_value = BoolText(*json_enabled);
     result = ApplyLoggingFormat(*json_enabled ? "json" : "text");
     store_typed_value = [this, json = *json_enabled] { base_config_.logging.json = json; };
-  } else if (canonical_name == "cache.enabled") {
-    auto enabled = ParseBool(canonical_name, value);
+  } else if (variable_name == "cache.enabled") {
+    auto enabled = ParseBool(variable_name, value);
     if (!enabled) {
       return MakeUnexpected(enabled.error());
     }
     canonical_value = BoolText(*enabled);
     result = ApplyCacheEnabled(*enabled);
     store_typed_value = [this, enabled = *enabled] { base_config_.cache.enabled = enabled; };
-  } else if (canonical_name == "cache.min_query_cost_ms") {
-    auto cost = ParseDouble(canonical_name, value, 0.0);
+  } else if (variable_name == "cache.min_query_cost_ms") {
+    auto cost = ParseDouble(variable_name, value, 0.0);
     if (!cost) {
       return MakeUnexpected(cost.error());
     }
     canonical_value = utils::FormatShortestDouble(*cost);
     result = ApplyCacheMinQueryCost(*cost);
     store_typed_value = [this, cost = *cost] { base_config_.cache.min_query_cost_ms = cost; };
-  } else if (canonical_name == "cache.ttl_sec") {
-    auto ttl = ParseInt(canonical_name, value, 0);
+  } else if (variable_name == "cache.ttl_sec") {
+    auto ttl = ParseInt(variable_name, value, 0);
     if (!ttl) {
       return MakeUnexpected(ttl.error());
     }
     canonical_value = std::to_string(*ttl);
     result = ApplyCacheTtl(*ttl);
     store_typed_value = [this, ttl = *ttl] { base_config_.cache.ttl_sec = ttl; };
-  } else if (canonical_name == "replication.wal_retain_mb" || canonical_name == "replication.max_lag_mb" ||
-             canonical_name == "memory.limit_mb") {
+  } else if (variable_name == "replication.wal_retain_mb" || variable_name == "replication.max_lag_mb" ||
+             variable_name == "memory.limit_mb") {
     // Taken up by the listener; the bounds are the schema's.
-    const uint64_t max =
-        canonical_name == "memory.limit_mb" ? defaults::kMemoryLimitMbMax : defaults::kReplicationMbMax;
-    auto megabytes = ParseInt(canonical_name, value, 0, static_cast<int>(max));
+    const uint64_t max = variable_name == "memory.limit_mb" ? defaults::kMemoryLimitMbMax : defaults::kReplicationMbMax;
+    auto megabytes = ParseInt(variable_name, value, 0, static_cast<int>(max));
     if (!megabytes) {
       return MakeUnexpected(megabytes.error());
     }
     canonical_value = std::to_string(*megabytes);
-    uint64_t* target = canonical_name == "replication.wal_retain_mb" ? &base_config_.replication.wal_retain_mb
-                       : canonical_name == "replication.max_lag_mb"  ? &base_config_.replication.max_lag_mb
-                                                                     : &base_config_.memory.limit_mb;
+    uint64_t* target = variable_name == "replication.wal_retain_mb" ? &base_config_.replication.wal_retain_mb
+                       : variable_name == "replication.max_lag_mb"  ? &base_config_.replication.max_lag_mb
+                                                                    : &base_config_.memory.limit_mb;
     store_typed_value = [target, stored_megabytes = static_cast<uint64_t>(*megabytes)] { *target = stored_megabytes; };
   } else {
     return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Variable not implemented: " + variable_name));
@@ -267,7 +254,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
 
   {
     std::unique_lock lock(mutex_);
-    runtime_values_[canonical_name] = canonical_value;
+    runtime_values_[variable_name] = canonical_value;
     // Keep the typed configuration in step so EffectiveConfig() reports what
     // is applied, not what the server started with.
     store_typed_value();
@@ -276,12 +263,12 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   // Log the change
   utils::StructuredLog()
       .Event("variable_changed")
-      .Field("variable", canonical_name)
+      .Field("variable", variable_name)
       .Field("value", canonical_value)
       .Info();
 
   if (change_listener_) {
-    change_listener_(canonical_name, canonical_value);
+    change_listener_(variable_name, canonical_value);
   }
 
   return {};
@@ -289,13 +276,12 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
 
 Expected<std::string, Error> RuntimeVariableManager::GetVariable(const std::string& variable_name) const {
   std::shared_lock lock(mutex_);
-  const auto canonical_name = CanonicalVariableName(variable_name);
-  if (kVariableMutability.find(canonical_name) == kVariableMutability.end()) {
+  if (kVariableMutability.find(variable_name) == kVariableMutability.end()) {
     return MakeUnexpected(MakeError(ErrorCode::kNotFound, "Unknown variable: " + variable_name));
   }
-  auto value = GetVariableInternal(canonical_name);
+  auto value = GetVariableInternal(variable_name);
   if (!value) {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "No value resolver for variable: " + canonical_name));
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "No value resolver for variable: " + variable_name));
   }
   return *value;
 }
@@ -308,11 +294,10 @@ Config RuntimeVariableManager::EffectiveConfig() const {
 std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(const std::string& prefix) const {
   std::shared_lock lock(mutex_);
   std::map<std::string, VariableInfo> result;
-  const auto canonical_prefix = CanonicalVariableName(prefix);
 
   // Add all known variables
   for (const auto& [name, is_mutable] : kVariableMutability) {
-    if (!canonical_prefix.empty() && name.find(canonical_prefix) != 0) {
+    if (!prefix.empty() && name.find(prefix) != 0) {
       continue;  // Skip if doesn't match prefix
     }
 
@@ -323,12 +308,8 @@ std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(cons
 }
 
 bool RuntimeVariableManager::IsMutable(const std::string& variable_name) {
-  auto var_iter = kVariableMutability.find(CanonicalVariableName(variable_name));
+  auto var_iter = kVariableMutability.find(variable_name);
   return (var_iter != kVariableMutability.end()) && var_iter->second;
-}
-
-std::string RuntimeVariableManager::CanonicalName(const std::string& variable_name) {
-  return CanonicalVariableName(variable_name);
 }
 
 void RuntimeVariableManager::SetCacheController(cache::SimilarityCacheController* controller) {

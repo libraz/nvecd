@@ -55,7 +55,7 @@ similarity:
   # Weight for the co-occurrence component in fusion mode [0.0-1.0]
   fusion_event_weight: 0.4
   # Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses [0-2147483647]
-  sample_size: 10000
+  sample_size: 0
   # Number of Voronoi cells/clusters for IVF index (0 = auto sqrt(n)) [0-65536]
   ivf_nlist: 256
   # Number of clusters to probe at query time [1-65536]
@@ -163,7 +163,6 @@ api:
 # Network security configuration
 network:
   # Allow CIDR list (empty = deny all)
-  # Example value; the default is [].
   allow_cidrs:
     - "127.0.0.1/32"
   # CIDR list admitted to the HTTP health probes and /metrics only (empty = none)

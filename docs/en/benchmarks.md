@@ -47,7 +47,7 @@ The figures below were produced on:
 - **Hardware**: Apple M5 Max (arm64), 128 GB unified memory
 - **SIMD**: NEON, selected at run time
 - **Build**: `Release`, `-O3 -march=native`, Apple Clang
-- **Configuration**: defaults — `distance_metric: cosine`, `sample_size: 10000`, `index_type: flat`
+- **Configuration**: defaults — `distance_metric: cosine`, `sample_size: 0`, `index_type: flat`
 - **Method**: median of 15 iterations against a populated store, dimension 128, `top_k` 10
 
 Apple Silicon has higher memory bandwidth than a typical server memory configuration, and NEON is 128 bits wide against AVX2's 256. Absolute latencies on an x86_64 server therefore differ in both directions and have not been measured; the scaling behaviour with corpus size is what transfers.
@@ -58,12 +58,12 @@ End-to-end through `SimilarityEngine`, dimension 128, `top_k` 10, cosine:
 
 | Vectors | Search by item id | Search by query vector |
 |---|---|---|
-| 1,000 | 0.011 ms | 0.010 ms |
-| 10,000 | 0.097 ms | 0.093 ms |
-| 50,000 | 0.62 ms | 0.57 ms |
-| 100,000 | 0.87 ms | 0.90 ms |
+| 1,000 | 0.010 ms | 0.010 ms |
+| 10,000 | 0.093 ms | 0.094 ms |
+| 50,000 | 0.46 ms | 0.46 ms |
+| 100,000 | 0.92 ms | 0.92 ms |
 
-These run at the default `sample_size` of 10,000, and sampling engages for an unfiltered query once the live vectors exceed twice that value. The two smallest rows are therefore exhaustive scans; the 50,000 and 100,000 rows score a sample of 10,000 rows instead. Drawing the sample costs work proportional to its size, but the sampled rows are scattered across the whole matrix, so the scan loses the sequential memory access the exhaustive rows get and its cost still rises with corpus size. The two entry points agree to within run-to-run noise, which is expected: they differ only in whether the query vector is looked up or supplied.
+These run at the default `sample_size` of 0, so every row is an exact scan of the whole matrix and the cost rises with corpus size. The two entry points agree to within run-to-run noise, which is expected: they differ only in whether the query vector is looked up or supplied.
 
 Dividing through, the 100,000-vector figure is roughly 1,100 queries per second per thread.
 
@@ -76,7 +76,7 @@ Measured separately at 100,000 vectors, dimension 128:
 | Brute-force cosine scan over the whole corpus, pre-computed norms | 0.73 ms |
 | Top-k selection by partial sort over 100,000 candidates | 0.06 ms |
 
-The scan is the dominant cost of an exhaustive search. These are not a decomposition of the end-to-end row above, which samples at this size rather than scanning everything; they are the cost of the exhaustive path that `sample_size: 0` selects.
+The scan is the dominant cost of an exhaustive search. These are not a decomposition of the end-to-end row above, which is an exact scan of the same corpus; they are the cost of the exhaustive path that `sample_size: 0` selects.
 
 ## Defragmentation
 
@@ -98,7 +98,7 @@ Lookup latency, measured across caches holding 100, 1,000, 10,000 and 50,000 res
 | Miss — key not present | 0.042 µs, about 42 ns |
 | Hit — key present, entry decompressed and returned | 0.21 µs, about 208 ns |
 
-Against the 0.90 ms end-to-end figure at 100,000 vectors, a hit costs about one four-thousandth of a cold query. Lookup cost does not grow measurably with the number of resident entries, so a larger cache is not a slower one.
+Against the 0.92 ms end-to-end figure at 100,000 vectors, a hit costs about one four-thousandth of a cold query. Lookup cost does not grow measurably with the number of resident entries, so a larger cache is not a slower one.
 
 The mutation benchmark measures what the cache costs a writer rather than a reader: inserting one entry into an already-populated cache, and invalidating the entries that reference one item, at 1,000, 5,000 and 20,000 resident entries. Both hold the exclusive lock. No figures from it are published here; run it to get numbers for your own hardware, and see [Performance](./performance.md) for what to do with them.
 

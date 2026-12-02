@@ -122,6 +122,8 @@ UNLISTED_ERROR_MESSAGES = (
     "adaptive applies only to mode fusion",
     "events_norm applies only to mode events or mode fusion",
     "fusion_method applies only to mode fusion",
+    # A startup failure printed as "Error: <message>"; persistence.md documents it.
+    "snapshot <> has no WAL checkpoint and wal.dir <> holds records; move one of them aside",
     # A legacy METASET WAL record without pairs: a skipped-record reason at replay.
     "METASET record carries no key:value pair",
     # Snapshot restore reasons, which reach the wire only inside

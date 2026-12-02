@@ -40,6 +40,7 @@
 #include "cache/similarity_cache_controller.h"
 #include "client/protocol_transport.h"
 #include "config/config.h"
+#include "config/config_help.h"
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -354,15 +355,34 @@ TEST_F(HttpServerTest, Config) {
   EXPECT_TRUE(body.contains("similarity"));
 }
 
+TEST_F(HttpServerTest, ConfigReturnsTheShowTree) {
+  config_->security.requirepass = "never-display-this";
+  config_->replication.password = "never-display-either";
+  auto res = client_->Get("/config");
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 200);
+  EXPECT_EQ(res->body.find("never-display"), std::string::npos);
+
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body, config::ConfigToDisplayJson(*config_));
+  EXPECT_EQ(body["security"]["requirepass"], "***");
+  EXPECT_EQ(body["replication"]["password"], "***");
+  // No envelope: the top level is the configuration sections themselves.
+  EXPECT_FALSE(body.contains("data"));
+  EXPECT_FALSE(body.contains("error"));
+  EXPECT_FALSE(body.contains("notes"));
+  EXPECT_FALSE(body["network"].contains("monitoring_allow_cidrs_configured"));
+}
+
 TEST_F(HttpServerTest, ConfigReportsWhetherTcpIsEnabled) {
   auto enabled = client_->Get("/config");
   ASSERT_TRUE(enabled);
-  EXPECT_EQ(json::parse(enabled->body)["network"]["tcp_enabled"], true);
+  EXPECT_EQ(json::parse(enabled->body)["api"]["tcp"]["enabled"], true);
 
   config_->api.tcp.enabled = false;
   auto disabled = client_->Get("/config");
   ASSERT_TRUE(disabled);
-  EXPECT_EQ(json::parse(disabled->body)["network"]["tcp_enabled"], false);
+  EXPECT_EQ(json::parse(disabled->body)["api"]["tcp"]["enabled"], false);
 }
 
 TEST_F(HttpServerTest, DebugSwitchesAreNotHttpRoutes) {
@@ -968,11 +988,11 @@ TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
   monitoring_only->Stop();
 }
 
-TEST_F(HttpServerTest, ConfigSummaryReportsMonitoringListAndRetractionKnobs) {
+TEST_F(HttpServerTest, ConfigReportsMonitoringListAndRetractionKnobs) {
   auto res = client_->Get("/config");
   ASSERT_TRUE(res);
   auto body = json::parse(res->body);
-  EXPECT_EQ(body["network"]["monitoring_allow_cidrs_configured"], false);
+  EXPECT_EQ(body["network"]["monitoring_allow_cidrs"], json::array());
   EXPECT_EQ(body["events"]["retract_on_evict"], false);
   EXPECT_DOUBLE_EQ(body["events"]["seed_recency_floor"].get<double>(), config::defaults::kSeedRecencyFloor);
 
@@ -982,7 +1002,7 @@ TEST_F(HttpServerTest, ConfigSummaryReportsMonitoringListAndRetractionKnobs) {
   auto changed = client_->Get("/config");
   ASSERT_TRUE(changed);
   auto changed_body = json::parse(changed->body);
-  EXPECT_EQ(changed_body["network"]["monitoring_allow_cidrs_configured"], true);
+  EXPECT_EQ(changed_body["network"]["monitoring_allow_cidrs"], json::array({"127.0.0.0/8"}));
   EXPECT_EQ(changed_body["events"]["retract_on_evict"], true);
   EXPECT_DOUBLE_EQ(changed_body["events"]["seed_recency_floor"].get<double>(), 0.25);
 }

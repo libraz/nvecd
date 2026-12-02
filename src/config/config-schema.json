@@ -187,7 +187,7 @@
           "type": "integer",
           "description": "Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses",
           "description_ja": "近似検索のランダムサンプリング件数。サンプリングは生存しているベクトルがこの値の 2 倍を超え、かつクエリに filter が無い場合にのみ有効になる（0 = サンプリングしない）。上限は、その比較に使う 32 ビットカウンタ内に 2 倍した値が収まる最大値",
-          "default": 10000,
+          "default": 0,
           "minimum": 0,
           "maximum": 2147483647
         },
@@ -574,8 +574,7 @@
             "type": "string",
             "pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$"
           },
-          "default": [],
-          "example": [
+          "default": [
             "127.0.0.1/32"
           ]
         },

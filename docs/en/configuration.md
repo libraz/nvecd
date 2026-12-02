@@ -14,14 +14,17 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 | Flag | Meaning |
 |---|---|
-| `-c`, `--config <file>` | configuration file path |
-| `-t`, `--config-test` | validate the file, print a summary and exit |
+| `-c <file>`, `--config <file>`, `--config=<file>` | configuration file path |
+| `-t`, `--config-test` | validate the file, print the configuration and exit |
+| `--standby` | start as a replica with no source (see [replication.md](./replication.md)) |
 | `-h`, `--help` | print usage and exit |
 | `-v`, `--version` | print the version and exit |
 
-The path may also be given as a positional argument; giving two config files is an error. Started with no file at all, the server runs on the built-in defaults shown in the tables below with one exception: `network.allow_cidrs` becomes `["127.0.0.1/32"]` instead of the empty deny-all list, so a server started without a file accepts local clients only. `--config-test` without a file is an error.
+The path may also be given as a positional argument; giving two config files is an error. Started with no file at all, the server runs on the built-in defaults shown in the tables below, so it accepts local clients only (`network.allow_cidrs` defaults to `["127.0.0.1/32"]`). `--config-test` without a file is an error.
 
-`examples/config.yaml` is rendered from the same schema and carries every key at its default, except `network.allow_cidrs`, which shows the example value `["127.0.0.1/32"]`.
+A command-line mistake prints one line to stderr and exits with status 2: `nvecd: unknown option '<arg>' (see nvecd --help)`, `nvecd: option '<arg>' requires a file path (see nvecd --help)`, `nvecd: more than one configuration file given (see nvecd --help)`, or `nvecd: option '<arg>' requires a configuration file (see nvecd --help)` for `-t` without a file. A file that cannot be read, parsed or validated exits with status 1, and so does any failure while the server starts, which prints `Error: <message>` to stderr, for example `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied`.
+
+`examples/config.yaml` is rendered from the same schema and carries every key at its default.
 
 ## How a file is validated
 
@@ -102,7 +105,7 @@ Search behaviour, fusion weights and the ANN index. See [vector-search.md](./vec
 | `max_top_k` | int | 1000 | Maximum number of results allowed in similarity searches (1-10000) |
 | `fusion_vector_weight` | float | 0.6 | Weight for the vector-similarity component in fusion mode (0.0-1.0) |
 | `fusion_event_weight` | float | 0.4 | Weight for the co-occurrence component in fusion mode (0.0-1.0) |
-| `sample_size` | int | 10000 | Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses (0-2147483647) |
+| `sample_size` | int | 0 | Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses (0-2147483647) |
 | `ivf_nlist` | int | 256 | Number of Voronoi cells/clusters for IVF index (0 = auto sqrt(n)) (0-65536) |
 | `ivf_nprobe` | int | 8 | Number of clusters to probe at query time (1-65536) |
 | `ivf_train_threshold` | int | 10000 | Minimum number of vectors before auto-training IVF index; the maximum is the range of the type it is read into, not a tuning limit (1-4294967295) |
@@ -126,7 +129,7 @@ Cross-key rules:
 - The HNSW keys are validated only when `index_type: hnsw`. `hnsw_m` must be at least 2, and both `ef` values greater than zero.
 - `fusion_vector_weight` and `fusion_event_weight` are independent numbers, not two halves of one budget; they are not required to sum to 1. They must not both be 0, which validation rejects because fusion would have nothing to rank by.
 
-`sample_size` engages sampling only for an unfiltered scan, and only once the live vectors, deleted rows not counted, exceed twice its value. On the flat path a query with `filter=` scans every row; a ready ANN index answers it from the index instead. See [vector-search.md](./vector-search.md).
+`sample_size` is 0 by default, so a flat scan is exact at any corpus size; sampling is opt-in. A positive value engages sampling only for an unfiltered scan, and only once the live vectors, deleted rows not counted, exceed twice that value. On the flat path a query with `filter=` scans every row; a ready ANN index answers it from the index instead. See [vector-search.md](./vector-search.md).
 
 `hnsw_max_elements` is reserved at startup. Its maximum, 10,000,000, is a plain capacity bound: the index is rebuilt from the vector store on load rather than read from the snapshot, so no loader constrains it.
 
@@ -145,6 +148,8 @@ See [persistence.md](./persistence.md).
 <!-- END GENERATED: options snapshot -->
 
 `interval_sec` and `retain` must not be negative, and `mode` must be one of the two values.
+
+At startup the server creates `dir` when it is missing, parents included, each created directory with mode `0700`; the mode of a directory that already exists is left alone. It then checks that it can write there. If either step fails, startup aborts with `Error: snapshot.dir <path>: <reason>` and exit status 1, for example `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied`.
 
 `default_filename` is validated exactly like a client-supplied path, so an absolute or escaping name is refused rather than resolved against `dir`; an empty value falls back to a timestamped name. `retain` selects by name: it counts and prunes only files in `dir` named `auto_*.nvec`, the names the scheduler writes, so a file from an explicit `DUMP SAVE` is never removed unless it is given such a name.
 
@@ -193,7 +198,7 @@ api:
     port: 8080
 ```
 
-HTTP `/info` and `GET /config` report `tcp_enabled` from this key. A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enabled` and `api.http.enabled` false; `nvecd-cli -s <path>` connects over the socket, as does `nc -U`.
+A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enabled` and `api.http.enabled` false; `nvecd-cli -s <path>` connects over the socket, as does `nc -U`.
 
 ### `api.http`
 
@@ -238,17 +243,19 @@ The three numeric keys are checked for positivity only when `enabled` is true. R
 <!-- BEGIN GENERATED: options network -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `allow_cidrs` | list | [] | Allow CIDR list (empty = deny all) |
+| `allow_cidrs` | list | ["127.0.0.1/32"] | Allow CIDR list (empty = deny all) |
 | `monitoring_allow_cidrs` | list | [] | CIDR list admitted to the HTTP health probes and /metrics only (empty = none) |
 <!-- END GENERATED: options network -->
 
-The list is fail-closed: an empty list denies every address, so a deployment that omits it accepts no TCP or HTTP traffic at all. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener and to every HTTP route, and does not apply to the Unix socket.
+The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener and to every HTTP route, and does not apply to the Unix socket.
 
-When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and every refused connection or request carries the reason `allow_cidrs_empty`. A server started without a configuration file is the one case that fills the list: it allows `127.0.0.1/32` only.
+When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and every refused connection or request carries the reason `allow_cidrs_empty`.
 
-`monitoring_allow_cidrs` admits addresses to five HTTP routes only: `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`. An address in this list and not in `allow_cidrs` is answered `403` on every other route. The list is empty by default, the check is fail-closed, and the TCP port and the Unix socket do not consult it. Entries are validated like those of `allow_cidrs`, and the startup warning `network_acl_empty` looks at `allow_cidrs` alone. The key is also summarized as `monitoring_allow_cidrs_configured` in `GET /config`.
+A server in a container, or any client on another host, is outside the loopback default. Publishing the port does not admit it: set `allow_cidrs` to the clients' ranges, and `api.tcp.bind` and `api.http.bind` to an address the container's network exposes, for the server to be reachable from outside.
 
-To try the server from the same machine, allow the loopback address:
+`monitoring_allow_cidrs` admits addresses to five HTTP routes only: `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`. An address in this list and not in `allow_cidrs` is answered `403` on every other route. The list is empty by default, the check is fail-closed, and the TCP port and the Unix socket do not consult it. Entries are validated like those of `allow_cidrs`, and the startup warning `network_acl_empty` looks at `allow_cidrs` alone.
+
+To keep the loopback default while adding ranges, list the loopback address too:
 
 ```yaml
 network:
@@ -308,7 +315,9 @@ The query cache. See [caching.md](./caching.md).
 
 Setting `requirepass` closes both surfaces at once: TCP connections must issue `AUTH` before a write or admin command, and gated HTTP routes require `Authorization: Bearer <password>` or a `Basic` credential whose password matches. Read commands and the health probes stay open on both. The value is redacted to `***` by `CONFIG SHOW` and by the `security.requirepass` runtime variable. It may be at most 4096 bytes and must not contain CR, LF or NUL, the same rules `nvecd-cli` applies to a password file; a value that breaks either fails the load.
 
-Because the password sits in a plain YAML file, the file's permissions are what protects it.
+The environment variable `NVECD_SECURITY_REQUIREPASS` overrides the value in the file. An unset or empty variable leaves the file value in force. The override is validated exactly like a file value, including the length and character rules above, and a failure exits with status 1. The startup log records the key and the variable's name (`config_secret_from_env`), never the value.
+
+A password in a plain YAML file is protected by the file's permissions alone; supplying it through the environment keeps it out of the file.
 
 ## `wal`
 
@@ -325,7 +334,7 @@ The write-ahead log. See [persistence.md](./persistence.md).
 | `include_vectors` | bool | true | Persist vector bodies in VECSET WAL records (metadata sent with a VECSET is logged either way); disable only when snapshots provide the required vector durability |
 <!-- END GENERATED: options wal -->
 
-`dir` must not be empty when `enabled` is true. `sync_interval_ms` has no effect while `sync_on_write` is true, which is the trade of durability against write throughput.
+`dir` must not be empty when `enabled` is true. With the WAL enabled, the server creates `dir` at startup the same way as `snapshot.dir` (missing parents included, mode `0700`, writability checked) and aborts with `Error: wal.dir <path>: <reason>` when it cannot; with the WAL disabled the directory is not created. `sync_interval_ms` has no effect while `sync_on_write` is true, which is the trade of durability against write throughput.
 
 `include_vectors` interacts directly with recovery. With it false, a `VECSET` writes no record — only metadata sent with it is logged, as the equivalent `METASET` — so a restart restores vectors only as far as the last snapshot; a `VECDEL` in the log for a vector the snapshot does not contain is skipped, counted, and reported by `INFO` as `wal_replay_records_skipped`, while a `METASET` replays whether or not the vector exists. Turning it off is a decision to make snapshots the durability boundary for vector data, and it keeps the server startable rather than failing recovery on the resulting gap.
 
@@ -343,7 +352,7 @@ Replication between one primary and its replicas.
 | `initial_role` | string | "primary" | Role taken when no replication state file exists yet; required when listen.enabled is true (`primary` `replica`) |
 <!-- END GENERATED: options replication -->
 
-`initial_role` is read only while the node has no replication state yet; from then on the stored state decides the role. With `listen.enabled` true, the load fails unless `initial_role` is written out and both `wal.enabled` and `wal.include_vectors` are true, because replicas rebuild their data from the write-ahead log. `password` is redacted to `***` by `CONFIG SHOW` and by the `replication.password` runtime variable. `wal_retain_mb` and `max_lag_mb` can be changed at runtime.
+`initial_role` is read only while the node has no replication state yet; from then on the stored state decides the role. With `listen.enabled` true, the load fails unless `initial_role` is written out and both `wal.enabled` and `wal.include_vectors` are true, because replicas rebuild their data from the write-ahead log. `password` is redacted to `***` by `CONFIG SHOW`, by `GET /config` and by the `replication.password` runtime variable. The environment variable `NVECD_REPLICATION_PASSWORD` overrides it; an unset or empty variable leaves the file value, the override is validated like a file value, and the startup log names the variable without its value. `wal_retain_mb` and `max_lag_mb` can be changed at runtime.
 
 ### `replication.listen`
 
@@ -383,7 +392,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-Everything else takes its default. Without the `network` section the server starts, logs `network_acl_empty` and refuses every connection.
+Everything else takes its default. Without the `network` section `allow_cidrs` is `["127.0.0.1/32"]`, so the server accepts local clients only.
 
 ## A hardened configuration
 
@@ -470,15 +479,17 @@ logging:
   file: "/var/log/nvecd/nvecd.log"
 ```
 
-Check it before restarting. `--config-test` reads and validates the file only; it does not open `logging.file`, so checking a configuration beside a running server leaves that server's log untouched:
+Check it before restarting. `--config-test` reads and validates the file only; it does not open `logging.file`, so checking a configuration beside a running server leaves that server's log untouched. On success it prints `Configuration file is valid`, a blank line and the text `CONFIG SHOW` prints, with secrets shown as `***`, and exits with status 0:
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
 Configuration file is valid
 
-Configuration summary:
-  Events:
-    context_buffer_size: 100
+api:
+  ...
+security:
+  auth_enabled: true
+  requirepass: ***
 ...
 ```
 
@@ -500,7 +511,7 @@ END
 
 `requirepass` appears as `***`, alongside a derived `auth_enabled` flag that has no counterpart in the file or the schema. `CONFIG HELP <path>` prints the type, default, allowed values and description of one key, read from the same schema the loader validates against.
 
-`GET /config` over HTTP returns a much narrower summary — bind addresses, ports, the password and the CIDR list itself are all withheld — so operational introspection belongs on the TCP surface. Both are described in [protocol.md](./protocol.md) and [http-api.md](./http-api.md).
+`GET /config` over HTTP returns the same tree as JSON, with `security.requirepass` and `replication.password` shown as `***`; `nvecd -t` prints it too. All three go through one masking rule, so a secret is hidden on every surface. They are described in [protocol.md](./protocol.md) and [http-api.md](./http-api.md).
 
 `CONFIG VERIFY <filepath>` validates another file without applying it; with no argument it is `CONFIG VERIFY requires 1 argument: <filepath>`. The path is resolved inside the directory the running configuration came from, or inside `snapshot.dir` for a server started without a configuration file, and anything outside that root is refused.
 
@@ -545,6 +556,6 @@ ERROR ARG Invalid cache.enabled value: maybe (must be true, false, on, off, yes,
 
 An integer variable takes decimal digits only; a value that is not an integer reads the same as one out of range, such as `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`, and `cache.ttl_sec` and `cache.min_query_cost_ms` read `(must be 0 or greater)`.
 
-`SHOW VARIABLES LIKE <prefix>%` lists names with their values and mutability. The `performance.` prefix is also accepted as `perf.` on input, but introspection always reports `performance.`.
+`SHOW VARIABLES LIKE <prefix>%` lists names with their values and mutability.
 
 A runtime change is not written back to the file, so a restart returns to the configured value. `CACHE ENABLE` and `CACHE DISABLE` are shorthands for setting `cache.enabled`, and the HTTP `/cache/enable` and `/cache/disable` routes do the same.

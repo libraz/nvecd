@@ -9,7 +9,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace nvecd::utils;
@@ -193,6 +196,82 @@ TEST_F(PathUtilsTest, DirectoryDescriptorPreventsAncestorRenameRedirection) {
 
   EXPECT_TRUE(std::filesystem::exists(moved / "snapshot.dmp"));
   EXPECT_FALSE(std::filesystem::exists(original / "snapshot.dmp"));
+}
+
+namespace {
+
+mode_t ModeOf(const std::filesystem::path& path) {
+  struct stat info {};
+  EXPECT_EQ(::stat(path.c_str(), &info), 0) << path;
+  return info.st_mode & 07777;
+}
+
+}  // namespace
+
+TEST_F(PathUtilsTest, EnsurePrivateDirectoryCreatesParentsPrivate) {
+  const auto leaf = test_dir_ / "a" / "b" / "c";
+  auto result = EnsurePrivateDirectory("snapshot.dir", leaf);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+
+  for (const auto& level : {test_dir_ / "a", test_dir_ / "a" / "b", leaf}) {
+    EXPECT_TRUE(std::filesystem::is_directory(level)) << level;
+    EXPECT_EQ(ModeOf(level), 0700U) << level;
+  }
+  // The writability probe leaves nothing behind.
+  EXPECT_TRUE(std::filesystem::is_empty(leaf));
+}
+
+TEST_F(PathUtilsTest, EnsurePrivateDirectoryLeavesExistingModesAlone) {
+  const auto existing = test_dir_ / "shared";
+  ASSERT_TRUE(std::filesystem::create_directory(existing));
+  ASSERT_EQ(::chmod(existing.c_str(), 0755), 0);
+
+  auto result = EnsurePrivateDirectory("wal.dir", existing / "inner");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(ModeOf(existing), 0755U);
+  EXPECT_EQ(ModeOf(existing / "inner"), 0700U);
+
+  // An existing leaf is accepted unchanged, and so is a second call.
+  ASSERT_EQ(::chmod((existing / "inner").c_str(), 0750), 0);
+  ASSERT_TRUE(EnsurePrivateDirectory("wal.dir", existing / "inner").has_value());
+  EXPECT_EQ(ModeOf(existing / "inner"), 0750U);
+}
+
+TEST_F(PathUtilsTest, EnsurePrivateDirectoryReportsKeyPathAndReason) {
+  const auto blocker = test_dir_ / "file";
+  std::ofstream(blocker) << "x";
+
+  for (const auto& target : {blocker, blocker / "below"}) {
+    auto result = EnsurePrivateDirectory("snapshot.dir", target);
+    ASSERT_FALSE(result.has_value()) << target;
+    EXPECT_EQ(result.error().code(), ErrorCode::kStorageWriteError);
+    EXPECT_EQ(result.error().message(), "snapshot.dir " + target.string() + ": " + std::strerror(ENOTDIR));
+  }
+  EXPECT_EQ(EnsurePrivateDirectory("wal.dir", blocker).error().message(),
+            "wal.dir " + blocker.string() + ": Not a directory");
+}
+
+TEST_F(PathUtilsTest, EnsurePrivateDirectoryReportsUnwritableDirectory) {
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permissions";
+  }
+  const auto locked = test_dir_ / "locked";
+  ASSERT_TRUE(std::filesystem::create_directory(locked));
+  ASSERT_EQ(::chmod(locked.c_str(), 0500), 0);
+
+  // Existing but read-only: the probe file fails.
+  auto probe = EnsurePrivateDirectory("snapshot.dir", locked);
+  // A missing child cannot be created under it.
+  auto create = EnsurePrivateDirectory("snapshot.dir", locked / "child");
+  ASSERT_EQ(::chmod(locked.c_str(), 0700), 0);
+
+  ASSERT_FALSE(probe.has_value());
+  EXPECT_EQ(probe.error().code(), ErrorCode::kStorageWriteError);
+  EXPECT_EQ(probe.error().message(), "snapshot.dir " + locked.string() + ": " + std::strerror(EACCES));
+  ASSERT_FALSE(create.has_value());
+  EXPECT_EQ(create.error().code(), ErrorCode::kStorageWriteError);
+  EXPECT_EQ(create.error().message(), "snapshot.dir " + (locked / "child").string() + ": " + std::strerror(EACCES));
+  EXPECT_FALSE(std::filesystem::exists(locked / "child"));
 }
 
 TEST(PathTokenRulesTest, IsSingleTokenRejectsWhitespaceControlAndDelete) {

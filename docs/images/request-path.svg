@@ -59,7 +59,7 @@
 
   <rect class="grp" x="24" y="288" width="676" height="102" rx="8"/>
   <text class="lbl" x="38" y="308">WORKER POOL</text>
-  <text class="s" x="224" y="308"><tspan class="mono">perf.thread_pool_size</tspan> workers; each runs one framed request end to end</text>
+  <text class="s" x="200" y="308"><tspan class="mono">performance.thread_pool_size</tspan> workers; each runs one framed request end to end</text>
   <rect class="chip" x="38" y="318" width="136" height="32" rx="5"/>
   <text class="s" x="106" y="338" text-anchor="middle">DrainRequests</text>
   <path class="ln" d="M 174 334 H 192" marker-end="url(#a)"/>

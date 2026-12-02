@@ -10,8 +10,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <limits>
+#include <map>
+#include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -503,7 +507,7 @@ TEST(ConfigTest, EmptyAndCommentsOnlyFilesLoadDefaults) {
     ASSERT_TRUE(config_result) << config_result.error().message();
     EXPECT_EQ(config_result->events.context_buffer_size, defaults::kContextBufferSize);
     EXPECT_EQ(config_result->api.tcp.port, defaults::kTcpPort);
-    EXPECT_TRUE(config_result->network.allow_cidrs.empty());
+    EXPECT_EQ(config_result->network.allow_cidrs, std::vector<std::string>{"127.0.0.1/32"});
   }
   std::remove("empty_test_config.yaml");
 }
@@ -684,7 +688,14 @@ const std::vector<RenamedKey>& RenamedKeys() {
   return kRenamed;
 }
 
-constexpr const char* kRenamedKeyConfigFile = "renamed_key_test_config.yaml";
+/// One file per test: ctest runs each case as its own process in a shared working directory.
+std::string PerTestConfigPath(const std::string& prefix) {
+  return prefix + ::testing::UnitTest::GetInstance()->current_test_info()->name() + ".yaml";
+}
+
+std::string RenamedKeyConfigPath() {
+  return PerTestConfigPath("renamed_key_");
+}
 
 }  // namespace
 
@@ -695,9 +706,9 @@ TEST(ConfigTest, RejectsRenamedKeysByPath) {
   for (const auto& renamed : RenamedKeys()) {
     const std::string full_name = SectionPointer(renamed.section) + "/" + renamed.old_key;
     SCOPED_TRACE(full_name);
-    std::ofstream(kRenamedKeyConfigFile) << NestedYaml(renamed.section, renamed.old_key, renamed.value);
+    std::ofstream(RenamedKeyConfigPath()) << NestedYaml(renamed.section, renamed.old_key, renamed.value);
 
-    auto loaded = LoadConfig(kRenamedKeyConfigFile);
+    auto loaded = LoadConfig(RenamedKeyConfigPath());
     ASSERT_FALSE(loaded);
     EXPECT_EQ(loaded.error().code(), nvecd::utils::ErrorCode::kConfigValidationError);
     const std::string message = loaded.error().message();
@@ -709,7 +720,7 @@ TEST(ConfigTest, RejectsRenamedKeysByPath) {
         << message;
     EXPECT_EQ(message.find_first_of("\r\n"), std::string::npos) << message;
   }
-  std::remove(kRenamedKeyConfigFile);
+  std::remove(RenamedKeyConfigPath().c_str());
 }
 
 /**
@@ -721,16 +732,16 @@ TEST(ConfigTest, RenamedKeysLoadUnderTheirCurrentNames) {
       continue;
     }
     SCOPED_TRACE(SectionPointer(renamed.section) + "/" + renamed.new_key);
-    std::ofstream(kRenamedKeyConfigFile) << NestedYaml(renamed.section, renamed.new_key, renamed.value);
-    auto loaded = LoadConfig(kRenamedKeyConfigFile);
+    std::ofstream(RenamedKeyConfigPath()) << NestedYaml(renamed.section, renamed.new_key, renamed.value);
+    auto loaded = LoadConfig(RenamedKeyConfigPath());
     EXPECT_TRUE(loaded) << loaded.error().message();
   }
 
-  std::ofstream(kRenamedKeyConfigFile) << "similarity:\n  index_type: ivf\n";
-  auto ivf = LoadConfig(kRenamedKeyConfigFile);
+  std::ofstream(RenamedKeyConfigPath()) << "similarity:\n  index_type: ivf\n";
+  auto ivf = LoadConfig(RenamedKeyConfigPath());
   ASSERT_TRUE(ivf) << ivf.error().message();
   EXPECT_EQ(ivf->similarity.index_type, "ivf");
-  std::remove(kRenamedKeyConfigFile);
+  std::remove(RenamedKeyConfigPath().c_str());
 }
 
 /**
@@ -866,4 +877,195 @@ TEST(ConfigTest, MaxContextsBoundary) {
     EXPECT_EQ(loaded.error().code(), nvecd::utils::ErrorCode::kConfigValidationError) << value;
   }
   std::remove("max_contexts_test_config.yaml");
+}
+
+/**
+ * @brief allow_cidrs defaults to loopback; only an explicit empty list means deny-all
+ */
+TEST(ConfigTest, DefaultAllowCidrsIsLoopback) {
+  const std::vector<std::string> loopback = {"127.0.0.1/32"};
+  EXPECT_EQ(Config{}.network.allow_cidrs, loopback);
+
+  std::ofstream("allow_cidrs_default_config.yaml") << "network:\n  monitoring_allow_cidrs:\n    - \"10.0.0.0/8\"\n";
+  auto without_list = LoadConfig("allow_cidrs_default_config.yaml");
+  std::remove("allow_cidrs_default_config.yaml");
+  ASSERT_TRUE(without_list) << without_list.error().message();
+  EXPECT_EQ(without_list->network.allow_cidrs, loopback);
+
+  std::ofstream("allow_cidrs_empty_config.yaml") << "network:\n  allow_cidrs: []\n";
+  auto explicit_empty = LoadConfig("allow_cidrs_empty_config.yaml");
+  std::remove("allow_cidrs_empty_config.yaml");
+  ASSERT_TRUE(explicit_empty) << explicit_empty.error().message();
+  EXPECT_TRUE(explicit_empty->network.allow_cidrs.empty());
+}
+
+/**
+ * @brief sample_size defaults to 0 (exact search) in the struct and in a file without the key
+ */
+TEST(ConfigTest, DefaultSampleSizeIsExact) {
+  EXPECT_EQ(defaults::kSampleSize, 0U);
+  EXPECT_EQ(Config{}.similarity.sample_size, 0U);
+
+  std::ofstream("sample_size_default_config.yaml") << "similarity:\n  default_top_k: 5\n";
+  auto loaded = LoadConfig("sample_size_default_config.yaml");
+  std::remove("sample_size_default_config.yaml");
+  ASSERT_TRUE(loaded) << loaded.error().message();
+  EXPECT_EQ(loaded->similarity.sample_size, 0U);
+}
+
+namespace {
+
+/// A lookup backed by a fixed map; names not in the map are unset.
+EnvironmentLookup MapLookup(std::map<std::string, std::string> values) {
+  return [values = std::move(values)](const char* name) -> std::optional<std::string> {
+    auto found = values.find(name);
+    if (found == values.end()) {
+      return std::nullopt;
+    }
+    return found->second;
+  };
+}
+
+std::string SecretsConfigPath() {
+  return PerTestConfigPath("secrets_env_");
+}
+
+void WriteSecretsFile(const std::string& body) {
+  std::ofstream(SecretsConfigPath()) << body;
+}
+
+}  // namespace
+
+TEST(ConfigTest, SecretsFromEnvironmentOverrideTheFile) {
+  WriteSecretsFile("security:\n  requirepass: \"from-file\"\nreplication:\n  password: \"file-repl\"\n");
+  std::vector<EnvironmentSecret> used;
+  auto loaded = LoadConfig(
+      SecretsConfigPath(),
+      MapLookup({{"NVECD_SECURITY_REQUIREPASS", "from-env"}, {"NVECD_REPLICATION_PASSWORD", "env-repl"}}), &used);
+  std::remove(SecretsConfigPath().c_str());
+  ASSERT_TRUE(loaded) << loaded.error().message();
+  EXPECT_EQ(loaded->security.requirepass, "from-env");
+  EXPECT_EQ(loaded->replication.password, "env-repl");
+  const std::vector<EnvironmentSecret> both = {{"security.requirepass", "NVECD_SECURITY_REQUIREPASS"},
+                                               {"replication.password", "NVECD_REPLICATION_PASSWORD"}};
+  EXPECT_EQ(used, both);
+
+  // A file without the keys still receives the environment values.
+  WriteSecretsFile("logging:\n  level: info\n");
+  auto bare = LoadConfig(SecretsConfigPath(), MapLookup({{"NVECD_SECURITY_REQUIREPASS", "only-env"}}), &used);
+  std::remove(SecretsConfigPath().c_str());
+  ASSERT_TRUE(bare) << bare.error().message();
+  EXPECT_EQ(bare->security.requirepass, "only-env");
+  EXPECT_TRUE(bare->replication.password.empty());
+  EXPECT_EQ(used, (std::vector<EnvironmentSecret>{{"security.requirepass", "NVECD_SECURITY_REQUIREPASS"}}));
+
+  Config config;
+  const auto applied = ApplyEnvironmentSecrets(config, MapLookup({{"NVECD_REPLICATION_PASSWORD", "direct"}}));
+  EXPECT_EQ(config.replication.password, "direct");
+  EXPECT_TRUE(config.security.requirepass.empty());
+  EXPECT_EQ(applied, (std::vector<EnvironmentSecret>{{"replication.password", "NVECD_REPLICATION_PASSWORD"}}));
+}
+
+TEST(ConfigTest, SecretsFromEnvironmentUnsetOrEmptyKeepTheFile) {
+  WriteSecretsFile("security:\n  requirepass: \"from-file\"\nreplication:\n  password: \"file-repl\"\n");
+  const std::vector<EnvironmentLookup> lookups = {
+      MapLookup({}),
+      MapLookup({{"NVECD_SECURITY_REQUIREPASS", ""}, {"NVECD_REPLICATION_PASSWORD", ""}}),
+      MapLookup({{"NVECD_SECURITY_REQUIREPASS", ""}}),
+  };
+  for (const auto& lookup : lookups) {
+    std::vector<EnvironmentSecret> used = {{"stale", "STALE"}};
+    auto loaded = LoadConfig(SecretsConfigPath(), lookup, &used);
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    EXPECT_EQ(loaded->security.requirepass, "from-file");
+    EXPECT_EQ(loaded->replication.password, "file-repl");
+    EXPECT_TRUE(used.empty());
+  }
+  std::remove(SecretsConfigPath().c_str());
+
+  Config config;
+  config.security.requirepass = "kept";
+  EXPECT_TRUE(ApplyEnvironmentSecrets(config, MapLookup({{"NVECD_SECURITY_REQUIREPASS", ""}})).empty());
+  EXPECT_EQ(config.security.requirepass, "kept");
+}
+
+TEST(ConfigTest, SecretsFromEnvironmentAreValidatedLikeTheFile) {
+  const std::string too_long(4097, 'a');
+  const std::string with_newline = "pass\nword";
+  for (const std::string& bad : {too_long, with_newline}) {
+    Config invalid;
+    invalid.security.requirepass = bad;
+    auto from_struct = ValidateConfig(invalid);
+    ASSERT_FALSE(from_struct) << bad.size();
+
+    WriteSecretsFile("logging:\n  level: info\n");
+    auto from_env = LoadConfig(SecretsConfigPath(), MapLookup({{"NVECD_SECURITY_REQUIREPASS", bad}}));
+    std::remove(SecretsConfigPath().c_str());
+    ASSERT_FALSE(from_env) << bad.size();
+    EXPECT_EQ(from_env.error().code(), from_struct.error().code());
+    EXPECT_EQ(from_env.error().message(), from_struct.error().message());
+  }
+
+  // The same value in the file fails with the same message.
+  WriteSecretsFile("security:\n  requirepass: \"" + std::string(4097, 'a') + "\"\n");
+  auto from_file = LoadConfig(SecretsConfigPath(), MapLookup({}));
+  std::remove(SecretsConfigPath().c_str());
+  ASSERT_FALSE(from_file);
+  WriteSecretsFile("logging:\n  level: info\n");
+  auto from_env = LoadConfig(SecretsConfigPath(), MapLookup({{"NVECD_SECURITY_REQUIREPASS", too_long}}));
+  std::remove(SecretsConfigPath().c_str());
+  ASSERT_FALSE(from_env);
+  EXPECT_EQ(from_env.error().message(), from_file.error().message());
+
+  // The environment value replaces a valid file value before validation, so it is what gets rejected.
+  WriteSecretsFile("security:\n  requirepass: \"fine\"\n");
+  auto replaced = LoadConfig(SecretsConfigPath(), MapLookup({{"NVECD_SECURITY_REQUIREPASS", too_long}}));
+  std::remove(SecretsConfigPath().c_str());
+  EXPECT_FALSE(replaced);
+}
+
+namespace {
+
+/// Collects the dotted path of every leaf whose value is the mask.
+void CollectMaskedPaths(const nlohmann::json& node, const std::string& path, std::set<std::string>& out) {
+  if (node.is_object()) {
+    for (auto it = node.begin(); it != node.end(); ++it) {
+      CollectMaskedPaths(it.value(), path.empty() ? it.key() : path + "." + it.key(), out);
+    }
+  } else if (node.is_string() && node.get<std::string>() == "***") {
+    out.insert(path);
+  }
+}
+
+}  // namespace
+
+TEST(ConfigTest, MaskedConfigPathsAreExactlyTheSecrets) {
+  std::set<std::string> masked;
+  CollectMaskedPaths(ConfigToDisplayJson(Config{}), "", masked);
+  const std::set<std::string> expected = {"replication.password", "security.requirepass"};
+  EXPECT_EQ(masked, expected);
+}
+
+/**
+ * @brief A file's allow_cidrs list replaces the default instead of extending it
+ */
+TEST(ConfigTest, FileAllowCidrsReplaceTheDefault) {
+  std::ofstream("allow_cidrs_replace_config.yaml") << "network:\n  allow_cidrs:\n    - \"10.0.0.0/8\"\n";
+  auto replaced = LoadConfig("allow_cidrs_replace_config.yaml");
+  std::remove("allow_cidrs_replace_config.yaml");
+  ASSERT_TRUE(replaced) << replaced.error().message();
+  EXPECT_EQ(replaced->network.allow_cidrs, std::vector<std::string>{"10.0.0.0/8"});
+
+  std::ofstream("allow_cidrs_replace_config.yaml")
+      << "network:\n  allow_cidrs:\n    - \"10.0.0.0/8\"\n    - \"192.168.0.0/16\"\n";
+  auto two = LoadConfig("allow_cidrs_replace_config.yaml");
+  std::remove("allow_cidrs_replace_config.yaml");
+  ASSERT_TRUE(two) << two.error().message();
+  EXPECT_EQ(two->network.allow_cidrs, (std::vector<std::string>{"10.0.0.0/8", "192.168.0.0/16"}));
+
+  std::ofstream("allow_cidrs_replace_config.yaml") << "network:\n  allow_cidrs: []\n";
+  auto empty = LoadConfig("allow_cidrs_replace_config.yaml");
+  std::remove("allow_cidrs_replace_config.yaml");
+  ASSERT_TRUE(empty) << empty.error().message();
+  EXPECT_TRUE(empty->network.allow_cidrs.empty());
 }

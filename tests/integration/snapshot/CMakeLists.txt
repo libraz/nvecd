@@ -176,3 +176,22 @@ gtest_discover_tests(release_0_7_0_recovery_test
     TIMEOUT 120
     LABELS integration
 )
+
+# Startup recovery over snapshots without a WAL checkpoint sidecar
+add_executable(recovery_without_sidecar_test
+  recovery_without_sidecar_test.cpp
+)
+target_link_libraries(recovery_without_sidecar_test
+  nvecd_server
+  nvecd_storage
+  gtest_main
+)
+target_include_directories(recovery_without_sidecar_test PRIVATE ${CMAKE_SOURCE_DIR}/tests/integration)
+gtest_discover_tests(recovery_without_sidecar_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 120
+    LABELS integration
+)

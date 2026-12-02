@@ -157,7 +157,7 @@ The default prefix is `/usr/local`. Installed files:
 | `etc/nvecd/config-schema.json` | The schema the server validates configuration against |
 | `share/doc/nvecd/` | `README.md` and the `docs/` tree (`en`, `ja` and `images`), laid out so the relative links resolve |
 
-The server does not search for a configuration file. Started with no path it runs on the built-in defaults and accepts local clients only (`network.allow_cidrs` is `127.0.0.1/32`). Installation never creates or removes `/etc/nvecd/config.yaml`, so an edited configuration survives reinstalling and uninstalling. Copy the sample into place, edit the copy and start the server with `-c /etc/nvecd/config.yaml`:
+The server does not search for a configuration file. Started with no path it runs on the built-in defaults, which accept local clients only (`network.allow_cidrs` defaults to `127.0.0.1/32`). Installation never creates or removes `/etc/nvecd/config.yaml`, so an edited configuration survives reinstalling and uninstalling. Copy the sample into place, edit the copy and start the server with `-c /etc/nvecd/config.yaml`:
 
 ```bash
 sudo mkdir -p /etc/nvecd
@@ -218,11 +218,11 @@ Validate a configuration file without starting the server:
 nvecd --config-test -c /etc/nvecd/config.yaml
 ```
 
-The exit status is zero when the file parses and validates. On success it prints a summary of the event, vector, similarity, API and performance sections, which is the fastest way to confirm that an edit took effect.
+The exit status is zero when the file parses and validates. On success it prints `Configuration file is valid`, a blank line and the full configuration as `CONFIG SHOW` prints it (secrets shown as `***`), which is the fastest way to confirm that an edit took effect. A file that fails to load or validate exits with status 1.
 
 ## Running the server
 
-The server takes the configuration file as `-c`/`--config`, or as a bare positional argument:
+The server takes the configuration file as `-c`/`--config`/`--config=<file>`, or as a bare positional argument:
 
 ```bash
 nvecd -c /etc/nvecd/config.yaml
@@ -230,14 +230,17 @@ nvecd -c /etc/nvecd/config.yaml
 
 | Option | Meaning |
 |---|---|
-| `-c`, `--config` | Path to the configuration file |
-| `-t`, `--config-test` | Validate the file, print a summary and exit |
+| `-c <file>`, `--config <file>`, `--config=<file>` | Path to the configuration file |
+| `-t`, `--config-test` | Validate the file, print the configuration and exit |
+| `--standby` | Start as a replica with no source (see [Replication](./replication.md)) |
 | `-h`, `--help` | Print usage and exit |
 | `-v`, `--version` | Print version information and exit |
 
-Started with no configuration file, the server runs on the compiled-in defaults and restricts `network.allow_cidrs` to `127.0.0.1/32`, so a server started by accident is not reachable from the network. Every other setting keeps its default. See [Configuration](./configuration.md) for the full set.
+Started with no configuration file, the server runs on the compiled-in defaults. `network.allow_cidrs` defaults to `127.0.0.1/32` with or without a file, so a server started by accident is not reachable from the network, and a server in a container or a client on another host reaches it only after `network.allow_cidrs` lists that client's range. See [Configuration](./configuration.md) for the full set.
 
-The server reads no environment variables for its own options; everything is set in the configuration file. `SIGINT` and `SIGTERM` request a graceful shutdown. There is no reload signal — a configuration change that is not one of the runtime-settable variables takes a restart.
+A usage error (an unknown option, a missing path, a second configuration file) prints `nvecd: <reason> (see nvecd --help)` to stderr and exits with status 2. Any failure while the server starts prints `Error: <message>` to stderr and exits with status 1.
+
+Two settings may come from the environment, so that a secret need not sit in the configuration file: `NVECD_SECURITY_REQUIREPASS` overrides `security.requirepass` and `NVECD_REPLICATION_PASSWORD` overrides `replication.password`. An unset or empty variable leaves the file value in force, and the startup log names the variable, never its value. Every other option is set in the configuration file. `SIGINT` and `SIGTERM` request a graceful shutdown. There is no reload signal — a configuration change that is not one of the runtime-settable variables takes a restart.
 
 ### Authenticating the CLI
 
@@ -250,7 +253,7 @@ nvecd-cli --password-file /path/to/nvecd-password INFO
 
 The password file must be a regular file owned by the user running the CLI, with no group or other permissions; the CLI refuses it otherwise, and refuses to follow a symlink to it.
 
-The second form is the only place nvecd looks at the environment for an option. `--password-env` names the variable to read; it does not read a fixed variable name.
+`--password-env` names the variable to read; it does not read a fixed variable name.
 
 ```bash
 export NVECD_PASSWORD='replace-me'
@@ -287,7 +290,9 @@ ReadWritePaths=/var/lib/nvecd
 WantedBy=multi-user.target
 ```
 
-`ReadWritePaths` has to cover `snapshot.dir` and, when the write-ahead log is enabled, `wal.dir`. With `ProtectSystem=strict` and those paths missing, a server with the write-ahead log enabled fails to start, and one without it starts and then fails its first snapshot save.
+`ReadWritePaths` has to cover `snapshot.dir` and, when the write-ahead log is enabled, `wal.dir`. The server creates both at startup, but with `ProtectSystem=strict` and those paths missing it cannot, and it exits with `Error: snapshot.dir <path>: Read-only file system` or the same for `wal.dir`.
+
+To keep the passwords out of the configuration file, add `Environment=` lines, or point `EnvironmentFile=` at a file readable by root only, with `NVECD_SECURITY_REQUIREPASS` and `NVECD_REPLICATION_PASSWORD`.
 
 Set `logging.file` to an empty string to keep logs on stdout, where the journal collects them, and `logging.json` to `true` for a machine-readable format.
 
@@ -329,6 +334,6 @@ The server writes snapshots and write-ahead log segments under its own account, 
 
 **The server exits reporting that it cannot bind.** Another process holds the port. Check with `lsof -i :11017`, then either stop it or change `api.tcp.port`.
 
-**The server starts but refuses every connection.** `network.allow_cidrs` defaults to empty, which denies everything, and a server started without a configuration file allows only `127.0.0.1/32`. List the client networks explicitly.
+**The server starts but refuses every connection.** `network.allow_cidrs` defaults to `127.0.0.1/32` and an explicit empty list denies everything. A client on another host, or outside the container the server runs in, needs its network listed explicitly, and `api.tcp.bind` and `api.http.bind` must be an address it can reach.
 
-**Snapshot or write-ahead log writes fail with a permission error.** The directories named by `snapshot.dir` and `wal.dir` must be owned by the account the server runs as and not writable by group or others (see [Persistence](./persistence.md)). The server creates a missing `snapshot.dir` with its parents but only the last component of `wal.dir`, and it cannot create either where it lacks permission.
+**Snapshot or write-ahead log writes fail with a permission error.** The directories named by `snapshot.dir` and `wal.dir` must be owned by the account the server runs as and not writable by group or others (see [Persistence](./persistence.md)). The server creates a missing `snapshot.dir`, and `wal.dir` when the write-ahead log is enabled, with their parents and mode `0700`, and it cannot create either where it lacks permission; startup then stops with `Error: <key> <path>: Permission denied`.

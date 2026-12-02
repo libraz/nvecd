@@ -1490,11 +1490,15 @@ TEST_F(RequestDispatcherTest, ConfigShowReportsTheRunningValueAfterSet) {
 }
 
 TEST_F(RequestDispatcherTest, GetNamesTheCanonicalSpellingAndMutability) {
-  const std::string legacy = Dispatch("GET perf.thread_pool_size\r\n");
-  EXPECT_EQ(legacy.rfind("OK VARIABLES 1\r\nperformance.thread_pool_size: ", 0), 0U) << legacy;
+  const std::string reply = Dispatch("GET performance.thread_pool_size\r\n");
+  EXPECT_EQ(reply.rfind("OK VARIABLES 1\r\nperformance.thread_pool_size: ", 0), 0U) << reply;
   const std::string suffix = " (immutable)\r\nEND\r\n";
-  ASSERT_GE(legacy.size(), suffix.size());
-  EXPECT_EQ(legacy.substr(legacy.size() - suffix.size()), suffix) << legacy;
+  ASSERT_GE(reply.size(), suffix.size());
+  EXPECT_EQ(reply.substr(reply.size() - suffix.size()), suffix) << reply;
+}
+
+TEST_F(RequestDispatcherTest, GetPerfPrefixIsAnUnknownVariable) {
+  EXPECT_EQ(Dispatch("GET perf.thread_pool_size\r\n"), "ERROR NOTFOUND Unknown variable: perf.thread_pool_size\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ShowVariablesListsSortedRowsThenEnd) {

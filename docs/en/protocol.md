@@ -789,7 +789,7 @@ Description: ANN index type: hnsw, ivf, or flat (brute-force)
 END
 ```
 
-`CONFIG SHOW` prints the running configuration as YAML, optionally narrowed to one section. `security.requirepass` is redacted to `***`, and a derived `security.auth_enabled` flag is shown alongside it.
+`CONFIG SHOW` prints the running configuration as YAML, optionally narrowed to one section. `security.requirepass` and `replication.password` are redacted to `***`, and a derived `security.auth_enabled` flag is shown alongside it.
 
 ```text
 > CONFIG SHOW cache
@@ -1044,7 +1044,7 @@ OK VARIABLES 0
 END
 ```
 
-The `performance.` prefix is also accepted as `perf.` on input, by `GET`, `SET` and `LIKE` alike, but introspection always reports the `performance.` spelling. The full variable list and its mutability is in [configuration.md](./configuration.md).
+The full variable list and its mutability is in [configuration.md](./configuration.md).
 
 ## Error responses
 

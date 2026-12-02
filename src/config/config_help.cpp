@@ -601,9 +601,15 @@ bool IsSensitiveField(const std::string& path) {
          lower_path.find("token") != std::string::npos || lower_path.find("pass") != std::string::npos;
 }
 
-utils::Expected<std::string, utils::Error> FormatConfigForDisplay(const Config& config, const std::string& path) {
-  // Convert config struct to JSON
+nlohmann::json ConfigToDisplayJson(const Config& config) {
   nlohmann::json config_json = ConfigToJson(config);
+  MaskSensitiveFieldsRecursive(config_json, "");
+  return config_json;
+}
+
+utils::Expected<std::string, utils::Error> FormatConfigForDisplay(const Config& config, const std::string& path) {
+  // A sub-path needs the unmasked tree so the path-prefixed rule below applies.
+  nlohmann::json config_json = path.empty() ? ConfigToDisplayJson(config) : ConfigToJson(config);
 
   // Navigate to specified path if provided
   if (!path.empty()) {

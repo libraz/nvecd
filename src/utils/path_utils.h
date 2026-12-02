@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #ifndef _WIN32
@@ -97,6 +98,64 @@ inline Expected<void, Error> ValidatePrivateDirectory(const std::filesystem::pat
   }
 #else
   (void)directory;
+#endif
+  return {};
+}
+
+/**
+ * @brief Create a storage directory and prove it is writable.
+ *
+ * Missing components, parents included, are created with mode 0700; existing
+ * directories keep their mode. Writability is checked with a probe file in the
+ * leaf, removed again.
+ *
+ * @param key Configuration key naming the directory (used in the error text)
+ * @param directory Directory as configured
+ * @return Success, or kStorageWriteError "<key> <directory>: <strerror>"
+ */
+inline Expected<void, Error> EnsurePrivateDirectory(std::string_view key, const std::filesystem::path& directory) {
+  const auto failure = [&](int error_number) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageWriteError,
+                                    std::string(key) + " " + directory.string() + ": " + std::strerror(error_number)));
+  };
+#ifndef _WIN32
+  std::filesystem::path current;
+  for (const auto& component : directory) {
+    current /= component;
+    if (component.empty() || component == "/" || component == "." || component == "..") {
+      continue;
+    }
+    if (::mkdir(current.c_str(), S_IRWXU) == 0) {
+      continue;
+    }
+    const int mkdir_error = errno;
+    struct stat info {};
+    if (mkdir_error != EEXIST) {
+      return failure(mkdir_error);
+    }
+    if (::stat(current.c_str(), &info) != 0) {
+      return failure(errno);
+    }
+    if (!S_ISDIR(info.st_mode)) {
+      return failure(ENOTDIR);
+    }
+  }
+  static std::atomic<uint64_t> probe_counter{0};
+  const auto probe = directory / (".nvecd-probe." + std::to_string(::getpid()) + "." +
+                                  std::to_string(probe_counter.fetch_add(1, std::memory_order_relaxed)));
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX open requires mode with O_CREAT.
+  const int probe_fd = ::open(probe.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, S_IRUSR | S_IWUSR);
+  if (probe_fd < 0) {
+    return failure(errno);
+  }
+  ::close(probe_fd);
+  ::unlink(probe.c_str());
+#else
+  std::error_code error;
+  std::filesystem::create_directories(directory, error);
+  if (error) {
+    return failure(error.value());
+  }
 #endif
   return {};
 }

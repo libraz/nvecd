@@ -11,7 +11,9 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -36,10 +38,28 @@ int Connect(uint16_t port) {
   return fd;
 }
 
+/// Scratch directory removed when the test ends.
+struct ScratchDir {
+  explicit ScratchDir(const std::string& tag)
+      : path(std::filesystem::temp_directory_path() / (tag + "_" + std::to_string(::getpid()))) {
+    std::filesystem::remove_all(path);
+    std::filesystem::create_directories(path);
+  }
+  ~ScratchDir() {
+    std::error_code ignored;
+    std::filesystem::remove_all(path, ignored);
+  }
+  ScratchDir(const ScratchDir&) = delete;
+  ScratchDir& operator=(const ScratchDir&) = delete;
+  std::filesystem::path path;
+};
+
 }  // namespace
 
 TEST(ReactorIntegrationTest, PersistentIdleClientsDoNotStarveLateCommand) {
+  ScratchDir scratch("nvecd_reactor_integration");
   config::Config config;
+  config.snapshot.dir = (scratch.path / "snapshots").string();
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
   config.network.allow_cidrs = {"127.0.0.1/32"};

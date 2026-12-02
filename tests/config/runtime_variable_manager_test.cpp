@@ -209,17 +209,13 @@ TEST(RuntimeVariableManagerTest, GetVariable_ImmutableVectorsDimension) {
   EXPECT_EQ(*val, "768");
 }
 
-TEST(RuntimeVariableManagerTest, GetVariable_UsesSchemaPerformancePrefixAndAcceptsLegacyAlias) {
+TEST(RuntimeVariableManagerTest, GetVariable_UsesSchemaPerformancePrefix) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
   auto canonical = manager->GetVariable("performance.thread_pool_size");
   ASSERT_TRUE(canonical) << canonical.error().message();
   EXPECT_EQ(*canonical, "8");
-
-  auto legacy = manager->GetVariable("perf.thread_pool_size");
-  ASSERT_TRUE(legacy) << legacy.error().message();
-  EXPECT_EQ(*legacy, "8");
 }
 
 TEST(RuntimeVariableManagerTest, GetVariable_KnownEmptyAndSensitiveValuesAreHandledSafely) {
@@ -565,22 +561,6 @@ TEST(RuntimeVariableManagerTest, SetVariable_ImmutableVariable_IsInvalidArgument
 }
 
 // ============================================================================
-// CanonicalName
-// ============================================================================
-
-TEST(RuntimeVariableManagerTest, CanonicalName_ExpandsOnlyTheLeadingLegacyPrefix) {
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf.thread_pool_size"), "performance.thread_pool_size");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf.%"), "performance.%");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf."), "performance.");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("performance.thread_pool_size"), "performance.thread_pool_size");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("logging.level"), "logging.level");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("x.perf.y"), "x.perf.y");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("PERF.x"), "PERF.x");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName("perf"), "perf");
-  EXPECT_EQ(RuntimeVariableManager::CanonicalName(""), "");
-}
-
-// ============================================================================
 // IsMutable
 // ============================================================================
 
@@ -600,7 +580,6 @@ TEST(RuntimeVariableManagerTest, IsMutable_ImmutableVariables) {
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("cache.max_memory_mb"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("snapshot.dir"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("snapshot.mode"));
-  EXPECT_FALSE(RuntimeVariableManager::IsMutable("perf.thread_pool_size"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("performance.thread_pool_size"));
 }
 
@@ -674,14 +653,24 @@ TEST(RuntimeVariableManagerTest, RenamedVariables_IvfEnabledIsUnknown) {
   EXPECT_EQ(manager->GetAllVariables().count("similarity.ivf_enabled"), 0U);
 }
 
-TEST(RuntimeVariableManagerTest, RenamedVariables_LegacyPerfPrefixDoesNotResurrectOldNames) {
+TEST(RuntimeVariableManagerTest, PerfPrefixIsAnUnknownVariable) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  EXPECT_FALSE(manager->GetVariable("perf.max_query_length"));
-  EXPECT_FALSE(manager->GetVariable("perf.recv_buffer_size"));
-  EXPECT_FALSE(manager->GetVariable("perf.send_buffer_size"));
-  EXPECT_TRUE(manager->GetVariable("perf.max_query_bytes"));
+  const auto got = manager->GetVariable("perf.max_connections");
+  ASSERT_FALSE(got);
+  EXPECT_EQ(got.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(got.error().message(), "Unknown variable: perf.max_connections");
+
+  const auto set = manager->SetVariable("perf.max_connections", "1");
+  ASSERT_FALSE(set);
+  EXPECT_EQ(set.error().code(), nvecd::utils::ErrorCode::kNotFound);
+  EXPECT_EQ(set.error().message(), "Unknown variable: perf.max_connections");
+
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("perf.max_connections"));
+  EXPECT_TRUE(manager->GetAllVariables("perf.%").empty());
+  EXPECT_TRUE(manager->GetAllVariables("perf.").empty());
+  EXPECT_EQ(manager->GetAllVariables().count("perf.max_connections"), 0U);
 }
 
 // ============================================================================
@@ -775,17 +764,14 @@ TEST(RuntimeVariableManagerTest, GetAllVariables_PrefixFilter_NoMatch) {
   EXPECT_TRUE(vars.empty());
 }
 
-TEST(RuntimeVariableManagerTest, GetAllVariables_LegacyPerfPrefixMatchesPerformanceRows) {
+TEST(RuntimeVariableManagerTest, GetAllVariables_PerformancePrefixListsThePerformanceRows) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  const auto canonical = manager->GetAllVariables("performance.");
-  ASSERT_FALSE(canonical.empty());
-  const auto legacy = manager->GetAllVariables("perf.");
-  ASSERT_EQ(legacy.size(), canonical.size());
-  for (const auto& [name, info] : canonical) {
-    ASSERT_EQ(legacy.count(name), 1U) << name;
-    EXPECT_EQ(legacy.at(name).value, info.value) << name;
+  const auto rows = manager->GetAllVariables("performance.");
+  ASSERT_FALSE(rows.empty());
+  for (const auto& [name, info] : rows) {
+    EXPECT_EQ(name.rfind("performance.", 0), 0U) << name;
   }
 }
 

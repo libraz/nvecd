@@ -789,7 +789,7 @@ Description: ANN index type: hnsw, ivf, or flat (brute-force)
 END
 ```
 
-`CONFIG SHOW` は稼働中の設定を YAML で表示し、1 セクションに絞ることもできます。`security.requirepass` は `***` に伏せられ、その隣に派生値の `security.auth_enabled` フラグが表示されます。
+`CONFIG SHOW` は稼働中の設定を YAML で表示し、1 セクションに絞ることもできます。`security.requirepass` と `replication.password` は `***` に伏せられ、その隣に派生値の `security.auth_enabled` フラグが表示されます。
 
 ```text
 > CONFIG SHOW cache
@@ -1044,7 +1044,7 @@ OK VARIABLES 0
 END
 ```
 
-入力では `performance.` の接頭辞を `perf.` と綴ることもでき、`GET`、`SET`、`LIKE` のいずれでも通じますが、内省は常に `performance.` の綴りで報告します。変数の一覧と可変性は [configuration.md](./configuration.md) にあります。
+変数の一覧と可変性は [configuration.md](./configuration.md) にあります。
 
 ## エラー応答
 

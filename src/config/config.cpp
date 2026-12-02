@@ -18,6 +18,7 @@
 #include <limits>
 #include <nlohmann/json-schema.hpp>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -443,6 +444,10 @@ ApiConfig ParseApiConfig(const YAML::Node& node) {
 NetworkConfig ParseNetworkConfig(const YAML::Node& node) {
   NetworkConfig config;
 
+  // A listed value replaces the loopback default; an explicit empty list denies all.
+  if (node["allow_cidrs"]) {
+    config.allow_cidrs.clear();
+  }
   AppendStringSequence(node["allow_cidrs"], config.allow_cidrs);
   AppendStringSequence(node["monitoring_allow_cidrs"], config.monitoring_allow_cidrs);
 
@@ -588,7 +593,41 @@ utils::Expected<void, utils::Error> ValidateConfigSchema(const nlohmann::json& c
 
 }  // namespace
 
-utils::Expected<Config, utils::Error> LoadConfig(const std::string& path) {
+std::optional<std::string> ProcessEnvironment(const char* name) {
+  const char* value = std::getenv(name);  // NOLINT(concurrency-mt-unsafe)
+  if (value == nullptr) {
+    return std::nullopt;
+  }
+  return std::string(value);
+}
+
+std::vector<EnvironmentSecret> ApplyEnvironmentSecrets(Config& config, const EnvironmentLookup& lookup) {
+  std::vector<EnvironmentSecret> applied;
+  const auto apply = [&lookup, &applied](const char* variable, const char* key, std::string& target) {
+    auto value = lookup(variable);
+    if (!value || value->empty()) {
+      return;
+    }
+    target = std::move(*value);
+    applied.push_back({key, variable});
+  };
+  apply("NVECD_SECURITY_REQUIREPASS", "security.requirepass", config.security.requirepass);
+  apply("NVECD_REPLICATION_PASSWORD", "replication.password", config.replication.password);
+  return applied;
+}
+
+void LogEnvironmentSecrets(const std::vector<EnvironmentSecret>& secrets) {
+  for (const auto& secret : secrets) {
+    utils::StructuredLog()
+        .Event("config_secret_from_env")
+        .Field("key", secret.key)
+        .Field("source", secret.source)
+        .Info();
+  }
+}
+
+utils::Expected<Config, utils::Error> LoadConfig(const std::string& path, const EnvironmentLookup& lookup,
+                                                 std::vector<EnvironmentSecret>* secrets_used) {
   // Library boundary: yaml-cpp throws exceptions by design
   try {
     // Load YAML file
@@ -630,6 +669,11 @@ utils::Expected<Config, utils::Error> LoadConfig(const std::string& path) {
     }
 
     ParseSectionIfPresent(root, "memory", config.memory, ParseMemoryConfig);
+
+    auto applied = ApplyEnvironmentSecrets(config, lookup);
+    if (secrets_used != nullptr) {
+      *secrets_used = std::move(applied);
+    }
 
     // Validate configuration (semantic validation)
     auto semantic_validation = ValidateConfig(config);

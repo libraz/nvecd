@@ -111,14 +111,14 @@ is rejected at config load.
 ### flat
 
 The default. No index object is built; every query scans the whole matrix. Build
-cost is zero, query cost is linear in the corpus, and the result is exact — with
-one exception. `similarity.sample_size` (default 10000) engages uniform random
-sampling once the live vectors (deleted rows not counted) exceed twice that
-value: the scan then visits a random sample of about that many live rows instead
-of all of them, which makes even `flat` approximate on a large corpus, with a
-different sample per query. A query with `filter=` never samples and always scans
-every row, so a sparse filter is not left with too few survivors. Setting
-`sample_size` to 0 disables sampling and keeps the scan exact at any size.
+cost is zero, query cost is linear in the corpus, and the result is exact at any
+size, because `similarity.sample_size` defaults to 0. A positive `sample_size`
+opts in to uniform random sampling once the live vectors (deleted rows not
+counted) exceed twice that value: the scan then visits a random sample of about
+that many live rows instead of all of them, which makes even `flat` approximate
+on a large corpus, with a different sample per query. A query with `filter=`
+never samples and always scans every row, so a sparse filter is not left with too
+few survivors.
 
 ### hnsw
 

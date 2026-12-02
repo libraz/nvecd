@@ -14,7 +14,7 @@ make
 
 ## サーバーの起動
 
-`examples/config.yaml` はすべての項目が既定値です。最初に動かす前に変えておきたいのはスナップショットの保存先で、既定値の `/var/lib/nvecd/snapshots` は一般ユーザーでは書き込めません。
+`examples/config.yaml` はすべての項目が既定値です。最初に動かす前に変えておきたいのはスナップショットの保存先で、既定値の `/var/lib/nvecd/snapshots` は一般ユーザーでは書き込めず、そのままだとサーバーは起動時に `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied` を出力して止まります。書き込める場所に変えてください（ディレクトリが存在しなければサーバーが作成します）。
 
 ```bash
 mkdir -p /tmp/nvecd-data

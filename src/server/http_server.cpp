@@ -24,6 +24,7 @@
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
 #include "config/config.h"
+#include "config/config_help.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
@@ -1064,40 +1065,8 @@ void HttpServer::HandleConfig(const httplib::Request& req, httplib::Response& re
     return;
   }
 
-  json response;
-
-  // Network config summary (no bind/port exposure for security)
-  json net_obj;
-  net_obj["tcp_enabled"] = full_config_->api.tcp.enabled;
-  net_obj["http_enabled"] = full_config_->api.http.enabled;
-  net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
-  net_obj["monitoring_allow_cidrs_configured"] = !full_config_->network.monitoring_allow_cidrs.empty();
-  response["network"] = net_obj;
-
-  // Event store config
-  json events_obj;
-  events_obj["context_buffer_size"] = full_config_->events.context_buffer_size;
-  events_obj["max_contexts"] = full_config_->events.max_contexts;
-  events_obj["max_neighbors_per_item"] = full_config_->events.max_neighbors_per_item;
-  events_obj["min_support"] = full_config_->events.min_support;
-  events_obj["decay_interval_sec"] = full_config_->events.decay_interval_sec;
-  events_obj["retract_on_evict"] = full_config_->events.retract_on_evict;
-  events_obj["seed_recency_floor"] = full_config_->events.seed_recency_floor;
-  response["events"] = events_obj;
-
-  // Vector store config
-  json vectors_obj;
-  vectors_obj["index_presize_dimension"] = full_config_->vectors.index_presize_dimension;
-  response["vectors"] = vectors_obj;
-
-  // Similarity config
-  json similarity_obj;
-  similarity_obj["default_top_k"] = full_config_->similarity.default_top_k;
-  similarity_obj["fusion_vector_weight"] = full_config_->similarity.fusion_vector_weight;
-  response["similarity"] = similarity_obj;
-
-  response["notes"] = "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details.";
-
+  // The same masked view as CONFIG SHOW; /config carries no envelope.
+  const json response = config::ConfigToDisplayJson(*full_config_);
   SendJson(res, kHttpOk, response);
 }
 

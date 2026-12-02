@@ -49,7 +49,7 @@ Failed to load config: replication.initial_role must be set when replication.lis
 Failed to load config: replication.listen.enabled requires wal.enabled and wal.include_vectors to be true
 ```
 
-`wal.dir` はノード自身が作ります。作れないときは `Failed to start server: Failed to create WAL directory <dir>: <reason>` で起動が止まります。
+`wal.dir` はノード自身が作ります。作れないときは `Error: wal.dir <dir>: <reason>` を出し、終了ステータス 1 で起動が止まります。
 
 両方のノードを起動したら、レプリカをプライマリに向けます。
 
@@ -82,7 +82,7 @@ OK REPLICATION_FOLLOWING source=10.0.0.11:11019 sync=fullsync
 nvecd --standby /etc/nvecd/config.yaml
 ```
 
-状態ファイルの履歴は残し、接続先と未完了のハンドオーバーを消します。ノードは書き込みを受けません。`PROMOTE` か、このノードへのハンドオーバーで昇格するまではレプリカのままで、`REPLICATION FOLLOW` はフォローするプライマリを与えます。障害を起こしたプライマリを、古い履歴のまま書き込みを受けさせずに戻すときに使います（[計画外のフェイルオーバー](#計画外のフェイルオーバー)を参照）。リスナーと同じ WAL の設定が必要で、無いときは `Failed to start server: --standby requires wal.enabled and wal.include_vectors to be true` で起動が止まります。
+状態ファイルの履歴は残し、接続先と未完了のハンドオーバーを消します。ノードは書き込みを受けません。`PROMOTE` か、このノードへのハンドオーバーで昇格するまではレプリカのままで、`REPLICATION FOLLOW` はフォローするプライマリを与えます。障害を起こしたプライマリを、古い履歴のまま書き込みを受けさせずに戻すときに使います（[計画外のフェイルオーバー](#計画外のフェイルオーバー)を参照）。リスナーと同じ WAL の設定が必要で、無いときは `Error: --standby requires wal.enabled and wal.include_vectors to be true` で起動が止まります。
 
 ### WAL があってリスナーのないノード
 
@@ -320,7 +320,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 ## セキュリティ
 
-`replication.password` はノードごとに 1 つの値です。プライマリとしては、空でない限り、接続してくるレプリカにこの値を求めます。レプリカとしては、フォローするプライマリにこの値を送ります。組になるすべてのノードに同じ値を設定します。
+`replication.password` はノードごとに 1 つの値です。プライマリとしては、空でない限り、接続してくるレプリカにこの値を求めます。レプリカとしては、フォローするプライマリにこの値を送ります。組になるすべてのノードに同じ値を設定します。環境変数 `NVECD_REPLICATION_PASSWORD` はファイルの値を上書きするため、パスワードを設定ファイルに書かずに済みます。変数が未設定または空のときはファイルの値のままで、ログに出力されるのは変数の名前だけで、値は出力されません。
 
 パスワードとすべてのレコードは平文で流れます。レプリケーション用ポートに TLS はありません。プライベートネットワークの中か、トンネルの中に置きます。
 

@@ -57,7 +57,7 @@ struct VariableInfo {
  * - similarity.* (engine configuration)
  * - cache.max_memory_mb (memory allocation)
  * - snapshot.* (snapshot configuration)
- * - performance.* (performance tuning; the legacy perf.* alias is accepted)
+ * - performance.* (performance tuning)
  *
  * Feature flags are surfaced as immutable variables so operators can inspect
  * them via SHOW VARIABLES while SET attempts are rejected:
@@ -130,9 +130,6 @@ class RuntimeVariableManager {
    * @return True if variable can be changed at runtime
    */
   static bool IsMutable(const std::string& variable_name);
-
-  /// The reported spelling of @p variable_name: the input-only "perf." prefix becomes "performance.".
-  static std::string CanonicalName(const std::string& variable_name);
 
   /**
    * @brief Set the cache controller used for all runtime configuration updates

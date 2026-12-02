@@ -14,7 +14,7 @@ The binaries land in `build/bin/`: `nvecd` (the server) and `nvecd-cli` (the cli
 
 ## Start the server
 
-`examples/config.yaml` carries every option at its default. The one value worth changing before a first run is the snapshot directory, which defaults to `/var/lib/nvecd/snapshots` and is not writable by an ordinary user:
+`examples/config.yaml` carries every option at its default. The one value worth changing before a first run is the snapshot directory, which defaults to `/var/lib/nvecd/snapshots` and is not writable by an ordinary user; the server would stop at startup with `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied`. Point it somewhere writable (the server creates the directory when it is missing):
 
 ```bash
 mkdir -p /tmp/nvecd-data
