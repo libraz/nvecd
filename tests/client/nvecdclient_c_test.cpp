@@ -822,6 +822,73 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
                                }));
 }
 
+TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
+  nvecd::testing::CannedResponseServer server({
+      "OK RESULTS 1\r\nitem-a 0.9\r\n# EXPLORE 2\r\ncold-a 0.6\r\ncold-b 0.25\r\n",
+      "OK RESULTS 0\r\n# EXPLORE 0\r\n",
+      "OK RESULTS 1\r\nitem-a 0.9\r\n",
+  });
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  config.timeout_ms = 2000;
+  std::unique_ptr<NvecdClient_C, decltype(&nvecdclient_destroy)> client(nvecdclient_create(&config),
+                                                                        nvecdclient_destroy);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(client.get()), 0) << nvecdclient_get_last_error(client.get());
+
+  NvecdRecOptions_C options = {};
+  options.search.events_norm = "popularity";
+  options.search.fusion = "rrf";
+  options.seeds = 2;
+  options.has_seeds = 1;
+  options.explore = "0.5:3";
+
+  NvecdSimResponse_C* raw = nullptr;
+  int status = nvecdclient_rec(client.get(), "reader", 3, "fusion", &options, &raw);
+  std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> response(raw,
+                                                                                         nvecdclient_free_sim_response);
+  ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
+  ASSERT_NE(response, nullptr);
+  ASSERT_EQ(response->count, 1U);
+  EXPECT_STREQ(response->results[0].id, "item-a");
+  ASSERT_EQ(response->explored_count, 2U);
+  ASSERT_NE(response->explored, nullptr);
+  EXPECT_STREQ(response->explored[0].id, "cold-a");
+  EXPECT_FLOAT_EQ(response->explored[0].score, 0.6F);
+  EXPECT_STREQ(response->explored[1].id, "cold-b");
+  EXPECT_FLOAT_EQ(response->explored[1].score, 0.25F);
+
+  // An empty block and an absent block both read as NULL and 0.
+  raw = nullptr;
+  status = nvecdclient_rec(client.get(), "nobody", 3, "fusion", &options, &raw);
+  response.reset(raw);
+  ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(response->count, 0U);
+  EXPECT_EQ(response->explored, nullptr);
+  EXPECT_EQ(response->explored_count, 0U);
+
+  // A zero-initialized struct, or empty strings, send nothing new.
+  NvecdRecOptions_C empty = {};
+  empty.search.events_norm = "";
+  empty.explore = "";
+  raw = nullptr;
+  status = nvecdclient_rec(client.get(), "reader", 3, "fusion", &empty, &raw);
+  response.reset(raw);
+  ASSERT_EQ(status, 0) << nvecdclient_get_last_error(client.get());
+  EXPECT_EQ(response->explored, nullptr);
+  EXPECT_EQ(response->explored_count, 0U);
+
+  EXPECT_EQ(server.Commands(),
+            (std::vector<std::string>{
+                "REC reader 3 using=fusion seeds=2 explore=0.5:3 events_norm=popularity fusion=rrf\r\n",
+                "REC nobody 3 using=fusion seeds=2 explore=0.5:3 events_norm=popularity fusion=rrf\r\n",
+                "REC reader 3 using=fusion\r\n",
+            }));
+}
+
 TEST(NvecdClientCFramingTest, SimvExForwardsAdaptive) {
   nvecd::testing::CannedResponseServer server({"ERROR Invalid SIMV option: adaptive=on\r\n"});
   ASSERT_GT(server.Port(), 0);

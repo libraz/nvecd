@@ -221,7 +221,7 @@ target_link_libraries(nvecdclient PRIVATE
 set_target_properties(nvecdclient PROPERTIES
   EXPORT_NAME client
   VERSION ${PROJECT_VERSION}
-  SOVERSION 1
+  SOVERSION 2
   PUBLIC_HEADER "client/nvecdclient.h;client/nvecdclient_c.h"
 )
 

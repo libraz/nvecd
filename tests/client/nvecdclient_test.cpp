@@ -1054,6 +1054,82 @@ TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) 
   client.Disconnect();
 }
 
+TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
+  nvecd::testing::CannedResponseServer server({
+      "OK RESULTS 1\r\nitem 0.9\r\n",
+      "OK RESULTS 1\r\nitem 0.5\r\n# EXPLORE 0\r\n",
+      "ERROR Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)\r\n",
+      "ERROR Invalid SIMV option: events_norm=popularity\r\n",
+      "ERROR Invalid TOP option: fusion=rrf\r\n",
+  });
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config = CannedConfig(server);
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions sim_options;
+  sim_options.events_norm = "popularity";
+  sim_options.fusion = "rrf";
+  const auto sim = client.Sim("item", 4, "fusion", sim_options);
+  ASSERT_TRUE(sim) << sim.error().message();
+  EXPECT_TRUE(sim->explored.empty());
+
+  // Values with no effect, such as explore=0:0 or the defaults, are still sent as written.
+  RecOptions rec_options;
+  rec_options.search.events_norm = "none";
+  rec_options.search.fusion = "linear";
+  rec_options.seeds = 2;
+  rec_options.explore = "0:0";
+  const auto rec = client.Rec("reader", 3, "fusion", rec_options);
+  ASSERT_TRUE(rec) << rec.error().message();
+  ASSERT_EQ(rec->results.size(), 1U);
+  EXPECT_EQ(rec->results[0].id, "item");
+  EXPECT_TRUE(rec->explored.empty());
+
+  // The client does no range or number check; the server refuses the value.
+  RecOptions not_a_number;
+  not_a_number.explore = "nan:1";
+  const auto refused_by_server = client.Rec("reader", 3, "", not_a_number);
+  ASSERT_FALSE(refused_by_server);
+  EXPECT_EQ(refused_by_server.error().code(), ErrorCode::kClientServerError);
+
+  // SIMV and TOP get the options too, and the server rejects them.
+  SearchOptions simv_options;
+  simv_options.events_norm = "popularity";
+  EXPECT_FALSE(client.Simv({1.0F}, 2, "", simv_options));
+  SearchOptions top_options;
+  top_options.fusion = "rrf";
+  EXPECT_FALSE(client.Top(5, top_options));
+
+  // Whitespace or a framing byte would split the token, so the value never leaves the client.
+  RecOptions spaced;
+  spaced.explore = "0.1 5";
+  const auto spaced_result = client.Rec("reader", 3, "", spaced);
+  ASSERT_FALSE(spaced_result);
+  EXPECT_EQ(spaced_result.error().code(), ErrorCode::kClientInvalidArgument);
+  EXPECT_EQ(spaced_result.error().message(), "Input for explore option must not contain whitespace");
+  SearchOptions spaced_norm;
+  spaced_norm.events_norm = "none popularity";
+  const auto spaced_norm_result = client.Sim("item", 4, "", spaced_norm);
+  ASSERT_FALSE(spaced_norm_result);
+  EXPECT_EQ(spaced_norm_result.error().message(), "Input for events_norm option must not contain whitespace");
+  SearchOptions newline_fusion;
+  newline_fusion.fusion = "rrf\n";
+  const auto newline_result = client.Sim("item", 4, "", newline_fusion);
+  ASSERT_FALSE(newline_result);
+  EXPECT_EQ(newline_result.error().code(), ErrorCode::kClientInvalidArgument);
+
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{
+                                   "SIM item 4 using=fusion events_norm=popularity fusion=rrf\r\n",
+                                   "REC reader 3 using=fusion seeds=2 explore=0:0 events_norm=none fusion=linear\r\n",
+                                   "REC reader 3 explore=nan:1\r\n",
+                                   "SIMV 2 events_norm=popularity 1\r\n",
+                                   "TOP 5 fusion=rrf\r\n",
+                               }));
+  client.Disconnect();
+}
+
 TEST(NvecdClientFramingTest, ParsesExplainBlock) {
   const std::string response =
       "OK RESULTS 2\r\nitem7 0.8421\r\nitem3 0.5010\r\n# EXPLAIN 2\r\n"
@@ -1094,6 +1170,81 @@ TEST(NvecdClientFramingTest, ParsesExplainBlock) {
   ASSERT_EQ(commands.size(), 2U);
   EXPECT_EQ(commands[0], "DEBUG ON\r\n");
   EXPECT_EQ(commands[1], "SIM reader 2 using=fusion explain=on\r\n");
+  client.Disconnect();
+}
+
+TEST(NvecdClientFramingTest, ReadsTheExploreBlock) {
+  const std::string response =
+      "OK RESULTS 1\r\nitem7 0.8421\r\n# EXPLAIN 1\r\nitem7 event_score=12.5\r\n"
+      "# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n# DEBUG 1\r\nmode: fusion\r\n";
+  const auto parsed = transport::ParseSearchResponse(response);
+  ASSERT_TRUE(parsed);
+  ASSERT_EQ(parsed->results.size(), 1U);
+  EXPECT_EQ(parsed->results[0].id, "item7");
+  EXPECT_EQ(parsed->explain_block, "# EXPLAIN 1\r\nitem7 event_score=12.5\r\n");
+  EXPECT_TRUE(parsed->explore_block);
+  ASSERT_EQ(parsed->explored.size(), 2U);
+  EXPECT_EQ(parsed->explored[0].id, "cold1");
+  EXPECT_FLOAT_EQ(parsed->explored[0].score, 0.61F);
+  EXPECT_EQ(parsed->explored[1].id, "cold2");
+  EXPECT_FLOAT_EQ(parsed->explored[1].score, 0.4F);
+  EXPECT_EQ(parsed->debug_block, "# DEBUG 1\r\nmode: fusion\r\n");
+
+  // A context without seeds answers with an empty block, which is distinct from no block.
+  const auto empty_block = transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 0\r\n");
+  ASSERT_TRUE(empty_block);
+  EXPECT_TRUE(empty_block->explore_block);
+  EXPECT_TRUE(empty_block->explored.empty());
+  const auto no_block = transport::ParseSearchResponse("OK RESULTS 0\r\n");
+  ASSERT_TRUE(no_block);
+  EXPECT_FALSE(no_block->explore_block);
+
+  // Rows are held to the result-row shape, and the block never precedes EXPLAIN.
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 2\r\ncold1 0.6\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1 nan\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse("OK RESULTS 0\r\n# EXPLORE 1\r\ncold1 0.6\r\nextra 0.1\r\n"));
+  EXPECT_FALSE(transport::ParseSearchResponse(
+      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLORE 0\r\n# EXPLAIN 1\r\nitem event_score=1\r\n"));
+
+  EXPECT_TRUE(transport::FrameForCommand("REC reader 2 explore=0.1:5", false).explore);
+  EXPECT_TRUE(transport::FrameForCommand("rec reader 2  explore=", false).explore);
+  EXPECT_FALSE(transport::FrameForCommand("REC explore=0.1:5 2", false).explore);
+  EXPECT_FALSE(transport::FrameForCommand("SIM item 2 explore=0.1:5", false).explore);
+  EXPECT_FALSE(transport::FrameForCommand("REC reader 2", false).explore);
+
+  // The reply after the block stays aligned with the next command.
+  const std::string rec_reply =
+      "OK RESULTS 1\r\nitem7 0.8421\r\n# EXPLAIN 1\r\nitem7 event_score=12.5\r\n"
+      "# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n";
+  nvecd::testing::CannedResponseServer server({rec_reply, "OK RESULTS 1\r\npopular 12.5\r\n"});
+  ASSERT_GT(server.Port(), 0);
+  ClientConfig config = CannedConfig(server);
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+  RecOptions options;
+  options.search.explain = true;
+  options.explore = "0.5:3";
+  const auto rec = client.Rec("reader", 3, "fusion", options);
+  ASSERT_TRUE(rec) << rec.error().message();
+  ASSERT_EQ(rec->results.size(), 1U);
+  EXPECT_EQ(rec->results[0].id, "item7");
+  ASSERT_EQ(rec->explain.size(), 1U);
+  EXPECT_EQ(rec->explain[0], "item7 event_score=12.5");
+  ASSERT_EQ(rec->explored.size(), 2U);
+  EXPECT_EQ(rec->explored[0].id, "cold1");
+  EXPECT_FLOAT_EQ(rec->explored[0].score, 0.61F);
+  EXPECT_EQ(rec->explored[1].id, "cold2");
+  EXPECT_FLOAT_EQ(rec->explored[1].score, 0.4F);
+  const auto top = client.Top(1);
+  ASSERT_TRUE(top) << top.error().message();
+  ASSERT_EQ(top->results.size(), 1U);
+  EXPECT_EQ(top->results[0].id, "popular");
+  EXPECT_TRUE(top->explored.empty());
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{
+                                   "REC reader 3 using=fusion explore=0.5:3 explain=on\r\n",
+                                   "TOP 1\r\n",
+                               }));
   client.Disconnect();
 }
 

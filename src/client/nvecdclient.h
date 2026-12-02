@@ -76,9 +76,10 @@ struct SimResultItem {
  * @brief Similarity search response
  */
 struct SimResponse {
-  std::vector<SimResultItem> results;  ///< Search results (sorted by score descending)
-  std::string mode;                    ///< Search mode used (events/vectors/fusion/popularity)
-  std::vector<std::string> explain;    ///< Raw explanation lines in result order, empty when absent
+  std::vector<SimResultItem> results;   ///< Search results (sorted by score descending)
+  std::string mode;                     ///< Search mode used (events/vectors/fusion/popularity)
+  std::vector<std::string> explain;     ///< Raw explanation lines in result order, empty when absent
+  std::vector<SimResultItem> explored;  ///< REC exploration rows (# EXPLORE block), empty when absent
 
   SimResponse() = default;
 };
@@ -99,16 +100,19 @@ struct ContextState {
  * @code
  *   SIM  <id>   <top_k> [using=<mode>] [filter=<expr>] [min_score=<f>] [adaptive=on|off]
  *       [exclude=<id>|...] [diversify=<field>:<n>] [explain=on]
+ *       [events_norm=none|popularity] [fusion=linear|rrf]
  *   SIMV <top_k> [filter=<expr>] [min_score=<f>] [exclude=<id>|...]
  *        [diversify=<field>:<n>] <f1> <f2> ...
  *   REC  <ctx> <top_k> [using=<mode>] [adaptive=on|off] [filter=<expr>]
  *        [min_score=<f>] [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|...]
- *        [diversify=<field>:<n>] [explain=on]
+ *        [diversify=<field>:<n>] [explain=on] [events_norm=none|popularity]
+ *        [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
  *   TOP  <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * @endcode
  * Empty/unset fields are omitted from the command, preserving server defaults.
  * Every set field is sent; the server is the only validator. @c adaptive takes
- * effect only for fusion-mode SIM and REC, and SIMV and TOP reject it.
+ * effect only for fusion-mode SIM and REC, and SIMV and TOP reject it; the
+ * same holds for @c events_norm and @c fusion.
  */
 struct SearchOptions {
   std::string filter;                ///< Metadata filter expression, e.g. "category:books"
@@ -117,6 +121,8 @@ struct SearchOptions {
   std::vector<std::string> exclude;  ///< Item IDs to exclude from results
   std::string diversify;             ///< Field cap in "<field>:<n>" form
   bool explain = false;              ///< Request raw score explanation lines
+  std::string events_norm;           ///< Event score normalization: "none" or "popularity" (SIM/REC)
+  std::string fusion;                ///< Fusion method: "linear" or "rrf" (SIM/REC)
 };
 
 /**
@@ -126,6 +132,7 @@ struct RecOptions {
   SearchOptions search;              ///< Search filters and result controls
   std::optional<uint32_t> seeds;     ///< Maximum number of context seeds
   std::optional<bool> exclude_seen;  ///< Exclude items already seen in the context
+  std::string explore;               ///< Exploration slots in "<ratio>:<max_popularity>" form
 };
 
 /**

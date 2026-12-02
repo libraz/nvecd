@@ -121,6 +121,12 @@ void AppendExtendedSearchOptions(std::ostringstream& cmd, const SearchOptions& o
   if (options.explain) {
     cmd << " explain=on";
   }
+  if (!options.events_norm.empty()) {
+    cmd << " events_norm=" << options.events_norm;
+  }
+  if (!options.fusion.empty()) {
+    cmd << " fusion=" << options.fusion;
+  }
 }
 
 /**
@@ -175,6 +181,12 @@ std::optional<std::string> ValidateSearchOptions(const SearchOptions& options) {
   if (auto error = ValidateProtocolToken(options.diversify, "diversify option")) {
     return error;
   }
+  if (auto error = ValidateProtocolToken(options.events_norm, "events_norm option")) {
+    return error;
+  }
+  if (auto error = ValidateProtocolToken(options.fusion, "fusion option")) {
+    return error;
+  }
   return std::nullopt;
 }
 
@@ -226,6 +238,10 @@ Expected<SimResponse, Error> ParseSimResponse(std::string_view response, std::st
     result.results.emplace_back(std::move(item.id), item.score);
   }
   result.explain.assign(parsed->explain.begin(), parsed->explain.end());
+  result.explored.reserve(parsed->explored.size());
+  for (auto& item : parsed->explored) {
+    result.explored.emplace_back(std::move(item.id), item.score);
+  }
   return result;
 }
 
@@ -696,6 +712,9 @@ class NvecdClient::Impl {
     if (auto err = ValidateSearchOptions(options.search)) {
       return InvalidArgument(*err);
     }
+    if (auto err = ValidateProtocolToken(options.explore, "explore option")) {
+      return InvalidArgument(*err);
+    }
 
     std::ostringstream cmd = MakeCommandStream();
     cmd << "REC " << ctx << " " << top_k;
@@ -708,6 +727,9 @@ class NvecdClient::Impl {
       cmd << " seeds=" << *options.seeds;
     }
     AppendOnOff(cmd, "exclude_seen", options.exclude_seen);
+    if (!options.explore.empty()) {
+      cmd << " explore=" << options.explore;
+    }
     AppendExtendedSearchOptions(cmd, options.search);
 
     return SendSearchCommand(cmd.str(), mode.empty() ? std::string(kModeFusion) : mode);

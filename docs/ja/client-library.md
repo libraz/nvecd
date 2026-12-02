@@ -16,6 +16,8 @@
 <prefix>/lib/cmake/nvecd/nvecdTargets.cmake
 ```
 
+共有ライブラリの ABI の版（`SOVERSION`）は 2 で、リンカは依存先として `libnvecdclient.so.2`（macOS では `libnvecdclient.2.dylib`）を記録します。版は公開している C の構造体の配置が変わるときに上がり、古いヘッダでビルドしたプログラムは再コンパイルが必要です。
+
 `nvecdclient.h` は自身からの相対で `utils/error.h` を取り込むため、追加すべきインクルードディレクトリは `<prefix>/include/nvecd` であり、ヘッダは名前だけで指定します。
 
 ## ライブラリに対してビルドする
@@ -149,12 +151,15 @@ struct SearchOptions {
   std::vector<std::string> exclude;  // 結果から除くアイテム ID
   std::string diversify;             // "<field>:<n>" 形式の値ごとの上限
   bool explain = false;              // スコアの内訳を求める（SIM と REC）
+  std::string events_norm;           // "none" または "popularity"（SIM と REC）
+  std::string fusion;                // "linear" または "rrf"（SIM と REC）
 };
 
 struct RecOptions {
   SearchOptions search;              // 検索の絞り込みと結果の制御
   std::optional<uint32_t> seeds;     // シード数の上限
   std::optional<bool> exclude_seen;  // コンテキスト自身のアイテムを除く
+  std::string explore;               // "<ratio>:<max_popularity>" 形式の探索枠
 };
 ```
 
@@ -171,6 +176,7 @@ struct SimResponse {
   std::vector<SimResultItem> results;
   std::string mode;
   std::vector<std::string> explain;  // 結果ごとに 1 行の生の文字列。求めなければ空
+  std::vector<SimResultItem> explored;  // REC の探索行。求めなければ空
 };
 ```
 
@@ -182,7 +188,9 @@ struct SimResponse {
 
 `exclude` は `|` でつないだ 1 つの `exclude=` の並びとして、`diversify` は `diversify=` のトークンとしてそのまま送ります。`explain` を立てると、応答の `# EXPLAIN` の行が受け取ったままの形で `SimResponse::explain` に入ります。結果ごとに 1 行で、順序は結果と同じです。クライアントはこの行を解析しません。`Simv` と `Top` も `explain` をそのまま送り、サーバーが `kClientServerError` で拒否します。
 
-`Rec` はコンテキスト `ctx` に対して `REC` を送ります。`mode` が空でなければ `using=<mode>` を付け、`seeds=` と `exclude_seen=on|off` は対応するフィールドが設定されているときだけ付けます。履歴のないコンテキストはエラーではなく、空の `results` になります。`Top` は `TOP` を送り、その `SimResponse::mode` は常に `"popularity"` です。`TOP` は `min_score` も `adaptive` も取りません。クライアントは設定されていれば送り、サーバーが `kClientServerError` を返すので、この 2 つは設定しないでください。
+`events_norm` と `fusion` は、空でなければ値をそのまま `events_norm=`・`fusion=` のトークンとして送ります。クライアントは値が許される値かどうかを確かめません。`Simv` と `Top` もこの 2 つを送り、サーバーが `kClientServerError` で拒否します。値の意味は [統合検索](./fusion.md) と [イベントと共起](./events-and-co-occurrence.md) に書いてあります。空白や制御文字を含む値は、`filter` や `diversify` と同じく、何も送信せずに `kClientInvalidArgument` で拒否されます。
+
+`Rec` はコンテキスト `ctx` に対して `REC` を送ります。`mode` が空でなければ `using=<mode>` を付け、`seeds=` と `exclude_seen=on|off` は対応するフィールドが設定されているときだけ付けます。`explore` が空でなければ `explore=` のトークンとしてそのまま送り、応答の `# EXPLORE` の行は受け取った順に `SimResponse::explored` に入ります。`results` に入るのは主結果の行だけです。`explore` を送らなかったとき、およびサーバーが探索するアイテムを見つけなかったとき、`explored` は空です。履歴のないコンテキストはエラーではなく、空の `results` になります。`Top` は `TOP` を送り、その `SimResponse::mode` は常に `"popularity"` です。`TOP` は `min_score` も `adaptive` も取りません。クライアントは設定されていれば送り、サーバーが `kClientServerError` を返すので、この 2 つは設定しないでください。
 
 ### 管理
 
@@ -394,6 +402,8 @@ typedef struct {
   const char* exclude;     /* NULL または "" = なし。それ以外は '|' でつないだ ID */
   const char* diversify;   /* NULL または "" = なし。それ以外は "<field>:<n>" */
   int         explain;     /* 非ゼロでスコアの内訳を求める */
+  const char* events_norm; /* NULL または "" = サーバーの既定値。"none" または "popularity" */
+  const char* fusion;      /* NULL または "" = サーバーの既定値。"linear" または "rrf" */
 } NvecdSearchOptions_C;
 
 typedef struct {
@@ -402,6 +412,7 @@ typedef struct {
   int                  has_seeds;
   int                  exclude_seen;
   int                  has_exclude_seen;
+  const char*          explore;  /* NULL または "" = なし。それ以外は "<ratio>:<max_popularity>" */
 } NvecdRecOptions_C;
 
 typedef struct { char* id; float score; } NvecdSimResultItem_C;
@@ -411,6 +422,8 @@ typedef struct {
   size_t                count;
   char*                 mode;
   char**                explain;  /* count 行の生の文字列。求めなければ NULL */
+  NvecdSimResultItem_C* explored;        /* 探索行。1 行もなければ NULL */
+  size_t                explored_count;
 } NvecdSimResponse_C;
 
 int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k,
@@ -435,7 +448,11 @@ int nvecdclient_top(NvecdClient_C* client, uint32_t top_k,
 
 `nvecdclient_rec` は `NULL` の `mode` を `"fusion"`、`NULL` の `options` をサーバーの既定値として扱います。`seeds` と `exclude_seen` は、それぞれの `has_` が非ゼロのときにだけ読まれます。`nvecdclient_top` は検索関数と同じオプション構造体を取り、`mode` を `"popularity"` として返します。`explain` を求めた場合、`explain` は結果ごとに 1 つの文字列を持ち、求めなかった場合は `NULL` です。
 
-成功時、`*result` にはヒープ上に確保された応答が入り、その所有権は呼び出し側にあります。解放には `nvecdclient_free_sim_response` を使います。この 1 回の呼び出しで各 `id`、`results` 配列、`mode`、そして応答自身が解放されるため、メンバを個別に解放すると二重解放になります。`explain` の各行もこの呼び出しで解放されます。失敗時、`*result` は `NULL` になります。
+`events_norm`・`fusion`・`explore` は、`NULL` でも空でもないときにだけ送ります。そのため、0 で初期化したオプション構造体は、これらの欄が加わる前と同じコマンドになります。扱いは上の C++ の規則と同じで、値はクライアント側では確かめず、`SIMV` と `TOP` は `events_norm` と `fusion` を拒否します。`explored` は `# EXPLORE` ブロックの `explored_count` 行を持ちます。ブロックが無いときや空のときは `NULL` で、`explored_count == 0` です。
+
+`NvecdRecOptions_C` は先頭のメンバとして `NvecdSearchOptions_C` を値で埋め込んでいます。そのため検索の構造体に加わった 2 つの欄の分だけ、`seeds` 以降のすべての欄の位置が動きます。ライブラリの `SOVERSION` が 2 なのはこのためです。以前のヘッダでコンパイルしたプログラムが渡す構造体を、ライブラリは違う位置で読んでしまいます。
+
+成功時、`*result` にはヒープ上に確保された応答が入り、その所有権は呼び出し側にあります。解放には `nvecdclient_free_sim_response` を使います。この 1 回の呼び出しで各 `id`、`results` 配列、`mode`、そして応答自身が解放されるため、メンバを個別に解放すると二重解放になります。`explain` の各行と `explored` の行もこの呼び出しで解放されます。失敗時、`*result` は `NULL` になります。
 
 ### 管理
 
@@ -576,10 +593,12 @@ int main(void) {
 
 C API は `ctypes` から直接呼び出せます。使うすべての関数について `argtypes` と `restype` を宣言することは、64 ビット環境では任意ではありません。宣言しないと `ctypes` は戻り値を `int` と仮定してポインタを切り詰めます。
 
+下の `Structure` の定義は C の構造体を同じ順で 1 欄ずつ写したもので、ライブラリと突き合わせる仕組みはありません。例のように、ライブラリは版つきの名前で読み込んでください。違う ABI の版のライブラリしかインストールされていないとき、古い定義のまま呼び出すのではなく、読み込みが失敗します。ライブラリを新しい `SOVERSION` に上げるときは、`Structure` の定義と名前を一緒に直してください。
+
 ```python
 import ctypes
 
-lib = ctypes.CDLL("/usr/local/lib/libnvecdclient.so")  # macOS では .dylib
+lib = ctypes.CDLL("/usr/local/lib/libnvecdclient.so.2")  # macOS では libnvecdclient.2.dylib
 
 
 class NvecdClientConfig(ctypes.Structure):
@@ -601,6 +620,8 @@ class NvecdSimResponse(ctypes.Structure):
         ("count", ctypes.c_size_t),
         ("mode", ctypes.c_char_p),
         ("explain", ctypes.POINTER(ctypes.c_char_p)),
+        ("explored", ctypes.POINTER(NvecdSimResultItem)),
+        ("explored_count", ctypes.c_size_t),
     ]
 
 

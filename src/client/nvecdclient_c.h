@@ -60,10 +60,12 @@ typedef struct {
  * @brief Similarity search response
  */
 typedef struct {
-  NvecdSimResultItem_C* results;  ///< Array of result items
-  size_t count;                   ///< Number of results
-  char* mode;                     ///< Search mode used (events/vectors/fusion/popularity)
-  char** explain;                 ///< Raw explanation lines, one per result, or NULL when absent
+  NvecdSimResultItem_C* results;   ///< Array of result items
+  size_t count;                    ///< Number of results
+  char* mode;                      ///< Search mode used (events/vectors/fusion/popularity)
+  char** explain;                  ///< Raw explanation lines, one per result, or NULL when absent
+  NvecdSimResultItem_C* explored;  ///< REC exploration rows, or NULL when absent
+  size_t explored_count;           ///< Number of exploration rows
 } NvecdSimResponse_C;
 
 /**
@@ -115,23 +117,28 @@ typedef struct {
  *   pipe-delimited list of item IDs.
  * - @c diversify: NULL or empty means no diversification.
  * - @c explain: non-zero requests explanation lines where supported.
+ * - @c events_norm, @c fusion: NULL or empty means the server default (SIM
+ *   and REC; SIMV and TOP reject them).
  */
 typedef struct {
-  const char* filter;     ///< Metadata filter expression (NULL/"" = none)
-  float min_score;        ///< Minimum score threshold (used when has_min_score != 0)
-  int has_min_score;      ///< Non-zero to apply min_score
-  int adaptive;           ///< Non-zero = adaptive on, zero = off (used when has_adaptive != 0)
-  int has_adaptive;       ///< Non-zero to apply adaptive
-  const char* exclude;    ///< Pipe-delimited item IDs (NULL/"" = none)
-  const char* diversify;  ///< Diversification field and per-value limit (NULL/"" = none)
-  int explain;            ///< Non-zero requests explanation lines when supported
+  const char* filter;       ///< Metadata filter expression (NULL/"" = none)
+  float min_score;          ///< Minimum score threshold (used when has_min_score != 0)
+  int has_min_score;        ///< Non-zero to apply min_score
+  int adaptive;             ///< Non-zero = adaptive on, zero = off (used when has_adaptive != 0)
+  int has_adaptive;         ///< Non-zero to apply adaptive
+  const char* exclude;      ///< Pipe-delimited item IDs (NULL/"" = none)
+  const char* diversify;    ///< Diversification field and per-value limit (NULL/"" = none)
+  int explain;              ///< Non-zero requests explanation lines when supported
+  const char* events_norm;  ///< Event score normalization, "none" or "popularity" (NULL/"" = default)
+  const char* fusion;       ///< Fusion method, "linear" or "rrf" (NULL/"" = default)
 } NvecdSearchOptions_C;
 
 /**
  * @brief Optional REC parameters
  *
  * @c search supplies search and ranking options. The @c has_seeds and
- * @c has_exclude_seen flags control whether their paired fields are sent.
+ * @c has_exclude_seen flags control whether their paired fields are sent;
+ * @c explore is sent when non-NULL and non-empty.
  */
 typedef struct {
   NvecdSearchOptions_C search;  ///< Search filters and ranking options
@@ -139,6 +146,7 @@ typedef struct {
   int has_seeds;                ///< Non-zero to apply seeds
   int exclude_seen;             ///< Non-zero excludes context items, used when has_exclude_seen != 0
   int has_exclude_seen;         ///< Non-zero to apply exclude_seen
+  const char* explore;          ///< Exploration slots as "<ratio>:<max_popularity>" (NULL/"" = none)
 } NvecdRecOptions_C;
 
 /**

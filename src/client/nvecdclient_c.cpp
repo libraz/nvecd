@@ -151,6 +151,12 @@ static SearchOptions to_cpp_options(const NvecdSearchOptions_C* options) {
     cpp_options.diversify = options->diversify;
   }
   cpp_options.explain = options->explain != 0;
+  if (options->events_norm != nullptr) {
+    cpp_options.events_norm = options->events_norm;
+  }
+  if (options->fusion != nullptr) {
+    cpp_options.fusion = options->fusion;
+  }
   return cpp_options;
 }
 
@@ -166,19 +172,47 @@ static RecOptions to_cpp_rec_options(const NvecdRecOptions_C* options) {
   if (options->has_exclude_seen != 0) {
     cpp_options.exclude_seen = options->exclude_seen != 0;
   }
+  if (options->explore != nullptr) {
+    cpp_options.explore = options->explore;
+  }
   return cpp_options;
+}
+
+static void free_sim_items(NvecdSimResultItem_C* items, size_t count) {
+  if (items == nullptr) {
+    return;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    free(items[i].id);
+  }
+  free(items);
+}
+
+// Copies @p src into a calloc'd array at *out; on failure the partial array stays at *out for the caller to free.
+static bool copy_sim_items(const std::vector<SimResultItem>& src, NvecdSimResultItem_C** out) {
+  if (src.empty()) {
+    return true;
+  }
+  *out = static_cast<NvecdSimResultItem_C*>(calloc(src.size(), sizeof(NvecdSimResultItem_C)));
+  if (*out == nullptr) {
+    return false;
+  }
+  for (size_t i = 0; i < src.size(); ++i) {
+    (*out)[i].id = strdup_safe(src[i].id);
+    if ((*out)[i].id == nullptr) {
+      return false;
+    }
+    (*out)[i].score = src[i].score;
+  }
+  return true;
 }
 
 static void free_sim_response(NvecdSimResponse_C* result) {
   if (result == nullptr) {
     return;
   }
-  if (result->results != nullptr) {
-    for (size_t i = 0; i < result->count; ++i) {
-      free(result->results[i].id);
-    }
-    free(result->results);
-  }
+  free_sim_items(result->results, result->count);
+  free_sim_items(result->explored, result->explored_count);
   if (result->explain != nullptr) {
     for (size_t i = 0; i < result->count; ++i) {
       free(result->explain[i]);
@@ -211,23 +245,11 @@ static int build_sim_response(const SimResponse& src, NvecdSimResponse_C** out, 
     return -1;
   }
 
-  if (c_result->count > 0) {
-    c_result->results = static_cast<NvecdSimResultItem_C*>(calloc(c_result->count, sizeof(NvecdSimResultItem_C)));
-    if (c_result->results == nullptr) {
-      free_sim_response(c_result);
-      set_allocation_failed(client);
-      return -1;
-    }
-
-    for (size_t i = 0; i < c_result->count; ++i) {
-      c_result->results[i].id = strdup_safe(src.results[i].id);
-      if (c_result->results[i].id == nullptr) {
-        free_sim_response(c_result);
-        set_allocation_failed(client);
-        return -1;
-      }
-      c_result->results[i].score = src.results[i].score;
-    }
+  c_result->explored_count = src.explored.size();
+  if (!copy_sim_items(src.results, &c_result->results) || !copy_sim_items(src.explored, &c_result->explored)) {
+    free_sim_response(c_result);
+    set_allocation_failed(client);
+    return -1;
   }
 
   if (!src.explain.empty()) {
