@@ -824,7 +824,9 @@ void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::R
   // A memory limit or a lock-mode save keeps the node primary: the VIP must not lose its only writer.
   json response;
   std::string reason;
-  if (handler_context_->replica_role.load(std::memory_order_acquire)) {
+  if (handler_context_ == nullptr) {
+    // Without a handler context there is no replication and nothing that stops writes.
+  } else if (handler_context_->replica_role.load(std::memory_order_acquire)) {
     reason = "replica";
   } else if (handler_context_->role_change.load(std::memory_order_acquire)) {
     reason = "role change in progress";

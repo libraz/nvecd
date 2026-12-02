@@ -3761,4 +3761,24 @@ TEST_F(HttpServerTest, HealthPrimaryIs200OnlyForAWritablePrimary) {
   check(200, "");
 }
 
+TEST(HttpServerWithoutContextTest, HealthProbesAnswerWithoutAHandlerContext) {
+  server::HttpServerConfig http_config;
+  http_config.bind = "127.0.0.1";
+  http_config.port = 0;
+  http_config.allow_cidrs = {"127.0.0.0/8"};
+  server::HttpServer http_server(http_config, nullptr, nullptr, nullptr, nullptr);
+  auto started = http_server.Start();
+  ASSERT_TRUE(started) << started.error().message();
+  httplib::Client client("127.0.0.1", http_server.GetPort());
+
+  for (const char* path : {"/health", "/health/live", "/health/ready", "/health/primary"}) {
+    SCOPED_TRACE(path);
+    auto res = client.Get(path);
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 200) << res->body;
+  }
+  EXPECT_EQ(json::parse(client.Get("/health/primary")->body)["status"], "primary");
+  http_server.Stop();
+}
+
 }  // namespace
