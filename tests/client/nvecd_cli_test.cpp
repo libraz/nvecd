@@ -173,6 +173,44 @@ TEST(NvecdCliTest, DebugBlockAfterSearchResultsIsPrintedVerbatim) {
   EXPECT_NE(run.output.find("event_score: 0.25"), std::string::npos) << run.output;
 }
 
+TEST(NvecdCliTest, PrintsTheExploreBlock) {
+  nvecd::testing::CannedResponseServer server({
+      "OK RESULTS 1\r\nitem 0.9\r\n# EXPLAIN 1\r\nitem event_score=2\r\n# EXPLORE 2\r\ncold1 0.61\r\ncold2 0.4\r\n",
+      "OK RESULTS 0\r\n# EXPLORE 0\r\n",
+      "OK RESULTS 1\r\npopular 12.5\r\n",
+  });
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
+                                "REC reader 3 explain=on explore=0.5:3\nREC nobody 3 explore=0.5:3\nTOP 1\n");
+
+  EXPECT_EQ(run.output.find("SERVER_TIMEOUT"), std::string::npos) << run.output;
+  const size_t result = run.output.find("1) item (score: 0.9)");
+  const size_t explain = run.output.find("# EXPLAIN 1\nitem event_score=2\n");
+  const size_t explore = run.output.find("# EXPLORE 2\n1) cold1 (score: 0.61)\n2) cold2 (score: 0.4)\n");
+  ASSERT_NE(result, std::string::npos) << run.output;
+  ASSERT_NE(explain, std::string::npos) << run.output;
+  ASSERT_NE(explore, std::string::npos) << run.output;
+  EXPECT_LT(result, explain);
+  EXPECT_LT(explain, explore);
+  EXPECT_NE(run.output.find("(0 results)\n# EXPLORE 0\n"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("1) popular (score: 12.5)"), std::string::npos) << run.output;
+  EXPECT_EQ(server.Commands(), (std::vector<std::string>{
+                                   "REC reader 3 explain=on explore=0.5:3\n",
+                                   "REC nobody 3 explore=0.5:3\n",
+                                   "TOP 1\n",
+                               }));
+}
+
+TEST(NvecdCliTest, HelpListsTheRankingOptions) {
+  nvecd::testing::CannedResponseServer server({"OK\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
+  EXPECT_NE(run.output.find("[events_norm=none|popularity] [fusion=linear|rrf]\n"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("[fusion=linear|rrf] [explore=<ratio>:<max_popularity>]"), std::string::npos) << run.output;
+}
+
 TEST(NvecdCliTest, DebugStateTracksRepliesAcrossWhitespaceVariantsAndCommands) {
   nvecd::testing::CannedResponseServer server({
       "OK DEBUG_ON\r\n",

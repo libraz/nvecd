@@ -54,6 +54,13 @@ void PrintBlockLines(std::string_view block) {
   }
 }
 
+/// Prints search rows as "<n>) <id> (score: <score>)", numbered from 1.
+void PrintResultRows(const std::vector<nvecd::client::transport::ParsedSearchResult>& rows) {
+  for (size_t i = 0; i < rows.size(); ++i) {
+    std::cout << (i + 1) << ") " << rows[i].id << " (score: " << rows[i].score << ")\n";
+  }
+}
+
 bool ValidatePassword(std::string* password, std::string* error) {
   if (password->empty()) {
     *error = "password is empty";
@@ -278,7 +285,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return Complete(text, {token_count == 1 ? "<item_id>" : "<key:value[,key:value...]>"});
   }
 
-  // SIM <id> <top_k> [using=<mode>] | REC <ctx> <top_k> [using=<mode>]
+  // SIM <id> <top_k> [using=<mode>] [options] | REC <ctx> <top_k> [using=<mode>] [options]
   if (command == "SIM" || command == "REC") {
     if (token_count == 1) {
       return Complete(text, {command == "SIM" ? "<item_id>" : "<ctx>"});
@@ -286,10 +293,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     if (token_count == 2) {
       return Complete(text, {"<top_k>"});
     }
-    if (token_count == 3) {
-      return Complete(text, {"using=vectors", "using=events", "using=fusion"});
-    }
-    return nullptr;
+    return Complete(text, {"using=vectors", "using=events", "using=fusion", "events_norm=popularity", "fusion=rrf"});
   }
 
   // TOP <top_k>
@@ -713,8 +717,10 @@ class NvecdClient {
     std::cout << "  CTXGET <ctx>                      - Show a context's item states" << '\n';
     std::cout << "  METASET <id> <key:value[,..]>      - Register or update item metadata" << '\n';
     std::cout << "  SIM <id> <top_k> [using=<mode>]   - Search similar items by ID" << '\n';
+    std::cout << "      [events_norm=none|popularity] [fusion=linear|rrf]" << '\n';
     std::cout << "  SIMV <top_k> <f1> <f2> ... <fN>   - Search similar items by vector" << '\n';
     std::cout << "  REC <ctx> <top_k> [using=<mode>]  - Recommend items for a context" << '\n';
+    std::cout << "      [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]" << '\n';
     std::cout << "  TOP <top_k>                       - Search popular items" << '\n';
     std::cout << "  INFO                               - Show server statistics" << '\n';
     std::cout << "  CONFIG SHOW [path]                 - Show current configuration" << '\n';
@@ -759,7 +765,7 @@ class NvecdClient {
     // Parse response type
     if (search_response && !nvecd::client::transport::IsErrorResponse(response)) {
       // Search response: OK RESULTS <count>, then <count> "<id> <score>" lines.
-      // EXPLAIN and DEBUG blocks after them are printed line by line.
+      // EXPLAIN and DEBUG blocks after them are printed line by line; EXPLORE rows are numbered like results.
       const auto parsed = nvecd::client::transport::ParseSearchResponse(response);
       if (!parsed) {
         std::cout << "(error) Invalid search response" << '\n' << std::flush;
@@ -767,12 +773,12 @@ class NvecdClient {
       }
 
       std::cout << "(" << parsed->results.size() << " results)" << '\n';
-
-      for (size_t i = 0; i < parsed->results.size(); ++i) {
-        std::cout << (i + 1) << ") " << parsed->results[i].id << " (score: " << parsed->results[i].score << ")\n";
-      }
-
+      PrintResultRows(parsed->results);
       PrintBlockLines(parsed->explain_block);
+      if (parsed->explore_block) {
+        std::cout << nvecd::client::transport::kExplorePrefix << parsed->explored.size() << '\n';
+        PrintResultRows(parsed->explored);
+      }
       PrintBlockLines(parsed->debug_block);
     } else if (response == "OK DEBUG_ON") {
       std::cout << "Debug mode enabled" << '\n';
