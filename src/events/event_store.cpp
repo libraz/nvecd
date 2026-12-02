@@ -6,6 +6,7 @@
 #include "events/event_store.h"
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <iterator>
 
@@ -49,7 +50,8 @@ struct NextState {
 };
 
 /// @brief Apply @p event's verb to @p old (null when the item has no state in the context).
-NextState ComputeNextState(const ItemState* old, const Event& event) {
+template <typename State>
+NextState ComputeNextState(const State* old, const Event& event) {
   NextState next;
   switch (event.type) {
     case EventType::ADD:
@@ -68,13 +70,37 @@ NextState ComputeNextState(const ItemState* old, const Event& event) {
   return next;
 }
 
-/// @brief The state of @p item_id in @p states, or null.
+/// @brief The state of item id @p item in @p states, or null.
 template <typename States>
-auto FindState(States& states, const std::string& item_id) -> decltype(states.data()) {
-  const auto found = std::find_if(states.begin(), states.end(),
-                                  [&item_id](const ItemState& state) { return state.item_id == item_id; });
+auto FindState(States& states, uint32_t item) -> decltype(states.data()) {
+  const auto found =
+      std::find_if(states.begin(), states.end(), [item](const auto& state) { return state.item == item; });
   return found == states.end() ? nullptr : &*found;
 }
+
+/// @brief Take one more reference to live @p id.
+uint32_t AddItemRef(ItemIdTable& table, uint32_t id) {
+  const uint32_t same = table.Acquire(table.Name(id));
+  assert(same == id);
+  return same;
+}
+
+/// @brief Reference held for one operation, so an entry dropped and recreated in it keeps its id.
+class ScopedItemRef {
+ public:
+  ScopedItemRef(ItemIdTable& table, const std::string& name) : table_(table), id_(table.Acquire(name)) {}
+  ~ScopedItemRef() { table_.Release(id_); }
+  ScopedItemRef(const ScopedItemRef&) = delete;
+  ScopedItemRef& operator=(const ScopedItemRef&) = delete;
+  ScopedItemRef(ScopedItemRef&&) = delete;
+  ScopedItemRef& operator=(ScopedItemRef&&) = delete;
+
+  uint32_t id() const { return id_; }
+
+ private:
+  ItemIdTable& table_;
+  uint32_t id_;
+};
 
 }  // namespace
 
@@ -134,7 +160,8 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
     return prepared;
   }
   const auto states = ctx_states_.find(ctx);
-  const ItemState* old = states != ctx_states_.end() ? FindState(states->second, id) : nullptr;
+  const auto item = item_ids_.Find(id);
+  const StoredState* old = states != ctx_states_.end() && item.has_value() ? FindState(states->second, *item) : nullptr;
   if (!ComputeNextState(old, event).changes) {
     prepared.deduped = true;
   } else if (type == EventType::ADD) {
@@ -183,8 +210,9 @@ utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& 
   }
 
   std::unique_lock lock(mutex_);
+  const ScopedItemRef item(item_ids_, state.item_id);
   const auto existing = ctx_states_.find(ctx);
-  if (existing != ctx_states_.end() && FindState(existing->second, state.item_id) != nullptr) {
+  if (existing != ctx_states_.end() && FindState(existing->second, item.id()) != nullptr) {
     auto error = utils::MakeError(utils::ErrorCode::kEventStoreError,
                                   "Context already holds a state for item: " + state.item_id);
     utils::LogEventStoreError("restore_state", ctx, error.message());
@@ -194,7 +222,7 @@ utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& 
   // Both caps wait for EnforceLimits(), which sees the whole restored table.
   auto& states = ctx_states_.try_emplace(ctx).first->second;
   TouchContextLocked(ctx);
-  states.push_back(state);
+  states.push_back(StoredState{AddItemRef(item_ids_, item.id()), state.score, state.timestamp, state.decay_log});
   total_events_.fetch_add(1, std::memory_order_relaxed);
   return {};
 }
@@ -208,8 +236,9 @@ std::vector<EvictedStates> EventStore::EnforceLimits() {
     if (const auto it = ctx_states_.find(victim); it != ctx_states_.end()) {
       if (config_.retract_on_evict) {
         const size_t dropped = it->second.size();
-        evicted.push_back(EvictedStates{std::move(it->second), dropped});
+        evicted.push_back(EvictedStates{ToItemStates(it->second), dropped});
       }
+      ReleaseStatesLocked(it->second);
       ctx_states_.erase(it);
       contexts_evicted_.fetch_add(1, std::memory_order_relaxed);
     }
@@ -225,7 +254,10 @@ std::vector<EvictedStates> EventStore::EnforceLimits() {
     auto& states = it->second;
     const size_t dropped = states.size() - config_.ctx_buffer_size;
     if (config_.retract_on_evict) {
-      evicted.push_back(EvictedStates{states, dropped});
+      evicted.push_back(EvictedStates{ToItemStates(states), dropped});
+    }
+    for (size_t i = 0; i < dropped; ++i) {
+      item_ids_.Release(states[i].item);
     }
     states.erase(states.begin(), states.begin() + static_cast<std::ptrdiff_t>(dropped));
     states_evicted_.fetch_add(dropped, std::memory_order_relaxed);
@@ -252,11 +284,22 @@ EventStore::ItemDeletion EventStore::DeleteItem(const std::string& item_id) {
   std::unique_lock lock(mutex_);
   ItemDeletion deletion;
   deletion.newly_deleted = deleted_items_.insert(item_id).second;
+  // An item no state references has no id; the walk then only matches nothing.
+  std::optional<ScopedItemRef> item;
+  if (item_ids_.Find(item_id).has_value()) {
+    item.emplace(item_ids_, item_id);
+  }
   for (auto it = ctx_states_.begin(); it != ctx_states_.end();) {
     auto& states = it->second;
-    const auto kept = std::remove_if(states.begin(), states.end(),
-                                     [&item_id](const ItemState& state) { return state.item_id == item_id; });
-    deletion.states_removed += static_cast<size_t>(std::distance(kept, states.end()));
+    const auto kept = item.has_value()
+                          ? std::remove_if(states.begin(), states.end(),
+                                           [id = item->id()](const StoredState& state) { return state.item == id; })
+                          : states.end();
+    const auto removed = static_cast<size_t>(std::distance(kept, states.end()));
+    for (size_t i = 0; i < removed; ++i) {
+      item_ids_.Release(item->id());
+    }
+    deletion.states_removed += removed;
     states.erase(kept, states.end());
     if (!states.empty()) {
       ++it;
@@ -299,7 +342,7 @@ std::vector<ItemState> EventStore::GetStates(const std::string& ctx) const {
     return {};
   }
 
-  return it->second;
+  return ToItemStates(it->second);
 }
 
 std::optional<std::vector<ItemState>> EventStore::RemoveContext(const std::string& ctx) {
@@ -310,7 +353,8 @@ std::optional<std::vector<ItemState>> EventStore::RemoveContext(const std::strin
     return std::nullopt;
   }
 
-  std::vector<ItemState> states = std::move(it->second);
+  std::vector<ItemState> states = ToItemStates(it->second);
+  ReleaseStatesLocked(it->second);
   ctx_states_.erase(it);
   DropLruEntryLocked(ctx);
   return states;
@@ -335,6 +379,7 @@ std::vector<std::string> EventStore::GetContextsByWriteRecency() const {
 void EventStore::Clear() {
   std::unique_lock lock(mutex_);
   ctx_states_.clear();
+  item_ids_ = ItemIdTable();
   ctx_lru_.clear();
   ctx_lru_pos_.clear();
   total_events_.store(0, std::memory_order_relaxed);
@@ -352,6 +397,7 @@ void EventStore::SwapState(EventStore& other) {
   }
   std::scoped_lock lock(mutex_, other.mutex_);
   ctx_states_.swap(other.ctx_states_);
+  std::swap(item_ids_, other.item_ids_);
   // std::list::swap keeps iterators valid, so the position map stays paired
   // with its list as long as both are swapped together.
   ctx_lru_.swap(other.ctx_lru_);
@@ -423,15 +469,13 @@ size_t EventStore::MemoryUsageLocked() const {
     total += sizeof(std::string) + ctx.capacity() + utils::kListNodeOverhead;
     total += sizeof(std::string) + ctx.capacity() + sizeof(std::list<std::string>::iterator);
 
-    // Heap storage behind each state's item_id.
-    for (const auto& state : states) {
-      total += state.item_id.capacity();
-    }
-
     // The list is allocated lazily, so what counts is what it actually reserved.
-    total += sizeof(std::vector<ItemState>);
-    total += states.capacity() * sizeof(ItemState);
+    total += sizeof(std::vector<StoredState>);
+    total += states.capacity() * sizeof(StoredState);
   }
+
+  // Item names, one per distinct item, and the table's arrays.
+  total += item_ids_.MemoryUsage();
 
   total += utils::UnorderedBookkeeping(deleted_items_);
   for (const auto& item_id : deleted_items_) {
@@ -458,8 +502,9 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
     return result;
   }
 
+  const ScopedItemRef item(item_ids_, event.item_id);
   const auto existing = ctx_states_.find(pair.ctx);
-  const ItemState* old = existing != ctx_states_.end() ? FindState(existing->second, event.item_id) : nullptr;
+  const StoredState* old = existing != ctx_states_.end() ? FindState(existing->second, item.id()) : nullptr;
   const NextState next = ComputeNextState(old, event);
 
   // The window records accepted events only, so an event that changes nothing never enters it.
@@ -482,7 +527,7 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
 
   StateTransition transition;
   if (old != nullptr) {
-    transition.before = *old;
+    transition.before = ToItemState(*old);
   }
   // A timestamp-only change keeps the position, so it never rewinds the decay.
   const bool score_changed = old == nullptr || old->score != next.score;
@@ -495,17 +540,20 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   auto& states = ctx_states_.try_emplace(pair.ctx).first->second;
   TouchContextLocked(pair.ctx);
   if (old != nullptr) {
+    item_ids_.Release(old->item);
     states.erase(states.begin() + (old - states.data()));
   } else if (!states.empty() && states.size() >= config_.ctx_buffer_size) {
     // Reported only when retracted; otherwise the contribution stays in the index and fades with decay.
     if (config_.retract_on_evict) {
-      transition.evicted = std::move(states.front());
+      transition.evicted = ToItemState(states.front());
     }
+    item_ids_.Release(states.front().item);
     states.erase(states.begin());
     states_evicted_.fetch_add(1, std::memory_order_relaxed);
   }
-  transition.others = states;
-  states.push_back(transition.after);
+  transition.others = ToItemStates(states);
+  states.push_back(StoredState{AddItemRef(item_ids_, item.id()), transition.after.score, transition.after.timestamp,
+                               transition.after.decay_log});
 
   result.transition = std::move(transition);
   return result;
@@ -523,8 +571,9 @@ std::vector<ItemState> EventStore::EvictLeastRecentlyWrittenContextLocked() {
   std::vector<ItemState> states;
   if (const auto it = ctx_states_.find(victim); it != ctx_states_.end()) {
     if (config_.retract_on_evict) {
-      states = std::move(it->second);
+      states = ToItemStates(it->second);
     }
+    ReleaseStatesLocked(it->second);
     ctx_states_.erase(it);
   }
   DropLruEntryLocked(victim);
@@ -548,6 +597,30 @@ void EventStore::TouchContextLocked(const std::string& ctx) {
   }
   // Splice keeps the iterator (and therefore ctx_lru_pos_) valid.
   ctx_lru_.splice(ctx_lru_.end(), ctx_lru_, pos->second);
+}
+
+ItemState EventStore::ToItemState(const StoredState& state) const {
+  return ItemState{item_ids_.Name(state.item), state.score, state.timestamp, state.decay_log};
+}
+
+std::vector<ItemState> EventStore::ToItemStates(const std::vector<StoredState>& states) const {
+  std::vector<ItemState> converted;
+  converted.reserve(states.size());
+  for (const auto& state : states) {
+    converted.push_back(ToItemState(state));
+  }
+  return converted;
+}
+
+void EventStore::ReleaseStatesLocked(const std::vector<StoredState>& states) {
+  for (const auto& state : states) {
+    item_ids_.Release(state.item);
+  }
+}
+
+size_t EventStore::LiveItemIdCountForTest() const {
+  std::shared_lock lock(mutex_);
+  return item_ids_.LiveCount();
 }
 
 std::shared_lock<std::shared_mutex> EventStore::AcquireReadLock() const {

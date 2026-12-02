@@ -25,6 +25,7 @@
 
 #include "config/config.h"
 #include "events/dedup_cache.h"
+#include "events/item_id_table.h"
 #include "events/item_state.h"
 #include "events/validated.h"
 #include "utils/error.h"
@@ -371,6 +372,9 @@ class EventStore {
    */
   std::shared_lock<std::shared_mutex> AcquireReadLock() const;
 
+  /// @brief Item ids currently referenced by stored states; test-only diagnostic
+  size_t LiveItemIdCountForTest() const;
+
   /**
    * @brief Acquire write lock for snapshot consistency
    * @return Unique lock guard
@@ -423,12 +427,31 @@ class EventStore {
   /// Record a write to @p ctx while holding mutex_ exclusively.
   void TouchContextLocked(const std::string& ctx);
 
+  /// One stored state; the item is an id of item_ids_ holding one reference.
+  struct StoredState {
+    uint32_t item{0};
+    int score{0};
+    uint64_t timestamp{0};
+    double decay_log{0.0};
+  };
+
+  /// @pre mutex_ is held
+  ItemState ToItemState(const StoredState& state) const;
+  /// @pre mutex_ is held
+  std::vector<ItemState> ToItemStates(const std::vector<StoredState>& states) const;
+  /// Drop the reference of every state in @p states. @pre mutex_ is held exclusively
+  void ReleaseStatesLocked(const std::vector<StoredState>& states);
+
   config::EventsConfig config_;  ///< Configuration
 
   // Context -> item states, ordered by last change (oldest first).
   // Uses shared_mutex for reader-writer lock pattern
   mutable std::shared_mutex mutex_;
-  std::unordered_map<std::string, std::vector<ItemState>> ctx_states_;
+  std::unordered_map<std::string, std::vector<StoredState>> ctx_states_;
+
+  // Item names of the stored states, one reference per state. Private to this
+  // store: ids differ between stores and nodes, so nothing is ordered by them.
+  ItemIdTable item_ids_;
 
   // Write recency as an intrusive LRU list: least recently written context at
   // the front, one iterator per context. Eviction pops the front instead of
