@@ -128,7 +128,7 @@ struct EventStoreStatistics {
  * @brief Event store holding one current state per item in each context
  *
  * A context is a list of item states ordered by last change (oldest first),
- * allocated lazily and capped at ctx_buffer_size items. An event is a verb
+ * allocated lazily and capped at context_buffer_size items. An event is a verb
  * applied to the item's state: ADD accumulates and saturates at 100, SET
  * overwrites, DEL sets the score to 0. An event that leaves both the score
  * and the timestamp as they were changes nothing and is reported as deduped.
@@ -238,10 +238,10 @@ class EventStore {
   utils::Expected<void, utils::Error> RestoreState(const std::string& ctx, const ItemState& state);
 
   /**
-   * @brief Drop what exceeds max_contexts and ctx_buffer_size after a restore
+   * @brief Drop what exceeds max_contexts and context_buffer_size after a restore
    *
    * Drops the least recently written contexts beyond max_contexts (0 keeps
-   * all), then the oldest states of every context beyond ctx_buffer_size, and
+   * all), then the oldest states of every context beyond context_buffer_size, and
    * counts both as evictions.
    *
    * @return With retract_on_evict, one entry per context that lost states, for

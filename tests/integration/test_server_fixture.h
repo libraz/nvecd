@@ -41,16 +41,16 @@ class NvecdTestFixture : public ::testing::Test {
     config_.perf.thread_pool_size = 4;
     config_.snapshot.dir = test_dir_.string();
 
-    config_.events.ctx_buffer_size = 100;
-    config_.events.decay_alpha = 0.95;
+    config_.events.context_buffer_size = 100;
+    config_.events.decay_factor = 0.95;
     config_.events.decay_interval_sec = 300;
 
-    config_.vectors.default_dimension = static_cast<uint32_t>(dimension);
+    config_.vectors.index_presize_dimension = static_cast<uint32_t>(dimension);
 
     config_.similarity.default_top_k = 10;
     config_.similarity.max_top_k = 100;
-    config_.similarity.fusion_alpha = 0.5;
-    config_.similarity.fusion_beta = 0.5;
+    config_.similarity.fusion_vector_weight = 0.5;
+    config_.similarity.fusion_event_weight = 0.5;
 
     server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
     ASSERT_TRUE(server_->Start().has_value());

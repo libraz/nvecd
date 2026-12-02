@@ -58,7 +58,7 @@ class MainLoggingTest : public ::testing::Test {
   fs::path WriteConfig(const fs::path& log_file, const std::string& extra_sections = "") const {
     const fs::path config = root_ / "config.yaml";
     std::ofstream(config) << "api:\n  tcp:\n    bind: \"127.0.0.1\"\n    port: " << port_
-                          << "\n  http:\n    enable: false\n"
+                          << "\n  http:\n    enabled: false\n"
                           << "snapshot:\n  dir: \"" << (root_ / "snapshots").string() << "\"\n"
                           << "logging:\n  file: \"" << log_file.string() << "\"\n"
                           << extra_sections;

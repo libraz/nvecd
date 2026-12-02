@@ -125,7 +125,7 @@ config::Config MakeConfig(const std::string& snapshot_dir, const std::string& wa
   config.wal.dir = wal_dir;
   config.wal.sync_on_write = true;
 
-  config.events.ctx_buffer_size = 100;
+  config.events.context_buffer_size = 100;
   config.events.decay_interval_sec = 300;
 
   config.similarity.default_top_k = 10;

@@ -146,7 +146,7 @@ std::string Find(const Rows& rows, const std::string& key) {
 class IntrospectionParity : public ::testing::Test {
  protected:
   void SetUp() override {
-    config_.vectors.default_dimension = 4;
+    config_.vectors.index_presize_dimension = 4;
     event_store_ = std::make_unique<events::EventStore>(config_.events);
     co_index_ = std::make_unique<events::CoOccurrenceIndex>();
     vector_store_ = std::make_unique<vectors::VectorStore>(config_.vectors);

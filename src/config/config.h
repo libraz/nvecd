@@ -21,22 +21,22 @@ namespace nvecd::config {
 namespace defaults {
 
 // Event store defaults
-constexpr uint32_t kCtxBufferSize = 50;
+constexpr uint32_t kContextBufferSize = 50;
 constexpr uint32_t kDecayIntervalSec = 3600;
-constexpr double kDecayAlpha = 0.99;
+constexpr double kDecayFactor = 0.99;
 constexpr uint32_t kDedupWindowSec = 60;     // 60 seconds deduplication window
 constexpr uint32_t kDedupCacheSize = 10000;  // 10k entries in dedup cache
 constexpr double kSeedRecencyFloor = 1e-6;   // Lower bound of a seed's recency factor
 
 // Vector store defaults
-constexpr uint32_t kDefaultDimension = 768;
+constexpr uint32_t kIndexPresizeDimension = 768;
 constexpr const char* kDefaultDistanceMetric = "cosine";
 
 // Similarity search defaults
 constexpr uint32_t kDefaultTopK = 100;
 constexpr uint32_t kMaxTopK = 1000;
-constexpr double kFusionAlpha = 0.6;
-constexpr double kFusionBeta = 0.4;
+constexpr double kFusionVectorWeight = 0.6;
+constexpr double kFusionEventWeight = 0.4;
 constexpr uint32_t kSampleSize = 10000;  ///< Default sample size for approximate search (0 = exact)
 
 // Cache defaults
@@ -58,9 +58,9 @@ constexpr int kHttpPort = 8080;
 constexpr int kThreadPoolSize = 8;
 constexpr int kMaxConnections = 1000;
 constexpr int kConnectionTimeoutSec = 300;
-constexpr int kRecvBufferSize = 4096;
-constexpr int kSendBufferSize = 65536;
-constexpr int kMaxQueryLength = static_cast<int>(kBytesPerMB);  // 1MB
+constexpr int kRecvBufferBytes = 4096;
+constexpr int kSendBufferBytes = 65536;
+constexpr int kMaxQueryBytes = static_cast<int>(kBytesPerMB);  // 1MB
 constexpr int kShutdownTimeoutMs = 5000;
 constexpr int kReactorMaxTotalBufferedBytes = 256 * static_cast<int>(kBytesPerMB);  // 256MB
 
@@ -86,13 +86,13 @@ constexpr uint64_t kMemoryLimitMbMax = 16777216;
  * @brief Event store configuration
  */
 struct EventsConfig {
-  uint32_t ctx_buffer_size = defaults::kCtxBufferSize;  ///< Item states kept per context
+  uint32_t context_buffer_size = defaults::kContextBufferSize;  ///< Item states kept per context
   uint32_t max_contexts = 0;            ///< Contexts retained, least recently written evicted first (0 = unlimited)
   bool retract_on_evict = false;        ///< Retract the contribution of states the two caps above drop
   uint32_t max_neighbors_per_item = 0;  ///< Co-occurrence neighbors per item (0 = unlimited)
   double min_support = 0.0;             ///< Prune co-occurrence edges below this score (0 = disabled)
   uint32_t decay_interval_sec = defaults::kDecayIntervalSec;  ///< Decay interval in seconds
-  double decay_alpha = defaults::kDecayAlpha;                 ///< Decay factor (0.0-1.0)
+  double decay_factor = defaults::kDecayFactor;               ///< Decay factor (0.0-1.0)
   uint32_t dedup_window_sec = defaults::kDedupWindowSec;      ///< Deduplication time window in seconds
   uint32_t dedup_cache_size = defaults::kDedupCacheSize;      ///< Deduplication cache size (LRU)
   bool temporal_cooccurrence = false;                         ///< Enable time-decay for co-occurrence updates
@@ -106,29 +106,28 @@ struct EventsConfig {
  * @brief Vector store configuration
  */
 struct VectorsConfig {
-  uint32_t default_dimension = defaults::kDefaultDimension;        ///< Default vector dimension
-  std::string distance_metric = defaults::kDefaultDistanceMetric;  ///< Distance metric: "cosine", "dot", "l2"
+  uint32_t index_presize_dimension = defaults::kIndexPresizeDimension;  ///< Default vector dimension
+  std::string distance_metric = defaults::kDefaultDistanceMetric;       ///< Distance metric: "cosine", "dot", "l2"
 };
 
 /**
  * @brief Similarity search configuration
  */
 struct SimilarityConfig {
-  uint32_t default_top_k = defaults::kDefaultTopK;  ///< Result count for an HTTP search body without top_k
-  uint32_t max_top_k = defaults::kMaxTopK;          ///< Maximum number of results
-  double fusion_alpha = defaults::kFusionAlpha;     ///< Weight for vector similarity in fusion mode
-  double fusion_beta = defaults::kFusionBeta;       ///< Weight for co-occurrence in fusion mode
-  uint32_t sample_size = defaults::kSampleSize;     ///< Random sampling size for approximate search (0 = exact)
-  bool adaptive_fusion = false;                     ///< Enable adaptive weight computation based on item maturity
-  double adaptive_min_alpha = 0.2;                  ///< Min vector weight (for mature items with many co-occurrences)
-  double adaptive_max_alpha = 0.9;                  ///< Max vector weight (for new items with few co-occurrences)
-  uint32_t adaptive_maturity_threshold = 50;        ///< Co-occurrence neighbor count considered "mature"
+  uint32_t default_top_k = defaults::kDefaultTopK;              ///< Result count for an HTTP search body without top_k
+  uint32_t max_top_k = defaults::kMaxTopK;                      ///< Maximum number of results
+  double fusion_vector_weight = defaults::kFusionVectorWeight;  ///< Weight for vector similarity in fusion mode
+  double fusion_event_weight = defaults::kFusionEventWeight;    ///< Weight for co-occurrence in fusion mode
+  uint32_t sample_size = defaults::kSampleSize;  ///< Random sampling size for approximate search (0 = exact)
+  bool adaptive_fusion = false;                  ///< Enable adaptive weight computation based on item maturity
+  double adaptive_min_vector_weight = 0.2;       ///< Min vector weight (for mature items with many co-occurrences)
+  double adaptive_max_vector_weight = 0.9;       ///< Max vector weight (for new items with few co-occurrences)
+  uint32_t adaptive_maturity_threshold = 50;     ///< Co-occurrence neighbor count considered "mature"
 
   // ANN index settings
   std::string index_type = "flat";  ///< Index type: "hnsw", "ivf", or "flat" (brute-force)
 
   // IVF (Inverted File) index settings
-  bool ivf_enabled = false;              ///< Enable IVF approximate search (legacy, use index_type="ivf")
   uint32_t ivf_nlist = 256;              ///< Number of Voronoi cells/clusters
   uint32_t ivf_nprobe = 8;               ///< Number of clusters to probe at query time
   uint32_t ivf_train_threshold = 10000;  ///< Minimum vectors before auto-training IVF index
@@ -160,9 +159,9 @@ struct PerformanceConfig {
   int max_connections = defaults::kMaxConnections;               ///< Maximum concurrent connections
   int max_connections_per_ip = 100;                              ///< Maximum connections per IP (0 = unlimited)
   int connection_timeout_sec = defaults::kConnectionTimeoutSec;  ///< Connection timeout
-  int recv_buffer_size = defaults::kRecvBufferSize;              ///< TCP receive buffer size in bytes
-  int send_buffer_size = defaults::kSendBufferSize;              ///< TCP send buffer size in bytes
-  int max_query_length = defaults::kMaxQueryLength;              ///< Maximum query length in bytes
+  int recv_buffer_bytes = defaults::kRecvBufferBytes;            ///< TCP receive buffer size in bytes
+  int send_buffer_bytes = defaults::kSendBufferBytes;            ///< TCP send buffer size in bytes
+  int max_query_bytes = defaults::kMaxQueryBytes;                ///< Maximum query length in bytes
   int shutdown_timeout_ms = defaults::kShutdownTimeoutMs;        ///< Graceful shutdown timeout in milliseconds
   int reactor_max_total_buffered_bytes = defaults::kReactorMaxTotalBufferedBytes;  ///< Reactor buffer cap
 };
@@ -177,16 +176,16 @@ struct ApiConfig {
   static constexpr int kDefaultRateLimitMaxClients = 10000;  ///< Default max tracked clients
 
   struct {
-    bool enable = true;  ///< false = no TCP listener
+    bool enabled = true;  ///< false = no TCP listener
     std::string bind = "127.0.0.1";
     int port = defaults::kTcpPort;
   } tcp;
 
   struct {
-    bool enable = false;  // Disabled by default
+    bool enabled = false;  // Disabled by default
     std::string bind = "127.0.0.1";
     int port = defaults::kHttpPort;
-    bool enable_cors = false;
+    bool cors_enabled = false;
     std::string cors_allow_origin;
     int timeout_sec = defaults::kHttpTimeoutSec;  ///< HTTP read/write timeout in seconds
   } http;
@@ -199,7 +198,7 @@ struct ApiConfig {
    * @brief Rate limiting configuration (token bucket algorithm)
    */
   struct {
-    bool enable = false;                            ///< Enable rate limiting (default: false)
+    bool enabled = false;                           ///< Enable rate limiting (default: false)
     int capacity = kDefaultRateLimitCapacity;       ///< Maximum tokens per client (burst size)
     int refill_rate = kDefaultRateLimitRefillRate;  ///< Tokens added per second per client
     int max_clients = kDefaultRateLimitMaxClients;  ///< Maximum number of tracked clients
@@ -231,7 +230,7 @@ struct CacheConfig {
   bool enabled = true;                                   ///< Enable/disable cache (default: true)
   size_t max_memory_bytes = 32 * defaults::kBytesPerMB;  ///< Maximum cache memory in bytes (default: 32MB)  // NOLINT
   double min_query_cost_ms = 10.0;                       ///< Minimum query cost to cache (default: 10ms)  // NOLINT
-  int ttl_seconds = 3600;                                ///< Cache entry TTL (default: 1 hour, 0 = no TTL)  // NOLINT
+  int ttl_sec = 3600;                                    ///< Cache entry TTL (default: 1 hour, 0 = no TTL)  // NOLINT
 
   // Advanced tuning
   bool compression_enabled = true;  ///< Enable LZ4 compression (default: true)
@@ -249,9 +248,10 @@ struct SecurityConfig {
  * @brief Write-Ahead Log (WAL) configuration
  */
 struct WalConfig {
-  bool enabled = false;                                        ///< Enable WAL-based crash recovery (default: disabled)
-  std::string dir = "/var/lib/nvecd/wal";                      ///< Directory holding WAL segment files
-  uint64_t max_file_size = defaults::kDefaultWalSegmentBytes;  ///< Maximum size per WAL file in bytes (default: 64MB)
+  bool enabled = false;                    ///< Enable WAL-based crash recovery (default: disabled)
+  std::string dir = "/var/lib/nvecd/wal";  ///< Directory holding WAL segment files
+  /// Maximum size per WAL file in bytes (default: 64MB)
+  uint64_t max_file_size_bytes = defaults::kDefaultWalSegmentBytes;
   bool sync_on_write = false;       ///< fsync after every write (high durability, lower throughput)
   uint32_t sync_interval_ms = 100;  ///< Batch fsync interval in milliseconds
   bool include_vectors = true;      ///< Persist vector bodies in VECSET WAL records
@@ -262,7 +262,7 @@ struct WalConfig {
  */
 struct ReplicationConfig {
   struct {
-    bool enable = false;  ///< Open the replication listener
+    bool enabled = false;  ///< Open the replication listener
     std::string bind = "127.0.0.1";
     int port = defaults::kReplicationPort;  ///< 0 = the OS picks a free port
   } listen;

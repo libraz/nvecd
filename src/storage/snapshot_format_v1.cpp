@@ -699,17 +699,17 @@ Expected<void, Error> DeserializeStoreStatistics(std::istream& input_stream, Sto
 Expected<void, Error> SerializeConfig(std::ostream& output_stream, const config::Config& config) {
   FieldWriter fields(output_stream);
   // Events config
-  fields(config.events.ctx_buffer_size, "Failed to write ctx_buffer_size");
+  fields(config.events.context_buffer_size, "Failed to write context_buffer_size");
   fields(config.events.decay_interval_sec, "Failed to write decay_interval_sec");
-  fields(config.events.decay_alpha, "Failed to write decay_alpha");
+  fields(config.events.decay_factor, "Failed to write decay_factor");
   // Vectors config
-  fields(config.vectors.default_dimension, "Failed to write default_dimension");
+  fields(config.vectors.index_presize_dimension, "Failed to write index_presize_dimension");
   fields(config.vectors.distance_metric, "Failed to write distance_metric");
   // Similarity config
   fields(config.similarity.default_top_k, "Failed to write default_top_k");
   fields(config.similarity.max_top_k, "Failed to write max_top_k");
-  fields(config.similarity.fusion_alpha, "Failed to write fusion_alpha");
-  fields(config.similarity.fusion_beta, "Failed to write fusion_beta");
+  fields(config.similarity.fusion_vector_weight, "Failed to write fusion_vector_weight");
+  fields(config.similarity.fusion_event_weight, "Failed to write fusion_event_weight");
 
   // Note: We only serialize the core configs (events, vectors, similarity)
   // Other configs (network, logging, etc.) are not persisted in snapshots
@@ -720,17 +720,17 @@ Expected<void, Error> SerializeConfig(std::ostream& output_stream, const config:
 Expected<void, Error> DeserializeConfig(std::istream& input_stream, config::Config& config) {
   FieldReader fields(input_stream);
   // Events config
-  fields(config.events.ctx_buffer_size, "Failed to read ctx_buffer_size");
+  fields(config.events.context_buffer_size, "Failed to read context_buffer_size");
   fields(config.events.decay_interval_sec, "Failed to read decay_interval_sec");
-  fields(config.events.decay_alpha, "Failed to read decay_alpha");
+  fields(config.events.decay_factor, "Failed to read decay_factor");
   // Vectors config
-  fields(config.vectors.default_dimension, "Failed to read default_dimension");
+  fields(config.vectors.index_presize_dimension, "Failed to read index_presize_dimension");
   fields(config.vectors.distance_metric, "Failed to read distance_metric");
   // Similarity config
   fields(config.similarity.default_top_k, "Failed to read default_top_k");
   fields(config.similarity.max_top_k, "Failed to read max_top_k");
-  fields(config.similarity.fusion_alpha, "Failed to read fusion_alpha");
-  fields(config.similarity.fusion_beta, "Failed to read fusion_beta");
+  fields(config.similarity.fusion_vector_weight, "Failed to read fusion_vector_weight");
+  fields(config.similarity.fusion_event_weight, "Failed to read fusion_event_weight");
 
   return fields.Result();
 }

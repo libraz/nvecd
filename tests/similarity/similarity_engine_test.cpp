@@ -156,15 +156,15 @@ float ScoreOf(const SearchResults& searched, const std::string& item_id) {
 // Helper to create configs
 config::EventsConfig MakeEventsConfig() {
   config::EventsConfig config;
-  config.ctx_buffer_size = 50;
+  config.context_buffer_size = 50;
   config.decay_interval_sec = 3600;
-  config.decay_alpha = 0.99;
+  config.decay_factor = 0.99;
   return config;
 }
 
 config::VectorsConfig MakeVectorsConfig() {
   config::VectorsConfig config;
-  config.default_dimension = 3;
+  config.index_presize_dimension = 3;
   config.distance_metric = "cosine";
   return config;
 }
@@ -173,8 +173,8 @@ config::SimilarityConfig MakeSimilarityConfig() {
   config::SimilarityConfig config;
   config.default_top_k = 100;
   config.max_top_k = 1000;
-  config.fusion_alpha = 0.6;
-  config.fusion_beta = 0.4;
+  config.fusion_vector_weight = 0.6;
+  config.fusion_event_weight = 0.4;
   return config;
 }
 
@@ -839,7 +839,7 @@ class IvfIngestHarness {
   static constexpr size_t kDim = 16;
 
   IvfIngestHarness(uint32_t train_threshold, uint32_t seal_threshold) {
-    vectors_config_.default_dimension = kDim;
+    vectors_config_.index_presize_dimension = kDim;
     vectors_config_.distance_metric = "cosine";
 
     similarity_config_ = MakeSimilarityConfig();
@@ -1052,12 +1052,12 @@ TEST_F(SimilarityEngineTest, NoDuplicatesInFusion) {
 // Fusion Search Parameter Tests
 // ============================================================================
 
-TEST_F(SimilarityEngineTest, FusionParameters_AlphaOnly) {
-  // Test with alpha=1.0, beta=0.0 (vectors only - alpha weights vectors!)
+TEST_F(SimilarityEngineTest, FusionParameters_VectorWeightOnly) {
+  // Test with vector weight=1.0, event weight=0.0 (vectors only)
   config::SimilarityConfig config;
   config.default_top_k = 10;
-  config.fusion_alpha = 1.0f;  // alpha weights VECTORS
-  config.fusion_beta = 0.0f;   // beta weights EVENTS
+  config.fusion_vector_weight = 1.0f;
+  config.fusion_event_weight = 0.0f;
 
   SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), config);
 
@@ -1073,7 +1073,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaOnly) {
   ASSERT_TRUE(results.has_value());
   EXPECT_GT(results->results.size(), 0);
 
-  // With alpha=1.0, beta=0.0, results should match vectors-only search
+  // With vector weight=1.0, event weight=0.0, results should match vectors-only search
   auto vector_results = engine.SearchByIdVectors("item1", 10);
   ASSERT_TRUE(vector_results.has_value());
 
@@ -1085,8 +1085,8 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaOnly) {
 
 TEST_F(SimilarityEngineTest, EventOnlyFallbackUsesUnitWeightWhenConfiguredEventWeightIsZero) {
   config::SimilarityConfig config;
-  config.fusion_alpha = 1.0;
-  config.fusion_beta = 0.0;
+  config.fusion_vector_weight = 1.0;
+  config.fusion_event_weight = 0.0;
   SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), config);
   co_index_->SetScore("query", "candidate", 42.0F);
 
@@ -1097,12 +1097,12 @@ TEST_F(SimilarityEngineTest, EventOnlyFallbackUsesUnitWeightWhenConfiguredEventW
   EXPECT_FLOAT_EQ(results->results.front().score, 42.0F);
 }
 
-TEST_F(SimilarityEngineTest, FusionParameters_BetaOnly) {
-  // Test with alpha=0.0, beta=1.0 (events only - beta weights events!)
+TEST_F(SimilarityEngineTest, FusionParameters_EventWeightOnly) {
+  // Test with vector weight=0.0, event weight=1.0 (events only)
   config::SimilarityConfig config;
   config.default_top_k = 10;
-  config.fusion_alpha = 0.0f;  // alpha weights VECTORS
-  config.fusion_beta = 1.0f;   // beta weights EVENTS
+  config.fusion_vector_weight = 0.0f;
+  config.fusion_event_weight = 1.0f;
 
   SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), config);
 
@@ -1118,7 +1118,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaOnly) {
   ASSERT_TRUE(results.has_value());
   EXPECT_GT(results->results.size(), 0);
 
-  // With alpha=0.0, beta=1.0, results should match events-only search (beta weights events)
+  // With vector weight=0.0, event weight=1.0, results should match events-only search
   auto event_results = engine.SearchByIdEvents("item1", 10);
   ASSERT_TRUE(event_results.has_value());
 
@@ -1129,11 +1129,11 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaOnly) {
 }
 
 TEST_F(SimilarityEngineTest, FusionParameters_Balanced) {
-  // Test with alpha=0.5, beta=0.5 (balanced fusion)
+  // Test with vector weight=0.5, event weight=0.5 (balanced fusion)
   config::SimilarityConfig config;
   config.default_top_k = 10;
-  config.fusion_alpha = 0.5f;
-  config.fusion_beta = 0.5f;
+  config.fusion_vector_weight = 0.5f;
+  config.fusion_event_weight = 0.5f;
 
   SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), config);
 
@@ -1157,12 +1157,12 @@ TEST_F(SimilarityEngineTest, FusionParameters_Balanced) {
   }
 }
 
-TEST_F(SimilarityEngineTest, FusionParameters_AlphaDominant) {
-  // Test with alpha=0.8, beta=0.2 (vectors dominant - alpha weights vectors!)
+TEST_F(SimilarityEngineTest, FusionParameters_VectorWeightDominant) {
+  // Test with vector weight=0.8, event weight=0.2 (vectors dominant)
   config::SimilarityConfig config;
   config.default_top_k = 10;
-  config.fusion_alpha = 0.8f;  // alpha weights VECTORS
-  config.fusion_beta = 0.2f;   // beta weights EVENTS
+  config.fusion_vector_weight = 0.8f;
+  config.fusion_event_weight = 0.2f;
 
   SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), config);
 
@@ -1179,7 +1179,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaDominant) {
   ASSERT_TRUE(results.has_value());
   ASSERT_GE(results->results.size(), 2);
 
-  // With alpha=0.8, item_high_vector should rank higher despite poor event score
+  // With vector weight 0.8, item_high_vector should rank higher despite poor event score
   bool high_event_found = false;
   bool high_vector_found = false;
   size_t high_event_pos = 0;
@@ -1197,16 +1197,16 @@ TEST_F(SimilarityEngineTest, FusionParameters_AlphaDominant) {
   }
 
   if (high_event_found && high_vector_found) {
-    EXPECT_LT(high_vector_pos, high_event_pos) << "With alpha=0.8, vector similarity should dominate";
+    EXPECT_LT(high_vector_pos, high_event_pos) << "With vector weight 0.8, vector similarity should dominate";
   }
 }
 
-TEST_F(SimilarityEngineTest, FusionParameters_BetaDominant) {
-  // Test with alpha=0.2, beta=0.8 (events dominant - beta weights events!)
+TEST_F(SimilarityEngineTest, FusionParameters_EventWeightDominant) {
+  // Test with vector weight=0.2, event weight=0.8 (events dominant)
   config::SimilarityConfig config;
   config.default_top_k = 10;
-  config.fusion_alpha = 0.2f;  // alpha weights VECTORS
-  config.fusion_beta = 0.8f;   // beta weights EVENTS
+  config.fusion_vector_weight = 0.2f;
+  config.fusion_event_weight = 0.8f;
 
   SimilarityEngine engine(event_store_.get(), co_index_.get(), vector_store_.get(), config);
 
@@ -1223,7 +1223,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaDominant) {
   ASSERT_TRUE(results.has_value());
   ASSERT_GE(results->results.size(), 2);
 
-  // With beta=0.8, item_high_event should rank higher despite poor vector similarity
+  // With event weight 0.8, item_high_event should rank higher despite poor vector similarity
   bool high_event_found = false;
   bool high_vector_found = false;
   size_t high_event_pos = 0;
@@ -1241,7 +1241,7 @@ TEST_F(SimilarityEngineTest, FusionParameters_BetaDominant) {
   }
 
   if (high_event_found && high_vector_found) {
-    EXPECT_LT(high_event_pos, high_vector_pos) << "With beta=0.8, event score should dominate";
+    EXPECT_LT(high_event_pos, high_vector_pos) << "With event weight 0.8, event score should dominate";
   }
 }
 
@@ -1262,7 +1262,7 @@ TEST_F(SimilarityEngineTest, DistanceMetric_Cosine) {
 
 TEST_F(SimilarityEngineTest, DistanceMetric_DotProduct) {
   config::VectorsConfig vec_cfg;
-  vec_cfg.default_dimension = 3;
+  vec_cfg.index_presize_dimension = 3;
   vec_cfg.distance_metric = "dot";
 
   auto vec_store = std::make_unique<vectors::VectorStore>(vec_cfg);
@@ -1280,7 +1280,7 @@ TEST_F(SimilarityEngineTest, DistanceMetric_DotProduct) {
 
 TEST_F(SimilarityEngineTest, DistanceMetric_L2) {
   config::VectorsConfig vec_cfg;
-  vec_cfg.default_dimension = 3;
+  vec_cfg.index_presize_dimension = 3;
   vec_cfg.distance_metric = "l2";
 
   auto vec_store = std::make_unique<vectors::VectorStore>(vec_cfg);
@@ -1306,7 +1306,7 @@ TEST_F(SimilarityEngineTest, DistanceMetric_L2) {
 TEST_F(SimilarityEngineTest, DotAndL2RawSearchesRespectMetadataFilter) {
   for (const std::string metric : {"dot", "l2"}) {
     config::VectorsConfig vec_cfg;
-    vec_cfg.default_dimension = 3;
+    vec_cfg.index_presize_dimension = 3;
     vec_cfg.distance_metric = metric;
 
     config::SimilarityConfig sim_cfg = MakeSimilarityConfig();
@@ -1624,13 +1624,13 @@ TEST_F(SimilarityEngineTest, FusionAllEqualScoresStayHigh) {
   ASSERT_TRUE(vector_store_->SetVector("b", {1.0f, 0.0f, 0.0f}).has_value());
 
   // No co-occurrence: fusion uses only the (all-equal) vector signal.
-  // alpha defaults weight the vector source; with preserved absolute confidence
+  // the vector weight default applies to the vector source; with preserved absolute confidence
   // (clamped ~1.0) the fused scores must stay clearly above the old 0.5 floor.
   auto results = engine_->SearchByIdFusion("q", 10, /*adaptive=*/false);
   ASSERT_TRUE(results.has_value());
   ASSERT_FALSE(results->results.empty());
   for (const auto& r : results->results) {
-    // fusion_alpha (0.6) * clamped(~1.0) == ~0.6 > the 0.5 collapse value.
+    // fusion_vector_weight (0.6) * clamped(~1.0) == ~0.6 > the 0.5 collapse value.
     EXPECT_GT(r.score, 0.5f) << "all-equal high-similarity cluster must retain confidence";
   }
 }

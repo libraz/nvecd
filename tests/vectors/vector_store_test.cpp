@@ -22,7 +22,7 @@ namespace {
 // Helper to create default config
 config::VectorsConfig MakeConfig() {
   config::VectorsConfig config;
-  config.default_dimension = 768;
+  config.index_presize_dimension = 768;
   config.distance_metric = "cosine";
   return config;
 }

@@ -86,7 +86,7 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
   const std::string target = "target";
 
   config::EventsConfig config;
-  config.ctx_buffer_size = kEventsPerContext;
+  config.context_buffer_size = kEventsPerContext;
   config.dedup_cache_size = 0;
   events::EventStore store(config);
 

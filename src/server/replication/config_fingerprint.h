@@ -34,8 +34,9 @@ inline std::string EventsFingerprintText(const config::EventsConfig& events) {
     const int len = std::snprintf(buf.data(), buf.size(), "%.17g", value);  // NOLINT(cppcoreguidelines-pro-type-vararg)
     return std::string(buf.data(), static_cast<size_t>(len));
   };
+  // The hashed key text is part of the stream format and does not follow the config key names.
   std::string text;
-  line(text, "ctx_buffer_size", std::to_string(events.ctx_buffer_size));
+  line(text, "ctx_buffer_size", std::to_string(events.context_buffer_size));
   line(text, "max_contexts", std::to_string(events.max_contexts));
   line(text, "retract_on_evict", boolean(events.retract_on_evict));
   line(text, "max_neighbors_per_item", std::to_string(events.max_neighbors_per_item));

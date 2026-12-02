@@ -188,7 +188,7 @@ TEST_F(ResyncE2ETest, ReplicaReconnectingPastRetainedWalReloadsFullCopyAndConver
   AddNode(NodeRole::kPrimary);
   AddNode(NodeRole::kReplica);
   // Small segments so the checkpoint below deletes the one holding the replica's position; nothing is retained.
-  Node(0).config.wal.max_file_size = 4096;
+  Node(0).config.wal.max_file_size_bytes = 4096;
   Node(0).config.replication.wal_retain_mb = 0;
   ASSERT_TRUE(StartLaidOutPair());
   WriteVectors(0, "before", 20);

@@ -48,16 +48,16 @@ class EndToEndTest : public ::testing::Test {
     config_.perf.thread_pool_size = 4;
     config_.snapshot.dir = test_dir_.string();
 
-    config_.events.ctx_buffer_size = 100;
-    config_.events.decay_alpha = 0.95;
+    config_.events.context_buffer_size = 100;
+    config_.events.decay_factor = 0.95;
     config_.events.decay_interval_sec = 300;
 
-    config_.vectors.default_dimension = 3;
+    config_.vectors.index_presize_dimension = 3;
 
     config_.similarity.default_top_k = 10;
     config_.similarity.max_top_k = 100;
-    config_.similarity.fusion_alpha = 0.5;
-    config_.similarity.fusion_beta = 0.5;
+    config_.similarity.fusion_vector_weight = 0.5;
+    config_.similarity.fusion_event_weight = 0.5;
 
     // Create and start server
     server_ = std::make_unique<NvecdServer>(config_);
@@ -278,16 +278,15 @@ TEST_F(EndToEndTest, DebugOn_Off) {
 
 TEST_F(EndToEndTest, SetGet_Variable) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("SET cache.ttl_seconds 60"), "OK SET\r\n");
-  EXPECT_EQ(client.SendCommand("GET cache.ttl_seconds"),
-            "OK VARIABLES 1\r\ncache.ttl_seconds: 60 (mutable)\r\nEND\r\n");
+  EXPECT_EQ(client.SendCommand("SET cache.ttl_sec 60"), "OK SET\r\n");
+  EXPECT_EQ(client.SendCommand("GET cache.ttl_sec"), "OK VARIABLES 1\r\ncache.ttl_sec: 60 (mutable)\r\nEND\r\n");
 }
 
 TEST_F(EndToEndTest, ShowVariables) {
   TcpClient client("127.0.0.1", port_);
   auto resp = client.SendCommand("SHOW VARIABLES");
   EXPECT_EQ(resp.rfind("OK VARIABLES ", 0), 0U) << resp;
-  EXPECT_NE(resp.find("\r\ncache.ttl_seconds: "), std::string::npos) << resp;
+  EXPECT_NE(resp.find("\r\ncache.ttl_sec: "), std::string::npos) << resp;
   EXPECT_EQ(resp.compare(resp.size() - 5, 5, "END\r\n"), 0);
 }
 

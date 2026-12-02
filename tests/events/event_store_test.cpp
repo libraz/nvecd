@@ -25,9 +25,9 @@ namespace {
 // Helper to create default config
 config::EventsConfig MakeConfig(uint32_t buffer_size = 50) {
   config::EventsConfig config;
-  config.ctx_buffer_size = buffer_size;
+  config.context_buffer_size = buffer_size;
   config.decay_interval_sec = 3600;
-  config.decay_alpha = 0.99;
+  config.decay_factor = 0.99;
   return config;
 }
 
@@ -318,7 +318,7 @@ TEST(EventStoreTest, ConcurrentWrites) {
   // Every event creates a state for a new item, so every one counts.
   EXPECT_EQ(store.GetContextCount(), num_threads);
   EXPECT_EQ(store.GetTotalEventCount(), num_threads * events_per_thread);
-  EXPECT_EQ(store.GetStatistics().stored_states, static_cast<size_t>(num_threads) * config.ctx_buffer_size);
+  EXPECT_EQ(store.GetStatistics().stored_states, static_cast<size_t>(num_threads) * config.context_buffer_size);
 }
 
 TEST(EventStoreTest, ConcurrentReadsAndWrites) {

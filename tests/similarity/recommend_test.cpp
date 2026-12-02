@@ -27,14 +27,14 @@ namespace {
 
 config::EventsConfig MakeEventsConfig() {
   config::EventsConfig config;
-  config.ctx_buffer_size = 50;
+  config.context_buffer_size = 50;
   config.dedup_cache_size = 0;
   return config;
 }
 
 config::VectorsConfig MakeVectorsConfig() {
   config::VectorsConfig config;
-  config.default_dimension = 3;
+  config.index_presize_dimension = 3;
   config.distance_metric = "cosine";
   return config;
 }
@@ -44,8 +44,8 @@ config::SimilarityConfig MakeSimilarityConfig() {
   config.default_top_k = 10;
   config.max_top_k = 100;
   config.sample_size = 0;
-  config.fusion_alpha = 0.7;
-  config.fusion_beta = 0.3;
+  config.fusion_vector_weight = 0.7;
+  config.fusion_event_weight = 0.3;
   return config;
 }
 

@@ -265,13 +265,13 @@ TEST_P(HandlerAnnTest, VecsetWithFramingBreakingIdIsRejectedWithoutSideEffects) 
 // validation refuses it instead of letting fusion queries come back empty.
 TEST(FusionWeightValidationTest, RejectsZeroSumOfWeights) {
   nvecd::config::Config config;
-  config.similarity.fusion_alpha = 0.0;
-  config.similarity.fusion_beta = 0.0;
+  config.similarity.fusion_vector_weight = 0.0;
+  config.similarity.fusion_event_weight = 0.0;
   auto zero = nvecd::config::ValidateConfig(config);
   ASSERT_FALSE(zero.has_value());
   EXPECT_EQ(zero.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
 
-  config.similarity.fusion_beta = 0.1;
+  config.similarity.fusion_event_weight = 0.1;
   EXPECT_TRUE(nvecd::config::ValidateConfig(config).has_value());
 }
 
@@ -360,7 +360,7 @@ TEST_F(HandlerTest, CacheDisable_WithCache_Disables) {
   EXPECT_EQ(ctx_->cache.load(), nullptr);
   EXPECT_EQ(*variable_manager_->GetVariable("cache.enabled"), "false");
 
-  ASSERT_TRUE(variable_manager_->SetVariable("cache.ttl_seconds", "23"));
+  ASSERT_TRUE(variable_manager_->SetVariable("cache.ttl_sec", "23"));
   ASSERT_TRUE(variable_manager_->SetVariable("cache.min_query_cost_ms", "1.75"));
   EXPECT_EQ(cache_->GetTtl(), 23);
   EXPECT_DOUBLE_EQ(cache_->GetMinQueryCost(), 1.75);
@@ -372,7 +372,7 @@ TEST_F(HandlerTest, CacheDisable_WithCache_Disables) {
 
   auto stats_result = HandleCacheStats(*ctx_);
   ASSERT_TRUE(stats_result);
-  EXPECT_THAT(*stats_result, HasSubstr("ttl_seconds: 23"));
+  EXPECT_THAT(*stats_result, HasSubstr("ttl_sec: 23"));
   EXPECT_THAT(*stats_result, HasSubstr("min_query_cost_ms: 1.75"));
 }
 
@@ -584,7 +584,7 @@ TEST_F(HandlerTest, ConfigVerify_FileInsideAllowedRootIsAccepted) {
   {
     std::ofstream out(inside);
     ASSERT_TRUE(out.is_open());
-    out << "vectors:\n  default_dimension: 3\n";
+    out << "vectors:\n  index_presize_dimension: 3\n";
   }
 
   auto result = HandleConfigVerify(*ctx_, inside.string());
@@ -597,7 +597,7 @@ TEST_F(HandlerTest, ConfigVerify_UnopenablePathsInsideTheRootGiveTheSharedMessag
   const std::filesystem::path unreadable = dump_dir_ / "unreadable.yaml";
   {
     std::ofstream out(unreadable);
-    out << "vectors:\n  default_dimension: 3\n";
+    out << "vectors:\n  index_presize_dimension: 3\n";
   }
   std::filesystem::permissions(unreadable, std::filesystem::perms::none);
 
@@ -619,7 +619,7 @@ TEST_F(HandlerTest, ConfigVerify_ANameContainingTwoDotsIsNotTraversal) {
   {
     std::ofstream out(inside);
     ASSERT_TRUE(out.is_open());
-    out << "vectors:\n  default_dimension: 3\n";
+    out << "vectors:\n  index_presize_dimension: 3\n";
   }
   auto result = HandleConfigVerify(*ctx_, "nightly..v2.yaml");
   ASSERT_TRUE(result.has_value()) << result.error().message();
@@ -630,7 +630,7 @@ TEST_F(HandlerTest, ConfigVerify_SchemaViolationCarriesThePrefixOnce) {
   {
     std::ofstream out(inside);
     ASSERT_TRUE(out.is_open());
-    out << "vectors:\n  default_dimension: 999999\n";
+    out << "vectors:\n  index_presize_dimension: 999999\n";
   }
   auto result = HandleConfigVerify(*ctx_, inside.string());
   ASSERT_FALSE(result.has_value());
@@ -1299,7 +1299,7 @@ TEST_F(HandlerTest, HandleShowVariables_LikeSemantics) {
   EXPECT_EQ(names_for("logging.level%"), Names({"logging.level"}));
   EXPECT_EQ(names_for("%logging.level"), Names({"logging.level"}));
   EXPECT_EQ(names_for("cache.%"), Names({"cache.compression_enabled", "cache.enabled", "cache.eviction_batch_size",
-                                         "cache.max_memory_mb", "cache.min_query_cost_ms", "cache.ttl_seconds"}));
+                                         "cache.max_memory_mb", "cache.min_query_cost_ms", "cache.ttl_sec"}));
   EXPECT_EQ(names_for("%"), names_for(""));
 
   // '_' matches exactly one character.
@@ -1310,16 +1310,16 @@ TEST_F(HandlerTest, HandleShowVariables_LikeSemantics) {
 
   // Matching ignores ASCII case.
   EXPECT_EQ(names_for("LOGGING.LEVEL"), Names({"logging.level"}));
-  EXPECT_EQ(names_for("Cache.Ttl_Seconds"), Names({"cache.ttl_seconds"}));
+  EXPECT_EQ(names_for("Cache.Ttl_Sec"), Names({"cache.ttl_sec"}));
 
   // The legacy "perf." spelling lists the performance rows.
   const Names performance = {"performance.connection_timeout_sec",
                              "performance.max_connections",
                              "performance.max_connections_per_ip",
-                             "performance.max_query_length",
+                             "performance.max_query_bytes",
                              "performance.reactor_max_total_buffered_bytes",
-                             "performance.recv_buffer_size",
-                             "performance.send_buffer_size",
+                             "performance.recv_buffer_bytes",
+                             "performance.send_buffer_bytes",
                              "performance.shutdown_timeout_ms",
                              "performance.thread_pool_size"};
   EXPECT_EQ(names_for("perf.%"), performance);

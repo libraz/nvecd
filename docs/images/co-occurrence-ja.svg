@@ -43,7 +43,7 @@
   <rect class="grp" x="48" y="64" width="804" height="172" rx="8"/>
   <text class="lbl" x="64" y="86">コンテキスト</text>
   <text class="s" x="160" y="86">コンテキスト ID ごとにアイテム 1 件につき状態 1 つを保持（ユーザー、セッションなど）</text>
-  <text class="mono" x="648" y="86">events.ctx_buffer_size</text>
+  <text class="mono" x="648" y="86">events.context_buffer_size</text>
 
   <rect class="alt" x="64" y="100" width="248" height="120" rx="6"/>
   <text class="mono" x="80" y="121">ctx user:1</text>

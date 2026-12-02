@@ -41,7 +41,7 @@ inline bool BufferHolds(const events::EventStore& store, const std::string& ctx,
 inline bool ApplyContextEvents(events::CoOccurrenceIndex& index, const std::vector<events::Event>& events,
                                const events::CoOccurrenceIndex::IngestOptions& options = {}) {
   config::EventsConfig config;
-  config.ctx_buffer_size = static_cast<uint32_t>(std::max<size_t>(events.size(), 1));
+  config.context_buffer_size = static_cast<uint32_t>(std::max<size_t>(events.size(), 1));
   config.dedup_cache_size = 0;
   events::EventStore store(config);
   for (const auto& event : events) {
@@ -60,7 +60,7 @@ inline bool ApplyContextEvents(events::CoOccurrenceIndex& index, const std::vect
 /// @brief Events config for tests that drive states directly: room for 64 items, no ADD dedup window.
 inline config::EventsConfig FeedEventsConfig() {
   config::EventsConfig config;
-  config.ctx_buffer_size = 64;
+  config.context_buffer_size = 64;
   config.dedup_cache_size = 0;
   return config;
 }

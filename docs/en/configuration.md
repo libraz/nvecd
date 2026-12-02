@@ -31,7 +31,7 @@ Loading happens in three stages, and the first failure aborts startup.
 2. The JSON is checked against the embedded schema: types, enumerations and per-key numeric ranges.
 3. The parsed structure is checked semantically, which is where the cross-key rules listed under each section live.
 
-The schema sets `additionalProperties: false` at the root and in every section, so a misspelled key is rejected rather than silently ignored. Sections are optional; an absent section takes its defaults in full, and an empty file, or one holding only comments, loads as all defaults. A boolean key accepts `true`/`false`, `yes`/`no` and `on`/`off`, each in lower, Capitalised or UPPER case; `1` and `0` are integers here and fail the type check, although the runtime `SET` command accepts them for a boolean variable. A value that is well-formed YAML but does not fit the type it is read into is reported against its key, for example `Invalid value for events.ctx_buffer_size: '...' is out of range for this setting`.
+The schema sets `additionalProperties: false` at the root and in every section, so a misspelled key is rejected rather than silently ignored. Sections are optional; an absent section takes its defaults in full, and an empty file, or one holding only comments, loads as all defaults. A boolean key accepts `true`/`false`, `yes`/`no` and `on`/`off`, each in lower, Capitalised or UPPER case; `1` and `0` are integers here and fail the type check, although the runtime `SET` command accepts them for a boolean variable. A value that is well-formed YAML but does not fit the type it is read into is reported against its key, for example `Invalid value for events.context_buffer_size: '...' is out of range for this setting`.
 
 A schema failure is reported with the key's dotted path in the form `SET` uses for the same key and value, behind the prefix `Configuration validation failed: `:
 
@@ -50,13 +50,13 @@ Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](.
 <!-- BEGIN GENERATED: options events -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `ctx_buffer_size` | int | 50 | Maximum item states kept per context; when full, the state changed longest ago is dropped (10-10000) |
+| `context_buffer_size` | int | 50 | Maximum item states kept per context; when full, the state changed longest ago is dropped (10-10000) |
 | `max_contexts` | int | 0 | Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) (0-100000000) |
-| `retract_on_evict` | bool | false | Retract the co-occurrence and popularity contribution of every state that ctx_buffer_size or max_contexts drops |
+| `retract_on_evict` | bool | false | Retract the co-occurrence and popularity contribution of every state that context_buffer_size or max_contexts drops |
 | `max_neighbors_per_item` | int | 0 | Maximum retained co-occurrence neighbors per item (0 = unlimited) (0-1000000) |
 | `min_support` | float | 0.0 | Prune co-occurrence edges with absolute score below this threshold (0 = disabled) (>= 0.0) |
 | `decay_interval_sec` | int | 3600 | Decay interval in seconds (0 = disabled) (0-86400) |
-| `decay_alpha` | float | 0.99 | Decay factor (0.0-1.0) |
+| `decay_factor` | float | 0.99 | Decay factor (0.0-1.0) |
 | `dedup_window_sec` | int | 60 | Deduplication time window in seconds (0 = disabled) (0-86400) |
 | `dedup_cache_size` | int | 10000 | Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable (0-1000000) |
 | `temporal_cooccurrence` | bool | false | Enable time-decay for co-occurrence updates |
@@ -66,15 +66,15 @@ Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](.
 | `negative_weight` | float | 0.5 | Reduction weight applied for negative signals (0.0-1.0) |
 <!-- END GENERATED: options events -->
 
-Semantic rules beyond the ranges above: `ctx_buffer_size` must be greater than zero, `min_support` must not be negative, `decay_alpha` must lie in 0.0–1.0, `temporal_half_life_sec` must be greater than zero, and `negative_weight` must lie in 0.0–1.0.
+Semantic rules beyond the ranges above: `context_buffer_size` must be greater than zero, `min_support` must not be negative, `decay_factor` must lie in 0.0–1.0, `temporal_half_life_sec` must be greater than zero, and `negative_weight` must lie in 0.0–1.0.
 
 `temporal_half_life_sec` weights co-occurrence pairs only when `temporal_cooccurrence` is true; `REC` uses it to weight its seeds whether or not it is. `negative_weight` has no effect unless `negative_signals` is true. `max_contexts`, `max_neighbors_per_item` and `min_support` are the three bounds on graph growth; left at their defaults the graph is unbounded and grows with the data.
 
-`ctx_buffer_size` counts distinct items, not events: a context holds one state per item and drops the state changed longest ago when a new item arrives at a full context. Memory per context follows the number of states it actually holds. `max_contexts` evicts the context written least recently; reading never refreshes it. `dedup_cache_size` sizes the cache behind the `ADD` time window and nothing else, because `SET` and `DEL` repeats are recognised from the states themselves. `decay_interval_sec` and `decay_alpha` set the schedule described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#decay), which continues across restarts.
+`context_buffer_size` counts distinct items, not events: a context holds one state per item and drops the state changed longest ago when a new item arrives at a full context. Memory per context follows the number of states it actually holds. `max_contexts` evicts the context written least recently; reading never refreshes it. `dedup_cache_size` sizes the cache behind the `ADD` time window and nothing else, because `SET` and `DEL` repeats are recognised from the states themselves. `decay_interval_sec` and `decay_factor` set the schedule described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#decay), which continues across restarts.
 
-`retract_on_evict` decides whether a state dropped by `ctx_buffer_size` or `max_contexts` takes its contribution to co-occurrence and popularity with it. With `false` the contribution stays and fades with decay, and it stays for good when `decay_interval_sec` is 0. With `true` it is subtracted when the state is dropped, which costs an extra update of the dropped state's pairs on each such write, and, for an evicted context, a number of updates that grows with the square of its states. The two behaviours and their approximations are described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#what-a-dropped-state-leaves-behind). The key is read at startup. Dropped states are not written to the WAL; replay derives them under the setting in force at the restart, so after a change the new setting applies from the WAL records after the newest snapshot. Take a snapshot before changing it. States dropped while the key was `false` are not retracted when it becomes `true`.
+`retract_on_evict` decides whether a state dropped by `context_buffer_size` or `max_contexts` takes its contribution to co-occurrence and popularity with it. With `false` the contribution stays and fades with decay, and it stays for good when `decay_interval_sec` is 0. With `true` it is subtracted when the state is dropped, which costs an extra update of the dropped state's pairs on each such write, and, for an evicted context, a number of updates that grows with the square of its states. The two behaviours and their approximations are described in [events-and-co-occurrence.md](./events-and-co-occurrence.md#what-a-dropped-state-leaves-behind). The key is read at startup. Dropped states are not written to the WAL; replay derives them under the setting in force at the restart, so after a change the new setting applies from the WAL records after the newest snapshot. Take a snapshot before changing it. States dropped while the key was `false` are not retracted when it becomes `true`.
 
-A snapshot loaded under a smaller `ctx_buffer_size` or `max_contexts` than it was written with keeps its newest states and contexts, and with `retract_on_evict: true` the load also subtracts the contribution of the rest. The subtraction takes time that grows with the number of contexts dropped; set `retract_on_evict: false` for that start to drop them without it.
+A snapshot loaded under a smaller `context_buffer_size` or `max_contexts` than it was written with keeps its newest states and contexts, and with `retract_on_evict: true` the load also subtracts the contribution of the rest. The subtraction takes time that grows with the number of contexts dropped; set `retract_on_evict: false` for that start to drop them without it.
 
 `seed_recency_floor` bounds the recency factor of a `REC` seed from below, so a state older than a few half-lives keeps `score × seed_recency_floor` instead of fading to nothing. Its range is `1e-6` to 1, the default `1e-6` leaves the weights as the half-life alone sets them, and `1` removes recency from the seed weights altogether. A value above the default makes an old state count as the same fixed fraction of a new one however old it is: with `0.25` and `temporal_half_life_sec: 86400`, a state two days or more older than the newest one weighs a quarter of its score, so a bulk import stamped long before the first live action keeps a stable weight against it. The floor applies to a user's own old actions as well; with `0.25`, 99 old actions and one new one, all at score 100, give the new action about 3.9% of the weight. [protocol.md](./protocol.md#rec) works the example through.
 
@@ -85,11 +85,11 @@ A change to `temporal_half_life_sec`, or to `temporal_cooccurrence`, followed by
 <!-- BEGIN GENERATED: options vectors -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `default_dimension` | int | 768 | Dimension the ANN index is pre-sized for; the first stored vector fixes the dimension the store accepts (1-4096) |
+| `index_presize_dimension` | int | 768 | Dimension the ANN index is pre-sized for; the first stored vector fixes the dimension the store accepts (1-4096) |
 | `distance_metric` | string | "cosine" | Distance metric for similarity search (`cosine` `dot` `l2`) |
 <!-- END GENERATED: options vectors -->
 
-`default_dimension` must be greater than zero. It only pre-sizes the ANN index. The first stored vector fixes the dimension the store accepts, and a later `VECSET` whose vector has a different length is rejected with a dimension mismatch. Changing it after data exists does not change the dimension the store accepts: a snapshot restores its vectors at their saved length, and that length stays the store's dimension. See [vector-search.md](./vector-search.md).
+`index_presize_dimension` must be greater than zero. It only pre-sizes the ANN index. The first stored vector fixes the dimension the store accepts, and a later `VECSET` whose vector has a different length is rejected with a dimension mismatch. Changing it after data exists does not change the dimension the store accepts: a snapshot restores its vectors at their saved length, and that length stays the store's dimension. See [vector-search.md](./vector-search.md).
 
 ## `similarity`
 
@@ -100,17 +100,16 @@ Search behaviour, fusion weights and the ANN index. See [vector-search.md](./vec
 |--------|------|---------|-------------|
 | `default_top_k` | int | 100 | Number of results the HTTP search routes return when the body omits top_k; the TCP commands require top_k (1-10000) |
 | `max_top_k` | int | 1000 | Maximum number of results allowed in similarity searches (1-10000) |
-| `fusion_alpha` | float | 0.6 | Weight for the vector-similarity component in fusion mode (0.0-1.0) |
-| `fusion_beta` | float | 0.4 | Weight for the co-occurrence component in fusion mode (0.0-1.0) |
+| `fusion_vector_weight` | float | 0.6 | Weight for the vector-similarity component in fusion mode (0.0-1.0) |
+| `fusion_event_weight` | float | 0.4 | Weight for the co-occurrence component in fusion mode (0.0-1.0) |
 | `sample_size` | int | 10000 | Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses (0-2147483647) |
-| `ivf_enabled` | bool | false | Enable IVF (Inverted File) approximate nearest neighbor search |
 | `ivf_nlist` | int | 256 | Number of Voronoi cells/clusters for IVF index (0 = auto sqrt(n)) (0-65536) |
 | `ivf_nprobe` | int | 8 | Number of clusters to probe at query time (1-65536) |
 | `ivf_train_threshold` | int | 10000 | Minimum number of vectors before auto-training IVF index; the maximum is the range of the type it is read into, not a tuning limit (1-4294967295) |
 | `ivf_seal_threshold` | int | 100000 | Seal the write buffer when it reaches this number of vectors; the maximum is the range of the type it is read into, not a tuning limit (1-4294967295) |
 | `adaptive_fusion` | bool | false | Enable adaptive fusion weight computation based on item maturity |
-| `adaptive_min_alpha` | float | 0.2 | Minimum vector weight, used for mature items with many co-occurrences (0.0-1.0) |
-| `adaptive_max_alpha` | float | 0.9 | Maximum vector weight, used for new items with few co-occurrences (0.0-1.0) |
+| `adaptive_min_vector_weight` | float | 0.2 | Minimum vector weight, used for mature items with many co-occurrences (0.0-1.0) |
+| `adaptive_max_vector_weight` | float | 0.9 | Maximum vector weight, used for new items with few co-occurrences (0.0-1.0) |
 | `adaptive_maturity_threshold` | int | 50 | Co-occurrence neighbor count at which an item is considered mature; the maximum is the range of the type it is read into, not a tuning limit (1-4294967295) |
 | `index_type` | string | "flat" | ANN index type: hnsw, ivf, or flat (brute-force) (`hnsw` `ivf` `flat`) |
 | `hnsw_m` | int | 16 | HNSW number of connections per node; the maximum is the largest value whose doubled bottom-layer link count stays inside the 32-bit counter that holds it (2-2147483647) |
@@ -122,11 +121,10 @@ Search behaviour, fusion weights and the ANN index. See [vector-search.md](./vec
 Cross-key rules:
 
 - `default_top_k` must be greater than zero and `max_top_k` must be at least `default_top_k`.
-- `adaptive_min_alpha` must not exceed `adaptive_max_alpha`, and `adaptive_maturity_threshold` must be greater than zero. The three take effect only when `adaptive_fusion` is true or a request passes `adaptive=on`.
-- The IVF keys are validated only when the index is IVF, that is when `index_type: ivf` or `ivf_enabled: true`. `ivf_nprobe` and `ivf_train_threshold` must be greater than zero, and `ivf_nprobe` must not exceed `ivf_nlist` unless `ivf_nlist` is `0`.
+- `adaptive_min_vector_weight` must not exceed `adaptive_max_vector_weight`, and `adaptive_maturity_threshold` must be greater than zero. The three take effect only when `adaptive_fusion` is true or a request passes `adaptive=on`.
+- The IVF keys are validated only when the index is IVF, that is when `index_type: ivf`. `ivf_nprobe` and `ivf_train_threshold` must be greater than zero, and `ivf_nprobe` must not exceed `ivf_nlist` unless `ivf_nlist` is `0`.
 - The HNSW keys are validated only when `index_type: hnsw`. `hnsw_m` must be at least 2, and both `ef` values greater than zero.
-- `ivf_enabled` is the older spelling of `index_type: ivf`. It is applied only when `index_type` is still `flat`; with `index_type` set to `hnsw` or `ivf`, the flag has no effect even though the IVF keys are still range-checked.
-- `fusion_alpha` and `fusion_beta` are independent numbers, not two halves of one budget; they are not required to sum to 1. They must not both be 0, which validation rejects because fusion would have nothing to rank by.
+- `fusion_vector_weight` and `fusion_event_weight` are independent numbers, not two halves of one budget; they are not required to sum to 1. They must not both be 0, which validation rejects because fusion would have nothing to rank by.
 
 `sample_size` engages sampling only for an unfiltered scan, and only once the live vectors, deleted rows not counted, exceed twice its value. On the flat path a query with `filter=` scans every row; a ready ANN index answers it from the index instead. See [vector-search.md](./vector-search.md).
 
@@ -161,16 +159,16 @@ See [persistence.md](./persistence.md).
 | `max_connections` | int | 1000 | Maximum concurrent connections (1-100000) |
 | `max_connections_per_ip` | int | 100 | Maximum connections per IP address (0 = unlimited) (0-100000) |
 | `connection_timeout_sec` | int | 300 | Idle timeout, and the deadline for receiving the first complete request, in seconds (1-3600) |
-| `recv_buffer_size` | int | 4096 | TCP receive buffer size in bytes (1024-1048576) |
-| `send_buffer_size` | int | 65536 | TCP send buffer size in bytes (1024-16777216) |
-| `max_query_length` | int | 1048576 | Maximum bytes accepted for a single request (1024-16777216) |
+| `recv_buffer_bytes` | int | 4096 | TCP receive buffer size in bytes (1024-1048576) |
+| `send_buffer_bytes` | int | 65536 | TCP send buffer size in bytes (1024-16777216) |
+| `max_query_bytes` | int | 1048576 | Maximum bytes accepted for a single request (1024-16777216) |
 | `shutdown_timeout_ms` | int | 5000 | Graceful shutdown timeout in milliseconds (100-60000) |
 | `reactor_max_total_buffered_bytes` | int | 268435456 | Process-wide cap for bytes buffered by the TCP reactor (1048576-1073741824) |
 <!-- END GENERATED: options performance -->
 
 `thread_pool_size` must not be negative, and `max_connections` and `connection_timeout_sec` must be greater than zero.
 
-These keys are not TCP-only. The HTTP server derives its own limits from them: `thread_pool_size` becomes its worker count (resolved the same way as for TCP, so `0` means one worker per detected hardware thread on both), `max_connections` and `max_connections_per_ip` its admission limits, `max_query_length` its maximum request body, and its listen queue is `max_connections` minus that resolved worker count, with a floor of one. A request body above `max_query_length` is refused on both surfaces.
+These keys are not TCP-only. The HTTP server derives its own limits from them: `thread_pool_size` becomes its worker count (resolved the same way as for TCP, so `0` means one worker per detected hardware thread on both), `max_connections` and `max_connections_per_ip` its admission limits, `max_query_bytes` its maximum request body, and its listen queue is `max_connections` minus that resolved worker count, with a floor of one. A request body above `max_query_bytes` is refused on both surfaces.
 
 ## `api`
 
@@ -179,38 +177,38 @@ These keys are not TCP-only. The HTTP server derives its own limits from them: `
 <!-- BEGIN GENERATED: options api.tcp -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enable` | bool | true | Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled) |
+| `enabled` | bool | true | Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled) |
 | `bind` | string | "127.0.0.1" | TCP bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 11017 | TCP port (1-65535) |
 <!-- END GENERATED: options api.tcp -->
 
-`enable: false` stops the server from opening the TCP listener. The server then answers over `api.http` or `api.unix_socket`, and a configuration that disables all three is rejected with `api: at least one of tcp, http or unix_socket must be enabled`. HTTP-only operation:
+`enabled: false` stops the server from opening the TCP listener. The server then answers over `api.http` or `api.unix_socket`, and a configuration that disables all three is rejected with `api: at least one of tcp, http or unix_socket must be enabled`. HTTP-only operation:
 
 ```yaml
 api:
   tcp:
-    enable: false
+    enabled: false
   http:
-    enable: true
+    enabled: true
     port: 8080
 ```
 
-HTTP `/info` and `GET /config` report `tcp_enabled` from this key. A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enable` and `api.http.enable` false; `nvecd-cli -s <path>` connects over the socket, as does `nc -U`.
+HTTP `/info` and `GET /config` report `tcp_enabled` from this key. A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.enabled` and `api.http.enabled` false; `nvecd-cli -s <path>` connects over the socket, as does `nc -U`.
 
 ### `api.http`
 
 <!-- BEGIN GENERATED: options api.http -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enable` | bool | false | Enable HTTP server |
+| `enabled` | bool | false | Enable HTTP server |
 | `bind` | string | "127.0.0.1" | HTTP bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 8080 | HTTP port (1-65535) |
-| `enable_cors` | bool | false | Enable CORS headers |
+| `cors_enabled` | bool | false | Enable CORS headers |
 | `cors_allow_origin` | string | "" | Value for Access-Control-Allow-Origin header when CORS is enabled |
 | `timeout_sec` | int | 5 | HTTP read/write timeout in seconds (1-300) |
 <!-- END GENERATED: options api.http -->
 
-`port` is range-checked only when `enable` is true; `timeout_sec` is checked either way. An empty `cors_allow_origin` omits the header rather than sending `null`, so `enable_cors` alone does not permit any origin. A failed HTTP bind is logged and the server keeps running on TCP alone. See [http-api.md](./http-api.md).
+`port` is range-checked only when `enabled` is true; `timeout_sec` is checked either way. An empty `cors_allow_origin` omits the header rather than sending `null`, so `cors_enabled` alone does not permit any origin. A failed HTTP bind is logged and the server keeps running on TCP alone. See [http-api.md](./http-api.md).
 
 ### `api.unix_socket`
 
@@ -227,13 +225,13 @@ The Unix socket serves the same protocol as the TCP port, but bypasses `network.
 <!-- BEGIN GENERATED: options api.rate_limiting -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enable` | bool | false | Enable rate limiting |
+| `enabled` | bool | false | Enable rate limiting |
 | `capacity` | int | 100 | Maximum number of tokens per client (burst size) (1-10000) |
 | `refill_rate` | int | 10 | Tokens added per second per client (1-1000) |
 | `max_clients` | int | 10000 | Maximum number of tracked clients (for memory management) (10-100000) |
 <!-- END GENERATED: options api.rate_limiting -->
 
-The three numeric keys are checked for positivity only when `enable` is true. Rate limiting keys on the client address, so it does not apply to Unix-socket connections. An HTTP request over the limit is answered `429`, and a TCP request `ERROR RATELIMIT Rate limit exceeded` on a connection that stays open.
+The three numeric keys are checked for positivity only when `enabled` is true. Rate limiting keys on the client address, so it does not apply to Unix-socket connections. An HTTP request over the limit is answered `429`, and a TCP request `ERROR RATELIMIT Rate limit exceeded` on a connection that stays open.
 
 ## `network`
 
@@ -289,14 +287,14 @@ The query cache. See [caching.md](./caching.md).
 | `enabled` | bool | true | Enable/disable cache |
 | `max_memory_mb` | int | 32 | Maximum cache memory in MB; the maximum is the range of the type it is read into, not a tuning limit (1-2147483647) |
 | `min_query_cost_ms` | float | 10.0 | Minimum query cost to cache (ms) (>= 0.0) |
-| `ttl_seconds` | int | 3600 | Cache entry TTL (seconds, 0 = no TTL); the maximum is the range of the type it is read into, not a tuning limit (0-2147483647) |
+| `ttl_sec` | int | 3600 | Cache entry TTL (seconds, 0 = no TTL); the maximum is the range of the type it is read into, not a tuning limit (0-2147483647) |
 | `compression_enabled` | bool | true | Enable LZ4 compression |
 | `eviction_batch_size` | int | 10 | Number of entries to evict at once; the maximum is the range of the type it is read into, not a tuning limit (1-2147483647) |
 <!-- END GENERATED: options cache -->
 
-`max_memory_mb` must be greater than zero when `enabled` is true, `ttl_seconds` must not be negative, `min_query_cost_ms` must not be negative, and `eviction_batch_size` must be greater than zero.
+`max_memory_mb` must be greater than zero when `enabled` is true, `ttl_sec` must not be negative, `min_query_cost_ms` must not be negative, and `eviction_batch_size` must be greater than zero.
 
-`enabled`, `min_query_cost_ms` and `ttl_seconds` are changeable at runtime; the other three are fixed at startup because they decide an allocation or a stored representation.
+`enabled`, `min_query_cost_ms` and `ttl_sec` are changeable at runtime; the other three are fixed at startup because they decide an allocation or a stored representation.
 
 `min_query_cost_ms` is the reason a cache can show a low hit rate on a small corpus: a search that finishes faster than the threshold is never stored, so there is nothing to hit.
 
@@ -321,7 +319,7 @@ The write-ahead log. See [persistence.md](./persistence.md).
 |--------|------|---------|-------------|
 | `enabled` | bool | false | Enable WAL-based crash recovery |
 | `dir` | string | "/var/lib/nvecd/wal" | Directory holding WAL segment files |
-| `max_file_size` | int | 67108864 | Maximum size per WAL file in bytes; the maximum is the largest integer the configuration reader carries, not a tuning limit (1-9223372036854775807) |
+| `max_file_size_bytes` | int | 67108864 | Maximum size per WAL file in bytes; the maximum is the largest integer the configuration reader carries, not a tuning limit (1-9223372036854775807) |
 | `sync_on_write` | bool | false | fsync after every append (high durability, lower throughput); sync_interval_ms selects the batch interval when this is false |
 | `sync_interval_ms` | int | 100 | Batch fsync interval in milliseconds when sync_on_write is false (0 = fsync on every append); the maximum is the range of the type it is read into, not a tuning limit (0-4294967295) |
 | `include_vectors` | bool | true | Persist vector bodies in VECSET WAL records (metadata sent with a VECSET is logged either way); disable only when snapshots provide the required vector durability |
@@ -340,19 +338,19 @@ Replication between one primary and its replicas.
 |--------|------|---------|-------------|
 | `password` | string | "" | Password a replica must present to this node as primary (empty = not checked) |
 | `timeout_ms` | int | 10000 | Milliseconds without a frame after which either side drops the replication link; heartbeats and acknowledgements are sent every quarter of it (1000-600000) |
-| `wal_retain_mb` | int | 1024 | WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enable is true; changeable at runtime (0-1048576) |
+| `wal_retain_mb` | int | 1024 | WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enabled is true; changeable at runtime (0-1048576) |
 | `max_lag_mb` | int | 4096 | WAL a single replica may hold back from truncation before the primary disconnects it, in MiB (0 = unlimited); changeable at runtime (0-1048576) |
-| `initial_role` | string | "primary" | Role taken when no replication state file exists yet; required when listen.enable is true (`primary` `replica`) |
+| `initial_role` | string | "primary" | Role taken when no replication state file exists yet; required when listen.enabled is true (`primary` `replica`) |
 <!-- END GENERATED: options replication -->
 
-`initial_role` is read only while the node has no replication state yet; from then on the stored state decides the role. With `listen.enable` true, the load fails unless `initial_role` is written out and both `wal.enabled` and `wal.include_vectors` are true, because replicas rebuild their data from the write-ahead log. `password` is redacted to `***` by `CONFIG SHOW` and by the `replication.password` runtime variable. `wal_retain_mb` and `max_lag_mb` can be changed at runtime.
+`initial_role` is read only while the node has no replication state yet; from then on the stored state decides the role. With `listen.enabled` true, the load fails unless `initial_role` is written out and both `wal.enabled` and `wal.include_vectors` are true, because replicas rebuild their data from the write-ahead log. `password` is redacted to `***` by `CONFIG SHOW` and by the `replication.password` runtime variable. `wal_retain_mb` and `max_lag_mb` can be changed at runtime.
 
 ### `replication.listen`
 
 <!-- BEGIN GENERATED: options replication.listen -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `enable` | bool | false | Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role |
+| `enabled` | bool | false | Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role |
 | `bind` | string | "127.0.0.1" | Replication bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 11019 | Replication port (0 = the OS picks a free port) (0-65535) |
 <!-- END GENERATED: options replication.listen -->
@@ -373,7 +371,7 @@ Enough to run and be reachable from the local host:
 
 ```yaml
 vectors:
-  default_dimension: 384
+  index_presize_dimension: 384
 
 api:
   tcp:
@@ -393,15 +391,15 @@ Authentication on, both surfaces bound to a private interface, rate limiting on,
 
 ```yaml
 events:
-  ctx_buffer_size: 100
+  context_buffer_size: 100
   max_contexts: 500000
   max_neighbors_per_item: 200
   min_support: 0.5
   decay_interval_sec: 3600
-  decay_alpha: 0.99
+  decay_factor: 0.99
 
 vectors:
-  default_dimension: 768
+  index_presize_dimension: 768
   distance_metric: "cosine"
 
 similarity:
@@ -412,8 +410,8 @@ similarity:
   hnsw_ef_construction: 400
   hnsw_ef_search: 100
   adaptive_fusion: true
-  adaptive_min_alpha: 0.2
-  adaptive_max_alpha: 0.9
+  adaptive_min_vector_weight: 0.2
+  adaptive_max_vector_weight: 0.9
   adaptive_maturity_threshold: 50
 
 snapshot:
@@ -426,7 +424,7 @@ snapshot:
 wal:
   enabled: true
   dir: "/var/lib/nvecd/wal"
-  max_file_size: 134217728
+  max_file_size_bytes: 134217728
   sync_on_write: false
   sync_interval_ms: 100
   include_vectors: true
@@ -436,19 +434,19 @@ performance:
   max_connections: 2000
   max_connections_per_ip: 50
   connection_timeout_sec: 120
-  max_query_length: 1048576
+  max_query_bytes: 1048576
 
 api:
   tcp:
     bind: "10.0.1.5"
     port: 11017
   http:
-    enable: true
+    enabled: true
     bind: "10.0.1.5"
     port: 8080
     timeout_sec: 10
   rate_limiting:
-    enable: true
+    enabled: true
     capacity: 200
     refill_rate: 50
     max_clients: 20000
@@ -464,7 +462,7 @@ cache:
   enabled: true
   max_memory_mb: 512
   min_query_cost_ms: 5.0
-  ttl_seconds: 600
+  ttl_sec: 600
 
 logging:
   level: "info"
@@ -480,7 +478,7 @@ Configuration file is valid
 
 Configuration summary:
   Events:
-    ctx_buffer_size: 100
+    context_buffer_size: 100
 ...
 ```
 
@@ -496,7 +494,7 @@ enabled: true
 eviction_batch_size: 10
 max_memory_mb: 32
 min_query_cost_ms: 10.0
-ttl_seconds: 3600
+ttl_sec: 3600
 END
 ```
 
@@ -516,7 +514,7 @@ Eight variables can be changed on a running server:
 | `logging.json` | switches the record format |
 | `cache.enabled` | enables or disables the query cache |
 | `cache.min_query_cost_ms` | changes which searches are worth caching |
-| `cache.ttl_seconds` | changes entry lifetime |
+| `cache.ttl_sec` | changes entry lifetime |
 | `replication.wal_retain_mb` | changes how much WAL is kept for reconnecting replicas |
 | `replication.max_lag_mb` | changes how far a replica may fall behind before it is disconnected |
 | `memory.limit_mb` | moves the memory limit; 0 disables it |
@@ -524,7 +522,7 @@ Eight variables can be changed on a running server:
 Every other key on this page is readable through `GET` and `SHOW VARIABLES` but rejects a write with `Variable '<name>' is immutable (requires restart)`.
 
 ```text
-> SET cache.ttl_seconds 600
+> SET cache.ttl_sec 600
 OK SET
 
 > SET logging.level debug
@@ -545,7 +543,7 @@ Any other spelling is refused:
 ERROR ARG Invalid cache.enabled value: maybe (must be true, false, on, off, yes, no, 1 or 0)
 ```
 
-An integer variable takes decimal digits only; a value that is not an integer reads the same as one out of range, such as `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`, and `cache.ttl_seconds` and `cache.min_query_cost_ms` read `(must be 0 or greater)`.
+An integer variable takes decimal digits only; a value that is not an integer reads the same as one out of range, such as `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`, and `cache.ttl_sec` and `cache.min_query_cost_ms` read `(must be 0 or greater)`.
 
 `SHOW VARIABLES LIKE <prefix>%` lists names with their values and mutability. The `performance.` prefix is also accepted as `perf.` on input, but introspection always reports `performance.`.
 

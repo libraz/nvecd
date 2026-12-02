@@ -266,7 +266,7 @@ TEST(StateOracleTest, DeletingEveryContextEmptiesTheIndex) {
 /// Caps tight enough for RunRandomWorkload to overflow both: 12 items into 3 states, 6 contexts into 5.
 config::EventsConfig RetractingCapsConfig() {
   config::EventsConfig config = test::FeedEventsConfig();
-  config.ctx_buffer_size = 3;
+  config.context_buffer_size = 3;
   config.max_contexts = 5;
   config.retract_on_evict = true;
   return config;
@@ -305,7 +305,7 @@ TEST(StateOracleTest, IndexEqualsRecomputationWhenEvictionsRetract) {
 TEST(StateOracleTest, ReplayPastTheBufferIsIdempotentWhenEvictionsRetract) {
   constexpr int kStreamItems = 25;
   config::EventsConfig config = test::FeedEventsConfig();
-  config.ctx_buffer_size = 10;
+  config.context_buffer_size = 10;
   config.retract_on_evict = true;
 
   // Item k is set to 10 * (k % 9 + 1) at time 1000 + k; the context keeps the last ten, i15..i24.

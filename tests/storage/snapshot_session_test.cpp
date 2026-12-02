@@ -122,8 +122,8 @@ void RecordSigterm(int) {
 class SnapshotSessionTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    config_.events.ctx_buffer_size = 50;
-    config_.vectors.default_dimension = 3;
+    config_.events.context_buffer_size = 50;
+    config_.vectors.index_presize_dimension = 3;
     config_.vectors.distance_metric = "cosine";
 
     root_dir_ = std::filesystem::temp_directory_path() / ("nvecd_session_test_" + std::to_string(::getpid()));

@@ -26,8 +26,8 @@ class DifferentiationE2ETest : public NvecdTestFixture {
     config_.events.negative_signals = true;
     config_.events.negative_weight = 0.5;
     config_.similarity.adaptive_fusion = true;
-    config_.similarity.adaptive_min_alpha = 0.2;
-    config_.similarity.adaptive_max_alpha = 0.9;
+    config_.similarity.adaptive_min_vector_weight = 0.2;
+    config_.similarity.adaptive_max_vector_weight = 0.9;
     config_.similarity.adaptive_maturity_threshold = 5;
 
     // Disable cache for deterministic test results

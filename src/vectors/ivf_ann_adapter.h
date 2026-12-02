@@ -80,7 +80,7 @@ class IvfAnnAdapter : public AnnIndex {
     const auto dimension = static_cast<uint32_t>(rows.dim);
     // Adopt the caller's dimension so Search (query_norm / stride) matches the
     // real data dimension even when the index was provisionally constructed for
-    // a different configured default_dimension. This has to happen before the
+    // a different configured index_presize_dimension. This has to happen before the
     // empty-input return: that path is exactly how a still-empty index is
     // rebound ahead of the first insert, and leaving the constructed dimension
     // in place there makes AppendToBuffer read past the caller's vector.

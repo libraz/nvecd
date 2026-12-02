@@ -17,7 +17,7 @@ namespace nvecd::events {
 class EventTypeTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    config_.ctx_buffer_size = 50;
+    config_.context_buffer_size = 50;
     config_.dedup_window_sec = 60;
     config_.dedup_cache_size = 1000;
   }

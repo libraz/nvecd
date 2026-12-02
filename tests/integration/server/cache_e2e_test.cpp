@@ -257,7 +257,7 @@ TEST_F(CacheE2ETest, CacheTTLExpiration) {
   PopulateBasicData(client);
 
   // Set a very short TTL
-  auto set_resp = client.SendCommand("SET cache.ttl_seconds 1");
+  auto set_resp = client.SendCommand("SET cache.ttl_sec 1");
   EXPECT_EQ(set_resp, "OK SET\r\n");
 
   // Query to populate cache.

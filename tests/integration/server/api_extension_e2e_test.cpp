@@ -280,7 +280,7 @@ TEST_F(ApiExtensionE2ETest, BackwardCompatSIMVWithoutParams) {
 
 TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   server_->Stop();
-  config_.api.http.enable = true;
+  config_.api.http.enabled = true;
   config_.api.http.bind = "127.0.0.1";
   config_.api.http.port = 0;
   server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
@@ -339,7 +339,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
 
 TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
   server_->Stop();
-  config_.api.http.enable = true;
+  config_.api.http.enabled = true;
   config_.api.http.bind = "127.0.0.1";
   config_.api.http.port = 0;
   server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
@@ -457,7 +457,7 @@ class VocabularyE2EBase : public ApiExtensionE2ETest {
   void SetUp() override {
     ApiExtensionE2ETest::SetUp();
     server_->Stop();
-    config_.api.http.enable = true;
+    config_.api.http.enabled = true;
     config_.api.http.bind = "127.0.0.1";
     config_.api.http.port = 0;
     server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
@@ -777,7 +777,7 @@ class HttpWiringE2ETest : public NvecdTestFixture {
   void SetUp() override {
     SetUpServer(3);
     server_->Stop();
-    config_.api.http.enable = true;
+    config_.api.http.enabled = true;
     config_.api.http.bind = "127.0.0.1";
     config_.api.http.port = 0;
     config_.security.requirepass = kPassword;

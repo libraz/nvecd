@@ -19,7 +19,7 @@ The context is the grouping unit — it decides what "together" means. It is an 
 | `order_<id>` | Items bought in one transaction |
 | `playlist_<id>` | Items a curator put side by side |
 
-A context holds one state per item, up to `events.ctx_buffer_size` items (the item changed longest ago is dropped first), and only items the context currently holds co-occur. That limit is therefore the window over which "together" is defined: a per-user context with the default of 50 associates an item with the 50 items that user touched most recently, while a per-order context associates it with the rest of that order and nothing else. Narrower contexts give sharper associations from more events; wider ones build a usable graph sooner.
+A context holds one state per item, up to `events.context_buffer_size` items (the item changed longest ago is dropped first), and only items the context currently holds co-occur. That limit is therefore the window over which "together" is defined: a per-user context with the default of 50 associates an item with the 50 items that user touched most recently, while a per-order context associates it with the rest of that order and nothing else. Narrower contexts give sharper associations from more events; wider ones build a usable graph sooner.
 
 `events.max_contexts` caps how many contexts are retained, evicting the one written least recently first. It defaults to `0`, which is unlimited. A context that is no longer needed is removed with `CTXDEL <ctx>`, which also takes its contribution out of the graph.
 
@@ -135,7 +135,7 @@ nvecd-cli -p 11017 SIM widget 10 mode=events min_score=9000
 
 Co-occurrence scores grow without bound as contexts are added unless something removes weight. Two independent mechanisms do that.
 
-Global decay multiplies every score in the index by `events.decay_alpha` every `events.decay_interval_sec` seconds. The shipped defaults are `0.99` every hour, and the schedule carries across restarts. Slower decay suits stable preferences; faster decay suits catalogues where relevance turns over quickly.
+Global decay multiplies every score in the index by `events.decay_factor` every `events.decay_interval_sec` seconds. The shipped defaults are `0.99` every hour, and the schedule carries across restarts. Slower decay suits stable preferences; faster decay suits catalogues where relevance turns over quickly.
 
 Pruning drops what has already decayed into irrelevance. `events.min_support` removes edges whose score falls below a threshold, and `events.max_neighbors_per_item` keeps only the strongest neighbours of each item. Both default to disabled, which is fine for a small catalogue and not fine for a large one — see the [real-time feed guide](./real-time-feed.md) for the settings that keep a high-write workload bounded.
 

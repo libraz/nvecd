@@ -37,12 +37,12 @@ nvecd::config::Config MakeConfig(const fs::path& root, bool wal_enabled) {
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
   config.perf.max_connections = 8;
   config.events.decay_interval_sec = kDecayIntervalSec;
-  config.events.decay_alpha = kDecayAlpha;
+  config.events.decay_factor = kDecayAlpha;
   config.snapshot.dir = (root / "snapshots").string();
   // Maintenance snapshots fork regardless of the DUMP SAVE mode.
   config.snapshot.mode = "lock";
@@ -196,7 +196,7 @@ TEST(DecayMaintenanceRecovery, WalOnDecayIsReplayedAfterRestart) {
 TEST(DecayMaintenanceRecovery, WalOnZeroAlphaClearIsReplayedAndLaterWritesSurvive) {
   const auto root = MakeRoot("nvecd_decay_zero_alpha");
   auto config = MakeConfig(root, /*wal_enabled=*/true);
-  config.events.decay_alpha = 0.0;  // documented: clears the index each pass
+  config.events.decay_factor = 0.0;  // documented: clears the index each pass
 
   {
     nvecd::server::NvecdServer server(config);

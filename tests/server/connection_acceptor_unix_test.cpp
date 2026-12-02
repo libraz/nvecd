@@ -350,10 +350,10 @@ TEST_F(ConnectionAcceptorUnixTest, AcceptsUnixConnection) {
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.max_connections = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
   config.perf.thread_pool_size = 2;
-  config.vectors.default_dimension = 3;
-  config.events.ctx_buffer_size = 100;   // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.similarity.default_top_k = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.similarity.max_top_k = 100;     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.vectors.index_presize_dimension = 3;
+  config.events.context_buffer_size = 100;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.similarity.default_top_k = 10;     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.similarity.max_top_k = 100;        // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
   auto server = std::make_unique<nvecd::server::NvecdServer>(config);
   ASSERT_TRUE(server->Start().has_value());
@@ -376,11 +376,11 @@ TEST_F(ConnectionAcceptorUnixTest, UnixConnectionsDoNotUseBogusIpRateLimitKey) {
   config.api.unix_socket.path = socket_path_;
   config.perf.max_connections = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
   config.perf.thread_pool_size = 2;
-  config.vectors.default_dimension = 3;
-  config.events.ctx_buffer_size = 100;   // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.similarity.default_top_k = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.similarity.max_top_k = 100;     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.api.rate_limiting.enable = true;
+  config.vectors.index_presize_dimension = 3;
+  config.events.context_buffer_size = 100;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.similarity.default_top_k = 10;     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.similarity.max_top_k = 100;        // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.api.rate_limiting.enabled = true;
   config.api.rate_limiting.capacity = 1;
   config.api.rate_limiting.refill_rate = 1;
   config.api.rate_limiting.max_clients = 1;
@@ -538,10 +538,10 @@ TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixLi
   config.perf.max_connections = 2;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
-  config.vectors.default_dimension = 3;
-  config.events.ctx_buffer_size = 100;   // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.similarity.default_top_k = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  config.similarity.max_top_k = 100;     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.vectors.index_presize_dimension = 3;
+  config.events.context_buffer_size = 100;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.similarity.default_top_k = 10;     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  config.similarity.max_top_k = 100;        // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
   auto server = std::make_unique<nvecd::server::NvecdServer>(config);
   ASSERT_TRUE(server->Start().has_value());
@@ -570,10 +570,10 @@ TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixLi
 
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {
   nvecd::config::Config config;
-  config.api.tcp.enable = false;
+  config.api.tcp.enabled = false;
   config.api.unix_socket.path = socket_path_;
   config.perf.thread_pool_size = 2;
-  config.vectors.default_dimension = 3;
+  config.vectors.index_presize_dimension = 3;
 
   auto server = std::make_unique<nvecd::server::NvecdServer>(config);
   ASSERT_TRUE(server->Start().has_value());
@@ -592,10 +592,10 @@ TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledWithUnstartableUnixSocketFailsToStart) {
   std::ofstream(socket_path_) << "not a socket";
   nvecd::config::Config config;
-  config.api.tcp.enable = false;
+  config.api.tcp.enabled = false;
   config.api.unix_socket.path = socket_path_;
   config.perf.thread_pool_size = 2;
-  config.vectors.default_dimension = 3;
+  config.vectors.index_presize_dimension = 3;
 
   nvecd::server::NvecdServer server(config);
   auto started = server.Start();

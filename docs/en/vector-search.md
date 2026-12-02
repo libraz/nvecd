@@ -28,7 +28,7 @@ checked before anything is stored. A vector may hold at most 4096 components.
 ### When the dimension is fixed
 
 The store learns its dimension from the first vector written to it, and from
-then on rejects any `VECSET` of a different length. `vectors.default_dimension`
+then on rejects any `VECSET` of a different length. `vectors.index_presize_dimension`
 does not constrain writes — it pre-sizes the ANN index at startup, and the index
 is rebound to the store's real dimension as soon as one vector exists. A store
 that has never held a vector accepts any length as its first write.
@@ -106,8 +106,7 @@ build options.
 ## Index types
 
 `similarity.index_type` selects one of `flat`, `hnsw` and `ivf`; any other name
-is rejected at config load. Setting `similarity.ivf_enabled` to true promotes a
-`flat` configuration to `ivf`.
+is rejected at config load.
 
 ### flat
 

@@ -13,6 +13,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "config/config_help.h"
 
@@ -27,19 +28,19 @@ TEST(ConfigTest, LoadValidConfig) {
   Config config = *config_result;
 
   // Events config
-  EXPECT_EQ(config.events.ctx_buffer_size, 100);
+  EXPECT_EQ(config.events.context_buffer_size, 100);
   EXPECT_EQ(config.events.decay_interval_sec, 1800);
-  EXPECT_DOUBLE_EQ(config.events.decay_alpha, 0.95);
+  EXPECT_DOUBLE_EQ(config.events.decay_factor, 0.95);
 
   // Vectors config
-  EXPECT_EQ(config.vectors.default_dimension, 384);
+  EXPECT_EQ(config.vectors.index_presize_dimension, 384);
   EXPECT_EQ(config.vectors.distance_metric, "dot");
 
   // Similarity config
   EXPECT_EQ(config.similarity.default_top_k, 50);
   EXPECT_EQ(config.similarity.max_top_k, 500);
-  EXPECT_DOUBLE_EQ(config.similarity.fusion_alpha, 0.7);
-  EXPECT_DOUBLE_EQ(config.similarity.fusion_beta, 0.3);
+  EXPECT_DOUBLE_EQ(config.similarity.fusion_vector_weight, 0.7);
+  EXPECT_DOUBLE_EQ(config.similarity.fusion_event_weight, 0.3);
 
   // Snapshot config
   EXPECT_EQ(config.snapshot.dir, "/tmp/nvecd_test_snapshots");
@@ -57,14 +58,14 @@ TEST(ConfigTest, LoadValidConfig) {
   // API config
   EXPECT_EQ(config.api.tcp.bind, "127.0.0.1");
   EXPECT_EQ(config.api.tcp.port, 12345);
-  EXPECT_TRUE(config.api.http.enable);
+  EXPECT_TRUE(config.api.http.enabled);
   EXPECT_EQ(config.api.http.bind, "0.0.0.0");
   EXPECT_EQ(config.api.http.port, 9090);
-  EXPECT_TRUE(config.api.http.enable_cors);
+  EXPECT_TRUE(config.api.http.cors_enabled);
   EXPECT_EQ(config.api.http.cors_allow_origin, "https://example.com");
 
   // Rate limiting
-  EXPECT_TRUE(config.api.rate_limiting.enable);
+  EXPECT_TRUE(config.api.rate_limiting.enabled);
   EXPECT_EQ(config.api.rate_limiting.capacity, 50);
   EXPECT_EQ(config.api.rate_limiting.refill_rate, 5);
   EXPECT_EQ(config.api.rate_limiting.max_clients, 1000);
@@ -83,7 +84,7 @@ TEST(ConfigTest, LoadValidConfig) {
   EXPECT_FALSE(config.cache.enabled);
   EXPECT_EQ(config.cache.max_memory_bytes, 16 * 1024 * 1024);  // 16 MB in bytes
   EXPECT_DOUBLE_EQ(config.cache.min_query_cost_ms, 5.0);
-  EXPECT_EQ(config.cache.ttl_seconds, 1800);
+  EXPECT_EQ(config.cache.ttl_sec, 1800);
   EXPECT_FALSE(config.cache.compression_enabled);
   EXPECT_EQ(config.cache.eviction_batch_size, 5);
 }
@@ -103,23 +104,23 @@ TEST(ConfigTest, LoadNonExistentFile) {
 TEST(ConfigTest, ValidateInvalidConfig) {
   Config config;
 
-  // Invalid: ctx_buffer_size = 0
-  config.events.ctx_buffer_size = 0;
+  // Invalid: context_buffer_size = 0
+  config.events.context_buffer_size = 0;
   auto result = ValidateConfig(config);
   EXPECT_FALSE(result);
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
-  EXPECT_EQ(result.error().message(), "Invalid events.ctx_buffer_size: 0 (must be 1 or greater)");
+  EXPECT_EQ(result.error().message(), "Invalid events.context_buffer_size: 0 (must be 1 or greater)");
 
-  // Fix and test invalid decay_alpha
-  config.events.ctx_buffer_size = 50;
-  config.events.decay_alpha = 1.5;  // > 1.0
+  // Fix and test invalid decay_factor
+  config.events.context_buffer_size = 50;
+  config.events.decay_factor = 1.5;  // > 1.0
   result = ValidateConfig(config);
   EXPECT_FALSE(result);
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
-  EXPECT_EQ(result.error().message(), "Invalid events.decay_alpha: 1.5 (must be 0 to 1)");
+  EXPECT_EQ(result.error().message(), "Invalid events.decay_factor: 1.5 (must be 0 to 1)");
 
   // Fix and test invalid distance metric
-  config.events.decay_alpha = 0.99;
+  config.events.decay_factor = 0.99;
   config.vectors.distance_metric = "invalid_metric";
   result = ValidateConfig(config);
   EXPECT_FALSE(result);
@@ -176,7 +177,7 @@ TEST(ConfigTest, ValidateValidConfig) {
 
 TEST(ConfigTest, ValidateConfigRejectsNonFiniteNumericValues) {
   Config config;
-  config.events.decay_alpha = std::numeric_limits<double>::quiet_NaN();
+  config.events.decay_factor = std::numeric_limits<double>::quiet_NaN();
   EXPECT_FALSE(ValidateConfig(config));
 
   config = Config{};
@@ -191,10 +192,10 @@ TEST(ConfigTest, LoadMinimalConfig) {
   // Create minimal config file
   const char* minimal_config = R"(
 events:
-  ctx_buffer_size: 10
+  context_buffer_size: 10
 
 vectors:
-  default_dimension: 128
+  index_presize_dimension: 128
 )";
 
   std::ofstream ofs("minimal_test_config.yaml");
@@ -206,12 +207,12 @@ vectors:
 
   Config config = *config_result;
   // Check specified values
-  EXPECT_EQ(config.events.ctx_buffer_size, 10);
-  EXPECT_EQ(config.vectors.default_dimension, 128);
+  EXPECT_EQ(config.events.context_buffer_size, 10);
+  EXPECT_EQ(config.vectors.index_presize_dimension, 128);
 
   // Check defaults are used for unspecified values
   EXPECT_EQ(config.events.decay_interval_sec, defaults::kDecayIntervalSec);
-  EXPECT_DOUBLE_EQ(config.events.decay_alpha, defaults::kDecayAlpha);
+  EXPECT_DOUBLE_EQ(config.events.decay_factor, defaults::kDecayFactor);
   EXPECT_EQ(config.similarity.default_top_k, defaults::kDefaultTopK);
 
   // Cleanup
@@ -240,8 +241,8 @@ events:
 
 similarity:
   adaptive_fusion: true
-  adaptive_min_alpha: 0.2
-  adaptive_max_alpha: 0.9
+  adaptive_min_vector_weight: 0.2
+  adaptive_max_vector_weight: 0.9
   adaptive_maturity_threshold: 40
   index_type: hnsw
   hnsw_m: 32
@@ -267,8 +268,8 @@ similarity:
   EXPECT_TRUE(config.events.negative_signals);
   EXPECT_DOUBLE_EQ(config.events.negative_weight, 0.3);
   EXPECT_TRUE(config.similarity.adaptive_fusion);
-  EXPECT_DOUBLE_EQ(config.similarity.adaptive_min_alpha, 0.2);
-  EXPECT_DOUBLE_EQ(config.similarity.adaptive_max_alpha, 0.9);
+  EXPECT_DOUBLE_EQ(config.similarity.adaptive_min_vector_weight, 0.2);
+  EXPECT_DOUBLE_EQ(config.similarity.adaptive_max_vector_weight, 0.9);
   EXPECT_EQ(config.similarity.adaptive_maturity_threshold, 40U);
   EXPECT_EQ(config.similarity.index_type, "hnsw");
   EXPECT_EQ(config.similarity.hnsw_m, 32U);
@@ -313,11 +314,11 @@ TEST(ConfigTest, OutOfRangeNumberNamesTheKeyInsteadOfReportingASyntaxError) {
   };
   const Case cases[] = {
       {"cache:\n  max_memory_mb: 9999999999\n", "max_memory_mb"},
-      {"cache:\n  ttl_seconds: 4294967296\n", "ttl_seconds"},
+      {"cache:\n  ttl_sec: 4294967296\n", "ttl_sec"},
       {"similarity:\n  hnsw_ef_search: 99999999999\n", "hnsw_ef_search"},
       {"similarity:\n  sample_size: 5000000000\n", "sample_size"},
       {"wal:\n  sync_interval_ms: 4294967296\n", "sync_interval_ms"},
-      {"wal:\n  max_file_size: 184467440737095516160\n", "max_file_size"},
+      {"wal:\n  max_file_size_bytes: 184467440737095516160\n", "max_file_size_bytes"},
   };
 
   for (const auto& test_case : cases) {
@@ -371,7 +372,7 @@ TEST(ConfigTest, QuotedNumericAndBooleanScalarsStayStrings) {
  */
 TEST(ConfigTest, ValidationErrorDoesNotClaimRequiredFields) {
   std::ofstream ofs("invalid_type_test_config.yaml");
-  ofs << "events:\n  ctx_buffer_size: not-a-number\n";
+  ofs << "events:\n  context_buffer_size: not-a-number\n";
   ofs.close();
   auto config_result = LoadConfig("invalid_type_test_config.yaml");
   ASSERT_FALSE(config_result);
@@ -381,16 +382,16 @@ TEST(ConfigTest, ValidationErrorDoesNotClaimRequiredFields) {
 }
 
 /**
- * @brief decay_alpha accepts exactly the domain ApplyDecay and WAL replay accept
+ * @brief decay_factor accepts exactly the domain ApplyDecay and WAL replay accept
  */
-TEST(ConfigTest, DecayAlphaDomainIsZeroToOneInclusive) {
+TEST(ConfigTest, DecayFactorDomainIsZeroToOneInclusive) {
   Config config;
-  config.events.decay_alpha = 0.0;
+  config.events.decay_factor = 0.0;
   EXPECT_TRUE(ValidateConfig(config)) << "0 clears the index and is documented as valid";
-  config.events.decay_alpha = 1.0;
+  config.events.decay_factor = 1.0;
   EXPECT_TRUE(ValidateConfig(config));
   for (const double invalid : {-0.01, 1.01, std::numeric_limits<double>::quiet_NaN()}) {
-    config.events.decay_alpha = invalid;
+    config.events.decay_factor = invalid;
     EXPECT_FALSE(ValidateConfig(config)) << invalid;
   }
 }
@@ -402,8 +403,8 @@ TEST(ConfigTest, LoadInvalidYAML) {
   // Create invalid YAML file
   const char* invalid_yaml = R"(
 events:
-  ctx_buffer_size: [unclosed array
-  decay_alpha: 0.99
+  context_buffer_size: [unclosed array
+  decay_factor: 0.99
 )";
 
   std::ofstream ofs("invalid_test_config.yaml");
@@ -425,24 +426,24 @@ TEST(ConfigTest, DefaultValues) {
   Config config;
 
   // Events defaults
-  EXPECT_EQ(config.events.ctx_buffer_size, defaults::kCtxBufferSize);
+  EXPECT_EQ(config.events.context_buffer_size, defaults::kContextBufferSize);
   EXPECT_EQ(config.events.decay_interval_sec, defaults::kDecayIntervalSec);
-  EXPECT_DOUBLE_EQ(config.events.decay_alpha, defaults::kDecayAlpha);
+  EXPECT_DOUBLE_EQ(config.events.decay_factor, defaults::kDecayFactor);
 
   // Vectors defaults
-  EXPECT_EQ(config.vectors.default_dimension, defaults::kDefaultDimension);
+  EXPECT_EQ(config.vectors.index_presize_dimension, defaults::kIndexPresizeDimension);
   EXPECT_EQ(config.vectors.distance_metric, defaults::kDefaultDistanceMetric);
 
   // Similarity defaults
   EXPECT_EQ(config.similarity.default_top_k, defaults::kDefaultTopK);
   EXPECT_EQ(config.similarity.max_top_k, defaults::kMaxTopK);
-  EXPECT_DOUBLE_EQ(config.similarity.fusion_alpha, defaults::kFusionAlpha);
-  EXPECT_DOUBLE_EQ(config.similarity.fusion_beta, defaults::kFusionBeta);
+  EXPECT_DOUBLE_EQ(config.similarity.fusion_vector_weight, defaults::kFusionVectorWeight);
+  EXPECT_DOUBLE_EQ(config.similarity.fusion_event_weight, defaults::kFusionEventWeight);
 
   // API defaults
   EXPECT_EQ(config.api.tcp.port, defaults::kTcpPort);
   EXPECT_EQ(config.api.http.port, defaults::kHttpPort);
-  EXPECT_FALSE(config.api.http.enable);
+  EXPECT_FALSE(config.api.http.enabled);
 
   // Performance defaults
   EXPECT_EQ(config.perf.thread_pool_size, defaults::kThreadPoolSize);
@@ -496,11 +497,11 @@ TEST(ConfigTest, SnapshotModeDefault) {
  * @brief A file with no sections loads as the all-defaults Config
  */
 TEST(ConfigTest, EmptyAndCommentsOnlyFilesLoadDefaults) {
-  for (const char* content : {"", "# every section commented out\n# events:\n#   ctx_buffer_size: 10\n"}) {
+  for (const char* content : {"", "# every section commented out\n# events:\n#   context_buffer_size: 10\n"}) {
     std::ofstream("empty_test_config.yaml") << content;
     auto config_result = LoadConfig("empty_test_config.yaml");
     ASSERT_TRUE(config_result) << config_result.error().message();
-    EXPECT_EQ(config_result->events.ctx_buffer_size, defaults::kCtxBufferSize);
+    EXPECT_EQ(config_result->events.context_buffer_size, defaults::kContextBufferSize);
     EXPECT_EQ(config_result->api.tcp.port, defaults::kTcpPort);
     EXPECT_TRUE(config_result->network.allow_cidrs.empty());
   }
@@ -533,7 +534,7 @@ TEST(ConfigTest, BooleanWordsInFileMatchRuntimeSet) {
  * @brief A schema failure is one line, so CONFIG VERIFY can carry it as one ERROR reply
  */
 TEST(ConfigTest, SchemaValidationErrorIsOneLine) {
-  std::ofstream("schema_error_test_config.yaml") << "events:\n  ctx_buffer_size: not-a-number\n";
+  std::ofstream("schema_error_test_config.yaml") << "events:\n  context_buffer_size: not-a-number\n";
   auto config_result = LoadConfig("schema_error_test_config.yaml");
   ASSERT_FALSE(config_result);
   EXPECT_EQ(config_result.error().code(), nvecd::utils::ErrorCode::kConfigValidationError);
@@ -630,20 +631,106 @@ TEST(ConfigTest, RequirepassMustBeSendableOverTcpAuth) {
   std::remove("requirepass_test_config.yaml");
 }
 
-/**
- * @brief The legacy ivf_enabled flag is folded into index_type once, at load
- */
-TEST(ConfigTest, IvfEnabledFoldsIntoIndexType) {
-  std::ofstream("ivf_fold_test_config.yaml") << "similarity:\n  ivf_enabled: true\n";
-  auto config_result = LoadConfig("ivf_fold_test_config.yaml");
-  ASSERT_TRUE(config_result) << config_result.error().message();
-  EXPECT_EQ(config_result->similarity.index_type, "ivf");
+namespace {
 
-  std::ofstream("ivf_fold_test_config.yaml") << "similarity:\n  index_type: hnsw\n  ivf_enabled: true\n";
-  auto hnsw_result = LoadConfig("ivf_fold_test_config.yaml");
-  ASSERT_TRUE(hnsw_result) << hnsw_result.error().message();
-  EXPECT_EQ(hnsw_result->similarity.index_type, "hnsw");
-  std::remove("ivf_fold_test_config.yaml");
+/// One setting that moved: its former key, its current key (empty when removed) and a value valid for both.
+struct RenamedKey {
+  std::vector<std::string> section;  ///< Schema path of the enclosing object
+  std::string old_key;
+  std::string new_key;
+  std::string value;
+};
+
+/// Render `section: { key: value }` as block-style YAML.
+std::string NestedYaml(const std::vector<std::string>& section, const std::string& key, const std::string& value) {
+  std::string yaml;
+  std::string indent;
+  for (const auto& name : section) {
+    yaml += indent + name + ":\n";
+    indent += "  ";
+  }
+  return yaml + indent + key + ": " + value + "\n";
+}
+
+std::string SectionPointer(const std::vector<std::string>& section) {
+  std::string pointer;
+  for (const auto& name : section) {
+    pointer += "/" + name;
+  }
+  return pointer;
+}
+
+const std::vector<RenamedKey>& RenamedKeys() {
+  static const std::vector<RenamedKey> kRenamed = {
+      {{"api", "tcp"}, "enable", "enabled", "true"},
+      {{"api", "http"}, "enable", "enabled", "true"},
+      {{"api", "http"}, "enable_cors", "cors_enabled", "true"},
+      {{"api", "rate_limiting"}, "enable", "enabled", "true"},
+      {{"replication", "listen"}, "enable", "enabled", "false"},
+      {{"cache"}, "ttl_seconds", "ttl_sec", "60"},
+      {{"vectors"}, "default_dimension", "index_presize_dimension", "4"},
+      {{"similarity"}, "fusion_alpha", "fusion_vector_weight", "0.5"},
+      {{"similarity"}, "fusion_beta", "fusion_event_weight", "0.5"},
+      {{"similarity"}, "adaptive_min_alpha", "adaptive_min_vector_weight", "0.2"},
+      {{"similarity"}, "adaptive_max_alpha", "adaptive_max_vector_weight", "0.9"},
+      {{"events"}, "decay_alpha", "decay_factor", "0.5"},
+      {{"events"}, "ctx_buffer_size", "context_buffer_size", "10"},
+      {{"wal"}, "max_file_size", "max_file_size_bytes", "67108864"},
+      {{"performance"}, "max_query_length", "max_query_bytes", "4096"},
+      {{"performance"}, "recv_buffer_size", "recv_buffer_bytes", "65536"},
+      {{"performance"}, "send_buffer_size", "send_buffer_bytes", "65536"},
+      {{"similarity"}, "ivf_enabled", "", "true"},
+  };
+  return kRenamed;
+}
+
+constexpr const char* kRenamedKeyConfigFile = "renamed_key_test_config.yaml";
+
+}  // namespace
+
+/**
+ * @brief A key under its former name is an ordinary unknown key of the strict schema, named with its section path
+ */
+TEST(ConfigTest, RejectsRenamedKeysByPath) {
+  for (const auto& renamed : RenamedKeys()) {
+    const std::string full_name = SectionPointer(renamed.section) + "/" + renamed.old_key;
+    SCOPED_TRACE(full_name);
+    std::ofstream(kRenamedKeyConfigFile) << NestedYaml(renamed.section, renamed.old_key, renamed.value);
+
+    auto loaded = LoadConfig(kRenamedKeyConfigFile);
+    ASSERT_FALSE(loaded);
+    EXPECT_EQ(loaded.error().code(), nvecd::utils::ErrorCode::kConfigValidationError);
+    const std::string message = loaded.error().message();
+    EXPECT_EQ(message.rfind("Configuration validation failed: At " + SectionPointer(renamed.section) + " of ", 0), 0U)
+        << message;
+    EXPECT_NE(message.find("validation failed for additional property '" + renamed.old_key +
+                           "': instance invalid as per false-schema"),
+              std::string::npos)
+        << message;
+    EXPECT_EQ(message.find_first_of("\r\n"), std::string::npos) << message;
+  }
+  std::remove(kRenamedKeyConfigFile);
+}
+
+/**
+ * @brief Every renamed key loads under its current name; the removed ivf_enabled switch is index_type: ivf
+ */
+TEST(ConfigTest, RenamedKeysLoadUnderTheirCurrentNames) {
+  for (const auto& renamed : RenamedKeys()) {
+    if (renamed.new_key.empty()) {
+      continue;
+    }
+    SCOPED_TRACE(SectionPointer(renamed.section) + "/" + renamed.new_key);
+    std::ofstream(kRenamedKeyConfigFile) << NestedYaml(renamed.section, renamed.new_key, renamed.value);
+    auto loaded = LoadConfig(kRenamedKeyConfigFile);
+    EXPECT_TRUE(loaded) << loaded.error().message();
+  }
+
+  std::ofstream(kRenamedKeyConfigFile) << "similarity:\n  index_type: ivf\n";
+  auto ivf = LoadConfig(kRenamedKeyConfigFile);
+  ASSERT_TRUE(ivf) << ivf.error().message();
+  EXPECT_EQ(ivf->similarity.index_type, "ivf");
+  std::remove(kRenamedKeyConfigFile);
 }
 
 /**
@@ -651,45 +738,45 @@ TEST(ConfigTest, IvfEnabledFoldsIntoIndexType) {
  */
 TEST(ConfigTest, RejectsConfigWithNoListener) {
   Config config;
-  EXPECT_TRUE(config.api.tcp.enable);
+  EXPECT_TRUE(config.api.tcp.enabled);
   EXPECT_TRUE(ValidateConfig(config));
 
-  config.api.tcp.enable = false;
+  config.api.tcp.enabled = false;
   auto none = ValidateConfig(config);
   ASSERT_FALSE(none);
   EXPECT_EQ(none.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
   EXPECT_EQ(none.error().message(), "api: at least one of tcp, http or unix_socket must be enabled");
 
-  config.api.http.enable = true;
+  config.api.http.enabled = true;
   EXPECT_TRUE(ValidateConfig(config));
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.api.unix_socket.path = "/tmp/nvecd_listener_test.sock";
   EXPECT_TRUE(ValidateConfig(config));
 
-  std::ofstream("no_listener_test_config.yaml") << "api:\n  tcp:\n    enable: false\n";
+  std::ofstream("no_listener_test_config.yaml") << "api:\n  tcp:\n    enabled: false\n";
   auto loaded = LoadConfig("no_listener_test_config.yaml");
   ASSERT_FALSE(loaded);
   EXPECT_NE(loaded.error().message().find("at least one of tcp, http or unix_socket"), std::string::npos)
       << loaded.error().message();
-  std::ofstream("no_listener_test_config.yaml") << "api:\n  tcp:\n    enable: false\n  http:\n    enable: true\n";
+  std::ofstream("no_listener_test_config.yaml") << "api:\n  tcp:\n    enabled: false\n  http:\n    enabled: true\n";
   loaded = LoadConfig("no_listener_test_config.yaml");
   ASSERT_TRUE(loaded) << loaded.error().message();
-  EXPECT_FALSE(loaded->api.tcp.enable);
+  EXPECT_FALSE(loaded->api.tcp.enabled);
   std::remove("no_listener_test_config.yaml");
 }
 
 /**
- * @brief api.tcp.enable is a boolean that defaults to true; no other type is accepted
+ * @brief api.tcp.enabled is a boolean that defaults to true; no other type is accepted
  */
-TEST(ConfigTest, TcpEnableIsABooleanThatDefaultsToTrue) {
+TEST(ConfigTest, TcpEnabledIsABooleanThatDefaultsToTrue) {
   std::ofstream("tcp_enable_test_config.yaml") << "api:\n  tcp:\n    port: 11018\n";
   auto loaded = LoadConfig("tcp_enable_test_config.yaml");
   ASSERT_TRUE(loaded) << loaded.error().message();
-  EXPECT_TRUE(loaded->api.tcp.enable);
+  EXPECT_TRUE(loaded->api.tcp.enabled);
 
   for (const char* value : {"\"false\"", "0", "1.5"}) {
     std::ofstream("tcp_enable_test_config.yaml")
-        << "api:\n  tcp:\n    enable: " << value << "\n  http:\n    enable: true\n";
+        << "api:\n  tcp:\n    enabled: " << value << "\n  http:\n    enabled: true\n";
     auto bad = LoadConfig("tcp_enable_test_config.yaml");
     ASSERT_FALSE(bad) << value;
     EXPECT_EQ(bad.error().code(), nvecd::utils::ErrorCode::kConfigValidationError) << value;

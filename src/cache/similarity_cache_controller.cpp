@@ -51,7 +51,7 @@ utils::Expected<void, utils::Error> SimilarityCacheController::SetTtl(int ttl_se
   if (ttl_seconds < 0) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInvalidArgument,
-                         "Invalid cache.ttl_seconds: " + std::to_string(ttl_seconds) + " (must be 0 or greater)"));
+                         "Invalid cache.ttl_sec: " + std::to_string(ttl_seconds) + " (must be 0 or greater)"));
   }
   std::scoped_lock lock(mutex_);
   cache_->SetTtl(ttl_seconds);

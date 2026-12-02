@@ -24,20 +24,20 @@ namespace nvecd::similarity {
 class AdaptiveFusionTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    events_config_.ctx_buffer_size = 100;
-    events_config_.decay_alpha = 0.99;
+    events_config_.context_buffer_size = 100;
+    events_config_.decay_factor = 0.99;
     events_config_.decay_interval_sec = 3600;
 
-    vectors_config_.default_dimension = 3;
+    vectors_config_.index_presize_dimension = 3;
     vectors_config_.distance_metric = "cosine";
 
     sim_config_.default_top_k = 10;
     sim_config_.max_top_k = 100;
-    sim_config_.fusion_alpha = 0.5;
-    sim_config_.fusion_beta = 0.5;
+    sim_config_.fusion_vector_weight = 0.5;
+    sim_config_.fusion_event_weight = 0.5;
     sim_config_.adaptive_fusion = false;
-    sim_config_.adaptive_min_alpha = 0.2;
-    sim_config_.adaptive_max_alpha = 0.9;
+    sim_config_.adaptive_min_vector_weight = 0.2;
+    sim_config_.adaptive_max_vector_weight = 0.9;
     sim_config_.adaptive_maturity_threshold = 10;
 
     event_store_ = std::make_unique<events::EventStore>(events_config_);
@@ -88,8 +88,8 @@ TEST_F(AdaptiveFusionTest, AdaptiveDisabledByDefault) {
 }
 
 TEST_F(AdaptiveFusionTest, StaticFusionUsesConfiguredWeightedNormalizedScores) {
-  sim_config_.fusion_alpha = 0.25;
-  sim_config_.fusion_beta = 0.75;
+  sim_config_.fusion_vector_weight = 0.25;
+  sim_config_.fusion_event_weight = 0.75;
   vector_store_->SetVector("query", {1.0F, 0.0F, 0.0F});
   // Candidate wins events but loses vector similarity after per-source
   // normalization; competitor has the inverse signal.

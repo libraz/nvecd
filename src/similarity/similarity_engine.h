@@ -342,7 +342,7 @@ class SimilarityEngine {
    * @brief Bind the ANN index to the VectorStore's actual data dimension
    *
    * The ANN index is provisionally constructed for the configured
-   * default_dimension, which need not match the dimension the VectorStore
+   * index_presize_dimension, which need not match the dimension the VectorStore
    * learns from the first stored vector. Because the index strides rows at its
    * own bound dimension, a mismatch would read past the end of every inserted
    * vector (heap-buffer-overflow). On the first real

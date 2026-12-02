@@ -31,7 +31,7 @@ constexpr size_t kCapacity = kTopItemsCacheCapacity;
 
 config::EventsConfig MakeConfig() {
   config::EventsConfig config;
-  config.ctx_buffer_size = 8;
+  config.context_buffer_size = 8;
   config.dedup_window_sec = 60;
   config.dedup_cache_size = 128;
   return config;

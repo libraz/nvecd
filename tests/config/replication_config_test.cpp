@@ -49,7 +49,7 @@ utils::Expected<Config, utils::Error> Load(const std::string& yaml) {
   return LoadConfig(file.path());
 }
 
-/// WAL settings under which replication.listen.enable is allowed.
+/// WAL settings under which replication.listen.enabled is allowed.
 constexpr const char* kReplicableWal = "wal:\n  enabled: true\n  include_vectors: true\n";
 
 bool IsConfigurationBand(utils::ErrorCode code) {
@@ -62,7 +62,7 @@ TEST(ReplicationConfigTest, OmittedSectionsTakeTheDocumentedDefaults) {
   ASSERT_TRUE(loaded) << loaded.error().message();
 
   for (const Config& config : {*loaded, Config{}}) {
-    EXPECT_FALSE(config.replication.listen.enable);
+    EXPECT_FALSE(config.replication.listen.enabled);
     EXPECT_EQ(config.replication.listen.bind, "127.0.0.1");
     EXPECT_EQ(config.replication.listen.port, 11019);
     EXPECT_EQ(config.replication.password, "");
@@ -78,7 +78,7 @@ TEST(ReplicationConfigTest, EveryKeyIsParsedIntoItsField) {
   auto loaded = Load(std::string(kReplicableWal) +
                      "replication:\n"
                      "  listen:\n"
-                     "    enable: true\n"
+                     "    enabled: true\n"
                      "    bind: \"0.0.0.0\"\n"
                      "    port: 12000\n"
                      "  password: \"s3cret\"\n"
@@ -89,7 +89,7 @@ TEST(ReplicationConfigTest, EveryKeyIsParsedIntoItsField) {
                      "memory:\n"
                      "  limit_mb: 2048\n");
   ASSERT_TRUE(loaded) << loaded.error().message();
-  EXPECT_TRUE(loaded->replication.listen.enable);
+  EXPECT_TRUE(loaded->replication.listen.enabled);
   EXPECT_EQ(loaded->replication.listen.bind, "0.0.0.0");
   EXPECT_EQ(loaded->replication.listen.port, 12000);
   EXPECT_EQ(loaded->replication.password, "s3cret");
@@ -142,8 +142,8 @@ TEST(ReplicationConfigTest, ValuesOutsideTheSchemaFailTheLoadNamingTheKey) {
       {"replication:\n  listen:\n    port: .inf\n", "port"},
       {"replication:\n  listen:\n    port: \"11019\"\n", "port"},
       {"replication:\n  listen:\n    port:\n", "port"},
-      {"replication:\n  listen:\n    enable: 1\n", "enable"},
-      {"replication:\n  listen:\n    enable:\n", "enable"},
+      {"replication:\n  listen:\n    enabled: 1\n", "enabled"},
+      {"replication:\n  listen:\n    enabled:\n", "enabled"},
       {"replication:\n  listen:\n    bind:\n", "bind"},
       {"replication:\n  listen:\n    bind: \"\"\n", "bind"},
       {"replication:\n  listen:\n    bind: \"\\u30db\\u30b9\\u30c8\"\n", "bind"},
@@ -193,7 +193,7 @@ TEST(ReplicationConfigTest, ListenerRequiresReplicableWalAndAnExplicitRole) {
         for (const auto& [role_line, role_name] : roles) {
           const std::string yaml = std::string("wal:\n  enabled: ") + (wal_enabled ? "true" : "false") +
                                    "\n  include_vectors: " + (include_vectors ? "true" : "false") +
-                                   "\nreplication:\n  listen:\n    enable: " + (enable ? "true" : "false") + "\n" +
+                                   "\nreplication:\n  listen:\n    enabled: " + (enable ? "true" : "false") + "\n" +
                                    role_line;
           const bool role_given = role_line[0] != '\0';
           const bool expected = !enable || (wal_enabled && include_vectors && role_given);
@@ -214,7 +214,7 @@ TEST(ReplicationConfigTest, ListenerRequiresReplicableWalAndAnExplicitRole) {
 
 TEST(ReplicationConfigTest, StructValidationRejectsWhatTheLoaderRejects) {
   Config config;
-  config.replication.listen.enable = true;
+  config.replication.listen.enabled = true;
   EXPECT_FALSE(ValidateConfig(config)) << "listener without a WAL";
   config.wal.enabled = true;
   EXPECT_TRUE(ValidateConfig(config));
@@ -284,7 +284,7 @@ TEST(ReplicationConfigTest, EveryKeyIsIntrospectableWithItsMutability) {
   ASSERT_TRUE(manager);
 
   const std::vector<std::tuple<const char*, const char*, bool>> expected = {
-      {"replication.listen.enable", "false", false},
+      {"replication.listen.enabled", "false", false},
       {"replication.listen.bind", "10.0.0.1", false},
       {"replication.listen.port", "12000", false},
       {"replication.password", "", false},
@@ -369,7 +369,7 @@ TEST(ReplicationConfigTest, RejectedRuntimeChangesLeaveValueAndListenerUntouched
       {"replication.max_lag_mb", "-0.5"},
       {"replication.timeout_ms", "5000"},
       {"replication.password", "x"},
-      {"replication.listen.enable", "true"},
+      {"replication.listen.enabled", "true"},
       {"replication.listen.bind", "0.0.0.0"},
       {"replication.listen.port", "1"},
       {"replication.initial_role", "replica"},
@@ -395,7 +395,7 @@ TEST(ReplicationConfigTest, ConfigShowListsBothSections) {
   config.replication.wal_retain_mb = 64;
   auto shown = FormatConfigForDisplay(config, "");
   ASSERT_TRUE(shown);
-  for (const char* key : {"replication:", "listen:", "enable:", "bind:", "port:", "password:", "timeout_ms:",
+  for (const char* key : {"replication:", "listen:", "enabled:", "bind:", "port:", "password:", "timeout_ms:",
                           "wal_retain_mb: 64", "max_lag_mb:", "initial_role:", "memory:", "limit_mb: 512"}) {
     EXPECT_NE(shown->find(key), std::string::npos) << key << " missing from:\n" << *shown;
   }

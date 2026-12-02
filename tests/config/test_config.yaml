@@ -1,19 +1,19 @@
 # Test configuration for nvecd unit tests
 
 events:
-  ctx_buffer_size: 100
+  context_buffer_size: 100
   decay_interval_sec: 1800
-  decay_alpha: 0.95
+  decay_factor: 0.95
 
 vectors:
-  default_dimension: 384
+  index_presize_dimension: 384
   distance_metric: "dot"
 
 similarity:
   default_top_k: 50
   max_top_k: 500
-  fusion_alpha: 0.7
-  fusion_beta: 0.3
+  fusion_vector_weight: 0.7
+  fusion_event_weight: 0.3
 
 snapshot:
   dir: "/tmp/nvecd_test_snapshots"
@@ -33,13 +33,13 @@ api:
     bind: "127.0.0.1"
     port: 12345
   http:
-    enable: true
+    enabled: true
     bind: "0.0.0.0"
     port: 9090
-    enable_cors: true
+    cors_enabled: true
     cors_allow_origin: "https://example.com"
   rate_limiting:
-    enable: true
+    enabled: true
     capacity: 50
     refill_rate: 5
     max_clients: 1000
@@ -58,6 +58,6 @@ cache:
   enabled: false
   max_memory_mb: 16
   min_query_cost_ms: 5.0
-  ttl_seconds: 1800
+  ttl_sec: 1800
   compression_enabled: false
   eviction_batch_size: 5

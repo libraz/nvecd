@@ -421,8 +421,8 @@ void ExpectAnnCoversRecoveredVectors(const std::string& index_type) {
   config.wal.enabled = true;
   config.wal.dir = (root / "wal").string();
   config.wal.sync_on_write = true;
-  config.vectors.default_dimension = 3;
-  config.events.ctx_buffer_size = 100;
+  config.vectors.index_presize_dimension = 3;
+  config.events.context_buffer_size = 100;
   config.similarity.default_top_k = 10;
   config.similarity.max_top_k = 100;
   config.similarity.index_type = index_type;
@@ -601,8 +601,8 @@ std::vector<ExpectedMatrixRow> ReferenceMatrixSearch(const nvecd::config::Config
     for (const auto& row : normalized_vectors) {
       merged[row.id].vector = row.score;
     }
-    double event_weight = config.similarity.fusion_beta;
-    double vector_weight = config.similarity.fusion_alpha;
+    double event_weight = config.similarity.fusion_event_weight;
+    double vector_weight = config.similarity.fusion_vector_weight;
     const double weight_sum = event_weight + vector_weight;
     if (weight_sum > 0.0) {
       event_weight /= weight_sum;

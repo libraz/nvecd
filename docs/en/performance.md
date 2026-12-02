@@ -24,36 +24,36 @@ Three settings bound how much the event side keeps, and each is a memory-against
 
 ```yaml
 events:
-  ctx_buffer_size: 50
+  context_buffer_size: 50
   max_contexts: 0
   max_neighbors_per_item: 0
   min_support: 0.0
 ```
 
-`ctx_buffer_size` is the number of distinct items a single context keeps a state for. An event pairs its item with every other state in the context, so this number sets how many items an association can span, and the work an `EVENT` costs grows with it. A small limit models a session; a large one models a history. `CTXDEL` costs time proportional to the square of the number of states the context holds, since every pair is taken back once, and other writes wait while it runs, so a large `ctx_buffer_size` makes deleting a full context slower: about 5,000 pairs at 100 states and about 50 million at the maximum of 10,000.
+`context_buffer_size` is the number of distinct items a single context keeps a state for. An event pairs its item with every other state in the context, so this number sets how many items an association can span, and the work an `EVENT` costs grows with it. A small limit models a session; a large one models a history. `CTXDEL` costs time proportional to the square of the number of states the context holds, since every pair is taken back once, and other writes wait while it runs, so a large `context_buffer_size` makes deleting a full context slower: about 5,000 pairs at 100 states and about 50 million at the maximum of 10,000.
 
 `max_contexts` caps how many contexts stay resident, evicting the one written least recently first. Left at 0 it is unlimited, and a workload that mints a fresh context per visitor grows without bound. Set it whenever contexts are not drawn from a closed set. A context allocates only for the states it holds, so a high limit costs nothing until contexts fill.
 
 `max_neighbors_per_item` caps the neighbour set an item accumulates. The co-occurrence index is a map of maps, so this is the setting that decides its width; unbounded, a popular item accumulates an edge to everything it has ever appeared with, and both memory and the cost of a co-occurrence query grow with that count.
 
-`min_support` drops edges whose absolute score falls below a threshold, which removes the long tail of associations seen once. It prunes by score rather than by count, so it interacts with decay: with `decay_alpha` below 1, an edge that stops being reinforced eventually falls under the threshold and is dropped. Decay itself costs a constant amount of work however large the index is, and a background sweep reclaims the entries it leaves under the threshold; `INFO` reports the sweep and the time the newest decay held the index in its `# Maintenance` section.
+`min_support` drops edges whose absolute score falls below a threshold, which removes the long tail of associations seen once. It prunes by score rather than by count, so it interacts with decay: with `decay_factor` below 1, an edge that stops being reinforced eventually falls under the threshold and is dropped. Decay itself costs a constant amount of work however large the index is, and a background sweep reclaims the entries it leaves under the threshold; `INFO` reports the sweep and the time the newest decay held the index in its `# Maintenance` section.
 
 Set at least one of `max_neighbors_per_item` and `min_support` on a workload with heavy-tailed popularity. Leaving both unbounded is the usual reason event memory grows without a ceiling.
 
 ### The cost of `retract_on_evict`
 
-With `events.retract_on_evict` on, a state pushed out of a context by `ctx_buffer_size` costs one more update of its pairs, equal in size to the update of the event that pushed it out. A context evicted by `max_contexts` costs a number of pair updates that grows with the square of the states it held, the same cost as `CTXDEL` (4,950 pairs at 100 states), paid by the write that creates the new context while other writes wait and reads continue between steps. A deployment with `max_contexts` below its live contexts and a large `ctx_buffer_size` pays that on every first write of a new context; raise `max_contexts` to the number of contexts in use, or lower `ctx_buffer_size`.
+With `events.retract_on_evict` on, a state pushed out of a context by `context_buffer_size` costs one more update of its pairs, equal in size to the update of the event that pushed it out. A context evicted by `max_contexts` costs a number of pair updates that grows with the square of the states it held, the same cost as `CTXDEL` (4,950 pairs at 100 states), paid by the write that creates the new context while other writes wait and reads continue between steps. A deployment with `max_contexts` below its live contexts and a large `context_buffer_size` pays that on every first write of a new context; raise `max_contexts` to the number of contexts in use, or lower `context_buffer_size`.
 
 Measured with `stream_scale_benchmark` in a release build at `NVECD_BENCH_SCALE=0.1`, which writes 203,942 contexts against `max_contexts` of 100,000:
 
-| `ctx_buffer_size` | `retract_on_evict` | Ingest per second | Longest write (ms) | Longest `REC` wait (ms) | Contexts evicted | States evicted |
+| `context_buffer_size` | `retract_on_evict` | Ingest per second | Longest write (ms) | Longest `REC` wait (ms) | Contexts evicted | States evicted |
 |---|---|---|---|---|---|---|
 | 20 | off | 26,128 | 58.9 | 5.9 | 103,942 | 750,742 |
 | 20 | on | 23,643 | 19.1 | 4.9 | 103,942 | 750,742 |
 | 100 | off | 28,569 | 5.8 | 8.1 | 103,942 | 0 |
 | 100 | on | 30,413 | 3.5 | 6.3 | 103,942 | 0 |
 
-At `ctx_buffer_size` 20 the ingest rate is about 10% lower with the key on. At 100, where contexts are evicted but no state is pushed out, the rate with the key on is higher, and single runs cannot say whether that is more than noise. The longest write was shorter with the key on in both configurations. These are one run each on one machine, so read them as the order of magnitude of the cost rather than as a ranking.
+At `context_buffer_size` 20 the ingest rate is about 10% lower with the key on. At 100, where contexts are evicted but no state is pushed out, the rate with the key on is higher, and single runs cannot say whether that is more than noise. The longest write was shorter with the key on in both configurations. These are one run each on one machine, so read them as the order of magnitude of the cost rather than as a ranking.
 
 Loading a snapshot under smaller limits than it was written with does the same work once, at the end of the load: with the key on, each context and state the limits no longer allow is subtracted from the index, which takes longer the more contexts are dropped. The load logs the number dropped and the time it took as `snapshot_limits_enforced`. No figure is given here because none has been measured. To skip the subtraction for one start, set `retract_on_evict: false`.
 
@@ -84,14 +84,14 @@ cache:
   enabled: true
   max_memory_mb: 32
   min_query_cost_ms: 10.0
-  ttl_seconds: 3600
+  ttl_sec: 3600
   compression_enabled: true
   eviction_batch_size: 10
 ```
 
 `min_query_cost_ms` is the setting that decides whether the cache does anything at all. A result is only stored if producing it took at least this long, so on a corpus where queries finish in well under the threshold nothing is ever cached, and the cache costs memory and lookup time while returning nothing. Compare the threshold against the query latency you actually observe before raising `max_memory_mb`.
 
-`max_memory_mb` bounds resident entries; when it is reached, `eviction_batch_size` entries are evicted at once rather than one at a time, which amortises the work under the exclusive lock. `ttl_seconds` expires entries by age; 0 disables expiry, leaving invalidation and eviction as the only ways an entry leaves. `compression_enabled` runs results through LZ4, trading a little lookup time for more entries in the same budget.
+`max_memory_mb` bounds resident entries; when it is reached, `eviction_batch_size` entries are evicted at once rather than one at a time, which amortises the work under the exclusive lock. `ttl_sec` expires entries by age; 0 disables expiry, leaving invalidation and eviction as the only ways an entry leaves. `compression_enabled` runs results through LZ4, trading a little lookup time for more entries in the same budget.
 
 ### Reading the cache statistics
 
@@ -108,7 +108,7 @@ cache_entries: 2450
 cache_memory_bytes: 13056921
 cache_memory_mb: 12.45
 min_query_cost_ms: 10.00
-ttl_seconds: 3600
+ttl_sec: 3600
 compression_enabled: 1
 eviction_batch_size: 10
 max_memory_mb: 32
@@ -140,7 +140,7 @@ Four readings decide whether the cache earns its memory.
 
 ## Vector dimension
 
-The store's dimension is fixed by the first vector it receives; `vectors.default_dimension` only pre-sizes the ANN index. The dimension multiplies three things at once: the memory each vector occupies, the work a distance computation does, and the size of an ANN index built over the vectors.
+The store's dimension is fixed by the first vector it receives; `vectors.index_presize_dimension` only pre-sizes the ANN index. The dimension multiplies three things at once: the memory each vector occupies, the work a distance computation does, and the size of an ANN index built over the vectors.
 
 The scanning path is linear in dimension, so halving the dimension roughly halves scan cost. Only dimension 128 has measured figures, in [Benchmarks](./benchmarks.md#search-latency); other dimensions follow that scaling but have not been measured. Where the embedding model allows a choice, a smaller dimension is cheaper in every dimension of cost at once, and the quality difference is a property of the model rather than of nvecd.
 
@@ -193,7 +193,7 @@ The response is grouped into sections and ends with `END`. `total_commands_proce
 
 ### The metrics endpoint
 
-With `api.http.enable` set, the server exposes Prometheus text format:
+With `api.http.enabled` set, the server exposes Prometheus text format:
 
 ```bash
 curl http://localhost:8080/metrics

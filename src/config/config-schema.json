@@ -12,7 +12,7 @@
       "description_ja": "イベントストアと共起追跡の設定",
       "additionalProperties": false,
       "properties": {
-        "ctx_buffer_size": {
+        "context_buffer_size": {
           "type": "integer",
           "description": "Maximum item states kept per context; when full, the state changed longest ago is dropped",
           "description_ja": "コンテキストごとに保持する item の状態の最大数。上限に達すると最後に変更されてから最も時間が経った状態から捨てられる",
@@ -30,8 +30,8 @@
         },
         "retract_on_evict": {
           "type": "boolean",
-          "description": "Retract the co-occurrence and popularity contribution of every state that ctx_buffer_size or max_contexts drops",
-          "description_ja": "ctx_buffer_size または max_contexts によって捨てられる状態の、共起と人気への寄与を取り消す",
+          "description": "Retract the co-occurrence and popularity contribution of every state that context_buffer_size or max_contexts drops",
+          "description_ja": "context_buffer_size または max_contexts によって捨てられる状態の、共起と人気への寄与を取り消す",
           "default": false
         },
         "max_neighbors_per_item": {
@@ -57,7 +57,7 @@
           "minimum": 0,
           "maximum": 86400
         },
-        "decay_alpha": {
+        "decay_factor": {
           "type": "number",
           "description": "Decay factor",
           "description_ja": "減衰係数",
@@ -124,7 +124,7 @@
       "description_ja": "ベクトルストアの設定",
       "additionalProperties": false,
       "properties": {
-        "default_dimension": {
+        "index_presize_dimension": {
           "type": "integer",
           "description": "Dimension the ANN index is pre-sized for; the first stored vector fixes the dimension the store accepts",
           "description_ja": "ANN 索引を事前に確保する次元数。ストアが受け付ける次元は最初に保存されたベクトルで決まる",
@@ -167,7 +167,7 @@
           "minimum": 1,
           "maximum": 10000
         },
-        "fusion_alpha": {
+        "fusion_vector_weight": {
           "type": "number",
           "description": "Weight for the vector-similarity component in fusion mode",
           "description_ja": "fusion モードにおけるベクトル類似度成分の重み",
@@ -175,7 +175,7 @@
           "minimum": 0.0,
           "maximum": 1.0
         },
-        "fusion_beta": {
+        "fusion_event_weight": {
           "type": "number",
           "description": "Weight for the co-occurrence component in fusion mode",
           "description_ja": "fusion モードにおける共起成分の重み",
@@ -190,12 +190,6 @@
           "default": 10000,
           "minimum": 0,
           "maximum": 2147483647
-        },
-        "ivf_enabled": {
-          "type": "boolean",
-          "description": "Enable IVF (Inverted File) approximate nearest neighbor search",
-          "description_ja": "IVF（Inverted File）近似最近傍検索を有効にする",
-          "default": false
         },
         "ivf_nlist": {
           "type": "integer",
@@ -235,7 +229,7 @@
           "description_ja": "アイテムの成熟度に基づく適応的な fusion 重み計算を有効にする",
           "default": false
         },
-        "adaptive_min_alpha": {
+        "adaptive_min_vector_weight": {
           "type": "number",
           "description": "Minimum vector weight, used for mature items with many co-occurrences",
           "description_ja": "共起が多い成熟したアイテムに対するベクトル重みの下限",
@@ -243,7 +237,7 @@
           "minimum": 0.0,
           "maximum": 1.0
         },
-        "adaptive_max_alpha": {
+        "adaptive_max_vector_weight": {
           "type": "number",
           "description": "Maximum vector weight, used for new items with few co-occurrences",
           "description_ja": "共起が少ない新しいアイテムに対するベクトル重みの上限",
@@ -388,7 +382,7 @@
           "minimum": 1,
           "maximum": 3600
         },
-        "recv_buffer_size": {
+        "recv_buffer_bytes": {
           "type": "integer",
           "description": "TCP receive buffer size in bytes",
           "description_ja": "TCP 受信バッファサイズ（バイト）",
@@ -396,7 +390,7 @@
           "minimum": 1024,
           "maximum": 1048576
         },
-        "send_buffer_size": {
+        "send_buffer_bytes": {
           "type": "integer",
           "description": "TCP send buffer size in bytes",
           "description_ja": "TCP 送信バッファサイズ（バイト）",
@@ -404,7 +398,7 @@
           "minimum": 1024,
           "maximum": 16777216
         },
-        "max_query_length": {
+        "max_query_bytes": {
           "type": "integer",
           "description": "Maximum bytes accepted for a single request",
           "description_ja": "リクエスト 1 件あたりの最大バイト数",
@@ -442,7 +436,7 @@
           "description_ja": "TCP サーバーの設定",
           "additionalProperties": false,
           "properties": {
-            "enable": {
+            "enabled": {
               "type": "boolean",
               "description": "Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled)",
               "description_ja": "TCP の受け口を有効にする（TCP・HTTP・Unix ソケットのうち少なくとも 1 つを有効にする）",
@@ -470,7 +464,7 @@
           "description_ja": "HTTP サーバーの設定",
           "additionalProperties": false,
           "properties": {
-            "enable": {
+            "enabled": {
               "type": "boolean",
               "description": "Enable HTTP server",
               "description_ja": "HTTP サーバーを有効にする",
@@ -490,7 +484,7 @@
               "minimum": 1,
               "maximum": 65535
             },
-            "enable_cors": {
+            "cors_enabled": {
               "type": "boolean",
               "description": "Enable CORS headers",
               "description_ja": "CORS ヘッダを有効にする",
@@ -532,7 +526,7 @@
           "description_ja": "レート制限の設定（トークンバケット方式）",
           "additionalProperties": false,
           "properties": {
-            "enable": {
+            "enabled": {
               "type": "boolean",
               "description": "Enable rate limiting",
               "description_ja": "レート制限を有効にする",
@@ -657,7 +651,7 @@
           "default": 10.0,
           "minimum": 0.0
         },
-        "ttl_seconds": {
+        "ttl_sec": {
           "type": "integer",
           "description": "Cache entry TTL (seconds, 0 = no TTL); the maximum is the range of the type it is read into, not a tuning limit",
           "description_ja": "キャッシュエントリの TTL（秒、0 = TTL なし）。上限は読み込み先の型の範囲であり、チューニング上の制限ではない",
@@ -713,7 +707,7 @@
           "description_ja": "WAL セグメントファイルを置くディレクトリ",
           "default": "/var/lib/nvecd/wal"
         },
-        "max_file_size": {
+        "max_file_size_bytes": {
           "type": "integer",
           "description": "Maximum size per WAL file in bytes; the maximum is the largest integer the configuration reader carries, not a tuning limit",
           "description_ja": "WAL ファイル 1 本あたりの最大サイズ（バイト）。上限は設定リーダーが扱える最大の整数であり、チューニング上の制限ではない",
@@ -755,7 +749,7 @@
           "description_ja": "レプリカが接続してくるレプリケーションの待受",
           "additionalProperties": false,
           "properties": {
-            "enable": {
+            "enabled": {
               "type": "boolean",
               "description": "Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role",
               "description_ja": "レプリケーションの待受を開く。wal.enabled と wal.include_vectors が true で、initial_role を明示していることが必要",
@@ -793,8 +787,8 @@
         },
         "wal_retain_mb": {
           "type": "integer",
-          "description": "WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enable is true; changeable at runtime",
-          "description_ja": "再接続したレプリカが全同期なしで追いつけるよう、スナップショットの checkpoint より前の WAL をディスクに残す量（MiB、0 = 残さない）。listen.enable が true のときだけ使う。実行時に変更できる",
+          "description": "WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enabled is true; changeable at runtime",
+          "description_ja": "再接続したレプリカが全同期なしで追いつけるよう、スナップショットの checkpoint より前の WAL をディスクに残す量（MiB、0 = 残さない）。listen.enabled が true のときだけ使う。実行時に変更できる",
           "default": 1024,
           "minimum": 0,
           "maximum": 1048576
@@ -809,8 +803,8 @@
         },
         "initial_role": {
           "type": "string",
-          "description": "Role taken when no replication state file exists yet; required when listen.enable is true",
-          "description_ja": "レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enable が true のときは必須",
+          "description": "Role taken when no replication state file exists yet; required when listen.enabled is true",
+          "description_ja": "レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enabled が true のときは必須",
           "default": "primary",
           "enum": [
             "primary",

@@ -47,8 +47,8 @@ constexpr size_t kReplicationConnectionBudget = 16;
 /// Listener settings every listener shares.
 ServerConfig BaseServerConfig(const config::Config& config) {
   ServerConfig server_config;
-  server_config.recv_buffer_size = config.perf.recv_buffer_size;
-  server_config.send_buffer_size = config.perf.send_buffer_size;
+  server_config.recv_buffer_size = config.perf.recv_buffer_bytes;
+  server_config.send_buffer_size = config.perf.send_buffer_bytes;
   return server_config;
 }
 
@@ -133,8 +133,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
   auto register_connection = [this](int client_fd) {
     IOConfig io_config;
-    io_config.max_query_length = static_cast<size_t>(config_.perf.max_query_length);
-    io_config.max_accumulated_bytes = static_cast<size_t>(config_.perf.max_query_length) * 2;
+    io_config.max_query_length = static_cast<size_t>(config_.perf.max_query_bytes);
+    io_config.max_accumulated_bytes = static_cast<size_t>(config_.perf.max_query_bytes) * 2;
     // Increment before Register: the event loop may close a peer immediately
     // after registration and invoke the close callback on another thread.
     stats_.total_connections.fetch_add(1, std::memory_order_relaxed);
@@ -152,7 +152,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
   };
 
   // The ACL covers the TCP and HTTP listeners; the Unix socket relies on filesystem permissions.
-  if ((config_.api.tcp.enable || config_.api.http.enable) && config_.network.allow_cidrs.empty()) {
+  if ((config_.api.tcp.enabled || config_.api.http.enabled) && config_.network.allow_cidrs.empty()) {
     utils::StructuredLog()
         .Event("network_acl_empty")
         .Field("action", "all connections will be DENIED by default")
@@ -164,7 +164,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
   auto connection_budget =
       std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(0, config_.perf.max_connections)));
 
-  if (config_.api.tcp.enable) {
+  if (config_.api.tcp.enabled) {
     ServerConfig server_config = BaseServerConfig(config_);
     server_config.host = config_.api.tcp.bind;
     server_config.port = static_cast<uint16_t>(config_.api.tcp.port);
@@ -185,7 +185,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     }
     spdlog::info("nvecd server started on {}:{}", config_.api.tcp.bind, acceptor_->GetPort());
   } else {
-    spdlog::info("TCP listener disabled (api.tcp.enable = false)");
+    spdlog::info("TCP listener disabled (api.tcp.enabled = false)");
   }
 
   running_.store(true);
@@ -216,13 +216,13 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
   spdlog::info("Ready to accept connections");
 
   // Start HTTP server if enabled
-  if (config_.api.http.enable) {
+  if (config_.api.http.enabled) {
     HttpServerConfig http_config;
     http_config.bind = config_.api.http.bind;
     http_config.port = config_.api.http.port;
     http_config.read_timeout_sec = config_.api.http.timeout_sec;
     http_config.write_timeout_sec = config_.api.http.timeout_sec;
-    http_config.enable_cors = config_.api.http.enable_cors;
+    http_config.enable_cors = config_.api.http.cors_enabled;
     http_config.cors_allow_origin = config_.api.http.cors_allow_origin;
     http_config.allow_cidrs = config_.network.allow_cidrs;
     http_config.monitoring_allow_cidrs = config_.network.monitoring_allow_cidrs;
@@ -233,8 +233,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     const int queued_connections = std::max(1, config_.perf.max_connections - worker_threads);
     http_config.max_queued_connections = static_cast<size_t>(queued_connections);
     // Apply the same per-request query-length budget to HTTP and TCP.
-    if (config_.perf.max_query_length > 0) {
-      http_config.max_payload_bytes = static_cast<size_t>(config_.perf.max_query_length);
+    if (config_.perf.max_query_bytes > 0) {
+      http_config.max_payload_bytes = static_cast<size_t>(config_.perf.max_query_bytes);
     }
 
     http_server_ =
@@ -408,7 +408,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
   // Create EventStore
   event_store_ = std::make_unique<events::EventStore>(config_.events);
-  spdlog::info("EventStore initialized (buffer_size={})", config_.events.ctx_buffer_size);
+  spdlog::info("EventStore initialized (context_buffer_size={})", config_.events.context_buffer_size);
 
   // Create CoOccurrenceIndex with the pruning policy configured alongside
   // the event store. Keeping this wiring here makes the YAML settings apply
@@ -418,7 +418,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
   // Create VectorStore
   vector_store_ = std::make_unique<vectors::VectorStore>(config_.vectors);
-  spdlog::info("VectorStore initialized (default_dimension={})", config_.vectors.default_dimension);
+  spdlog::info("VectorStore initialized (index_presize_dimension={})", config_.vectors.index_presize_dimension);
 
   // Create MetadataStore
   metadata_store_ = std::make_unique<vectors::MetadataStore>();
@@ -428,19 +428,19 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   similarity_engine_ =
       std::make_unique<similarity::SimilarityEngine>(event_store_.get(), co_index_.get(), vector_store_.get(),
                                                      config_.similarity, config_.vectors, metadata_store_.get());
-  spdlog::info("SimilarityEngine initialized (fusion: alpha={}, beta={})", config_.similarity.fusion_alpha,
-               config_.similarity.fusion_beta);
+  spdlog::info("SimilarityEngine initialized (fusion: vector_weight={}, event_weight={})",
+               config_.similarity.fusion_vector_weight, config_.similarity.fusion_event_weight);
 
   // The controller owns a cache instance for the full server lifetime. A
   // disabled cache is retained but unpublished, so runtime re-enable is always
   // effective and keeps one source of truth across all control surfaces.
   cache_controller_ = std::make_unique<cache::SimilarityCacheController>(
-      config_.cache.max_memory_bytes, config_.cache.min_query_cost_ms, config_.cache.ttl_seconds,
+      config_.cache.max_memory_bytes, config_.cache.min_query_cost_ms, config_.cache.ttl_sec,
       config_.cache.compression_enabled, static_cast<size_t>(config_.cache.eviction_batch_size), config_.cache.enabled,
       &handler_ctx_.cache);
   spdlog::info("SimilarityCache initialized (enabled={}, max_memory={}MB, min_cost={}ms, ttl={}s)",
                config_.cache.enabled, config_.cache.max_memory_bytes / config::defaults::kBytesPerMB,
-               config_.cache.min_query_cost_ms, config_.cache.ttl_seconds);
+               config_.cache.min_query_cost_ms, config_.cache.ttl_sec);
 
   // Create RuntimeVariableManager
   auto variable_mgr_result = config::RuntimeVariableManager::Create(config_);
@@ -578,7 +578,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     // 2. Open the WAL (recovers CurrentSequence from existing files).
     storage::WriteAheadLog::Config wal_config;
     wal_config.directory = config_.wal.dir;
-    wal_config.max_file_size = config_.wal.max_file_size;
+    wal_config.max_file_size = config_.wal.max_file_size_bytes;
     wal_config.sync_on_write = config_.wal.sync_on_write;
     wal_config.sync_interval_ms = config_.wal.sync_interval_ms;
 
@@ -615,7 +615,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     handler_ctx_.wal = &wal_;
     fork_writer_->SetWal(&wal_);
     // Replicas that fall behind resume from the WAL kept past the checkpoint.
-    if (config_.replication.listen.enable) {
+    if (config_.replication.listen.enabled) {
       wal_.SetRetainBytes(config_.replication.wal_retain_mb * config::defaults::kBytesPerMB);
     }
     spdlog::info("WAL enabled (dir={}, current_sequence={})", config_.wal.dir, wal_.CurrentSequence());
@@ -646,7 +646,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
   // Create and start DecayScheduler. The sweep runs even when decay is disabled.
   decay_scheduler_ = std::make_unique<DecayScheduler>(
-      co_index_.get(), static_cast<int>(config_.events.decay_interval_sec), config_.events.decay_alpha,
+      co_index_.get(), static_cast<int>(config_.events.decay_interval_sec), config_.events.decay_factor,
       [this](double alpha, uint64_t decay_time_sec) -> utils::Expected<void, utils::Error> {
         {
           auto snapshot_access = handler_ctx_.snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
@@ -701,7 +701,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   decay_scheduler_->Start();
 
   // Create RateLimiter if enabled
-  if (config_.api.rate_limiting.enable) {
+  if (config_.api.rate_limiting.enabled) {
     rate_limiter_ =
         std::make_unique<RateLimiter>(config_.api.rate_limiting.capacity, config_.api.rate_limiting.refill_rate,
                                       config_.api.rate_limiting.max_clients);
@@ -742,7 +742,7 @@ utils::Expected<void, utils::Error> NvecdServer::OpenReplicationManager() {
 utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
   const auto& replication = config_.replication;
   // The listener is up before the manager starts so a replica's first HELLO carries the bound port.
-  if (replication.listen.enable) {
+  if (replication.listen.enabled) {
     ServerConfig listen_config = BaseServerConfig(config_);
     listen_config.host = replication.listen.bind;
     listen_config.port = static_cast<uint16_t>(replication.listen.port);
@@ -784,7 +784,7 @@ void NvecdServer::OnVariableChanged(const std::string& name, const std::string& 
     }
   } else if (name == "replication.wal_retain_mb") {
     // Retention is kept only for a node that serves replicas.
-    if (config_.replication.listen.enable && wal_.IsOpen()) {
+    if (config_.replication.listen.enabled && wal_.IsOpen()) {
       wal_.SetRetainBytes(std::stoull(value) * config::defaults::kBytesPerMB);
     }
   }

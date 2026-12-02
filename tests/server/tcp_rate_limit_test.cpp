@@ -43,11 +43,11 @@ TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
   config.events.decay_interval_sec = 0;
-  config.api.rate_limiting.enable = true;
+  config.api.rate_limiting.enabled = true;
   config.api.rate_limiting.capacity = 1;
   config.api.rate_limiting.refill_rate = 1;
   config.api.rate_limiting.max_clients = 10;

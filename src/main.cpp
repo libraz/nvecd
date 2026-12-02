@@ -109,22 +109,22 @@ void PrintConfigSummary(const nvecd::config::Config& config) {
   std::cout << "Configuration file is valid\n";
   std::cout << "\nConfiguration summary:\n";
   std::cout << "  Events:\n";
-  std::cout << "    ctx_buffer_size: " << config.events.ctx_buffer_size << "\n";
+  std::cout << "    context_buffer_size: " << config.events.context_buffer_size << "\n";
   std::cout << "    decay_interval_sec: " << config.events.decay_interval_sec << "\n";
-  std::cout << "    decay_alpha: " << config.events.decay_alpha << "\n";
+  std::cout << "    decay_factor: " << config.events.decay_factor << "\n";
   std::cout << "  Vectors:\n";
-  std::cout << "    default_dimension: " << config.vectors.default_dimension << "\n";
+  std::cout << "    index_presize_dimension: " << config.vectors.index_presize_dimension << "\n";
   std::cout << "    distance_metric: " << config.vectors.distance_metric << "\n";
   std::cout << "  Similarity:\n";
   std::cout << "    default_top_k: " << config.similarity.default_top_k << "\n";
   std::cout << "    max_top_k: " << config.similarity.max_top_k << "\n";
-  std::cout << "    fusion_alpha: " << config.similarity.fusion_alpha << "\n";
-  std::cout << "    fusion_beta: " << config.similarity.fusion_beta << "\n";
+  std::cout << "    fusion_vector_weight: " << config.similarity.fusion_vector_weight << "\n";
+  std::cout << "    fusion_event_weight: " << config.similarity.fusion_event_weight << "\n";
   std::cout << "  API:\n";
-  std::cout << "    tcp.enable: " << (config.api.tcp.enable ? "true" : "false") << "\n";
+  std::cout << "    tcp.enabled: " << (config.api.tcp.enabled ? "true" : "false") << "\n";
   std::cout << "    tcp.bind: " << config.api.tcp.bind << "\n";
   std::cout << "    tcp.port: " << config.api.tcp.port << "\n";
-  std::cout << "    http.enable: " << (config.api.http.enable ? "true" : "false") << "\n";
+  std::cout << "    http.enabled: " << (config.api.http.enabled ? "true" : "false") << "\n";
   std::cout << "  Performance:\n";
   std::cout << "    thread_pool_size: " << config.perf.thread_pool_size << "\n";
   std::cout << "    max_connections: " << config.perf.max_connections << "\n";
@@ -245,7 +245,7 @@ int main(int argc, char* argv[]) {
   }
 
   spdlog::info("Server is running. Press Ctrl+C to stop.");
-  if (config.api.tcp.enable) {
+  if (config.api.tcp.enabled) {
     spdlog::info("Listening on {}:{}", config.api.tcp.bind, server.GetPort());
   }
 

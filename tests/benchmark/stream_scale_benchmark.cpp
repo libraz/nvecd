@@ -138,11 +138,11 @@ events::CoOccurrenceIndex::Config IndexConfig(uint32_t max_neighbors = kMaxNeigh
 config::EventsConfig StoreConfig(uint32_t ctx_buffer_size, uint32_t max_contexts,
                                  uint32_t max_neighbors = kMaxNeighbors, bool retract_on_evict = false) {
   config::EventsConfig config;
-  config.ctx_buffer_size = ctx_buffer_size;
+  config.context_buffer_size = ctx_buffer_size;
   config.max_contexts = max_contexts;
   config.retract_on_evict = retract_on_evict;
   config.max_neighbors_per_item = max_neighbors;
-  config.decay_alpha = kDecayAlpha;
+  config.decay_factor = kDecayAlpha;
   config.dedup_window_sec = 0;
   config.dedup_cache_size = 0;
   return config;

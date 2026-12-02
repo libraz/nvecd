@@ -35,18 +35,18 @@ replication:
   initial_role: primary          # replica on the second node
   password: "change-me"          # the same value on every node
   listen:
-    enable: true
+    enabled: true
     bind: 10.0.0.11              # this node's own address
     port: 11019
 ```
 
 `replication.listen.bind` defaults to `127.0.0.1`, which no other node can reach. The listener admits only peers in `network.allow_cidrs`, and an empty list admits none, so the other nodes' addresses must be in it.
 
-`initial_role` is read only on the first start, while `<wal.dir>/replication.state` does not exist. From then on the state file decides the role, and a role changes only through the `REPLICATION` commands below. With `listen.enable` true the configuration is refused at startup unless `initial_role` is written out and both WAL settings are true:
+`initial_role` is read only on the first start, while `<wal.dir>/replication.state` does not exist. From then on the state file decides the role, and a role changes only through the `REPLICATION` commands below. With `listen.enabled` true the configuration is refused at startup unless `initial_role` is written out and both WAL settings are true:
 
 ```text
-Failed to load config: replication.initial_role must be set when replication.listen.enable is true
-Failed to load config: replication.listen.enable requires wal.enabled and wal.include_vectors to be true
+Failed to load config: replication.initial_role must be set when replication.listen.enabled is true
+Failed to load config: replication.listen.enabled requires wal.enabled and wal.include_vectors to be true
 ```
 
 The node creates `wal.dir` itself. When it cannot, startup stops with `Failed to start server: Failed to create WAL directory <dir>: <reason>`.
@@ -86,7 +86,7 @@ It keeps the history in the state file and clears the source and any unfinished 
 
 ### A node with a WAL and no listener
 
-A node with the WAL and vector bodies on, but `replication.listen.enable` false, still accepts every `REPLICATION` command and can `FOLLOW` a primary. It accepts no replicas of its own and keeps no WAL for them, so `replication.wal_retain_mb` has no effect there. While such a node is a primary that has never followed anyone, it keeps its replication state in memory and writes no state file, and `replication_history_id` is empty. Its first `FOLLOW` writes the file.
+A node with the WAL and vector bodies on, but `replication.listen.enabled` false, still accepts every `REPLICATION` command and can `FOLLOW` a primary. It accepts no replicas of its own and keeps no WAL for them, so `replication.wal_retain_mb` has no effect there. While such a node is a primary that has never followed anyone, it keeps its replication state in memory and writes no state file, and `replication_history_id` is empty. Its first `FOLLOW` writes the file.
 
 A node without the WAL, or with `wal.include_vectors` false, cannot replicate. `REPLICATION STATUS` succeeds and reports a primary with no link and no replica lines, as `INFO` does; `FOLLOW`, `PROMOTE` and `HANDOVER` answer `ERROR CONFLICT replication is not enabled`.
 
@@ -96,7 +96,7 @@ A node without the WAL, or with `wal.include_vectors` false, cannot replicate. `
 
 A replica that reconnects after a restart or a network break continues from where it stopped when the primary still holds the next record in a WAL segment. Otherwise it is sent a full sync. Two settings on the primary decide how long that stays possible:
 
-- **`replication.wal_retain_mb`** (default 1024) keeps that much WAL on disk past each snapshot checkpoint, so a replica that was away briefly continues instead of taking a snapshot. It applies only while `listen.enable` is true. The newest segment is never deleted.
+- **`replication.wal_retain_mb`** (default 1024) keeps that much WAL on disk past each snapshot checkpoint, so a replica that was away briefly continues instead of taking a snapshot. It applies only while `listen.enabled` is true. The newest segment is never deleted.
 - **`replication.max_lag_mb`** (default 4096, 0 = unlimited) bounds how much WAL one connected replica may hold back from truncation. A replica that falls further behind is disconnected and continues or takes a full sync when it reconnects.
 
 Both can be changed at runtime with `SET`. A full sync reuses the primary's newest snapshot when the WAL written since it is small enough: at most half of `max_lag_mb`, or `wal_retain_mb` when `max_lag_mb` is 0. Otherwise, or when there is no snapshot to reuse, the primary takes a fresh one first.
@@ -296,7 +296,7 @@ Two health endpoints serve routing:
 
 ### Event settings must match
 
-A replicated event record is applied with the replica's own `events` settings. When these differ between nodes, the same records produce different co-occurrence scores. The nodes compare a fingerprint of the settings that change what applying a record does: `ctx_buffer_size`, `max_contexts`, `retract_on_evict`, `max_neighbors_per_item`, `min_support`, `temporal_cooccurrence`, `temporal_half_life_sec`, `negative_signals` and `negative_weight`. A difference does not stop replication. Both nodes log `replication_config_mismatch` and report `replication_config_mismatch: 1`. On the primary it clears when that replica disconnects; on the replica, when a reconnect finds the settings equal or the replica stops following.
+A replicated event record is applied with the replica's own `events` settings. When these differ between nodes, the same records produce different co-occurrence scores. The nodes compare a fingerprint of the settings that change what applying a record does: `context_buffer_size`, `max_contexts`, `retract_on_evict`, `max_neighbors_per_item`, `min_support`, `temporal_cooccurrence`, `temporal_half_life_sec`, `negative_signals` and `negative_weight`. A difference does not stop replication. Both nodes log `replication_config_mismatch` and report `replication_config_mismatch: 1`. On the primary it clears when that replica disconnects; on the replica, when a reconnect finds the settings equal or the replica stops following.
 
 ## When the link fails
 

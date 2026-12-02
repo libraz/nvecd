@@ -123,10 +123,10 @@ TEST(NvecdCliTest, OneShotSecretAuthAndCommandUseOneConnection) {
 
   nvecd::config::Config config;
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.security.requirepass = "correct-password";
   config.network.allow_cidrs = {"127.0.0.1/32"};
-  config.vectors.default_dimension = 3;
+  config.vectors.index_presize_dimension = 3;
   config.snapshot.dir = directory;
   config.snapshot.mode = "lock";
 
@@ -473,9 +473,9 @@ TEST(NvecdCliTest, HostOptionAcceptsAHostnameAndNamesAResolutionFailure) {
 
   nvecd::config::Config config;
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
-  config.vectors.default_dimension = 3;
+  config.vectors.index_presize_dimension = 3;
   config.snapshot.dir = directory;
   config.snapshot.mode = "lock";
 

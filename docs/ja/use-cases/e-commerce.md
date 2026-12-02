@@ -26,11 +26,11 @@ nvecd は埋め込みを作りません。カタログがすでに使ってい�
 nvecd-cli -p 11017 VECSET lamp 0.82 0.31 0.11 0.05
 ```
 
-ストアは最初に受理したベクトルで次元を確定し、それ以降の `VECSET` はその幅に一致していなければなりません。`vectors.default_dimension` は幅を強制するのではなく ANN 索引を事前に確保するための値なので、最初のベクトルが 768 次元ならキーの値にかかわらず 768 次元の検索を扱います。このガイドの例は 1 行に収まるように 4 次元にしてあります。
+ストアは最初に受理したベクトルで次元を確定し、それ以降の `VECSET` はその幅に一致していなければなりません。`vectors.index_presize_dimension` は幅を強制するのではなく ANN 索引を事前に確保するための値なので、最初のベクトルが 768 次元ならキーの値にかかわらず 768 次元の検索を扱います。このガイドの例は 1 行に収まるように 4 次元にしてあります。
 
 `vectors.distance_metric` は近さの測り方を選びます。`cosine`（既定値）、`dot`、`l2` があります。エンコーダが学習した前提に合わせてください。
 
-HTTP なら同じ書き込みにメタデータを載せられるので、商品ごとの往復が 1 回で済みます。HTTP サーバーは既定で無効なので、`api.http.enable: true` にして有効化します。
+HTTP なら同じ書き込みにメタデータを載せられるので、商品ごとの往復が 1 回で済みます。HTTP サーバーは既定で無効なので、`api.http.enabled: true` にして有効化します。
 
 ```bash
 curl -s -X POST http://127.0.0.1:8080/vecset \
@@ -50,23 +50,23 @@ nvecd-cli -p 11017 METASET lamp category:lighting,in_stock:true
 
 ## 統合検索
 
-`mode=fusion` は 2 つの検索を走らせて統合します。それぞれの結果セットの中で最小最大正規化により `[0, 1]` に収めてから、`alpha × ベクトルのスコア + beta × イベントのスコア` として混ぜます。`alpha` と `beta` は、`similarity.fusion_alpha` と `similarity.fusion_beta` を合計が 1 になるよう比率を保って調整した値です。片側にしか候補がないときは、その側だけを正規化せず重み 1 で使います。
+`mode=fusion` は 2 つの検索を走らせて統合します。それぞれの結果セットの中で最小最大正規化により `[0, 1]` に収めてから、`vector_weight × ベクトルのスコア + event_weight × イベントのスコア` として混ぜます。`vector_weight` と `event_weight` は、`similarity.fusion_vector_weight` と `similarity.fusion_event_weight` を合計が 1 になるよう比率を保って調整した値です。片側にしか候補がないときは、その側だけを正規化せず重み 1 で使います。
 
 和集合をとる点が重要です。ベクトル検索はイベントの隣接ではなくストア全体を対象に走るので、一度も一緒に買われていない内容の近い商品も浮上できますし、ベクトルを持たないが一緒に買われた商品も同じように浮上できます。
 
 ## 適応的な統合
 
-固定の配分は成熟したカタログには合いますが、新規出品には合いません。昨日登録された商品には購買履歴がほとんどありません。まったくなければベクトル側だけが使われますが、一緒に買われた記録が少しでもできると、固定の `beta` はそのまばらなイベントのスコアに、成熟した商品と同じ割合を配分します。
+固定の配分は成熟したカタログには合いますが、新規出品には合いません。昨日登録された商品には購買履歴がほとんどありません。まったくなければベクトル側だけが使われますが、一緒に買われた記録が少しでもできると、固定の `event_weight` はそのまばらなイベントのスコアに、成熟した商品と同じ割合を配分します。
 
 `similarity.adaptive_fusion` を有効にすると、配分は検索対象のアイテムが実際に持つイベントの量に追随します。重みはアイテムの共起隣接数から補間されます。
 
 ```text
 ratio = min(1, 隣接数 / adaptive_maturity_threshold)
-alpha = adaptive_max_alpha - ratio × (adaptive_max_alpha - adaptive_min_alpha)
-beta  = 1 - alpha
+vector_weight = adaptive_max_vector_weight - ratio × (adaptive_max_vector_weight - adaptive_min_vector_weight)
+event_weight  = 1 - vector_weight
 ```
 
-新しいアイテムは `adaptive_max_alpha` の近くに位置して主にベクトルで順位づけられ、十分に観測されたアイテムは `adaptive_min_alpha` に近づいて主に行動で順位づけられます。隣接数は切り詰められた結果リストではなく共起索引から直接読むので、`top_k` が小さいせいで成熟したアイテムが新しく見えることはありません。
+新しいアイテムは `adaptive_max_vector_weight` の近くに位置して主にベクトルで順位づけられ、十分に観測されたアイテムは `adaptive_min_vector_weight` に近づいて主に行動で順位づけられます。隣接数は切り詰められた結果リストではなく共起索引から直接読むので、`top_k` が小さいせいで成熟したアイテムが新しく見えることはありません。
 
 検索ごとに `adaptive=on` と `adaptive=off` で設定値を上書きできます。
 
@@ -74,20 +74,20 @@ beta  = 1 - alpha
 
 ```yaml
 events:
-  ctx_buffer_size: 100
+  context_buffer_size: 100
   decay_interval_sec: 86400
-  decay_alpha: 0.98
+  decay_factor: 0.98
 
 vectors:
-  default_dimension: 768
+  index_presize_dimension: 768
   distance_metric: "cosine"
 
 similarity:
-  fusion_alpha: 0.6
-  fusion_beta: 0.4
+  fusion_vector_weight: 0.6
+  fusion_event_weight: 0.4
   adaptive_fusion: true
-  adaptive_min_alpha: 0.2
-  adaptive_max_alpha: 0.9
+  adaptive_min_vector_weight: 0.2
+  adaptive_max_vector_weight: 0.9
   adaptive_maturity_threshold: 50
 ```
 
@@ -149,7 +149,7 @@ nvecd-cli -p 11017 SIM lamp 5 mode=fusion
 3) desk (score: 0)
 ```
 
-`lamp` の共起隣接は 2 件で、成熟のしきい値は 50 なので、比は `0.04` になり `alpha` は `0.872` に落ち着きます。同じ検索を固定の重みで走らせると、その効果がわかります。
+`lamp` の共起隣接は 2 件で、成熟のしきい値は 50 なので、比は `0.04` になり `vector_weight` は `0.872` に落ち着きます。同じ検索を固定の重みで走らせると、その効果がわかります。
 
 ```bash
 nvecd-cli -p 11017 SIM lamp 5 mode=fusion adaptive=off

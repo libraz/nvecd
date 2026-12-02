@@ -78,7 +78,7 @@ class ReplicationE2ETest : public ReplicationFixture {
     const size_t replica = AddNode(NodeRole::kReplica);
     for (const size_t index : {primary, replica}) {
       Node(index).config.events.decay_interval_sec = 1;
-      Node(index).config.events.decay_alpha = 0.5;
+      Node(index).config.events.decay_factor = 0.5;
     }
     if (auto ok = StartNode(primary); !ok) {
       return ok;

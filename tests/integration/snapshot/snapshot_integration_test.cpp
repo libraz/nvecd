@@ -69,16 +69,16 @@ class SnapshotIntegrationTest : public ::testing::Test {
     config_.snapshot.dir = test_dir_.string();
     config_.snapshot.mode = "lock";  // Use synchronous mode for test determinism
 
-    config_.events.ctx_buffer_size = 100;
-    config_.events.decay_alpha = 0.95;
+    config_.events.context_buffer_size = 100;
+    config_.events.decay_factor = 0.95;
     config_.events.decay_interval_sec = 300;
 
-    config_.vectors.default_dimension = 128;
+    config_.vectors.index_presize_dimension = 128;
 
     config_.similarity.default_top_k = 10;
     config_.similarity.max_top_k = 100;
-    config_.similarity.fusion_alpha = 0.5;
-    config_.similarity.fusion_beta = 0.5;
+    config_.similarity.fusion_vector_weight = 0.5;
+    config_.similarity.fusion_event_weight = 0.5;
 
     // Create and start server
     server_ = std::make_unique<NvecdServer>(config_);

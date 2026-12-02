@@ -576,7 +576,7 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
     const std::vector<std::vector<uint32_t>>& truth = exact.truth;
 
     config::VectorsConfig vectors_config;
-    vectors_config.default_dimension = dim;
+    vectors_config.index_presize_dimension = dim;
     vectors_config.distance_metric = "cosine";
 
     config::SimilarityConfig base_config;

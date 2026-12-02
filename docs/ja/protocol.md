@@ -4,7 +4,7 @@ nvecd は TCP ポート上で行区切りのテキストプロトコルを提供
 
 ## 接続する
 
-TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`（既定値 `11017`）にバインドします。`api.tcp.enable: false` にするとリスナーを作りません。その場合の入口は Unix ソケットか HTTP サーバーです。TCP、HTTP、Unix ソケットをすべて無効にした設定は拒否されます。`network.allow_cidrs` に一致しないアドレスからの接続は応答を返さず切断され、`network.allow_cidrs` が空の場合はすべてのアドレスを拒否するため、到達可能な構成では最低ひとつの CIDR を列挙します。空のリストは起動時に警告 `network_acl_empty` として 1 回ログに出力され、拒否した接続のログには理由 `allow_cidrs_empty` が付きます。[configuration.md](./configuration.md) を参照してください。
+TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`（既定値 `11017`）にバインドします。`api.tcp.enabled: false` にするとリスナーを作りません。その場合の入口は Unix ソケットか HTTP サーバーです。TCP、HTTP、Unix ソケットをすべて無効にした設定は拒否されます。`network.allow_cidrs` に一致しないアドレスからの接続は応答を返さず切断され、`network.allow_cidrs` が空の場合はすべてのアドレスを拒否するため、到達可能な構成では最低ひとつの CIDR を列挙します。空のリストは起動時に警告 `network_acl_empty` として 1 回ログに出力され、拒否した接続のログには理由 `allow_cidrs_empty` が付きます。[configuration.md](./configuration.md) を参照してください。
 
 行単位で扱えるクライアントであれば何でも使えます。`nc` の場合は次のようになります。
 
@@ -47,7 +47,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 オプション名、真偽値の綴り、列挙値（`mode=`、`fusion_method=`、`events_norm=`）は ASCII の大文字と小文字を区別しないため、`MODE=EVENTS` や `explain=On` も受け付けます。アイテム ID、コンテキスト ID、メタデータのキーと値、フィルタのフィールドと値は区別します。拒否した値は、クライアントが書いた綴りのままエラー文に出ます。`MODE=Vectorz` への応答は `Invalid mode value: Vectorz (must be events, vectors or fusion)` です。値を二重引用符で囲める 3 か所は [引用符](#引用符) を参照してください。
 
-`performance.max_query_length`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
+`performance.max_query_bytes`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
 
 応答の枠は 1 行目だけで決まります。1 行目が次の表にある応答は、ちょうど `END` だけの行が現れるまで続きます。`END` という名前のアイテムの結果行 `END 0.5` のように、`END` で始まるだけの行では終わりません。
 
@@ -148,7 +148,7 @@ OK EVENT
 | `SET n` | `n` |
 | `DEL` | 0。アイテムは「見た」扱いのままコンテキストに残り、信号は持たない |
 
-状態をまったく変えないイベント（スコアが同じで、タイムスタンプが保存済みの値以前）は、重複と同じように `OK EVENT` で応答され、WAL に書かれず、共起にも人気にも影響しません。したがって、同じ `timestamp=` を付けた `SET` や `DEL` の再送は冪等です。スコアが同じでタイムスタンプが新しいイベントは、`timestamp=` を省略した場合も含めて、状態の新しさだけを更新します。`events.ctx_buffer_size` は、コンテキストが保持する相異なるアイテムの数です。それぞれの遷移が共起グラフと人気に何をするかは [events-and-co-occurrence.md](./events-and-co-occurrence.md) で説明します。
+状態をまったく変えないイベント（スコアが同じで、タイムスタンプが保存済みの値以前）は、重複と同じように `OK EVENT` で応答され、WAL に書かれず、共起にも人気にも影響しません。したがって、同じ `timestamp=` を付けた `SET` や `DEL` の再送は冪等です。スコアが同じでタイムスタンプが新しいイベントは、`timestamp=` を省略した場合も含めて、状態の新しさだけを更新します。`events.context_buffer_size` は、コンテキストが保持する相異なるアイテムの数です。それぞれの遷移が共起グラフと人気に何をするかは [events-and-co-occurrence.md](./events-and-co-occurrence.md) で説明します。
 
 2 つの識別子はどちらも検証されます。空であってはならず、`0x20` 以下のバイトと `0x7F` の削除バイトを含んでもなりません。ID にそうしたバイトが入ると、ある取り込み面が別の面のフレーミングを壊せてしまうためです。`0x80` 以上のバイトはそのまま通すので、マルチバイトの UTF-8 識別子は使えます。空白区切りのコマンドではどちらの違反も送れないため、これらの拒否に届くのは JSON 面からです。
 
@@ -160,7 +160,7 @@ OK EVENT
 VECSET <id> <f1> <f2> ... <fN>
 ```
 
-`<id>` のベクトルを登録または置換します。次元は浮動小数点トークンの個数から決まり、ストアがすでに使っている次元と一致しなければなりません。その次元は最初に保存されたベクトルが確定させ、`vectors.default_dimension` は ANN 索引の事前サイズを決めるだけです。
+`<id>` のベクトルを登録または置換します。次元は浮動小数点トークンの個数から決まり、ストアがすでに使っている次元と一致しなければなりません。その次元は最初に保存されたベクトルが確定させ、`vectors.index_presize_dimension` は ANN 索引の事前サイズを決めるだけです。
 
 `<id>` は `EVENT` のアイテム ID と同じ識別子の規則に従います。空白区切りのコマンドでは違反を送れないため、拒否に届くのは JSON 面からで、そこでは 400 になり、何も保存もログ記録もされません。
 
@@ -275,7 +275,7 @@ OK CTXDEL
 
 応答は、サーバーがそのコンテキストを知っていたかどうかに関係なく同じです。未知のコンテキストは WAL に書かれないので、`CTXDEL` を繰り返しても何も起きません。既知のコンテキストは適用の前に WAL に記録され、そのコンテキストが持っていたアイテムのキャッシュ済みの結果は無効になります。`CTXDEL` は書き込みコマンドで、書き込み権限が必要です。`lock` モードの保存がストアを掴んでいる間は拒否されます。
 
-引かれるのは、コンテキストの状態表がまだ保持している分です。`events.ctx_buffer_size` や `events.max_contexts` で捨てられた状態、`events.max_neighbors_per_item` や `events.min_support` で刈られたペア、負のシグナル、古い形式のスナップショットから読み込んだ値は、正確には取り消せません。該当するものは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に挙げています。コストはコンテキストの状態数の 2 乗で増え、状態が 100 件なら約 5,000 ペア、上限の 10,000 件なら約 5,000 万ペアです。実行中はほかの書き込みが待たされます。HTTP の形は `POST /ctxdel` です。
+引かれるのは、コンテキストの状態表がまだ保持している分です。`events.context_buffer_size` や `events.max_contexts` で捨てられた状態、`events.max_neighbors_per_item` や `events.min_support` で刈られたペア、負のシグナル、古い形式のスナップショットから読み込んだ値は、正確には取り消せません。該当するものは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に挙げています。コストはコンテキストの状態数の 2 乗で増え、状態が 100 件なら約 5,000 ペア、上限の 10,000 件なら約 5,000 万ペアです。実行中はほかの書き込みが待たされます。HTTP の形は `POST /ctxdel` です。
 
 ## 読み取りコマンド
 
@@ -299,7 +299,7 @@ END
 
 読み取りは何も変えません。並び順は動かず、WAL には書かれず、クエリキャッシュを通らず、イベントとしても数えられません。コマンドグループは `ctxget` で、`INFO` と `/metrics` が報告します。スナップショットの読み込みの反映中は、検索コマンドと同じく `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の形は `GET /ctxget` です。
 
-件数を見れば、コンテキストが満杯かどうかが分かります。`events.ctx_buffer_size` 件の状態を持つコンテキストは、新しいアイテムのイベントごとに状態を 1 件押し出します。
+件数を見れば、コンテキストが満杯かどうかが分かります。`events.context_buffer_size` 件の状態を持つコンテキストは、新しいアイテムのイベントごとに状態を 1 件押し出します。
 
 ## 検索コマンド
 
@@ -505,13 +505,13 @@ gasket 180.0000
 END
 ```
 
-人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、スコアが `1e-6` 以下になったアイテムは外れます。`events.decay_interval_sec: 0` ではスコアは古びません。刈り込みは人気に影響しません。どのコンテキストでも正のスコアを持たないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
+人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_factor` を掛け、スコアが `1e-6` 以下になったアイテムは外れます。`events.decay_interval_sec: 0` ではスコアは古びません。刈り込みは人気に影響しません。どのコンテキストでも正のスコアを持たないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
 
 `TOP` は `min_score=`、`mode=`、`adaptive=` を取らず、これらには `Invalid TOP option: <token>` を返します。`explain=` は `explain option is not supported` で拒否します。結果はキャッシュされません。
 
 ### `exclude=`
 
-`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。空の並び、つまり等号の後ろに何も書かない `exclude=` は何も除外せず、オプションを付けない要求と同じに扱われます。空の要素は含められません。`a||b`、先頭の `|`、末尾の `|` は `exclude contains an empty ID` で、`exclude=""` も同じです。ID は最大 10000 個で、重複をまとめる前の個数で数えます。`|`、空白、`"` を含む ID は [引用符](#引用符) で囲んで書きます。`exclude="a|b"|c` は `a|b` と `c` の 2 つの ID を除外します。HTTP 面はこの並びを JSON 配列で受け取るため、個数の制約はありません。要求全体は引き続き `performance.max_query_length` で制限されるので、ID がとても長ければ、個数より先にその上限に達します。
+`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。空の並び、つまり等号の後ろに何も書かない `exclude=` は何も除外せず、オプションを付けない要求と同じに扱われます。空の要素は含められません。`a||b`、先頭の `|`、末尾の `|` は `exclude contains an empty ID` で、`exclude=""` も同じです。ID は最大 10000 個で、重複をまとめる前の個数で数えます。`|`、空白、`"` を含む ID は [引用符](#引用符) で囲んで書きます。`exclude="a|b"|c` は `a|b` と `c` の 2 つの ID を除外します。HTTP 面はこの並びを JSON 配列で受け取るため、個数の制約はありません。要求全体は引き続き `performance.max_query_bytes` で制限されるので、ID がとても長ければ、個数より先にその上限に達します。
 
 空でない `exclude=` を付けた `SIM` と `SIMV` は、クエリキャッシュを読みも書きもしません。
 
@@ -756,7 +756,7 @@ END
 | `cooccurrence_sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
 | `cooccurrence_sweep_removed` | 掃除が消した辺の数 |
 | `contexts_evicted` | `events.max_contexts` で追い出したコンテキストの数 |
-| `context_states_evicted` | `events.ctx_buffer_size` で捨てた状態の数 |
+| `context_states_evicted` | `events.context_buffer_size` で捨てた状態の数 |
 | `snapshot_last_size_bytes` | 直近に成功したスナップショットの大きさ。まだなければ 0 |
 | `snapshot_last_duration_ms` | そのスナップショットにかかった時間 |
 
@@ -799,7 +799,7 @@ enabled: true
 eviction_batch_size: 10
 max_memory_mb: 32
 min_query_cost_ms: 10.0
-ttl_seconds: 3600
+ttl_sec: 3600
 END
 ```
 
@@ -942,7 +942,7 @@ cache_entries: 0
 cache_memory_bytes: 0
 cache_memory_mb: 0.00
 min_query_cost_ms: 10.00
-ttl_seconds: 3600
+ttl_sec: 3600
 compression_enabled: 1
 eviction_batch_size: 10
 max_memory_mb: 32
@@ -1006,10 +1006,10 @@ GET <variable>
 SHOW VARIABLES [LIKE <pattern>]
 ```
 
-`SET` は `OK SET` を返し、`GET` はその変数 1 行だけの `SHOW VARIABLES` 形式の応答を返します。変更可能な変数は `logging.level`、`logging.json`、`cache.enabled`、`cache.min_query_cost_ms`、`cache.ttl_seconds`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の 8 つだけで、既知のその他の変数は読み取れますが書き込みは拒否されます。未知の変数への `GET` と `SET` は `ERROR NOTFOUND` を返します。
+`SET` は `OK SET` を返し、`GET` はその変数 1 行だけの `SHOW VARIABLES` 形式の応答を返します。変更可能な変数は `logging.level`、`logging.json`、`cache.enabled`、`cache.min_query_cost_ms`、`cache.ttl_sec`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の 8 つだけで、既知のその他の変数は読み取れますが書き込みは拒否されます。未知の変数への `GET` と `SET` は `ERROR NOTFOUND` を返します。
 
 ```text
-> SET cache.ttl_seconds 600
+> SET cache.ttl_sec 600
 OK SET
 
 > GET cache.enabled
@@ -1017,14 +1017,14 @@ OK VARIABLES 1
 cache.enabled: true (mutable)
 END
 
-> SET vectors.default_dimension 8
-ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
+> SET vectors.index_presize_dimension 8
+ERROR ARG Variable 'vectors.index_presize_dimension' is immutable (requires restart)
 
 > GET nosuch
 ERROR NOTFOUND Unknown variable: nosuch
 ```
 
-真偽値は `true`／`false`、`on`／`off`、`yes`／`no`、`1`／`0` を ASCII の大文字小文字を問わず受け付け、保存されるのは `true` または `false` の正規形です。それ以外は [エラー応答](#エラー応答) にある真偽値用の文言で拒否されます。整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` です。`cache.ttl_seconds` と `cache.min_query_cost_ms` は `(must be 0 or greater)`、`logging.level` は許される語を並べます。
+真偽値は `true`／`false`、`on`／`off`、`yes`／`no`、`1`／`0` を ASCII の大文字小文字を問わず受け付け、保存されるのは `true` または `false` の正規形です。それ以外は [エラー応答](#エラー応答) にある真偽値用の文言で拒否されます。整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` です。`cache.ttl_sec` と `cache.min_query_cost_ms` は `(must be 0 or greater)`、`logging.level` は許される語を並べます。
 
 `SHOW VARIABLES` は `OK VARIABLES <n>` に続けて、変数ごとに `<name>: <value> (mutable|immutable)` の行を名前順に返し、最後に `END` を返します。`LIKE` は名前全体と照合します。`%` は空を含む任意の文字列に、`_` はちょうど 1 文字に一致し、エスケープ文字はありません。英字は ASCII の大文字と小文字を区別せずに照合します。`cache.%` は `cache.` の変数を、`%ttl%` は名前に `ttl` を含むすべての変数を列挙します。`cache` のようにワイルドカードを含まないパターンは、ちょうどその名前の変数にだけ一致します。
 
@@ -1036,7 +1036,7 @@ cache.enabled: true (mutable)
 cache.eviction_batch_size: 10 (immutable)
 cache.max_memory_mb: 32 (immutable)
 cache.min_query_cost_ms: 10 (mutable)
-cache.ttl_seconds: 600 (mutable)
+cache.ttl_sec: 600 (mutable)
 END
 
 > SHOW VARIABLES LIKE cache
@@ -1082,7 +1082,7 @@ END
 | `Command must be a single line` | CR または LF が行中にある |
 | `Command must not contain embedded NUL bytes` | リクエストに NUL バイトがある |
 | `Unknown command: <NAME>` | 先頭トークンが未知 |
-| `Request too large` | `performance.max_query_length` 超過、またはリアクタの共有バッファ予算の枯渇 |
+| `Request too large` | `performance.max_query_bytes` 超過、またはリアクタの共有バッファ予算の枯渇 |
 | `Request too large (no newline detected)` | 改行が届く前に上限に達した |
 | `Worker pool is saturated` | ワーカープールがリクエストを受け付けられなかった |
 | `Rate limit exceeded` | TCP クライアントのアドレスが `api.rate_limiting` の上限を超えた。Unix ソケット接続は対象外 |
@@ -1241,7 +1241,7 @@ END
 | `Variable '<name>' is immutable (requires restart)` | 変更不可の変数への書き込み |
 | `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` | 真偽値の変数への、それ以外の綴りでの `SET` |
 | `Invalid <name>: <v> (must be 0 to <max>)` | 整数でない値、または範囲外の値での `replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の `SET`。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` |
-| `Invalid <name>: <v> (must be 0 or greater)` | 数値でない値、または負の値での `cache.ttl_seconds`、`cache.min_query_cost_ms` の `SET` |
+| `Invalid <name>: <v> (must be 0 or greater)` | 数値でない値、または負の値での `cache.ttl_sec`、`cache.min_query_cost_ms` の `SET` |
 | `Invalid logging.level value: <v> (must be trace, debug, info, warn or error)` | 未知のレベルでの `SET logging.level` |
 
 エラーコードはモジュールごとに区切られています。1000〜1999 は設定、2000〜2999 はイベント処理、3000〜3999 はコマンド解析、4000〜4999 はベクトルと類似度、5000〜5999 はストレージとスナップショット、6000〜6999 はネットワークとサーバー、7000〜7999 はクライアント、8000〜8999 はキャッシュです。TCP 面が報告するのはメッセージだけで、[HTTP 面](./http-api.md)はコードをステータスに対応付けます。

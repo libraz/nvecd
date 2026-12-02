@@ -502,10 +502,10 @@ TEST(CommandParserTest, ParseConfigHelp) {
 }
 
 TEST(CommandParserTest, ParseConfigShow_WithPath) {
-  auto result = ParseCommand("CONFIG SHOW events.ctx_buffer_size");
+  auto result = ParseCommand("CONFIG SHOW events.context_buffer_size");
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->type, CommandType::kConfigShow);
-  EXPECT_EQ(result->path, "events.ctx_buffer_size");
+  EXPECT_EQ(result->path, "events.context_buffer_size");
 }
 
 TEST(CommandParserTest, ParseConfigVerify) {

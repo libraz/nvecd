@@ -190,7 +190,7 @@ class Node {
 
   /// Open the manager (as the server does before recovery), the WAL, the listener, then Start().
   utils::Expected<void, utils::Error> Boot(bool standby = false, bool listen = true) {
-    config_.replication.listen.enable = listen;
+    config_.replication.listen.enabled = listen;
     ManagerOptions options;
     options.standby = standby;
     options.listen_port = [this] { return listen_port_.load(); };

@@ -57,36 +57,36 @@ static const std::map<std::string, bool> kVariableMutability = {
     // Cache
     {"cache.enabled", true},
     {"cache.min_query_cost_ms", true},
-    {"cache.ttl_seconds", true},
+    {"cache.ttl_sec", true},
     {"cache.max_memory_mb", false},        // Immutable (memory allocation)
     {"cache.compression_enabled", false},  // Immutable
     {"cache.eviction_batch_size", false},  // Immutable
 
     // API TCP settings (all immutable - require socket rebind)
-    {"api.tcp.enable", false},
+    {"api.tcp.enabled", false},
     {"api.tcp.bind", false},
     {"api.tcp.port", false},
 
     // API HTTP settings (all immutable)
-    {"api.http.enable", false},
+    {"api.http.enabled", false},
     {"api.http.bind", false},
     {"api.http.port", false},
-    {"api.http.enable_cors", false},
+    {"api.http.cors_enabled", false},
     {"api.http.cors_allow_origin", false},
 
     // API rate limiting
-    {"api.rate_limiting.enable", false},  // Could be mutable in future
+    {"api.rate_limiting.enabled", false},  // Could be mutable in future
     {"api.rate_limiting.capacity", false},
     {"api.rate_limiting.refill_rate", false},
     {"api.rate_limiting.max_clients", false},
 
     // Event store (all immutable - data structures)
-    {"events.ctx_buffer_size", false},
+    {"events.context_buffer_size", false},
     {"events.max_contexts", false},
     {"events.retract_on_evict", false},
     {"events.max_neighbors_per_item", false},
     {"events.min_support", false},
-    {"events.decay_alpha", false},
+    {"events.decay_factor", false},
     {"events.decay_interval_sec", false},
     {"events.dedup_window_sec", false},
     {"events.dedup_cache_size", false},
@@ -94,17 +94,16 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"events.negative_signals", false},       // Feature flag (startup-only)
 
     // Vector store (all immutable)
-    {"vectors.default_dimension", false},
+    {"vectors.index_presize_dimension", false},
     {"vectors.distance_metric", false},
 
     // Similarity (all immutable)
-    {"similarity.fusion_alpha", false},
-    {"similarity.fusion_beta", false},
+    {"similarity.fusion_vector_weight", false},
+    {"similarity.fusion_event_weight", false},
     {"similarity.default_top_k", false},
     {"similarity.max_top_k", false},
     {"similarity.adaptive_fusion", false},  // Feature flag (startup-only)
     {"similarity.index_type", false},       // Active ANN index (startup-only)
-    {"similarity.ivf_enabled", false},      // Feature flag (startup-only)
 
     // Snapshot (all immutable)
     {"snapshot.dir", false},
@@ -118,9 +117,9 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"performance.max_connections", false},
     {"performance.max_connections_per_ip", false},
     {"performance.connection_timeout_sec", false},
-    {"performance.recv_buffer_size", false},
-    {"performance.send_buffer_size", false},
-    {"performance.max_query_length", false},
+    {"performance.recv_buffer_bytes", false},
+    {"performance.send_buffer_bytes", false},
+    {"performance.max_query_bytes", false},
     {"performance.shutdown_timeout_ms", false},
     {"performance.reactor_max_total_buffered_bytes", false},
 
@@ -131,8 +130,8 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"events.seed_recency_floor", false},
     {"events.negative_weight", false},
     {"similarity.sample_size", false},
-    {"similarity.adaptive_min_alpha", false},
-    {"similarity.adaptive_max_alpha", false},
+    {"similarity.adaptive_min_vector_weight", false},
+    {"similarity.adaptive_max_vector_weight", false},
     {"similarity.adaptive_maturity_threshold", false},
     {"similarity.ivf_nlist", false},
     {"similarity.ivf_nprobe", false},
@@ -147,11 +146,11 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"security.requirepass", false},
     {"wal.enabled", false},
     {"wal.dir", false},
-    {"wal.max_file_size", false},
+    {"wal.max_file_size_bytes", false},
     {"wal.sync_on_write", false},
     {"wal.sync_interval_ms", false},
     {"wal.include_vectors", false},
-    {"replication.listen.enable", false},
+    {"replication.listen.enabled", false},
     {"replication.listen.bind", false},
     {"replication.listen.port", false},
     {"replication.password", false},
@@ -177,7 +176,7 @@ void RuntimeVariableManager::InitializeRuntimeValues() {
   runtime_values_["logging.json"] = BoolText(base_config_.logging.json);
   runtime_values_["cache.enabled"] = BoolText(base_config_.cache.enabled);
   runtime_values_["cache.min_query_cost_ms"] = utils::FormatShortestDouble(base_config_.cache.min_query_cost_ms);
-  runtime_values_["cache.ttl_seconds"] = std::to_string(base_config_.cache.ttl_seconds);
+  runtime_values_["cache.ttl_sec"] = std::to_string(base_config_.cache.ttl_sec);
   runtime_values_["replication.wal_retain_mb"] = std::to_string(base_config_.replication.wal_retain_mb);
   runtime_values_["replication.max_lag_mb"] = std::to_string(base_config_.replication.max_lag_mb);
   runtime_values_["memory.limit_mb"] = std::to_string(base_config_.memory.limit_mb);
@@ -236,14 +235,14 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     canonical_value = utils::FormatShortestDouble(*cost);
     result = ApplyCacheMinQueryCost(*cost);
     store_typed_value = [this, cost = *cost] { base_config_.cache.min_query_cost_ms = cost; };
-  } else if (canonical_name == "cache.ttl_seconds") {
+  } else if (canonical_name == "cache.ttl_sec") {
     auto ttl = ParseInt(canonical_name, value, 0);
     if (!ttl) {
       return MakeUnexpected(ttl.error());
     }
     canonical_value = std::to_string(*ttl);
     result = ApplyCacheTtl(*ttl);
-    store_typed_value = [this, ttl = *ttl] { base_config_.cache.ttl_seconds = ttl; };
+    store_typed_value = [this, ttl = *ttl] { base_config_.cache.ttl_sec = ttl; };
   } else if (canonical_name == "replication.wal_retain_mb" || canonical_name == "replication.max_lag_mb" ||
              canonical_name == "memory.limit_mb") {
     // Taken up by the listener; the bounds are the schema's.
@@ -415,8 +414,8 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
 
   // API TCP
-  if (variable_name == "api.tcp.enable") {
-    return BoolText(base_config_.api.tcp.enable);
+  if (variable_name == "api.tcp.enabled") {
+    return BoolText(base_config_.api.tcp.enabled);
   }
   if (variable_name == "api.tcp.bind") {
     return base_config_.api.tcp.bind;
@@ -426,8 +425,8 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
 
   // API HTTP
-  if (variable_name == "api.http.enable") {
-    return BoolText(base_config_.api.http.enable);
+  if (variable_name == "api.http.enabled") {
+    return BoolText(base_config_.api.http.enabled);
   }
   if (variable_name == "api.http.bind") {
     return base_config_.api.http.bind;
@@ -435,16 +434,16 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   if (variable_name == "api.http.port") {
     return std::to_string(base_config_.api.http.port);
   }
-  if (variable_name == "api.http.enable_cors") {
-    return BoolText(base_config_.api.http.enable_cors);
+  if (variable_name == "api.http.cors_enabled") {
+    return BoolText(base_config_.api.http.cors_enabled);
   }
   if (variable_name == "api.http.cors_allow_origin") {
     return base_config_.api.http.cors_allow_origin;
   }
 
   // API rate limiting
-  if (variable_name == "api.rate_limiting.enable") {
-    return BoolText(base_config_.api.rate_limiting.enable);
+  if (variable_name == "api.rate_limiting.enabled") {
+    return BoolText(base_config_.api.rate_limiting.enabled);
   }
   if (variable_name == "api.rate_limiting.capacity") {
     return std::to_string(base_config_.api.rate_limiting.capacity);
@@ -457,8 +456,8 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
 
   // Events
-  if (variable_name == "events.ctx_buffer_size") {
-    return std::to_string(base_config_.events.ctx_buffer_size);
+  if (variable_name == "events.context_buffer_size") {
+    return std::to_string(base_config_.events.context_buffer_size);
   }
   if (variable_name == "events.max_contexts") {
     return std::to_string(base_config_.events.max_contexts);
@@ -472,8 +471,8 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   if (variable_name == "events.min_support") {
     return utils::FormatShortestDouble(base_config_.events.min_support);
   }
-  if (variable_name == "events.decay_alpha") {
-    return utils::FormatShortestDouble(base_config_.events.decay_alpha);
+  if (variable_name == "events.decay_factor") {
+    return utils::FormatShortestDouble(base_config_.events.decay_factor);
   }
   if (variable_name == "events.decay_interval_sec") {
     return std::to_string(base_config_.events.decay_interval_sec);
@@ -492,19 +491,19 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
 
   // Vectors
-  if (variable_name == "vectors.default_dimension") {
-    return std::to_string(base_config_.vectors.default_dimension);
+  if (variable_name == "vectors.index_presize_dimension") {
+    return std::to_string(base_config_.vectors.index_presize_dimension);
   }
   if (variable_name == "vectors.distance_metric") {
     return base_config_.vectors.distance_metric;
   }
 
   // Similarity
-  if (variable_name == "similarity.fusion_alpha") {
-    return utils::FormatShortestDouble(base_config_.similarity.fusion_alpha);
+  if (variable_name == "similarity.fusion_vector_weight") {
+    return utils::FormatShortestDouble(base_config_.similarity.fusion_vector_weight);
   }
-  if (variable_name == "similarity.fusion_beta") {
-    return utils::FormatShortestDouble(base_config_.similarity.fusion_beta);
+  if (variable_name == "similarity.fusion_event_weight") {
+    return utils::FormatShortestDouble(base_config_.similarity.fusion_event_weight);
   }
   if (variable_name == "similarity.default_top_k") {
     return std::to_string(base_config_.similarity.default_top_k);
@@ -517,9 +516,6 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   }
   if (variable_name == "similarity.index_type") {
     return base_config_.similarity.index_type;
-  }
-  if (variable_name == "similarity.ivf_enabled") {
-    return BoolText(base_config_.similarity.ivf_enabled);
   }
 
   // Snapshot
@@ -552,14 +548,14 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   if (variable_name == "performance.connection_timeout_sec") {
     return std::to_string(base_config_.perf.connection_timeout_sec);
   }
-  if (variable_name == "performance.recv_buffer_size") {
-    return std::to_string(base_config_.perf.recv_buffer_size);
+  if (variable_name == "performance.recv_buffer_bytes") {
+    return std::to_string(base_config_.perf.recv_buffer_bytes);
   }
-  if (variable_name == "performance.send_buffer_size") {
-    return std::to_string(base_config_.perf.send_buffer_size);
+  if (variable_name == "performance.send_buffer_bytes") {
+    return std::to_string(base_config_.perf.send_buffer_bytes);
   }
-  if (variable_name == "performance.max_query_length") {
-    return std::to_string(base_config_.perf.max_query_length);
+  if (variable_name == "performance.max_query_bytes") {
+    return std::to_string(base_config_.perf.max_query_bytes);
   }
   if (variable_name == "performance.shutdown_timeout_ms") {
     return std::to_string(base_config_.perf.shutdown_timeout_ms);
@@ -582,10 +578,10 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return utils::FormatShortestDouble(base_config_.events.negative_weight);
   if (variable_name == "similarity.sample_size")
     return std::to_string(base_config_.similarity.sample_size);
-  if (variable_name == "similarity.adaptive_min_alpha")
-    return utils::FormatShortestDouble(base_config_.similarity.adaptive_min_alpha);
-  if (variable_name == "similarity.adaptive_max_alpha")
-    return utils::FormatShortestDouble(base_config_.similarity.adaptive_max_alpha);
+  if (variable_name == "similarity.adaptive_min_vector_weight")
+    return utils::FormatShortestDouble(base_config_.similarity.adaptive_min_vector_weight);
+  if (variable_name == "similarity.adaptive_max_vector_weight")
+    return utils::FormatShortestDouble(base_config_.similarity.adaptive_max_vector_weight);
   if (variable_name == "similarity.adaptive_maturity_threshold")
     return std::to_string(base_config_.similarity.adaptive_maturity_threshold);
   if (variable_name == "similarity.ivf_nlist")
@@ -621,16 +617,16 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return BoolText(base_config_.wal.enabled);
   if (variable_name == "wal.dir")
     return base_config_.wal.dir;
-  if (variable_name == "wal.max_file_size")
-    return std::to_string(base_config_.wal.max_file_size);
+  if (variable_name == "wal.max_file_size_bytes")
+    return std::to_string(base_config_.wal.max_file_size_bytes);
   if (variable_name == "wal.sync_on_write")
     return BoolText(base_config_.wal.sync_on_write);
   if (variable_name == "wal.sync_interval_ms")
     return std::to_string(base_config_.wal.sync_interval_ms);
   if (variable_name == "wal.include_vectors")
     return BoolText(base_config_.wal.include_vectors);
-  if (variable_name == "replication.listen.enable")
-    return BoolText(base_config_.replication.listen.enable);
+  if (variable_name == "replication.listen.enabled")
+    return BoolText(base_config_.replication.listen.enabled);
   if (variable_name == "replication.listen.bind")
     return base_config_.replication.listen.bind;
   if (variable_name == "replication.listen.port")

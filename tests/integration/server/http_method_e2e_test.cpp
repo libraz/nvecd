@@ -419,7 +419,7 @@ class HttpMethodContentTypeE2E : public NvecdTestFixture, public ::testing::With
     if (server_) {
       server_->Stop();
     }
-    config_.api.http.enable = true;
+    config_.api.http.enabled = true;
     config_.api.http.bind = "127.0.0.1";
     config_.api.http.port = 0;
     config_.network.allow_cidrs = {"127.0.0.1/32"};
@@ -480,7 +480,7 @@ TEST_F(HttpMethodContentTypeE2E, OptionsWithoutCorsIsMethodNotAllowed) {
 }
 
 TEST_F(HttpMethodContentTypeE2E, OptionsWithCorsIsThePreflight) {
-  StartHttp([](nvecd::config::Config& config) { config.api.http.enable_cors = true; });
+  StartHttp([](nvecd::config::Config& config) { config.api.http.cors_enabled = true; });
   ASSERT_FALSE(HasFailure());
 
   const RawReply preflight = Request("OPTIONS", "/sim");

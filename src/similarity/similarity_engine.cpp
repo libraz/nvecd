@@ -64,7 +64,7 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
   index_type_ = vectors::AnnIndexTypeFromString(config_.index_type).value_or(vectors::AnnIndexType::kFlat);
 
   vectors::AnnIndexOptions ann_options;
-  ann_options.dimension = static_cast<uint32_t>(vectors_config.default_dimension);
+  ann_options.dimension = static_cast<uint32_t>(vectors_config.index_presize_dimension);
   ann_options.distance_metric = vectors_config.distance_metric;
   ann_options.hnsw.m = config_.hnsw_m;
   ann_options.hnsw.ef_construction = config_.hnsw_ef_construction;
@@ -105,10 +105,10 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
   }
 
   // The ANN index above is provisionally sized to the configured
-  // default_dimension. Record it so EnsureAnnDimension() can detect and correct
+  // index_presize_dimension. Record it so EnsureAnnDimension() can detect and correct
   // a mismatch against the dimension the VectorStore actually learns.
   if (ann_index_) {
-    ann_dimension_ = static_cast<uint32_t>(vectors_config.default_dimension);
+    ann_dimension_ = static_cast<uint32_t>(vectors_config.index_presize_dimension);
   }
 
   if (index_type_ == vectors::AnnIndexType::kIvf && ann_index_) {
@@ -491,7 +491,7 @@ std::pair<float, float> SimilarityEngine::ResolveFusionWeights(std::optional<boo
   if (adaptive.value_or(config_.adaptive_fusion)) {
     return ComputeAdaptiveWeights(neighbor_count());
   }
-  return {static_cast<float>(config_.fusion_alpha), static_cast<float>(config_.fusion_beta)};
+  return {static_cast<float>(config_.fusion_vector_weight), static_cast<float>(config_.fusion_event_weight)};
 }
 
 std::pair<float, float> SimilarityEngine::ComputeAdaptiveWeights(size_t neighbor_count) const {
@@ -500,8 +500,8 @@ std::pair<float, float> SimilarityEngine::ComputeAdaptiveWeights(size_t neighbor
 
   // New items (ratio near 0) -> alpha near max (vectors weighted more)
   // Mature items (ratio near 1) -> alpha near min (events weighted more)
-  auto alpha = static_cast<float>(config_.adaptive_max_alpha -
-                                  ratio * (config_.adaptive_max_alpha - config_.adaptive_min_alpha));
+  auto alpha = static_cast<float>(config_.adaptive_max_vector_weight -
+                                  ratio * (config_.adaptive_max_vector_weight - config_.adaptive_min_vector_weight));
   float beta = 1.0F - alpha;
 
   return {alpha, beta};

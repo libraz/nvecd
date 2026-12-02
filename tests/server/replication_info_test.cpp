@@ -87,7 +87,7 @@ replication::ReplicationStatus BusyReplicaStatus() {
 class ReplicationInfoTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    config_.vectors.default_dimension = 3;
+    config_.vectors.index_presize_dimension = 3;
     config_.similarity.index_type = "hnsw";
     config_.similarity.hnsw_m = 8;
     config_.similarity.hnsw_ef_construction = 32;

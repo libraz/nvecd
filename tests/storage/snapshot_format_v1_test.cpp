@@ -1540,11 +1540,11 @@ config::EventsConfig RowEventsConfig(const EvictionRow& row, bool retract_on_evi
   switch (row.eviction) {
     case Eviction::kStateOverflow:
     case Eviction::kContextLru:
-      config.ctx_buffer_size = 4;
+      config.context_buffer_size = 4;
       config.max_contexts = 3;
       break;
     case Eviction::kLoadTrimStates:
-      config.ctx_buffer_size = 3;
+      config.context_buffer_size = 3;
       break;
     case Eviction::kLoadTrimContexts:
       config.max_contexts = 2;
@@ -1790,7 +1790,7 @@ config::EventsConfig ShrinkConfig(bool retract_on_evict, bool shrunk) {
   config.temporal_half_life_sec = 100.0;
   config.max_contexts = shrunk ? 3 : 0;
   if (shrunk) {
-    config.ctx_buffer_size = 4;
+    config.context_buffer_size = 4;
   }
   return config;
 }

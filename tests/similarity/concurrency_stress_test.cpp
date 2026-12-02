@@ -34,7 +34,7 @@ constexpr size_t kIdSpace = 200;  ///< Overlapping ID range shared by all thread
 
 config::VectorsConfig MakeVectorsConfig() {
   config::VectorsConfig config;
-  config.default_dimension = kDim;
+  config.index_presize_dimension = kDim;
   config.distance_metric = "cosine";
   return config;
 }
@@ -43,8 +43,8 @@ config::SimilarityConfig MakeSimilarityConfig(const std::string& index_type) {
   config::SimilarityConfig config;
   config.default_top_k = 10;
   config.max_top_k = 1000;
-  config.fusion_alpha = 0.6;
-  config.fusion_beta = 0.4;
+  config.fusion_vector_weight = 0.6;
+  config.fusion_event_weight = 0.4;
   config.sample_size = 0;  // exact scan for flat
   config.index_type = index_type;
   // Keep IVF thresholds low so training actually triggers during the test.
@@ -265,7 +265,7 @@ constexpr uint32_t kRaceQueryDim = 3;
 // result: it is either rejected or answered against an empty store.
 void RunDimensionMismatchRace(const std::string& index_type, int cycles) {
   auto vectors_config = MakeVectorsConfig();
-  vectors_config.default_dimension = kRaceStoredDim;
+  vectors_config.index_presize_dimension = kRaceStoredDim;
   auto similarity_config = MakeSimilarityConfig(index_type);
 
   events::EventStore event_store(config::EventsConfig{});

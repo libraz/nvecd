@@ -74,12 +74,12 @@ class NvecdClientTest : public ::testing::Test {
     // Create config
     config_ = std::make_unique<config::Config>();
     config_->api.tcp.port = kTestPort;  // Random port
-    config_->api.http.enable = false;
+    config_->api.http.enabled = false;
     config_->perf.thread_pool_size = 2;               // NOLINT
-    config_->events.ctx_buffer_size = 100;            // NOLINT
+    config_->events.context_buffer_size = 100;        // NOLINT
     config_->events.decay_interval_sec = 60;          // NOLINT
-    config_->events.decay_alpha = 0.9;                // NOLINT
-    config_->vectors.default_dimension = 3;           // Small dimension for tests
+    config_->events.decay_factor = 0.9;               // NOLINT
+    config_->vectors.index_presize_dimension = 3;     // Small dimension for tests
     config_->network.allow_cidrs = {"127.0.0.1/32"};  // Allow localhost
     snapshot_dir_ = std::filesystem::temp_directory_path() / ("nvecd_client_test_" + std::to_string(::getpid()));
     std::filesystem::remove_all(snapshot_dir_);
@@ -1577,7 +1577,7 @@ TEST(NvecdClientConnectTest, UnresolvableHostFailsAsAConnectionFailure) {
 TEST(NvecdClientAuthTest, AuthPreservesWhitespacePassword) {
   config::Config server_config;
   server_config.api.tcp.port = 0;
-  server_config.api.http.enable = false;
+  server_config.api.http.enabled = false;
   server_config.network.allow_cidrs = {"127.0.0.1/32"};
   server_config.security.requirepass = " leading  and trailing ";
   const auto snapshot_dir =

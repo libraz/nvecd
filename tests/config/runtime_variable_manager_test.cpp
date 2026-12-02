@@ -13,6 +13,8 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "cache/similarity_cache_controller.h"
 #include "utils/error.h"
@@ -29,19 +31,19 @@ static Config MakeDefaultConfig() {
   config.logging.file = "/var/log/nvecd.log";
   config.cache.enabled = true;
   config.cache.min_query_cost_ms = 10.0;
-  config.cache.ttl_seconds = 3600;
+  config.cache.ttl_sec = 3600;
   config.cache.max_memory_bytes = 32 * 1024 * 1024;
   config.cache.compression_enabled = true;
   config.cache.eviction_batch_size = 10;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 11017;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.api.http.bind = "0.0.0.0";
   config.api.http.port = 8080;
-  config.events.ctx_buffer_size = 50;
-  config.vectors.default_dimension = 768;
+  config.events.context_buffer_size = 50;
+  config.vectors.index_presize_dimension = 768;
   config.vectors.distance_metric = "cosine";
-  config.similarity.fusion_alpha = 0.6;
+  config.similarity.fusion_vector_weight = 0.6;
   config.snapshot.dir = "/tmp/snapshots";
   config.perf.thread_pool_size = 8;
   return config;
@@ -50,7 +52,7 @@ static Config MakeDefaultConfig() {
 static std::unique_ptr<nvecd::cache::SimilarityCacheController> AttachCacheController(
     RuntimeVariableManager& manager, const Config& config, std::atomic<nvecd::cache::SimilarityCache*>& publication) {
   auto controller = std::make_unique<nvecd::cache::SimilarityCacheController>(
-      config.cache.max_memory_bytes, config.cache.min_query_cost_ms, config.cache.ttl_seconds,
+      config.cache.max_memory_bytes, config.cache.min_query_cost_ms, config.cache.ttl_sec,
       config.cache.compression_enabled, static_cast<size_t>(config.cache.eviction_batch_size), config.cache.enabled,
       &publication);
   manager.SetCacheController(controller.get());
@@ -111,11 +113,11 @@ TEST(RuntimeVariableManagerTest, GetVariable_CacheMinQueryCostMs) {
 
 TEST(RuntimeVariableManagerTest, DoubleVariablesRoundTripBeforeAndAfterSet) {
   Config config = MakeDefaultConfig();
-  config.events.decay_alpha = 0.99;
+  config.events.decay_factor = 0.99;
   config.events.min_support = 0.0000005;
   auto manager = *RuntimeVariableManager::Create(config);
 
-  auto alpha = manager->GetVariable("events.decay_alpha");
+  auto alpha = manager->GetVariable("events.decay_factor");
   ASSERT_TRUE(alpha) << alpha.error().message();
   EXPECT_EQ(*alpha, "0.99");
   auto support = manager->GetVariable("events.min_support");
@@ -132,11 +134,11 @@ TEST(RuntimeVariableManagerTest, DoubleVariablesRoundTripBeforeAndAfterSet) {
   EXPECT_EQ(*after, *initial);
 }
 
-TEST(RuntimeVariableManagerTest, GetVariable_CacheTtlSeconds) {
+TEST(RuntimeVariableManagerTest, GetVariable_CacheTtlSec) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  auto val = manager->GetVariable("cache.ttl_seconds");
+  auto val = manager->GetVariable("cache.ttl_sec");
   ASSERT_TRUE(val) << val.error().message();
   EXPECT_EQ(*val, "3600");
 }
@@ -154,16 +156,16 @@ TEST(RuntimeVariableManagerTest, GetVariable_ImmutableApiTcpPort) {
   EXPECT_EQ(*val, "11017");
 }
 
-TEST(RuntimeVariableManagerTest, GetVariable_ImmutableApiTcpEnable) {
+TEST(RuntimeVariableManagerTest, GetVariable_ImmutableApiTcpEnabled) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
-  auto val = manager->GetVariable("api.tcp.enable");
+  auto val = manager->GetVariable("api.tcp.enabled");
   ASSERT_TRUE(val) << val.error().message();
   EXPECT_EQ(*val, "true");
 
-  config.api.tcp.enable = false;
-  config.api.http.enable = true;
-  auto disabled = (*RuntimeVariableManager::Create(config))->GetVariable("api.tcp.enable");
+  config.api.tcp.enabled = false;
+  config.api.http.enabled = true;
+  auto disabled = (*RuntimeVariableManager::Create(config))->GetVariable("api.tcp.enabled");
   ASSERT_TRUE(disabled) << disabled.error().message();
   EXPECT_EQ(*disabled, "false");
 }
@@ -202,7 +204,7 @@ TEST(RuntimeVariableManagerTest, GetVariable_ImmutableVectorsDimension) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  auto val = manager->GetVariable("vectors.default_dimension");
+  auto val = manager->GetVariable("vectors.index_presize_dimension");
   ASSERT_TRUE(val) << val.error().message();
   EXPECT_EQ(*val, "768");
 }
@@ -340,34 +342,34 @@ TEST(RuntimeVariableManagerTest, SetVariable_CacheEnabled_InvalidValue_Fails) {
   EXPECT_FALSE(result);
 }
 
-TEST(RuntimeVariableManagerTest, SetVariable_CacheTtlSeconds) {
+TEST(RuntimeVariableManagerTest, SetVariable_CacheTtlSec) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
   std::atomic<nvecd::cache::SimilarityCache*> publication{nullptr};
   auto controller = AttachCacheController(*manager, config, publication);
 
-  auto result = manager->SetVariable("cache.ttl_seconds", "7200");
+  auto result = manager->SetVariable("cache.ttl_sec", "7200");
   ASSERT_TRUE(result) << result.error().message();
 
-  auto val = manager->GetVariable("cache.ttl_seconds");
+  auto val = manager->GetVariable("cache.ttl_sec");
   ASSERT_TRUE(val);
   EXPECT_EQ(*val, "7200");
   EXPECT_EQ(controller->Cache().GetTtl(), 7200);
 }
 
-TEST(RuntimeVariableManagerTest, SetVariable_CacheTtlSeconds_Negative_Fails) {
+TEST(RuntimeVariableManagerTest, SetVariable_CacheTtlSec_Negative_Fails) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  auto result = manager->SetVariable("cache.ttl_seconds", "-1");
+  auto result = manager->SetVariable("cache.ttl_sec", "-1");
   EXPECT_FALSE(result);
 }
 
-TEST(RuntimeVariableManagerTest, SetVariable_CacheTtlSeconds_InvalidInt_Fails) {
+TEST(RuntimeVariableManagerTest, SetVariable_CacheTtlSec_InvalidInt_Fails) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  auto result = manager->SetVariable("cache.ttl_seconds", "abc");
+  auto result = manager->SetVariable("cache.ttl_sec", "abc");
   EXPECT_FALSE(result);
 }
 
@@ -452,7 +454,7 @@ TEST(RuntimeVariableManagerTest, SetVariable_ImmutableVectorsDimension_Fails) {
   Config config = MakeDefaultConfig();
   auto manager = *RuntimeVariableManager::Create(config);
 
-  auto result = manager->SetVariable("vectors.default_dimension", "512");
+  auto result = manager->SetVariable("vectors.index_presize_dimension", "512");
   EXPECT_FALSE(result);
 }
 
@@ -483,8 +485,8 @@ TEST(RuntimeVariableManagerTest, SetVariable_RefusalsNameTheVariableTheValueAndT
     const char* message;
   };
   const Row rows[] = {
-      {"cache.ttl_seconds", "abc", "Invalid cache.ttl_seconds: abc (must be 0 or greater)"},
-      {"cache.ttl_seconds", "-1", "Invalid cache.ttl_seconds: -1 (must be 0 or greater)"},
+      {"cache.ttl_sec", "abc", "Invalid cache.ttl_sec: abc (must be 0 or greater)"},
+      {"cache.ttl_sec", "-1", "Invalid cache.ttl_sec: -1 (must be 0 or greater)"},
       {"cache.min_query_cost_ms", "-1", "Invalid cache.min_query_cost_ms: -1 (must be 0 or greater)"},
       {"cache.min_query_cost_ms", "fast", "Invalid cache.min_query_cost_ms: fast (must be 0 or greater)"},
       {"memory.limit_mb", "x", "Invalid memory.limit_mb: x (must be 0 to 16777216)"},
@@ -515,7 +517,7 @@ TEST(RuntimeVariableManagerTest, CacheControllerRefusalsUseTheSameTexts) {
   auto ttl = controller->SetTtl(-1);
   ASSERT_FALSE(ttl);
   EXPECT_EQ(ttl.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
-  EXPECT_EQ(ttl.error().message(), "Invalid cache.ttl_seconds: -1 (must be 0 or greater)");
+  EXPECT_EQ(ttl.error().message(), "Invalid cache.ttl_sec: -1 (must be 0 or greater)");
 
   auto cost = controller->SetMinQueryCost(-1.0);
   ASSERT_FALSE(cost);
@@ -587,14 +589,14 @@ TEST(RuntimeVariableManagerTest, IsMutable_MutableVariables) {
   EXPECT_TRUE(RuntimeVariableManager::IsMutable("logging.json"));
   EXPECT_TRUE(RuntimeVariableManager::IsMutable("cache.enabled"));
   EXPECT_TRUE(RuntimeVariableManager::IsMutable("cache.min_query_cost_ms"));
-  EXPECT_TRUE(RuntimeVariableManager::IsMutable("cache.ttl_seconds"));
+  EXPECT_TRUE(RuntimeVariableManager::IsMutable("cache.ttl_sec"));
 }
 
 TEST(RuntimeVariableManagerTest, IsMutable_ImmutableVariables) {
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.port"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.bind"));
-  EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.enable"));
-  EXPECT_FALSE(RuntimeVariableManager::IsMutable("vectors.default_dimension"));
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("api.tcp.enabled"));
+  EXPECT_FALSE(RuntimeVariableManager::IsMutable("vectors.index_presize_dimension"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("cache.max_memory_mb"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("snapshot.dir"));
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("snapshot.mode"));
@@ -604,6 +606,82 @@ TEST(RuntimeVariableManagerTest, IsMutable_ImmutableVariables) {
 
 TEST(RuntimeVariableManagerTest, IsMutable_UnknownVariable) {
   EXPECT_FALSE(RuntimeVariableManager::IsMutable("nonexistent.variable"));
+}
+
+namespace {
+
+const std::vector<std::pair<std::string, std::string>>& RenamedVariables() {
+  static const std::vector<std::pair<std::string, std::string>> kRenamed = {
+      {"api.tcp.enable", "api.tcp.enabled"},
+      {"api.http.enable", "api.http.enabled"},
+      {"api.http.enable_cors", "api.http.cors_enabled"},
+      {"api.rate_limiting.enable", "api.rate_limiting.enabled"},
+      {"replication.listen.enable", "replication.listen.enabled"},
+      {"cache.ttl_seconds", "cache.ttl_sec"},
+      {"vectors.default_dimension", "vectors.index_presize_dimension"},
+      {"similarity.fusion_alpha", "similarity.fusion_vector_weight"},
+      {"similarity.fusion_beta", "similarity.fusion_event_weight"},
+      {"similarity.adaptive_min_alpha", "similarity.adaptive_min_vector_weight"},
+      {"similarity.adaptive_max_alpha", "similarity.adaptive_max_vector_weight"},
+      {"events.decay_alpha", "events.decay_factor"},
+      {"events.ctx_buffer_size", "events.context_buffer_size"},
+      {"wal.max_file_size", "wal.max_file_size_bytes"},
+      {"performance.max_query_length", "performance.max_query_bytes"},
+      {"performance.recv_buffer_size", "performance.recv_buffer_bytes"},
+      {"performance.send_buffer_size", "performance.send_buffer_bytes"},
+  };
+  return kRenamed;
+}
+
+}  // namespace
+
+TEST(RuntimeVariableManagerTest, RenamedVariables_OldNamesAreUnknownAndNewNamesWork) {
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+  const auto all = manager->GetAllVariables();
+
+  for (const auto& [old_name, new_name] : RenamedVariables()) {
+    SCOPED_TRACE(old_name);
+    const std::string expected = "Unknown variable: " + old_name;
+
+    auto got = manager->GetVariable(old_name);
+    ASSERT_FALSE(got);
+    EXPECT_EQ(got.error().code(), nvecd::utils::ErrorCode::kNotFound);
+    EXPECT_EQ(got.error().message(), expected);
+
+    auto set = manager->SetVariable(old_name, "1");
+    ASSERT_FALSE(set);
+    EXPECT_EQ(set.error().code(), nvecd::utils::ErrorCode::kNotFound);
+    EXPECT_EQ(set.error().message(), expected);
+
+    EXPECT_FALSE(RuntimeVariableManager::IsMutable(old_name));
+    EXPECT_EQ(all.count(old_name), 0U);
+
+    auto current = manager->GetVariable(new_name);
+    ASSERT_TRUE(current) << new_name << ": " << current.error().message();
+    EXPECT_EQ(all.count(new_name), 1U) << new_name;
+  }
+}
+
+TEST(RuntimeVariableManagerTest, RenamedVariables_IvfEnabledIsUnknown) {
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+
+  auto got = manager->GetVariable("similarity.ivf_enabled");
+  ASSERT_FALSE(got);
+  EXPECT_EQ(got.error().message(), "Unknown variable: similarity.ivf_enabled");
+  EXPECT_FALSE(manager->SetVariable("similarity.ivf_enabled", "true"));
+  EXPECT_EQ(manager->GetAllVariables().count("similarity.ivf_enabled"), 0U);
+}
+
+TEST(RuntimeVariableManagerTest, RenamedVariables_LegacyPerfPrefixDoesNotResurrectOldNames) {
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+
+  EXPECT_FALSE(manager->GetVariable("perf.max_query_length"));
+  EXPECT_FALSE(manager->GetVariable("perf.recv_buffer_size"));
+  EXPECT_FALSE(manager->GetVariable("perf.send_buffer_size"));
+  EXPECT_TRUE(manager->GetVariable("perf.max_query_bytes"));
 }
 
 // ============================================================================
@@ -622,7 +700,7 @@ TEST(RuntimeVariableManagerTest, GetAllVariables_ReturnsAllKnownVariables) {
   EXPECT_NE(all_vars.find("logging.level"), all_vars.end());
   EXPECT_NE(all_vars.find("cache.enabled"), all_vars.end());
   EXPECT_NE(all_vars.find("api.tcp.port"), all_vars.end());
-  EXPECT_NE(all_vars.find("vectors.default_dimension"), all_vars.end());
+  EXPECT_NE(all_vars.find("vectors.index_presize_dimension"), all_vars.end());
   EXPECT_NE(all_vars.find("performance.thread_pool_size"), all_vars.end());
   EXPECT_EQ(all_vars.find("perf.thread_pool_size"), all_vars.end());
   EXPECT_NE(all_vars.find("wal.include_vectors"), all_vars.end());
@@ -662,7 +740,7 @@ TEST(RuntimeVariableManagerTest, GetAllVariables_MutabilityFlagCorrect) {
 
   // Immutable variables should have mutable_ == false
   EXPECT_FALSE(all_vars.at("api.tcp.port").mutable_);
-  EXPECT_FALSE(all_vars.at("vectors.default_dimension").mutable_);
+  EXPECT_FALSE(all_vars.at("vectors.index_presize_dimension").mutable_);
 }
 
 TEST(RuntimeVariableManagerTest, GetAllVariables_PrefixFilter_Logging) {
@@ -711,8 +789,8 @@ TEST(RuntimeVariableManagerTest, GetAllVariables_LegacyPerfPrefixMatchesPerforma
   }
 }
 
-TEST(RuntimeVariableManagerTest, GetVariable_IndexTypeReportsIvfEnabledFromFile) {
-  std::ofstream("rvm_ivf_test_config.yaml") << "similarity:\n  ivf_enabled: true\n";
+TEST(RuntimeVariableManagerTest, GetVariable_IndexTypeReportsIvfFromFile) {
+  std::ofstream("rvm_ivf_test_config.yaml") << "similarity:\n  index_type: ivf\n";
   auto config = LoadConfig("rvm_ivf_test_config.yaml");
   std::remove("rvm_ivf_test_config.yaml");
   ASSERT_TRUE(config) << config.error().message();
@@ -764,7 +842,7 @@ TEST(RuntimeVariableManagerTest, StartupDisabledCacheCanBeTunedAndEnabledWithout
   EXPECT_EQ(publication.load(), nullptr);
   auto* const retained_instance = &controller->Cache();
 
-  ASSERT_TRUE(manager->SetVariable("cache.ttl_seconds", "31"));
+  ASSERT_TRUE(manager->SetVariable("cache.ttl_sec", "31"));
   ASSERT_TRUE(manager->SetVariable("cache.min_query_cost_ms", "3.75"));
   ASSERT_TRUE(manager->SetVariable("cache.enabled", "true"));
 
@@ -785,9 +863,9 @@ TEST(RuntimeVariableManagerTest, CacheChangeKeepsIntrospectionAndEffectiveStateC
   EXPECT_EQ(*manager->GetVariable("cache.enabled"), "false");
   EXPECT_FALSE(controller->IsEnabled());
 
-  ASSERT_TRUE(manager->SetVariable("cache.ttl_seconds", "17"));
+  ASSERT_TRUE(manager->SetVariable("cache.ttl_sec", "17"));
   ASSERT_TRUE(manager->SetVariable("cache.min_query_cost_ms", "2.25"));
-  EXPECT_EQ(*manager->GetVariable("cache.ttl_seconds"), "17");
+  EXPECT_EQ(*manager->GetVariable("cache.ttl_sec"), "17");
   EXPECT_EQ(*manager->GetVariable("cache.min_query_cost_ms"), "2.25");
   EXPECT_EQ(controller->Cache().GetTtl(), 17);
   EXPECT_DOUBLE_EQ(controller->Cache().GetMinQueryCost(), 2.25);

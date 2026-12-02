@@ -42,7 +42,7 @@ nvecd-cli -p 11017 VECSET doc_billing  0.09 0.14 0.90 0.35
 (error) ARG Query vector dimension mismatch: expected 4, got 3
 ```
 
-`vectors.default_dimension` は幅を強制するのではなく ANN 索引を事前に確保するための値です。`vectors.distance_metric` は `cosine`（既定値）、`dot`、`l2` から選び、エンコーダが学習した前提に一致させます。コサイン類似度で学習したモデルを素の内積で順位づけると、長さの異なる文書に対して体系的に誤った答えが返ります。
+`vectors.index_presize_dimension` は幅を強制するのではなく ANN 索引を事前に確保するための値です。`vectors.distance_metric` は `cosine`（既定値）、`dot`、`l2` から選び、エンコーダが学習した前提に一致させます。コサイン類似度で学習したモデルを素の内積で順位づけると、長さの異なる文書に対して体系的に誤った答えが返ります。
 
 検索を絞るために必要なものを付けます。
 
@@ -138,7 +138,7 @@ HTTP の `/simv` のリクエストにも `mode` フィールドはありませ�
 
 ## 組み込みの例
 
-HTTP API は同じ操作を JSON で扱えるので、検索サービスには行指向のプロトコルより向いています。`api.http.enable: true` で公開します。
+HTTP API は同じ操作を JSON で扱えるので、検索サービスには行指向のプロトコルより向いています。`api.http.enabled: true` で公開します。
 
 ```python
 import json

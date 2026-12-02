@@ -22,8 +22,8 @@ namespace {
 class SimilarityEngineCompactionTest : public ::testing::TestWithParam<const char*> {
  protected:
   void SetUp() override {
-    events_config_.ctx_buffer_size = 50;
-    vectors_config_.default_dimension = 3;
+    events_config_.context_buffer_size = 50;
+    vectors_config_.index_presize_dimension = 3;
     vectors_config_.distance_metric = "cosine";
     similarity_config_.index_type = GetParam();
     similarity_config_.hnsw_m = 8;

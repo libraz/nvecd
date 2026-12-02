@@ -304,16 +304,16 @@ TEST_F(EdgeCaseE2ETest, ConfigVerifyValidYaml) {
         << "    bind: \"127.0.0.1\"\n"
         << "    port: 6820\n"
         << "events:\n"
-        << "  ctx_buffer_size: 100\n"
-        << "  decay_alpha: 0.95\n"
+        << "  context_buffer_size: 100\n"
+        << "  decay_factor: 0.95\n"
         << "  decay_interval_sec: 300\n"
         << "vectors:\n"
-        << "  default_dimension: 3\n"
+        << "  index_presize_dimension: 3\n"
         << "similarity:\n"
         << "  default_top_k: 10\n"
         << "  max_top_k: 100\n"
-        << "  fusion_alpha: 0.5\n"
-        << "  fusion_beta: 0.5\n";
+        << "  fusion_vector_weight: 0.5\n"
+        << "  fusion_event_weight: 0.5\n";
   }
 
   auto resp = client.SendCommand("CONFIG VERIFY " + config_path.string());
@@ -325,7 +325,7 @@ TEST_F(EdgeCaseE2ETest, ConfigVerifyValidYaml) {
             "    dimension: 3\r\n"
             "    distance_metric: cosine\r\n"
             "  Events:\r\n"
-            "    ctx_buffer_size: 100\r\n"
+            "    context_buffer_size: 100\r\n"
             "    decay_interval_sec: 300\r\n"
             "  API:\r\n"
             "    tcp: 127.0.0.1:6820\r\n"

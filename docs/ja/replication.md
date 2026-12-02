@@ -35,18 +35,18 @@ replication:
   initial_role: primary          # 2 台目では replica
   password: "change-me"          # すべてのノードで同じ値
   listen:
-    enable: true
+    enabled: true
     bind: 10.0.0.11              # このノード自身のアドレス
     port: 11019
 ```
 
 `replication.listen.bind` の既定は `127.0.0.1` で、他のノードからは届きません。リスナーが受け入れるのは `network.allow_cidrs` に含まれる接続元だけで、一覧が空なら何も受け入れないので、他のノードのアドレスを含めておきます。
 
-`initial_role` を読むのは初回起動時、つまり `<wal.dir>/replication.state` がまだ無い間だけです。それ以降は状態ファイルが役割を決め、役割は後述の `REPLICATION` コマンドでしか変わりません。`listen.enable` が true のとき、`initial_role` を明示し、WAL の 2 つの設定をどちらも true にしていなければ、起動時に設定が拒否されます。
+`initial_role` を読むのは初回起動時、つまり `<wal.dir>/replication.state` がまだ無い間だけです。それ以降は状態ファイルが役割を決め、役割は後述の `REPLICATION` コマンドでしか変わりません。`listen.enabled` が true のとき、`initial_role` を明示し、WAL の 2 つの設定をどちらも true にしていなければ、起動時に設定が拒否されます。
 
 ```text
-Failed to load config: replication.initial_role must be set when replication.listen.enable is true
-Failed to load config: replication.listen.enable requires wal.enabled and wal.include_vectors to be true
+Failed to load config: replication.initial_role must be set when replication.listen.enabled is true
+Failed to load config: replication.listen.enabled requires wal.enabled and wal.include_vectors to be true
 ```
 
 `wal.dir` はノード自身が作ります。作れないときは `Failed to start server: Failed to create WAL directory <dir>: <reason>` で起動が止まります。
@@ -86,7 +86,7 @@ nvecd --standby /etc/nvecd/config.yaml
 
 ### WAL があってリスナーのないノード
 
-WAL とベクトル本体を有効にし、`replication.listen.enable` を false にしたノードも、すべての `REPLICATION` コマンドを受け付け、プライマリを `FOLLOW` できます。自分ではレプリカを受け入れず、レプリカのための WAL も残さないので、そこでは `replication.wal_retain_mb` は効きません。このノードが一度も誰もフォローしていないプライマリである間は、レプリケーションの状態をメモリ上に持ち、状態ファイルを書かず、`replication_history_id` は空です。最初の `FOLLOW` で状態ファイルが書かれます。
+WAL とベクトル本体を有効にし、`replication.listen.enabled` を false にしたノードも、すべての `REPLICATION` コマンドを受け付け、プライマリを `FOLLOW` できます。自分ではレプリカを受け入れず、レプリカのための WAL も残さないので、そこでは `replication.wal_retain_mb` は効きません。このノードが一度も誰もフォローしていないプライマリである間は、レプリケーションの状態をメモリ上に持ち、状態ファイルを書かず、`replication_history_id` は空です。最初の `FOLLOW` で状態ファイルが書かれます。
 
 WAL が無効なノードや、`wal.include_vectors` が false のノードはレプリケーションできません。`REPLICATION STATUS` は成功し、`INFO` と同じくリンクもレプリカの行も無いプライマリとして報告します。`FOLLOW`、`PROMOTE`、`HANDOVER` は `ERROR CONFLICT replication is not enabled` を返します。
 
@@ -96,7 +96,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 
 再起動やネットワークの切断から戻ったレプリカは、次のレコードがプライマリの WAL セグメントにまだ残っていれば、止まったところから継続します。残っていなければ全体同期になります。継続できる期間は、プライマリの 2 つの設定で決まります。
 
-- **`replication.wal_retain_mb`**（既定 1024）は、スナップショットのチェックポイントを過ぎた WAL をこの量だけディスクに残します。少しの間離れていたレプリカは、スナップショットを受け取らずに継続できます。効くのは `listen.enable` が true のときだけです。最新のセグメントは削除されません。
+- **`replication.wal_retain_mb`**（既定 1024）は、スナップショットのチェックポイントを過ぎた WAL をこの量だけディスクに残します。少しの間離れていたレプリカは、スナップショットを受け取らずに継続できます。効くのは `listen.enabled` が true のときだけです。最新のセグメントは削除されません。
 - **`replication.max_lag_mb`**（既定 4096、0 = 無制限）は、接続中の 1 台のレプリカが切り詰めを引き止めてよい WAL の量の上限です。これ以上遅れたレプリカは切断され、再接続したときに継続するか全体同期を受けます。
 
 どちらも実行時に `SET` で変更できます。全体同期では、最新のスナップショット以降に書かれた WAL が十分に少なければ（`max_lag_mb` の半分以下、`max_lag_mb` が 0 なら `wal_retain_mb` 以下）、そのスナップショットを使います。そうでないときや、使えるスナップショットが無いときは、プライマリが先に新しいスナップショットを取ります。
@@ -296,7 +296,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 ### イベント設定は一致させる
 
-複製されたイベントのレコードは、レプリカ自身の `events` 設定で適用されます。ノード間でこの設定が異なると、同じレコードから異なる共起スコアができます。ノードは、レコードの適用結果を変える設定の指紋を比べます。対象は `ctx_buffer_size`、`max_contexts`、`retract_on_evict`、`max_neighbors_per_item`、`min_support`、`temporal_cooccurrence`、`temporal_half_life_sec`、`negative_signals`、`negative_weight` です。違っていてもレプリケーションは止まりません。両方のノードが `replication_config_mismatch` をログに出し、`replication_config_mismatch: 1` と報告します。プライマリでは、そのレプリカが切断すると消えます。レプリカでは、再接続で設定が一致したとき、またはフォローをやめたときに消えます。
+複製されたイベントのレコードは、レプリカ自身の `events` 設定で適用されます。ノード間でこの設定が異なると、同じレコードから異なる共起スコアができます。ノードは、レコードの適用結果を変える設定の指紋を比べます。対象は `context_buffer_size`、`max_contexts`、`retract_on_evict`、`max_neighbors_per_item`、`min_support`、`temporal_cooccurrence`、`temporal_half_life_sec`、`negative_signals`、`negative_weight` です。違っていてもレプリケーションは止まりません。両方のノードが `replication_config_mismatch` をログに出し、`replication_config_mismatch: 1` と報告します。プライマリでは、そのレプリカが切断すると消えます。レプリカでは、再接続で設定が一致したとき、またはフォローをやめたときに消えます。
 
 ## リンクが失敗したとき
 

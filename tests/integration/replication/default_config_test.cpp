@@ -22,7 +22,7 @@ namespace nvecd::test {
 namespace {
 
 void ExpectDefaultReplicationAndMemory(const config::Config& config) {
-  EXPECT_FALSE(config.replication.listen.enable);
+  EXPECT_FALSE(config.replication.listen.enabled);
   EXPECT_EQ(config.replication.listen.bind, "127.0.0.1");
   EXPECT_EQ(config.replication.listen.port, 11019);
   EXPECT_EQ(config.replication.password, "");
@@ -64,7 +64,7 @@ TEST_F(DefaultConfigTest, ConfigFileWithoutReplicationOrMemorySectionLoadsTheDef
   const auto path = root_ / "minimal.yaml";
   {
     std::ofstream out(path);
-    out << "events:\n  ctx_buffer_size: 10\n\nvectors:\n  default_dimension: 3\n";
+    out << "events:\n  context_buffer_size: 10\n\nvectors:\n  index_presize_dimension: 3\n";
   }
   auto loaded = config::LoadConfig(path.string());
   ASSERT_TRUE(loaded) << loaded.error().message();
@@ -108,7 +108,7 @@ TEST_F(DefaultConfigTest, DefaultServerReportsReplicationAndMemoryDefaultsThroug
 
   const std::string shown = Send(node, "CONFIG SHOW replication");
   EXPECT_EQ(shown.find("+OK\r\n"), 0U) << shown;
-  EXPECT_NE(shown.find("enable: false"), std::string::npos) << shown;
+  EXPECT_NE(shown.find("enabled: false"), std::string::npos) << shown;
   EXPECT_NE(shown.find("port: 11019"), std::string::npos) << shown;
   EXPECT_NE(shown.find("initial_role: \"primary\""), std::string::npos) << shown;
 
@@ -123,7 +123,7 @@ TEST_F(DefaultConfigTest, DefaultServerReportsReplicationAndMemoryDefaultsThroug
 TEST_F(DefaultConfigTest, DefaultServerKeepsNoWalSegmentPastACheckpoint) {
   const size_t node = AddDefaultNode();
   // Small segments so the writes below span several of them.
-  Node(node).config.wal.max_file_size = 4096;
+  Node(node).config.wal.max_file_size_bytes = 4096;
   ASSERT_TRUE(StartNode(node));
   for (int n = 0; n < 300; ++n) {
     ASSERT_EQ(Send(node, "VECSET item" + std::to_string(n) + " 1.0 0.5 0.25"), "OK VECSET\r\n");

@@ -87,7 +87,7 @@ Vectors come from outside — nvecd stores and compares them but does not produc
 ./build/bin/nvecd-cli -p 11017 VECSET bolt   0.11 0.21 0.29 0.39
 ```
 
-Each answers `VECSET`. The first vector stored fixes the dimension for the whole store, and every later vector must have the same length. Four dimensions keep this example readable; `vectors.default_dimension` in the shipped configuration is 768.
+Each answers `VECSET`. The first vector stored fixes the dimension for the whole store, and every later vector must have the same length. Four dimensions keep this example readable; `vectors.index_presize_dimension` in the shipped configuration is 768.
 
 ## Search on vectors
 
@@ -117,7 +117,7 @@ The metric is `vectors.distance_metric`, cosine by default, so the score is a co
 3) flange (score: 0.4)
 ```
 
-Three things changed. The candidate set is the union of both searches, so `bolt` (vector only) and `flange` (strong on events, weak on vectors) both survive. Each source's scores are min–max normalized across its own candidate list before the blend, which puts the two incomparable scales — a cosine similarity and a co-occurrence sum — onto the same range. The normalized scores are then combined with the configured weights, `similarity.fusion_alpha` 0.6 for vectors and `similarity.fusion_beta` 0.4 for events.
+Three things changed. The candidate set is the union of both searches, so `bolt` (vector only) and `flange` (strong on events, weak on vectors) both survive. Each source's scores are min–max normalized across its own candidate list before the blend, which puts the two incomparable scales — a cosine similarity and a co-occurrence sum — onto the same range. The normalized scores are then combined with the configured weights, `similarity.fusion_vector_weight` 0.6 for vectors and `similarity.fusion_event_weight` 0.4 for events.
 
 The normalization is relative, and with only two co-occurrence candidates it has an edge to it: `gasket` is the weaker of the two on the event side, so min–max maps it to 0 there and its 0.5967 comes entirely from the vector side. The effect fades as the candidate list grows.
 
@@ -149,7 +149,7 @@ Adding `adaptive=on` makes the weight follow the query item's own data density i
 3) flange (score: 0.128)
 ```
 
-`widget` has two co-occurrence neighbours against an `adaptive_maturity_threshold` of 50, so it counts as a new item and the vector weight rises to 0.872. As its neighbour count grows towards the threshold, that weight falls towards `adaptive_min_alpha`. [Fusion](./fusion.md) covers the weights and the normalization in full.
+`widget` has two co-occurrence neighbours against an `adaptive_maturity_threshold` of 50, so it counts as a new item and the vector weight rises to 0.872. As its neighbour count grows towards the threshold, that weight falls towards `adaptive_min_vector_weight`. [Fusion](./fusion.md) covers the weights and the normalization in full.
 
 ## Search with a query vector
 
@@ -353,4 +353,4 @@ END
 
 Restarting the server with the same configuration loads it — the log reports `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp`, and `SIM widget 10 mode=events` answers as it did before the restart. Automatic snapshots (`snapshot.interval_sec`), the write-ahead log and what a restart replays are covered in [Persistence](./persistence.md).
 
-The same commands are available over HTTP when `api.http.enable` is on ([HTTP API](./http-api.md)), and from C and C++ through the client library ([Client library](./client-library.md)).
+The same commands are available over HTTP when `api.http.enabled` is on ([HTTP API](./http-api.md)), and from C and C++ through the client library ([Client library](./client-library.md)).

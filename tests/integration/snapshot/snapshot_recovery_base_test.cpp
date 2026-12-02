@@ -32,7 +32,7 @@ nvecd::config::Config MakeConfig(const fs::path& root, const std::string& mode) 
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
   config.perf.max_connections = 8;
@@ -226,7 +226,7 @@ TEST(SnapshotRecoveryBase, FailedDumpLoadHandshakeLeavesThePreviousBaseSelected)
   const auto root = MakeRoot("nvecd_load_handshake_failure");
   auto config = MakeConfig(root, "lock");
   // One record per segment, so truncation really drops records below a base.
-  config.wal.max_file_size = 1;
+  config.wal.max_file_size_bytes = 1;
   const fs::path snapshots = root / "snapshots";
 
   {

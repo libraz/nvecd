@@ -168,14 +168,14 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
   std::ostringstream summary;
   summary << "Configuration is valid\n";
   summary << "  Vectors:\n";
-  summary << "    dimension: " << test_config.vectors.default_dimension << "\n";
+  summary << "    dimension: " << test_config.vectors.index_presize_dimension << "\n";
   summary << "    distance_metric: " << test_config.vectors.distance_metric << "\n";
   summary << "  Events:\n";
-  summary << "    ctx_buffer_size: " << test_config.events.ctx_buffer_size << "\n";
+  summary << "    context_buffer_size: " << test_config.events.context_buffer_size << "\n";
   summary << "    decay_interval_sec: " << test_config.events.decay_interval_sec << "\n";
   summary << "  API:\n";
   summary << "    tcp: " << test_config.api.tcp.bind << ":" << test_config.api.tcp.port << "\n";
-  if (test_config.api.http.enable) {
+  if (test_config.api.http.enabled) {
     summary << "    http: " << test_config.api.http.bind << ":" << test_config.api.http.port << "\n";
   }
 

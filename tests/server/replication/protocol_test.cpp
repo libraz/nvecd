@@ -1089,7 +1089,7 @@ std::string FormatDouble(double v) {
 std::string ExpectedFingerprintText(const config::EventsConfig& e) {
   const auto b = [](bool v) { return std::string(v ? "true" : "false"); };
   std::string t;
-  t += "events.ctx_buffer_size=" + std::to_string(e.ctx_buffer_size) + "\n";
+  t += "events.ctx_buffer_size=" + std::to_string(e.context_buffer_size) + "\n";
   t += "events.max_contexts=" + std::to_string(e.max_contexts) + "\n";
   t += "events.retract_on_evict=" + b(e.retract_on_evict) + "\n";
   t += "events.max_neighbors_per_item=" + std::to_string(e.max_neighbors_per_item) + "\n";
@@ -1112,7 +1112,7 @@ uint64_t Fnv1a64(const std::string& s) {
 
 config::EventsConfig AllNineChanged() {
   config::EventsConfig e;
-  e.ctx_buffer_size = 7;
+  e.context_buffer_size = 7;
   e.max_contexts = 1234;
   e.retract_on_evict = true;
   e.max_neighbors_per_item = 32;
@@ -1129,6 +1129,23 @@ TEST(ReplicationProtocolTest, FingerprintMatchesIndependentHashForDefaults) {
   const std::string text = ExpectedFingerprintText(e);
   EXPECT_EQ(EventsFingerprintText(e), text);
   EXPECT_EQ(EventsFingerprint(e), Fnv1a64(text));
+}
+
+// The hashed text is part of the stream format: it keeps the original key names and values byte for byte.
+TEST(ReplicationProtocolTest, FingerprintTextAndValueArePinnedForDefaults) {
+  const config::EventsConfig e;
+  const std::string literal =
+      "events.ctx_buffer_size=50\n"
+      "events.max_contexts=0\n"
+      "events.retract_on_evict=false\n"
+      "events.max_neighbors_per_item=0\n"
+      "events.min_support=0\n"
+      "events.temporal_cooccurrence=false\n"
+      "events.temporal_half_life_sec=86400\n"
+      "events.negative_signals=false\n"
+      "events.negative_weight=0.5\n";
+  EXPECT_EQ(EventsFingerprintText(e), literal);
+  EXPECT_EQ(EventsFingerprint(e), 0x7d865158334a051eULL);
 }
 
 TEST(ReplicationProtocolTest, FingerprintMatchesIndependentHashWhenEveryFieldChanged) {
@@ -1158,7 +1175,7 @@ TEST(ReplicationProtocolTest, FingerprintChangesWithEachListedField) {
   const config::EventsConfig base;
   const uint64_t base_fp = EventsFingerprint(base);
   const std::vector<std::pair<const char*, std::function<void(config::EventsConfig&)>>> mutations = {
-      {"ctx_buffer_size", [](config::EventsConfig& e) { e.ctx_buffer_size += 1; }},
+      {"ctx_buffer_size", [](config::EventsConfig& e) { e.context_buffer_size += 1; }},
       {"max_contexts", [](config::EventsConfig& e) { e.max_contexts += 1; }},
       {"retract_on_evict", [](config::EventsConfig& e) { e.retract_on_evict = !e.retract_on_evict; }},
       {"max_neighbors_per_item", [](config::EventsConfig& e) { e.max_neighbors_per_item += 1; }},
@@ -1185,7 +1202,7 @@ TEST(ReplicationProtocolTest, FingerprintIgnoresUnlistedFields) {
   const uint64_t base_fp = EventsFingerprint(base);
 
   config::EventsConfig changed = base;
-  changed.decay_alpha = 0.123;
+  changed.decay_factor = 0.123;
   changed.dedup_window_sec += 17;
   changed.seed_recency_floor = 0.5;
   changed.decay_interval_sec += 5;

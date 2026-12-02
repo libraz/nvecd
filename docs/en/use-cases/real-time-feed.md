@@ -14,7 +14,7 @@ Recency has to be part of the score rather than a post-processing step, because 
 
 nvecd ages associations out in two independent ways. A feed usually wants both.
 
-**Global decay** multiplies every score in the co-occurrence index by `events.decay_alpha` every `events.decay_interval_sec` seconds. It runs on a timer, applies uniformly, and does not care when any particular event arrived. It is what stops scores growing without bound. The pass is constant-time whatever the size of the index, so it does not stall reads or writes, and its schedule survives a restart: a server that was down for several intervals applies the missed ones when it starts.
+**Global decay** multiplies every score in the co-occurrence index by `events.decay_factor` every `events.decay_interval_sec` seconds. It runs on a timer, applies uniformly, and does not care when any particular event arrived. It is what stops scores growing without bound. The pass is constant-time whatever the size of the index, so it does not stall reads or writes, and its schedule survives a restart: a server that was down for several intervals applies the missed ones when it starts.
 
 **Temporal decay** is per pair and applies when a state is scored. With `events.temporal_cooccurrence` enabled, the contribution of a pair is multiplied by an exponential factor derived from the gap between the timestamps of the two states, halving once per `events.temporal_half_life_sec` seconds of that gap. Two events at the same instant contribute their full product; two events an hour apart under a one-hour half-life contribute half.
 
@@ -68,13 +68,13 @@ Nothing in a continuous write stream stops the index growing. These five keys bo
 
 | Key | Bounds |
 |---|---|
-| `events.ctx_buffer_size` | Distinct items retained per context, the state changed longest ago dropped first. Also the set of items that can count as co-engaged. |
+| `events.context_buffer_size` | Distinct items retained per context, the state changed longest ago dropped first. Also the set of items that can count as co-engaged. |
 | `events.max_contexts` | Contexts retained, the one written least recently evicted first. `0` is unlimited. |
 | `events.max_neighbors_per_item` | Neighbours kept per item, ranked by absolute score. `0` is unlimited. |
 | `events.min_support` | Floor on absolute score below which an edge is removed. `0` disables the check. |
 | `events.dedup_cache_size` | Entries in the `ADD` deduplication LRU. |
 
-`max_contexts` is the one that scales with audience and is unlimited by default. A feed with one context per viewer accumulates one entry per viewer who has ever been seen, so set it to the number of active viewers the process should hold rather than leaving it open. A viewer who is gone for good is removed with `CTXDEL`, which also takes the viewer's contribution back out of the graph. A viewer evicted by `max_contexts` or a state pushed out by `ctx_buffer_size` leaves its contribution in the graph, to fade with decay, unless `events.retract_on_evict` is `true`, which subtracts it in the write that drops it at the cost described in [Performance](../performance.md#the-cost-of-retract_on_evict).
+`max_contexts` is the one that scales with audience and is unlimited by default. A feed with one context per viewer accumulates one entry per viewer who has ever been seen, so set it to the number of active viewers the process should hold rather than leaving it open. A viewer who is gone for good is removed with `CTXDEL`, which also takes the viewer's contribution back out of the graph. A viewer evicted by `max_contexts` or a state pushed out by `context_buffer_size` leaves its contribution in the graph, to fade with decay, unless `events.retract_on_evict` is `true`, which subtracts it in the write that drops it at the cost described in [Performance](../performance.md#the-cost-of-retract_on_evict).
 
 `min_support` and global decay work as a pair: decay pushes stale edges towards zero on a timer, and `min_support` is what removes them once they get there. With `min_support` at its default of `0`, a decay pass still erases an edge once its score falls below `1e-6`, so only edges decayed to effectively nothing leave; a meaningful `min_support` is what removes stale edges while they still carry weight.
 
@@ -82,13 +82,13 @@ Nothing in a continuous write stream stops the index growing. These five keys bo
 
 ```yaml
 events:
-  ctx_buffer_size: 30
+  context_buffer_size: 30
   max_contexts: 500000
   max_neighbors_per_item: 200
   min_support: 1.0
   dedup_window_sec: 0
   decay_interval_sec: 900
-  decay_alpha: 0.9
+  decay_factor: 0.9
   temporal_cooccurrence: true
   temporal_half_life_sec: 3600.0
   negative_signals: true

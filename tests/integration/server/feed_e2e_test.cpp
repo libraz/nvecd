@@ -565,8 +565,8 @@ std::vector<ScoredCandidate> ReferenceResults(const MatrixRow& row, const Matrix
   float event_weight = 0.0F;
   float vector_weight = 0.0F;
   if (both_sources) {
-    double configured_vector_weight = config.similarity.fusion_alpha;
-    double configured_event_weight = config.similarity.fusion_beta;
+    double configured_vector_weight = config.similarity.fusion_vector_weight;
+    double configured_event_weight = config.similarity.fusion_event_weight;
     const bool adaptive = std::string_view(row.adaptive) == "on" ||
                           (std::string_view(row.adaptive) == "omitted" && config.similarity.adaptive_fusion);
     if (adaptive) {
@@ -577,8 +577,9 @@ std::vector<ScoredCandidate> ReferenceResults(const MatrixRow& row, const Matrix
       }
       const double maturity = std::round(weighted_neighbors);
       const double ratio = std::min(1.0, maturity / config.similarity.adaptive_maturity_threshold);
-      configured_vector_weight = config.similarity.adaptive_max_alpha -
-                                 ratio * (config.similarity.adaptive_max_alpha - config.similarity.adaptive_min_alpha);
+      configured_vector_weight =
+          config.similarity.adaptive_max_vector_weight -
+          ratio * (config.similarity.adaptive_max_vector_weight - config.similarity.adaptive_min_vector_weight);
       configured_event_weight = 1.0 - configured_vector_weight;
     }
     const double configured_total = configured_vector_weight + configured_event_weight;
@@ -1124,7 +1125,7 @@ class FeedE2E : public NvecdTestFixture {
   void SetUp() override {
     config_.events.temporal_half_life_sec = 10.0;
     config_.similarity.sample_size = 0;
-    config_.api.http.enable = true;
+    config_.api.http.enabled = true;
     config_.api.http.bind = "127.0.0.1";
     config_.api.http.port = 0;
     SetUpServer(3);
@@ -1234,7 +1235,7 @@ TEST_F(FeedE2E, RecOptionMatrix) {
     }
     const auto expected = ReferenceResults(row, corpus, scenario, config_, explicit_exclude);
 
-    const std::string command = BuildRecCommand(row, explicit_exclude, config_.events.ctx_buffer_size);
+    const std::string command = BuildRecCommand(row, explicit_exclude, config_.events.context_buffer_size);
     const std::string response = client.SendCommand(command);
     ASSERT_FALSE(response.empty()) << " row " << row_index;
     if (std::string_view(row.explain) == "on") {

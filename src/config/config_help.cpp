@@ -78,19 +78,19 @@ nlohmann::json ConfigToJson(const Config& config) {
 
   // Vectors configuration
   json["vectors"] = {
-      {"default_dimension", config.vectors.default_dimension},
+      {"index_presize_dimension", config.vectors.index_presize_dimension},
       {"distance_metric", config.vectors.distance_metric},
   };
 
   // Events configuration
   json["events"] = {
-      {"ctx_buffer_size", config.events.ctx_buffer_size},
+      {"context_buffer_size", config.events.context_buffer_size},
       {"max_contexts", config.events.max_contexts},
       {"retract_on_evict", config.events.retract_on_evict},
       {"max_neighbors_per_item", config.events.max_neighbors_per_item},
       {"min_support", config.events.min_support},
       {"decay_interval_sec", config.events.decay_interval_sec},
-      {"decay_alpha", config.events.decay_alpha},
+      {"decay_factor", config.events.decay_factor},
       {"dedup_window_sec", config.events.dedup_window_sec},
       {"dedup_cache_size", config.events.dedup_cache_size},
       {"temporal_cooccurrence", config.events.temporal_cooccurrence},
@@ -104,15 +104,14 @@ nlohmann::json ConfigToJson(const Config& config) {
   json["similarity"] = {
       {"default_top_k", config.similarity.default_top_k},
       {"max_top_k", config.similarity.max_top_k},
-      {"fusion_alpha", config.similarity.fusion_alpha},
-      {"fusion_beta", config.similarity.fusion_beta},
+      {"fusion_vector_weight", config.similarity.fusion_vector_weight},
+      {"fusion_event_weight", config.similarity.fusion_event_weight},
       {"sample_size", config.similarity.sample_size},
       {"adaptive_fusion", config.similarity.adaptive_fusion},
-      {"adaptive_min_alpha", config.similarity.adaptive_min_alpha},
-      {"adaptive_max_alpha", config.similarity.adaptive_max_alpha},
+      {"adaptive_min_vector_weight", config.similarity.adaptive_min_vector_weight},
+      {"adaptive_max_vector_weight", config.similarity.adaptive_max_vector_weight},
       {"adaptive_maturity_threshold", config.similarity.adaptive_maturity_threshold},
       {"index_type", config.similarity.index_type},
-      {"ivf_enabled", config.similarity.ivf_enabled},
       {"ivf_nlist", config.similarity.ivf_nlist},
       {"ivf_nprobe", config.similarity.ivf_nprobe},
       {"ivf_train_threshold", config.similarity.ivf_train_threshold},
@@ -138,9 +137,9 @@ nlohmann::json ConfigToJson(const Config& config) {
       {"max_connections", config.perf.max_connections},
       {"max_connections_per_ip", config.perf.max_connections_per_ip},
       {"connection_timeout_sec", config.perf.connection_timeout_sec},
-      {"recv_buffer_size", config.perf.recv_buffer_size},
-      {"send_buffer_size", config.perf.send_buffer_size},
-      {"max_query_length", config.perf.max_query_length},
+      {"recv_buffer_bytes", config.perf.recv_buffer_bytes},
+      {"send_buffer_bytes", config.perf.send_buffer_bytes},
+      {"max_query_bytes", config.perf.max_query_bytes},
       {"shutdown_timeout_ms", config.perf.shutdown_timeout_ms},
       {"reactor_max_total_buffered_bytes", config.perf.reactor_max_total_buffered_bytes},
   };
@@ -149,16 +148,16 @@ nlohmann::json ConfigToJson(const Config& config) {
   json["api"] = {
       {"tcp",
        {
-           {"enable", config.api.tcp.enable},
+           {"enabled", config.api.tcp.enabled},
            {"bind", config.api.tcp.bind},
            {"port", config.api.tcp.port},
        }},
       {"http",
        {
-           {"enable", config.api.http.enable},
+           {"enabled", config.api.http.enabled},
            {"bind", config.api.http.bind},
            {"port", config.api.http.port},
-           {"enable_cors", config.api.http.enable_cors},
+           {"cors_enabled", config.api.http.cors_enabled},
            {"cors_allow_origin", config.api.http.cors_allow_origin},
            {"timeout_sec", config.api.http.timeout_sec},
        }},
@@ -168,7 +167,7 @@ nlohmann::json ConfigToJson(const Config& config) {
        }},
       {"rate_limiting",
        {
-           {"enable", config.api.rate_limiting.enable},
+           {"enabled", config.api.rate_limiting.enabled},
            {"capacity", config.api.rate_limiting.capacity},
            {"refill_rate", config.api.rate_limiting.refill_rate},
            {"max_clients", config.api.rate_limiting.max_clients},
@@ -192,7 +191,7 @@ nlohmann::json ConfigToJson(const Config& config) {
       {"enabled", config.cache.enabled},
       {"max_memory_mb", config.cache.max_memory_bytes / defaults::kBytesPerMB},  // Convert bytes to MB for display
       {"min_query_cost_ms", config.cache.min_query_cost_ms},
-      {"ttl_seconds", config.cache.ttl_seconds},
+      {"ttl_sec", config.cache.ttl_sec},
       {"compression_enabled", config.cache.compression_enabled},
       {"eviction_batch_size", config.cache.eviction_batch_size},
   };
@@ -208,7 +207,7 @@ nlohmann::json ConfigToJson(const Config& config) {
   json["wal"] = {
       {"enabled", config.wal.enabled},
       {"dir", config.wal.dir},
-      {"max_file_size", config.wal.max_file_size},
+      {"max_file_size_bytes", config.wal.max_file_size_bytes},
       {"sync_on_write", config.wal.sync_on_write},
       {"sync_interval_ms", config.wal.sync_interval_ms},
       {"include_vectors", config.wal.include_vectors},
@@ -218,7 +217,7 @@ nlohmann::json ConfigToJson(const Config& config) {
   json["replication"] = {
       {"listen",
        {
-           {"enable", config.replication.listen.enable},
+           {"enabled", config.replication.listen.enabled},
            {"bind", config.replication.listen.bind},
            {"port", config.replication.listen.port},
        }},

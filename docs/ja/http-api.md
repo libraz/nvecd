@@ -1,13 +1,13 @@
 # HTTP API
 
-HTTP サーバーは [TCP プロトコル](./protocol.md)のデータ、検索、キャッシュ、スナップショットのコマンドを JSON のルートとして公開し、加えてヘルスチェックと Prometheus 用のスクレイプエンドポイントを提供します。`AUTH`、実行時変数のコマンド（`SET`、`GET`、`SHOW VARIABLES`）、`CONFIG HELP`、`CONFIG VERIFY` には HTTP のルートがありません。既定では無効で、`api.http.enable` で有効にします。
+HTTP サーバーは [TCP プロトコル](./protocol.md)のデータ、検索、キャッシュ、スナップショットのコマンドを JSON のルートとして公開し、加えてヘルスチェックと Prometheus 用のスクレイプエンドポイントを提供します。`AUTH`、実行時変数のコマンド（`SET`、`GET`、`SHOW VARIABLES`）、`CONFIG HELP`、`CONFIG VERIFY` には HTTP のルートがありません。既定では無効で、`api.http.enabled` で有効にします。
 
 ## サーバーを有効にする
 
 ```yaml
 api:
   http:
-    enable: true
+    enabled: true
     bind: "127.0.0.1"
     port: 8080
     timeout_sec: 5
@@ -16,7 +16,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_length` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enable` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
+リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_bytes` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enabled` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
 
 リクエストボディはすべて JSON で、ボディを持つ `POST` は `Content-Type: application/json` を宣言する必要があります（[Content-Type](#content-type)を参照）。`/metrics` を除くすべての JSON 応答は `application/json` として返します。
 
@@ -117,7 +117,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | ヘルスチェックと `/metrics` を含む `GET` ルート | `GET, HEAD` |
 | `POST` ルート | `POST` |
 
-`api.http.enable_cors` が true のときは、どちらの値にも `, OPTIONS` が追加されます。表にないパスは、メソッドにかかわらず `{"error":"Not Found","code":"NOTFOUND"}` で `404` です。
+`api.http.cors_enabled` が true のときは、どちらの値にも `, OPTIONS` が追加されます。表にないパスは、メソッドにかかわらず `{"error":"Not Found","code":"NOTFOUND"}` で `404` です。
 
 `network.allow_cidrs` の検査が最初に走るため、拒否されたアドレスはメソッドが誤っていても `403` になります。`405` は認証の検査なしで返され、コマンドとしては計上されません。
 
@@ -156,7 +156,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`。follow、promote、handover のみ） |
 | `410` | `ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `405` | 表にあるパスに、そのルートが受け付けないメソッドで到達した（[メソッド](#メソッド)を参照） |
-| `413` | リクエストボディが `performance.max_query_length` より大きい |
+| `413` | リクエストボディが `performance.max_query_bytes` より大きい |
 | `415` | `Content-Type: application/json` のない `POST` のボディ（[Content-Type](#content-type)を参照） |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過。`Retry-After: 1` が付く |
@@ -645,7 +645,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "monitoring_allow_cidrs_configured": false
   },
   "events": {
-    "ctx_buffer_size": 50,
+    "context_buffer_size": 50,
     "max_contexts": 0,
     "max_neighbors_per_item": 0,
     "min_support": 0.0,
@@ -653,8 +653,8 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "retract_on_evict": false,
     "seed_recency_floor": 1e-6
   },
-  "vectors": {"default_dimension": 4},
-  "similarity": {"default_top_k": 100, "fusion_alpha": 0.6},
+  "vectors": {"index_presize_dimension": 4},
+  "similarity": {"default_top_k": 100, "fusion_vector_weight": 0.6},
   "notes": "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details."
 }
 ```
@@ -671,7 +671,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
   "cache_memory_bytes": 0,
   "cache_memory_mb": 0.0,
   "min_query_cost_ms": 10.0,
-  "ttl_seconds": 600,
+  "ttl_sec": 600,
   "compression_enabled": true,
   "eviction_batch_size": 10,
   "max_memory_mb": 32,
@@ -689,7 +689,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 }
 ```
 
-`ttl_seconds` と `min_query_cost_ms` は現在値を反映し、実行時変数 `cache.ttl_seconds` と `cache.min_query_cost_ms` で変更できます。キャッシュコントローラが接続されていない場合、このルートは `500` を返します。
+`ttl_sec` と `min_query_cost_ms` は現在値を反映し、実行時変数 `cache.ttl_sec` と `cache.min_query_cost_ms` で変更できます。キャッシュコントローラが接続されていない場合、このルートは `500` を返します。
 
 キーは TCP の `CACHE STATS` と同じで、`status` の後ろに同じ順で並びます。`cache_enabled` と `compression_enabled` は JSON の真偽値（TCP では `0` と `1`）で、残りは数値です。
 
@@ -717,7 +717,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 {"enabled":false,"status":"ok"}
 ```
 
-`enable` は `"enabled":true`、`disable` は `"enabled":false` を返します。どちらも実行時変数 `cache.enabled` を設定するため、変更は再度設定するかサーバーを再起動するまで続きます。
+`enabled` は `"enabled":true`、`disable` は `"enabled":false` を返します。どちらも実行時変数 `cache.enabled` を設定するため、変更は再度設定するかサーバーを再起動するまで続きます。
 
 ## スナップショット管理
 
@@ -1015,7 +1015,7 @@ nvecd_deleted_items 0
 # TYPE nvecd_deleted_item_events_dropped_total counter
 nvecd_deleted_item_events_dropped_total 0
 
-# HELP nvecd_decay_runs_total Decays applied with alpha below 1
+# HELP nvecd_decay_runs_total Decays applied with events.decay_factor below 1
 # TYPE nvecd_decay_runs_total counter
 nvecd_decay_runs_total 0
 
@@ -1043,7 +1043,7 @@ nvecd_cooccurrence_sweep_removed_total 0
 # TYPE nvecd_contexts_evicted_total counter
 nvecd_contexts_evicted_total 0
 
-# HELP nvecd_context_states_evicted_total Item states dropped by events.ctx_buffer_size
+# HELP nvecd_context_states_evicted_total Item states dropped by events.context_buffer_size
 # TYPE nvecd_context_states_evicted_total counter
 nvecd_context_states_evicted_total 0
 
@@ -1130,14 +1130,14 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_events_total` | counter | `total_events` | 起動以降にコンテキストの状態を変えたイベントの数。重複排除されたイベントと変化のないイベントは数えません |
 | `nvecd_deleted_items` | gauge | `deleted_items` | `ITEMDEL` で恒久的に削除したアイテム ID の数 |
 | `nvecd_deleted_item_events_dropped_total` | counter | `deleted_item_events_dropped` | アイテムが削除済みだったために捨てたイベントの数 |
-| `nvecd_decay_runs_total` | counter | `decay_runs` | 起動以降に `alpha` を 1 未満にして適用した減衰の回数。停止後の追いつきは 1 回と数え、WAL のリプレイ分を含みます |
+| `nvecd_decay_runs_total` | counter | `decay_runs` | 起動以降に `events.decay_factor` を 1 未満にして適用した減衰の回数。停止後の追いつきは 1 回と数え、WAL のリプレイ分を含みます |
 | `nvecd_decay_last_duration_seconds` | gauge | `decay_last_duration_ms` | 直近の減衰が共起索引を排他的に保持していた時間（秒）。読み取り側が待たされた最長の時間です |
 | `nvecd_decay_last_timestamp_seconds` | gauge | `decay_last_timestamp` | 直近の減衰の Unix 時刻。一度も減衰していなければ 0 |
 | `nvecd_cooccurrence_pairs` | gauge | `cooccurrence_pairs` | 保存している有向の共起の辺の数。掃除がまだ消していない閾値未満の辺も含みます |
 | `nvecd_cooccurrence_sweep_passes_total` | counter | `cooccurrence_sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
 | `nvecd_cooccurrence_sweep_removed_total` | counter | `cooccurrence_sweep_removed` | バックグラウンドの掃除が消した辺の数 |
 | `nvecd_contexts_evicted_total` | counter | `contexts_evicted` | `events.max_contexts` で追い出したコンテキストの数 |
-| `nvecd_context_states_evicted_total` | counter | `context_states_evicted` | `events.ctx_buffer_size` で捨てたアイテムの状態の数 |
+| `nvecd_context_states_evicted_total` | counter | `context_states_evicted` | `events.context_buffer_size` で捨てたアイテムの状態の数 |
 | `nvecd_snapshot_last_size_bytes` | gauge | `snapshot_last_size_bytes` | 直近に成功したスナップショットの大きさ。まだ無ければ 0 |
 | `nvecd_snapshot_last_duration_seconds` | gauge | `snapshot_last_duration_ms` | そのスナップショットにかかった時間（秒） |
 | `nvecd_replication_role` | gauge | `role` | プライマリなら 1、レプリカなら 0 |
@@ -1159,7 +1159,7 @@ nvecd_replication_handover_unresolved 0
 
 ## CORS
 
-CORS ヘッダは `api.http.enable_cors` が true のときだけ出力されます。`Access-Control-Allow-Origin` の値は `api.http.cors_allow_origin` から取り、空の場合はヘッダ自体を省きます。`null` として送らないのは、`null` がサンドボックス化された iframe や `file://` ページのオリジンを指す名前だからです。残りのヘッダは設定されるため、オリジンを注入するプロキシをサーバーの前段に置く構成も取れます。
+CORS ヘッダは `api.http.cors_enabled` が true のときだけ出力されます。`Access-Control-Allow-Origin` の値は `api.http.cors_allow_origin` から取り、空の場合はヘッダ自体を省きます。`null` として送らないのは、`null` がサンドボックス化された iframe や `file://` ページのオリジンを指す名前だからです。残りのヘッダは設定されるため、オリジンを注入するプロキシをサーバーの前段に置く構成も取れます。
 
 ```bash
 $ curl -i -X OPTIONS http://127.0.0.1:8080/sim -H 'Origin: https://example.com'

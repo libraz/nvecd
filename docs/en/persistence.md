@@ -136,7 +136,7 @@ A short or failed write closes the current segment and refuses further appends t
 
 ### Rotation and truncation
 
-A new segment is started when the current one would exceed `wal.max_file_size` (64 MiB by default). Segment numbers are six digits wide; the reader matches that fixed width only.
+A new segment is started when the current one would exceed `wal.max_file_size_bytes` (64 MiB by default). Segment numbers are six digits wide; the reader matches that fixed width only.
 
 A crash between creating a new segment and writing its 8-byte header leaves the newest segment with a partial header. It holds no record, so opening the log removes it. A short header in any other segment, or a complete header with the wrong magic or version, stops startup.
 
@@ -304,4 +304,4 @@ Take a `DUMP SAVE` before stopping the old server and let the new one start from
 - The WAL records of the new release, the context delete and the maintenance record with its decay time, are not understood by an older release. A WAL written by an older release replays on the new one, but its events are applied with the current rules: a repeated `ADD` saturates at 100, and `SET` and `DEL` act on states.
 - Repeated `ADD` and `SET` events no longer behave as before. An `ADD` of an item the context already holds is added to its score up to 100, a repeated `SET` changes nothing, and a `DEL` takes the item's contribution back, so scores built from the same event stream differ from those of an older release.
 - Data loaded from an older snapshot keeps its values, and they decay as usual, but a later `DEL` or `CTXDEL` cannot take them back, as described under [Snapshot file format](#snapshot-file-format). To get exact retraction for all data, load the events into an empty data directory again.
-- `events.ctx_buffer_size` counts items rather than events and `events.dedup_cache_size` sizes the `ADD` window only. The `ADD` window is not primed from a snapshot after a restart.
+- `events.context_buffer_size` counts items rather than events and `events.dedup_cache_size` sizes the `ADD` window only. The `ADD` window is not primed from a snapshot after a restart.

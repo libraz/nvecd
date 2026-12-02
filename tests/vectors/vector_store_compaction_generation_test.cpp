@@ -18,7 +18,7 @@ class VectorStoreCompactionGenerationTest : public ::testing::Test {
  protected:
   void SetUp() override {
     config::VectorsConfig config;
-    config.default_dimension = 3;
+    config.index_presize_dimension = 3;
     config.distance_metric = "cosine";
     store_ = std::make_unique<VectorStore>(config);
     for (int i = 0; i < 8; ++i) {

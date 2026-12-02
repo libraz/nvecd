@@ -51,11 +51,11 @@ SIM item42 10 mode=fusion
 
 この最後の点が取り違えやすいところです。重みはアイテム単位ではなくリスト単位で決まります。ある側が寄与するかどうかは、そのリストが空で返ったかどうかから 1 度だけ計算される、ソースごとに 1 つの真偽値です。空でない 2 つのリストのうち片方にしか現れないアイテムは、片側だけのクエリとは違います。両方の重みは効いたままで、そのアイテムが返されなかった側から 0 点を取るだけです。後述の例の `itemE` がまさにこの場合で、ベクトルスコアの 0.6 倍を取るのであって、重み 1 のベクトルスコアを取るわけではありません。
 
-重みは `similarity.fusion_alpha`（ベクトル側、既定 0.6）と `similarity.fusion_beta`（共起側、既定 0.4）から、合計が 1 になるよう再スケールして得られます。
+重みは `similarity.fusion_vector_weight`（ベクトル側、既定 0.6）と `similarity.fusion_event_weight`（共起側、既定 0.4）から、合計が 1 になるよう再スケールして得られます。
 
 ```text
-ベクトルの重み = fusion_alpha / (fusion_alpha + fusion_beta)
-イベントの重み = fusion_beta  / (fusion_alpha + fusion_beta)
+ベクトルの重み = fusion_vector_weight / (fusion_vector_weight + fusion_event_weight)
+イベントの重み = fusion_event_weight  / (fusion_vector_weight + fusion_event_weight)
 ```
 
 既定値ではすでに合計が 1 なので、再スケールは何も変えません。効いてくるのは別の値を設定したときです。`0.8` と `0.4` は `0.6` と `0.3` とまったく同じに振る舞います。意味を持つのは 2 つの比だけだからです。
@@ -113,7 +113,7 @@ r  = 1 + 同じリストの中でその候補より厳密に大きいスコア�
 統合スコア = ベクトルの重み * rr_vector + イベントの重み * rr_event
 ```
 
-片方のリストにない候補は、その側から 0 を受け取ります。これは min-max の配分と同じです。重みは `fusion_method=linear` とまったく同じに、`fusion_alpha` と `fusion_beta`、または適応的な統合から求め、合計が 1 になるよう再スケールします。変わるのはリストごとの値だけで、統合、並べ替え（スコアの降順、同点は ID の昇順）、`explain=on` の内訳は共通です。
+片方のリストにない候補は、その側から 0 を受け取ります。これは min-max の配分と同じです。重みは `fusion_method=linear` とまったく同じに、`fusion_vector_weight` と `fusion_event_weight`、または適応的な統合から求め、合計が 1 になるよう再スケールします。変わるのはリストごとの値だけで、統合、並べ替え（スコアの降順、同点は ID の昇順）、`explain=on` の内訳は共通です。
 
 順位は競技式です。同じスコアの行は同じ順位になり、次の順位は飛びます。共起スコアの裾には、1 回ずつ見られた 20 件の隣接のように、小さな同じ値が長く続きます。それに連番を振ると、ID の綴りで順位が決まってしまいます。同点の行は min-max と同じく同じ値になります。
 
@@ -158,15 +158,15 @@ r  = 1 + 同じリストの中でその候補より厳密に大きいスコア�
 
 ```text
 比率           = min(1, 隣接数 / adaptive_maturity_threshold)
-ベクトルの重み = adaptive_max_alpha - 比率 * (adaptive_max_alpha - adaptive_min_alpha)
+ベクトルの重み = adaptive_max_vector_weight - 比率 * (adaptive_max_vector_weight - adaptive_min_vector_weight)
 イベントの重み = 1 - ベクトルの重み
 ```
 
-既定値は `adaptive_min_alpha` が 0.2、`adaptive_max_alpha` が 0.9、`adaptive_maturity_threshold` が 50 です。隣接を持たないアイテムのベクトル重みは 0.9 になり、ほぼ埋め込みだけで判断されます。隣接が 50 以上のアイテムは 0.2 になり、確立された行動の信号が順位を担います。隣接が 10 のアイテムは `0.9 − 0.2 × 0.7 = 0.76` です。
+既定値は `adaptive_min_vector_weight` が 0.2、`adaptive_max_vector_weight` が 0.9、`adaptive_maturity_threshold` が 50 です。隣接を持たないアイテムのベクトル重みは 0.9 になり、ほぼ埋め込みだけで判断されます。隣接が 50 以上のアイテムは 0.2 になり、確立された行動の信号が順位を担います。隣接が 10 のアイテムは `0.9 − 0.2 × 0.7 = 0.76` です。
 
-重みは比率に対して線形に動き、境界で止まります。つまり `adaptive_min_alpha` と `adaptive_max_alpha` は重みが動ける範囲であり、`adaptive_maturity_threshold` はどれだけ速く動くかを決めます。閾値を下げれば早く成熟に達します。
+重みは比率に対して線形に動き、境界で止まります。つまり `adaptive_min_vector_weight` と `adaptive_max_vector_weight` は重みが動ける範囲であり、`adaptive_maturity_threshold` はどれだけ速く動くかを決めます。閾値を下げれば早く成熟に達します。
 
-適応的な統合が適用されるクエリでは `fusion_alpha` と `fusion_beta` は使われません。両者が組み合わされることはありません。
+適応的な統合が適用されるクエリでは `fusion_vector_weight` と `fusion_event_weight` は使われません。両者が組み合わされることはありません。
 
 全体で有効にするのは `similarity.adaptive_fusion`、クエリ単位で切り替えるのは `adaptive=` です。
 

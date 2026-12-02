@@ -877,7 +877,7 @@ TEST_F(RequestDispatcherTest, VectorsSimCacheSurvivesUnrelatedEventMutation) {
 class RequestDispatcherRetractTest : public RequestDispatcherTest {
  protected:
   void SetUp() override {
-    events_cfg_.ctx_buffer_size = 10;
+    events_cfg_.context_buffer_size = 10;
     events_cfg_.max_contexts = 2;
     events_cfg_.retract_on_evict = true;
     RequestDispatcherTest::SetUp();
@@ -1311,8 +1311,8 @@ nvecd::storage::WalRecord CommandRecord(const Command& cmd) {
 }
 }  // namespace
 
-TEST_F(RequestDispatcherTest, ReplayAppliesEveryConfigValidDecayAlpha) {
-  // 0 is a config-valid alpha that clears the index; the live path logs it.
+TEST_F(RequestDispatcherTest, ReplayAppliesEveryConfigValidDecayFactor) {
+  // 0 is a config-valid decay factor that clears the index; the live path logs it.
   co_index_->SetScore("item1", "item2", 100.0F);
   auto cleared = dispatcher_->ReplayRecord(MaintenanceWalRecord(0.0));
   ASSERT_TRUE(cleared.has_value()) << cleared.error().message();
@@ -1466,7 +1466,7 @@ TEST_F(RequestDispatcherTest, SchemaInvalidConfigVerifyIsOneErrorLineAndInfoStay
   std::filesystem::create_directories(dir);
   {
     std::ofstream out(dir / "bad.yaml");
-    out << "vectors:\n  default_dimension: 999999\n";
+    out << "vectors:\n  index_presize_dimension: 999999\n";
   }
   ctx_->config_dir = dir.string();
 

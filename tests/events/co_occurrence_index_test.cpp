@@ -34,7 +34,7 @@ using test::ItemScores;
 /// A feed whose index has no retention bound and whose contexts hold up to @p ctx_buffer_size items.
 EventFeed RoomyFeed(uint32_t ctx_buffer_size) {
   auto events_config = test::FeedEventsConfig();
-  events_config.ctx_buffer_size = ctx_buffer_size;
+  events_config.context_buffer_size = ctx_buffer_size;
   return EventFeed({}, {}, events_config);
 }
 

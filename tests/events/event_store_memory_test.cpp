@@ -23,7 +23,7 @@ namespace {
 
 config::EventsConfig MakeConfig(uint32_t buffer_size, uint32_t max_contexts = 0, bool retract = false) {
   config::EventsConfig config;
-  config.ctx_buffer_size = buffer_size;
+  config.context_buffer_size = buffer_size;
   config.max_contexts = max_contexts;
   config.retract_on_evict = retract;
   config.dedup_cache_size = 0;

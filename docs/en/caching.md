@@ -22,7 +22,7 @@ policies:
 
 | Search type | Query | Enabled | TTL |
 |---|---|---|---|
-| item search | `SIM` without `filter=` or `diversify=` | yes | `cache.ttl_seconds` |
+| item search | `SIM` without `filter=` or `diversify=` | yes | `cache.ttl_sec` |
 | vector search | `SIMV` without `filter=` or `diversify=` | no | — |
 | filtered search | either command with `filter=` or `diversify=` | yes | 60 seconds |
 
@@ -137,10 +137,10 @@ least-recently-used end until it fits, and at least `cache.eviction_batch_size`
 running an eviction on every insert once it is full. A single result set larger
 than the whole bound is refused outright.
 
-`cache.ttl_seconds` (default 3600) expires entries by age. An entry stores the
+`cache.ttl_sec` (default 3600) expires entries by age. An entry stores the
 absolute expiry computed from the TTL in force when it was inserted, and a
 lookup also re-checks the age against the current global TTL, so lowering the TTL
-at runtime takes effect on entries already resident. A `cache.ttl_seconds` of
+at runtime takes effect on entries already resident. A `cache.ttl_sec` of
 0 gives entries inserted under the global TTL no expiry; filtered searches keep
 their 60-second TTL, and entries already resident keep the deadline they were
 stored with.
@@ -218,7 +218,7 @@ again, subject to their TTL and to the generation counters, which will have move
 on if anything was written meanwhile. Clear explicitly if the memory is what
 matters.
 
-`cache.min_query_cost_ms` and `cache.ttl_seconds` are also settable at runtime
+`cache.min_query_cost_ms` and `cache.ttl_sec` are also settable at runtime
 through `SET`.
 
 The same operations are on the HTTP surface as `GET /cache/stats`,
@@ -237,7 +237,7 @@ cache_entries: 1284
 cache_memory_bytes: 6291456
 cache_memory_mb: 6.00
 min_query_cost_ms: 10.00
-ttl_seconds: 3600
+ttl_sec: 3600
 compression_enabled: 1
 eviction_batch_size: 10
 max_memory_mb: 32
@@ -278,7 +278,7 @@ set does not fit in `cache.max_memory_mb`, and entries are being dropped before
 they are hit a second time. That is the case where raising the bound helps.
 
 `ttl_expirations` rising against a low hit rate means entries are aging out
-before they are reused; raise `cache.ttl_seconds`, but only after confirming the
+before they are reused; raise `cache.ttl_sec`, but only after confirming the
 underlying data is stable enough for an older result to still be correct.
 
 `avg_hit_latency_ms` covers lookup and decompression. Comparing it against

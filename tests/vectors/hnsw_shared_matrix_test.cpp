@@ -49,15 +49,15 @@ constexpr size_t kEngineDim = 8;
 
 config::EventsConfig EventsConfig() {
   config::EventsConfig config;
-  config.ctx_buffer_size = 50;
+  config.context_buffer_size = 50;
   config.decay_interval_sec = 3600;
-  config.decay_alpha = 0.99;
+  config.decay_factor = 0.99;
   return config;
 }
 
 config::VectorsConfig VectorsConfig() {
   config::VectorsConfig config;
-  config.default_dimension = kEngineDim;
+  config.index_presize_dimension = kEngineDim;
   config.distance_metric = "cosine";
   return config;
 }

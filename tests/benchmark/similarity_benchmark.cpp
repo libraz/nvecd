@@ -136,7 +136,7 @@ TEST_F(SimilarityBenchmark, DISABLED_DefragmentTime) {
   for (size_t si = 0; si < kNumScales; ++si) {
     size_t scale = kScales[si];
     config::VectorsConfig vcfg;
-    vcfg.default_dimension = kDim;
+    vcfg.index_presize_dimension = kDim;
     vectors::VectorStore store(vcfg);
 
     std::mt19937 rng(kSeed);
@@ -174,7 +174,7 @@ TEST_F(SimilarityBenchmark, DISABLED_BruteForceScan) {
   for (size_t si = 0; si < kNumScales; ++si) {
     size_t scale = kScales[si];
     config::VectorsConfig vcfg;
-    vcfg.default_dimension = kDim;
+    vcfg.index_presize_dimension = kDim;
     vectors::VectorStore store(vcfg);
 
     std::mt19937 rng(kSeed);
@@ -315,7 +315,7 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByIdVectors) {
   for (size_t si = 0; si < kNumScales; ++si) {
     size_t scale = kScales[si];
     config::VectorsConfig vcfg;
-    vcfg.default_dimension = kDim;
+    vcfg.index_presize_dimension = kDim;
     vcfg.distance_metric = "cosine";
     vectors::VectorStore store(vcfg);
 
@@ -363,7 +363,7 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByVector) {
   for (size_t si = 0; si < kNumScales; ++si) {
     size_t scale = kScales[si];
     config::VectorsConfig vcfg;
-    vcfg.default_dimension = kDim;
+    vcfg.index_presize_dimension = kDim;
     vcfg.distance_metric = "cosine";
     vectors::VectorStore store(vcfg);
 
@@ -646,7 +646,7 @@ double MaxMs(const Run& run) {
 class RecCorpus {
  public:
   RecCorpus() {
-    vcfg_.default_dimension = kDim;
+    vcfg_.index_presize_dimension = kDim;
     vcfg_.distance_metric = "cosine";
     scfg_.max_top_k = kRecMaxTopK;
     scfg_.sample_size = 0;

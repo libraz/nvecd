@@ -101,7 +101,7 @@
   <rect class="chip" x="260" y="506" width="440" height="92" rx="6"/>
   <text class="lbl" x="276" y="528">重み付き統合</text>
   <text class="mono" x="276" y="548">score = α × vector + β × co-occurrence</text>
-  <text class="mono" x="276" y="565">similarity.fusion_alpha / similarity.fusion_beta</text>
+  <text class="mono" x="276" y="565">fusion_vector_weight / fusion_event_weight</text>
   <text class="s" x="276" y="583">または近傍数から算出する適応的な重み</text>
 
   <path class="lnn" d="M 480 598 V 618" marker-end="url(#c)"/>

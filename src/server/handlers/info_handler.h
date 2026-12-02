@@ -56,7 +56,7 @@ struct MaintenanceFigures {
   uint64_t sweep_passes = 0;               ///< Full sweeper passes over the index
   uint64_t sweep_removed = 0;              ///< Directed edges the sweeper removed
   uint64_t contexts_evicted = 0;           ///< Contexts dropped by events.max_contexts
-  uint64_t context_states_evicted = 0;     ///< States dropped by events.ctx_buffer_size
+  uint64_t context_states_evicted = 0;     ///< States dropped by events.context_buffer_size
   uint64_t snapshot_last_size_bytes = 0;   ///< Size of the newest successful snapshot
   uint64_t snapshot_last_duration_ms = 0;  ///< Time that snapshot took
 };

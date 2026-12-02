@@ -68,11 +68,11 @@ class ErrorClassE2E : public NvecdTestFixture {
   void SetUp() override {
     SetUpServer(3);
     server_->Stop();
-    config_.api.http.enable = true;
+    config_.api.http.enabled = true;
     config_.api.http.bind = "127.0.0.1";
     config_.api.http.port = 0;
     config_.security.requirepass = kPassword;
-    config_.perf.max_query_length = 1024;
+    config_.perf.max_query_bytes = 1024;
     server_ = std::make_unique<nvecd::server::NvecdServer>(config_);
     ASSERT_TRUE(server_->Start().has_value());
     port_ = server_->GetPort();

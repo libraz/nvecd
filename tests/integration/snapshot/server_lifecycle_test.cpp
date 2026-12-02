@@ -67,7 +67,7 @@ TEST(StartFailureCleanup, FailedStartStopsTheSchedulersAndClosesTheWal) {
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = occupied.port();
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
   config.events.decay_interval_sec = 1;
@@ -106,7 +106,7 @@ TEST(GracefulShutdown, EveryExecutedRequestIsAnsweredBeforeConnectionsClose) {
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
   config.perf.shutdown_timeout_ms = 10000;

@@ -46,7 +46,7 @@ TEST(ReactorIntegrationTest, PersistentIdleClientsDoNotStarveLateCommand) {
   config.perf.thread_pool_size = 1;
   config.perf.max_connections = 64;
   config.perf.connection_timeout_sec = 10;
-  config.vectors.default_dimension = 3;
+  config.vectors.index_presize_dimension = 3;
 
   NvecdServer server(config);
   ASSERT_TRUE(server.Start());

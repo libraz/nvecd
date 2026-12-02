@@ -90,13 +90,13 @@ in force, and the item simply scores 0 from the side that did not return it.
 `itemE` in the example below is exactly that case — it takes 0.6 of its vector
 score and nothing more, not a full-weight vector score.
 
-The weights come from `similarity.fusion_alpha` (the vector side, default 0.6) and
-`similarity.fusion_beta` (the co-occurrence side, default 0.4), rescaled to sum
+The weights come from `similarity.fusion_vector_weight` (the vector side, default 0.6) and
+`similarity.fusion_event_weight` (the co-occurrence side, default 0.4), rescaled to sum
 to 1:
 
 ```text
-vector_weight = fusion_alpha / (fusion_alpha + fusion_beta)
-event_weight  = fusion_beta  / (fusion_alpha + fusion_beta)
+vector_weight = fusion_vector_weight / (fusion_vector_weight + fusion_event_weight)
+event_weight  = fusion_event_weight  / (fusion_vector_weight + fusion_event_weight)
 ```
 
 With the defaults the two already sum to 1, so the rescaling changes nothing. It
@@ -166,7 +166,7 @@ fused = vector_weight * rr_vector + event_weight * rr_event
 
 A candidate missing from one list takes 0 from that side, as in the linear
 blend. The weights are resolved exactly as for `fusion_method=linear`, from
-`fusion_alpha` and `fusion_beta` or from adaptive fusion, and rescaled to sum
+`fusion_vector_weight` and `fusion_event_weight` or from adaptive fusion, and rescaled to sum
 to 1. Only the per-list value changes; the merge, the sort (score descending,
 ties by ascending ID) and the `explain=on` breakdown are shared.
 
@@ -265,22 +265,22 @@ new:
 
 ```text
 ratio         = min(1, neighbor_count / adaptive_maturity_threshold)
-vector_weight = adaptive_max_alpha - ratio * (adaptive_max_alpha - adaptive_min_alpha)
+vector_weight = adaptive_max_vector_weight - ratio * (adaptive_max_vector_weight - adaptive_min_vector_weight)
 event_weight  = 1 - vector_weight
 ```
 
-The defaults are `adaptive_min_alpha` 0.2, `adaptive_max_alpha` 0.9 and
+The defaults are `adaptive_min_vector_weight` 0.2, `adaptive_max_vector_weight` 0.9 and
 `adaptive_maturity_threshold` 50. An item with no neighbours gets a vector weight
 of 0.9 — it is judged almost entirely on its embedding. An item at or above 50
 neighbours gets 0.2, and its established behavioural signal carries the ranking.
 An item with 10 neighbours sits at `0.9 − 0.2 × 0.7 = 0.76`.
 
 The weight moves linearly with the ratio and stops at the bounds, so
-`adaptive_min_alpha` and `adaptive_max_alpha` are the range the weight is allowed
+`adaptive_min_vector_weight` and `adaptive_max_vector_weight` are the range the weight is allowed
 to travel, and `adaptive_maturity_threshold` sets how quickly it travels. A lower
 threshold reaches full maturity sooner.
 
-Adaptive fusion replaces `fusion_alpha` and `fusion_beta` for the queries it
+Adaptive fusion replaces `fusion_vector_weight` and `fusion_event_weight` for the queries it
 applies to; the two are not combined.
 
 It is turned on globally with `similarity.adaptive_fusion`, and per query with

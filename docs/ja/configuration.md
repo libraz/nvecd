@@ -31,7 +31,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 2. その JSON を埋め込みスキーマと照合します（型、列挙、キーごとの数値範囲）。
 3. 解析済みの構造を意味の面で検査します。各セクションに挙げるキーどうしの規則はここで検査されます。
 
-スキーマはルートおよびすべてのセクションで `additionalProperties: false` を指定しているため、綴りを誤ったキーは黙って無視されるのではなく拒否されます。セクションは省略可能で、存在しないセクションはすべて既定値になります。空のファイルやコメントだけのファイルも、すべて既定値として読み込まれます。真偽値のキーは `true`／`false`、`yes`／`no`、`on`／`off` を、それぞれ小文字、先頭大文字、全大文字のいずれでも受け付けます。ここでの `1` と `0` は整数なので型の検査で落ちますが、実行時の `SET` コマンドは真偽値の変数に対してこれらを受け付けます。YAML としては正しくても読み込み先の型に収まらない値は、そのキーを名指しして報告されます。たとえば `Invalid value for events.ctx_buffer_size: '...' is out of range for this setting` のようになります。
+スキーマはルートおよびすべてのセクションで `additionalProperties: false` を指定しているため、綴りを誤ったキーは黙って無視されるのではなく拒否されます。セクションは省略可能で、存在しないセクションはすべて既定値になります。空のファイルやコメントだけのファイルも、すべて既定値として読み込まれます。真偽値のキーは `true`／`false`、`yes`／`no`、`on`／`off` を、それぞれ小文字、先頭大文字、全大文字のいずれでも受け付けます。ここでの `1` と `0` は整数なので型の検査で落ちますが、実行時の `SET` コマンドは真偽値の変数に対してこれらを受け付けます。YAML としては正しくても読み込み先の型に収まらない値は、そのキーを名指しして報告されます。たとえば `Invalid value for events.context_buffer_size: '...' is out of range for this setting` のようになります。
 
 スキーマの違反は、キーのドット区切りのパスを付けて、同じキーと値に対する `SET` と同じ形で報告され、先頭に `Configuration validation failed: ` が付きます。
 
@@ -50,13 +50,13 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options events -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `ctx_buffer_size` | int | 50 | コンテキストごとに保持する item の状態の最大数。上限に達すると最後に変更されてから最も時間が経った状態から捨てられる (10-10000) |
+| `context_buffer_size` | int | 50 | コンテキストごとに保持する item の状態の最大数。上限に達すると最後に変更されてから最も時間が経った状態から捨てられる (10-10000) |
 | `max_contexts` | int | 0 | 保持するコンテキストの最大数。上限に達すると最後に書かれてから最も時間が経ったコンテキストから追い出される（0 = 無制限） (0-100000000) |
-| `retract_on_evict` | bool | false | ctx_buffer_size または max_contexts によって捨てられる状態の、共起と人気への寄与を取り消す |
+| `retract_on_evict` | bool | false | context_buffer_size または max_contexts によって捨てられる状態の、共起と人気への寄与を取り消す |
 | `max_neighbors_per_item` | int | 0 | アイテムごとに保持する共起近傍の最大数（0 = 無制限） (0-1000000) |
 | `min_support` | float | 0.0 | 絶対スコアがこの閾値未満の共起エッジを削除する（0 = 無効） (>= 0.0) |
 | `decay_interval_sec` | int | 3600 | 減衰間隔（秒、0 = 無効） (0-86400) |
-| `decay_alpha` | float | 0.99 | 減衰係数 (0.0-1.0) |
+| `decay_factor` | float | 0.99 | 減衰係数 (0.0-1.0) |
 | `dedup_window_sec` | int | 60 | 重複排除の時間窓（秒、0 = 無効） (0-86400) |
 | `dedup_cache_size` | int | 10000 | 重複排除キャッシュのサイズ（LRU）。時間窓の中で繰り返された ADD を捨てる。0 = 無効 (0-1000000) |
 | `temporal_cooccurrence` | bool | false | 共起更新に時間減衰を適用する |
@@ -66,15 +66,15 @@ nvecd -t -c /etc/nvecd/config.yaml
 | `negative_weight` | float | 0.5 | 負のシグナルに適用する減少の重み (0.0-1.0) |
 <!-- END GENERATED: options events -->
 
-上の範囲に加えて意味の面で検査される規則があります。`ctx_buffer_size` は 0 より大きく、`min_support` は負でなく、`decay_alpha` は 0.0〜1.0 に収まり、`temporal_half_life_sec` は 0 より大きく、`negative_weight` は 0.0〜1.0 に収まる必要があります。
+上の範囲に加えて意味の面で検査される規則があります。`context_buffer_size` は 0 より大きく、`min_support` は負でなく、`decay_factor` は 0.0〜1.0 に収まり、`temporal_half_life_sec` は 0 より大きく、`negative_weight` は 0.0〜1.0 に収まる必要があります。
 
 `temporal_half_life_sec` が共起の組を重み付けるのは `temporal_cooccurrence` が true のときだけですが、`REC` はその設定に関係なくシードの重み付けにこの値を使います。`negative_weight` は `negative_signals` が true でなければ効きません。グラフの成長を抑える境界は `max_contexts`、`max_neighbors_per_item`、`min_support` の 3 つです。既定値のままではグラフは無制限で、データに比例して増えます。
 
-`ctx_buffer_size` はイベント数ではなく相異なるアイテムの数を数えます。コンテキストはアイテムごとに 1 つの状態を持ち、満杯のコンテキストに新しいアイテムが届くと、最も長く変更されていない状態を捨てます。コンテキストあたりのメモリは、実際に持っている状態の数に従います。`max_contexts` は、最後に書かれてから最も時間が経ったコンテキストを追い出します。読み取りで更新されることはありません。`dedup_cache_size` が決めるのは `ADD` の時間窓のキャッシュだけです。`SET` と `DEL` の再送は、状態そのものから判別できるからです。`decay_interval_sec` と `decay_alpha` は [events-and-co-occurrence.md](./events-and-co-occurrence.md#減衰) の減衰スケジュールを決め、スケジュールは再起動をまたいで続きます。
+`context_buffer_size` はイベント数ではなく相異なるアイテムの数を数えます。コンテキストはアイテムごとに 1 つの状態を持ち、満杯のコンテキストに新しいアイテムが届くと、最も長く変更されていない状態を捨てます。コンテキストあたりのメモリは、実際に持っている状態の数に従います。`max_contexts` は、最後に書かれてから最も時間が経ったコンテキストを追い出します。読み取りで更新されることはありません。`dedup_cache_size` が決めるのは `ADD` の時間窓のキャッシュだけです。`SET` と `DEL` の再送は、状態そのものから判別できるからです。`decay_interval_sec` と `decay_factor` は [events-and-co-occurrence.md](./events-and-co-occurrence.md#減衰) の減衰スケジュールを決め、スケジュールは再起動をまたいで続きます。
 
-`retract_on_evict` は、`ctx_buffer_size` や `max_contexts` で捨てられた状態が、共起と人気への寄与を道連れにするかどうかを決めます。`false` では寄与が残り、減衰で薄れます。`decay_interval_sec` が 0 なら残り続けます。`true` では、状態が捨てられた時点で寄与が引かれます。そのため、状態が押し出されるたびに、捨てられた状態のペアの更新が 1 回増えます。追い出されたコンテキストでは、その状態数の 2 乗で増える数の更新が必要です。2 つの挙動とその近似は [events-and-co-occurrence.md](./events-and-co-occurrence.md#捨てられた状態が残すもの) に記載しています。このキーは起動時に読まれます。捨てられた状態は WAL に書かれず、再生は再起動時の設定で導き直すので、変更後は、最新のスナップショットより後の WAL のレコードから新しい設定が効きます。変更する前にスナップショットを取ってください。`false` のあいだに捨てられた状態の寄与は、`true` にしても引かれません。
+`retract_on_evict` は、`context_buffer_size` や `max_contexts` で捨てられた状態が、共起と人気への寄与を道連れにするかどうかを決めます。`false` では寄与が残り、減衰で薄れます。`decay_interval_sec` が 0 なら残り続けます。`true` では、状態が捨てられた時点で寄与が引かれます。そのため、状態が押し出されるたびに、捨てられた状態のペアの更新が 1 回増えます。追い出されたコンテキストでは、その状態数の 2 乗で増える数の更新が必要です。2 つの挙動とその近似は [events-and-co-occurrence.md](./events-and-co-occurrence.md#捨てられた状態が残すもの) に記載しています。このキーは起動時に読まれます。捨てられた状態は WAL に書かれず、再生は再起動時の設定で導き直すので、変更後は、最新のスナップショットより後の WAL のレコードから新しい設定が効きます。変更する前にスナップショットを取ってください。`false` のあいだに捨てられた状態の寄与は、`true` にしても引かれません。
 
-書き込んだときより小さい `ctx_buffer_size` や `max_contexts` でスナップショットを読み込むと、新しい状態とコンテキストが残ります。`retract_on_evict: true` なら、読み込みで残りの寄与も引かれます。この取り消しには、捨てるコンテキストの数に応じた時間がかかります。その起動だけ引かずに捨てたいときは、`retract_on_evict: false` にします。
+書き込んだときより小さい `context_buffer_size` や `max_contexts` でスナップショットを読み込むと、新しい状態とコンテキストが残ります。`retract_on_evict: true` なら、読み込みで残りの寄与も引かれます。この取り消しには、捨てるコンテキストの数に応じた時間がかかります。その起動だけ引かずに捨てたいときは、`retract_on_evict: false` にします。
 
 `seed_recency_floor` は、`REC` のシードの新しさの係数に下限を設けます。数半減期より古い状態は、ゼロに向かって薄れる代わりに `score × seed_recency_floor` の重みを保ちます。範囲は `1e-6` から 1 で、既定の `1e-6` は、重みを半減期だけで決めます。`1` にすると、シードの重みから新しさが完全に外れます。既定より大きくすると、古い状態は、どれだけ古くても新しい状態に対する一定の割合で数えられます。`0.25`、`temporal_half_life_sec: 86400` なら、最新の状態より 2 日以上古い状態の重みはスコアの 4 分の 1 になります。最初の実際の行動よりずっと前の時刻を付けた一括取り込みも、その行動に対して安定した重みを保ちます。下限は利用者自身の古い行動にも同じように効きます。`0.25` で、古い行動 99 件と新しい行動 1 件がすべてスコア 100 なら、新しい行動の重みは約 3.9% です。例は [protocol.md](./protocol.md#rec) で順を追って示しています。
 
@@ -85,11 +85,11 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options vectors -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `default_dimension` | int | 768 | ANN 索引を事前に確保する次元数。ストアが受け付ける次元は最初に保存されたベクトルで決まる (1-4096) |
+| `index_presize_dimension` | int | 768 | ANN 索引を事前に確保する次元数。ストアが受け付ける次元は最初に保存されたベクトルで決まる (1-4096) |
 | `distance_metric` | string | "cosine" | 類似検索に用いる距離メトリック (`cosine` `dot` `l2`) |
 <!-- END GENERATED: options vectors -->
 
-`default_dimension` は 0 より大きい必要があります。この値は ANN 索引の事前サイズを決めるだけです。ストアが受け付ける次元は最初に保存されたベクトルが確定させ、以降に長さの異なるベクトルを渡した `VECSET` は次元不一致で拒否されます。データが存在する状態でこの値を変えても、ストアが受け付ける次元は変わりません。スナップショットはベクトルを保存時の長さのまま復元し、その長さがストアの次元であり続けます。[vector-search.md](./vector-search.md) を参照してください。
+`index_presize_dimension` は 0 より大きい必要があります。この値は ANN 索引の事前サイズを決めるだけです。ストアが受け付ける次元は最初に保存されたベクトルが確定させ、以降に長さの異なるベクトルを渡した `VECSET` は次元不一致で拒否されます。データが存在する状態でこの値を変えても、ストアが受け付ける次元は変わりません。スナップショットはベクトルを保存時の長さのまま復元し、その長さがストアの次元であり続けます。[vector-search.md](./vector-search.md) を参照してください。
 
 ## `similarity`
 
@@ -100,17 +100,16 @@ nvecd -t -c /etc/nvecd/config.yaml
 |--------|------|---------|-------------|
 | `default_top_k` | int | 100 | 本文が top_k を省いたときに HTTP の検索ルートが返す結果件数。TCP のコマンドでは top_k が必須 (1-10000) |
 | `max_top_k` | int | 1000 | 類似検索で許可する結果件数の上限 (1-10000) |
-| `fusion_alpha` | float | 0.6 | fusion モードにおけるベクトル類似度成分の重み (0.0-1.0) |
-| `fusion_beta` | float | 0.4 | fusion モードにおける共起成分の重み (0.0-1.0) |
+| `fusion_vector_weight` | float | 0.6 | fusion モードにおけるベクトル類似度成分の重み (0.0-1.0) |
+| `fusion_event_weight` | float | 0.4 | fusion モードにおける共起成分の重み (0.0-1.0) |
 | `sample_size` | int | 10000 | 近似検索のランダムサンプリング件数。サンプリングは生存しているベクトルがこの値の 2 倍を超え、かつクエリに filter が無い場合にのみ有効になる（0 = サンプリングしない）。上限は、その比較に使う 32 ビットカウンタ内に 2 倍した値が収まる最大値 (0-2147483647) |
-| `ivf_enabled` | bool | false | IVF（Inverted File）近似最近傍検索を有効にする |
 | `ivf_nlist` | int | 256 | IVF 索引のボロノイセル（クラスタ）数（0 = 自動で sqrt(n)） (0-65536) |
 | `ivf_nprobe` | int | 8 | クエリ時に探索するクラスタ数 (1-65536) |
 | `ivf_train_threshold` | int | 10000 | IVF 索引を自動学習するまでに必要な最小ベクトル数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (1-4294967295) |
 | `ivf_seal_threshold` | int | 100000 | 書き込みバッファをこのベクトル数に達した時点で確定する。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (1-4294967295) |
 | `adaptive_fusion` | bool | false | アイテムの成熟度に基づく適応的な fusion 重み計算を有効にする |
-| `adaptive_min_alpha` | float | 0.2 | 共起が多い成熟したアイテムに対するベクトル重みの下限 (0.0-1.0) |
-| `adaptive_max_alpha` | float | 0.9 | 共起が少ない新しいアイテムに対するベクトル重みの上限 (0.0-1.0) |
+| `adaptive_min_vector_weight` | float | 0.2 | 共起が多い成熟したアイテムに対するベクトル重みの下限 (0.0-1.0) |
+| `adaptive_max_vector_weight` | float | 0.9 | 共起が少ない新しいアイテムに対するベクトル重みの上限 (0.0-1.0) |
 | `adaptive_maturity_threshold` | int | 50 | アイテムを成熟とみなす共起近傍数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (1-4294967295) |
 | `index_type` | string | "flat" | ANN 索引の種類: hnsw、ivf、flat（全探索） (`hnsw` `ivf` `flat`) |
 | `hnsw_m` | int | 16 | HNSW のノードあたり接続数。上限は、最下層で 2 倍になるリンク数を保持する 32 ビットカウンタに収まる最大値 (2-2147483647) |
@@ -122,11 +121,10 @@ nvecd -t -c /etc/nvecd/config.yaml
 キーどうしの規則は次のとおりです。
 
 - `default_top_k` は 0 より大きく、`max_top_k` は `default_top_k` 以上である必要があります。
-- `adaptive_min_alpha` は `adaptive_max_alpha` 以下、`adaptive_maturity_threshold` は 0 より大きい必要があります。この 3 つは `adaptive_fusion` が true のとき、またはリクエストが `adaptive=on` を渡したときにだけ効きます。
-- IVF 系のキーは索引が IVF のとき、つまり `index_type: ivf` または `ivf_enabled: true` のときにだけ検証されます。`ivf_nprobe` と `ivf_train_threshold` は 0 より大きく、`ivf_nlist` が `0` でない限り `ivf_nprobe` は `ivf_nlist` 以下である必要があります。
+- `adaptive_min_vector_weight` は `adaptive_max_vector_weight` 以下、`adaptive_maturity_threshold` は 0 より大きい必要があります。この 3 つは `adaptive_fusion` が true のとき、またはリクエストが `adaptive=on` を渡したときにだけ効きます。
+- IVF 系のキーは索引が IVF のとき、つまり `index_type: ivf` のときにだけ検証されます。`ivf_nprobe` と `ivf_train_threshold` は 0 より大きく、`ivf_nlist` が `0` でない限り `ivf_nprobe` は `ivf_nlist` 以下である必要があります。
 - HNSW 系のキーは `index_type: hnsw` のときにだけ検証されます。`hnsw_m` は 2 以上、2 つの `ef` はどちらも 0 より大きい必要があります。
-- `ivf_enabled` は `index_type: ivf` の古い綴りです。`index_type` がまだ `flat` のときにだけ適用され、`index_type` に `hnsw` や `ivf` を設定した場合、IVF 系のキーは範囲検査されるもののこのフラグ自体は効きません。
-- `fusion_alpha` と `fusion_beta` は独立した 2 つの数値であり、ひとつの配分を分け合う関係ではありません。合計が 1 になる必要はありません。両方を 0 にすることはできません。統合検索に順位付けの根拠がなくなるため、検証で拒否されます。
+- `fusion_vector_weight` と `fusion_event_weight` は独立した 2 つの数値であり、ひとつの配分を分け合う関係ではありません。合計が 1 になる必要はありません。両方を 0 にすることはできません。統合検索に順位付けの根拠がなくなるため、検証で拒否されます。
 
 `sample_size` がサンプリングを始めるのはフィルタのない走査だけで、しかも生存しているベクトル（削除済みの行は数えません）がその値の 2 倍を超えた場合に限ります。flat の経路では `filter=` 付きのクエリは全行を走査します。準備のできた ANN 索引があれば、索引から答えます。[vector-search.md](./vector-search.md) を参照してください。
 
@@ -161,16 +159,16 @@ nvecd -t -c /etc/nvecd/config.yaml
 | `max_connections` | int | 1000 | 最大同時接続数 (1-100000) |
 | `max_connections_per_ip` | int | 100 | IP アドレスごとの最大接続数（0 = 無制限） (0-100000) |
 | `connection_timeout_sec` | int | 300 | アイドル接続のタイムアウト、および最初の完全なリクエストを受け取るまでの期限（秒） (1-3600) |
-| `recv_buffer_size` | int | 4096 | TCP 受信バッファサイズ（バイト） (1024-1048576) |
-| `send_buffer_size` | int | 65536 | TCP 送信バッファサイズ（バイト） (1024-16777216) |
-| `max_query_length` | int | 1048576 | リクエスト 1 件あたりの最大バイト数 (1024-16777216) |
+| `recv_buffer_bytes` | int | 4096 | TCP 受信バッファサイズ（バイト） (1024-1048576) |
+| `send_buffer_bytes` | int | 65536 | TCP 送信バッファサイズ（バイト） (1024-16777216) |
+| `max_query_bytes` | int | 1048576 | リクエスト 1 件あたりの最大バイト数 (1024-16777216) |
 | `shutdown_timeout_ms` | int | 5000 | グレースフルシャットダウンのタイムアウト（ミリ秒） (100-60000) |
 | `reactor_max_total_buffered_bytes` | int | 268435456 | TCP リアクタがバッファするバイト数のプロセス全体での上限 (1048576-1073741824) |
 <!-- END GENERATED: options performance -->
 
 `thread_pool_size` は負であってはならず、`max_connections` と `connection_timeout_sec` は 0 より大きい必要があります。
 
-これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから導きます。`thread_pool_size` がワーカー数（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 ワーカーを意味します）、`max_connections` と `max_connections_per_ip` が受け入れ上限、`max_query_length` がリクエストボディの上限になり、待ち行列は `max_connections` からその解決後のワーカー数を引いた値（最低 1）です。`max_query_length` を超えるリクエストボディは両方の面で拒否されます。
+これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから導きます。`thread_pool_size` がワーカー数（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 ワーカーを意味します）、`max_connections` と `max_connections_per_ip` が受け入れ上限、`max_query_bytes` がリクエストボディの上限になり、待ち行列は `max_connections` からその解決後のワーカー数を引いた値（最低 1）です。`max_query_bytes` を超えるリクエストボディは両方の面で拒否されます。
 
 ## `api`
 
@@ -179,38 +177,38 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options api.tcp -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `enable` | bool | true | TCP の受け口を有効にする（TCP・HTTP・Unix ソケットのうち少なくとも 1 つを有効にする） |
+| `enabled` | bool | true | TCP の受け口を有効にする（TCP・HTTP・Unix ソケットのうち少なくとも 1 つを有効にする） |
 | `bind` | string | "127.0.0.1" | TCP バインドアドレス（"0.0.0.0" は全インターフェースで待ち受ける） |
 | `port` | int | 11017 | TCP ポート (1-65535) |
 <!-- END GENERATED: options api.tcp -->
 
-`enable: false` にすると、サーバーは TCP リスナーを開きません。その場合は `api.http` か `api.unix_socket` で応答します。3 つをすべて無効にした設定は `api: at least one of tcp, http or unix_socket must be enabled` で拒否されます。HTTP だけで動かす設定は次のとおりです。
+`enabled: false` にすると、サーバーは TCP リスナーを開きません。その場合は `api.http` か `api.unix_socket` で応答します。3 つをすべて無効にした設定は `api: at least one of tcp, http or unix_socket must be enabled` で拒否されます。HTTP だけで動かす設定は次のとおりです。
 
 ```yaml
 api:
   tcp:
-    enable: false
+    enabled: false
   http:
-    enable: true
+    enabled: true
     port: 8080
 ```
 
-HTTP の `/info` と `GET /config` の `tcp_enabled` は、このキーの値を報告します。Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enable` と `api.http.enable` を false のままにします。`nvecd-cli -s <path>` は、`nc -U` と同じくソケット経由で接続します。
+HTTP の `/info` と `GET /config` の `tcp_enabled` は、このキーの値を報告します。Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を設定し、`api.tcp.enabled` と `api.http.enabled` を false のままにします。`nvecd-cli -s <path>` は、`nc -U` と同じくソケット経由で接続します。
 
 ### `api.http`
 
 <!-- BEGIN GENERATED: options api.http -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `enable` | bool | false | HTTP サーバーを有効にする |
+| `enabled` | bool | false | HTTP サーバーを有効にする |
 | `bind` | string | "127.0.0.1" | HTTP バインドアドレス（"0.0.0.0" は全インターフェースで待ち受ける） |
 | `port` | int | 8080 | HTTP ポート (1-65535) |
-| `enable_cors` | bool | false | CORS ヘッダを有効にする |
+| `cors_enabled` | bool | false | CORS ヘッダを有効にする |
 | `cors_allow_origin` | string | "" | CORS 有効時の Access-Control-Allow-Origin ヘッダの値 |
 | `timeout_sec` | int | 5 | HTTP の読み書きタイムアウト（秒） (1-300) |
 <!-- END GENERATED: options api.http -->
 
-`port` の範囲検査は `enable` が true のときにだけ行われ、`timeout_sec` はどちらでも検査されます。`cors_allow_origin` が空の場合はヘッダを `null` として送るのではなく省くため、`enable_cors` だけではどのオリジンも許可されません。HTTP のバインドに失敗した場合はログに記録され、サーバーは TCP のみで動作を続けます。[http-api.md](./http-api.md) を参照してください。
+`port` の範囲検査は `enabled` が true のときにだけ行われ、`timeout_sec` はどちらでも検査されます。`cors_allow_origin` が空の場合はヘッダを `null` として送るのではなく省くため、`cors_enabled` だけではどのオリジンも許可されません。HTTP のバインドに失敗した場合はログに記録され、サーバーは TCP のみで動作を続けます。[http-api.md](./http-api.md) を参照してください。
 
 ### `api.unix_socket`
 
@@ -227,13 +225,13 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 <!-- BEGIN GENERATED: options api.rate_limiting -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `enable` | bool | false | レート制限を有効にする |
+| `enabled` | bool | false | レート制限を有効にする |
 | `capacity` | int | 100 | クライアントごとの最大トークン数（バースト幅） (1-10000) |
 | `refill_rate` | int | 10 | クライアントごとに毎秒補充されるトークン数 (1-1000) |
 | `max_clients` | int | 10000 | 追跡するクライアントの最大数（メモリ管理用） (10-100000) |
 <!-- END GENERATED: options api.rate_limiting -->
 
-3 つの数値キーが正であるかどうかは `enable` が true のときにだけ検査されます。レート制限はクライアントアドレスを鍵にするため、Unix ソケットの接続には適用されません。上限を超えた HTTP リクエストには `429` を、TCP リクエストには接続を開いたまま `ERROR RATELIMIT Rate limit exceeded` を返します。
+3 つの数値キーが正であるかどうかは `enabled` が true のときにだけ検査されます。レート制限はクライアントアドレスを鍵にするため、Unix ソケットの接続には適用されません。上限を超えた HTTP リクエストには `429` を、TCP リクエストには接続を開いたまま `ERROR RATELIMIT Rate limit exceeded` を返します。
 
 ## `network`
 
@@ -289,14 +287,14 @@ network:
 | `enabled` | bool | true | キャッシュの有効/無効 |
 | `max_memory_mb` | int | 32 | キャッシュの最大メモリ量（MB）。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (1-2147483647) |
 | `min_query_cost_ms` | float | 10.0 | キャッシュ対象とする最小クエリコスト（ms） (>= 0.0) |
-| `ttl_seconds` | int | 3600 | キャッシュエントリの TTL（秒、0 = TTL なし）。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (0-2147483647) |
+| `ttl_sec` | int | 3600 | キャッシュエントリの TTL（秒、0 = TTL なし）。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (0-2147483647) |
 | `compression_enabled` | bool | true | LZ4 圧縮を有効にする |
 | `eviction_batch_size` | int | 10 | 一度に退避するエントリ数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (1-2147483647) |
 <!-- END GENERATED: options cache -->
 
-`enabled` が true のとき `max_memory_mb` は 0 より大きく、`ttl_seconds` は負でなく、`min_query_cost_ms` は負でなく、`eviction_batch_size` は 0 より大きい必要があります。
+`enabled` が true のとき `max_memory_mb` は 0 より大きく、`ttl_sec` は負でなく、`min_query_cost_ms` は負でなく、`eviction_batch_size` は 0 より大きい必要があります。
 
-`enabled`、`min_query_cost_ms`、`ttl_seconds` は実行時に変更できます。残りの 3 つは確保量か保存形式を決めるため、起動時に固定されます。
+`enabled`、`min_query_cost_ms`、`ttl_sec` は実行時に変更できます。残りの 3 つは確保量か保存形式を決めるため、起動時に固定されます。
 
 `min_query_cost_ms` は、小さなコーパスでヒット率が低く見える理由でもあります。閾値より速く終わる検索はそもそも保存されないため、ヒットするものが存在しません。
 
@@ -321,7 +319,7 @@ network:
 |--------|------|---------|-------------|
 | `enabled` | bool | false | WAL によるクラッシュ復旧を有効にする |
 | `dir` | string | "/var/lib/nvecd/wal" | WAL セグメントファイルを置くディレクトリ |
-| `max_file_size` | int | 67108864 | WAL ファイル 1 本あたりの最大サイズ（バイト）。上限は設定リーダーが扱える最大の整数であり、チューニング上の制限ではない (1-9223372036854775807) |
+| `max_file_size_bytes` | int | 67108864 | WAL ファイル 1 本あたりの最大サイズ（バイト）。上限は設定リーダーが扱える最大の整数であり、チューニング上の制限ではない (1-9223372036854775807) |
 | `sync_on_write` | bool | false | 追記ごとに fsync する（高い耐久性、低いスループット）。false のときは sync_interval_ms がバッチ間隔を決める |
 | `sync_interval_ms` | int | 100 | sync_on_write が false のときのバッチ fsync 間隔（ミリ秒、0 = 追記ごとに fsync）。上限は読み込み先の型の範囲であり、チューニング上の制限ではない (0-4294967295) |
 | `include_vectors` | bool | true | VECSET の WAL レコードにベクトル本体を永続化する（VECSET に付けたメタデータはどちらでも記録される）。無効化してよいのは、ベクトルの耐久性をスナップショットで満たせる場合だけ |
@@ -340,19 +338,19 @@ network:
 |--------|------|---------|-------------|
 | `password` | string | "" | プライマリとしてのこのノードにレプリカが提示するパスワード（空 = 照合しない） |
 | `timeout_ms` | int | 10000 | フレームを受けないままこの時間（ミリ秒）が過ぎると、どちらの側もレプリケーション接続を切る。ハートビートと ACK はこの 4 分の 1 ごとに送る (1000-600000) |
-| `wal_retain_mb` | int | 1024 | 再接続したレプリカが全同期なしで追いつけるよう、スナップショットの checkpoint より前の WAL をディスクに残す量（MiB、0 = 残さない）。listen.enable が true のときだけ使う。実行時に変更できる (0-1048576) |
+| `wal_retain_mb` | int | 1024 | 再接続したレプリカが全同期なしで追いつけるよう、スナップショットの checkpoint より前の WAL をディスクに残す量（MiB、0 = 残さない）。listen.enabled が true のときだけ使う。実行時に変更できる (0-1048576) |
 | `max_lag_mb` | int | 4096 | 1 台のレプリカが切り詰めを止めておける WAL の量（MiB、0 = 無制限）。超えるとプライマリがそのレプリカを切り離す。実行時に変更できる (0-1048576) |
-| `initial_role` | string | "primary" | レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enable が true のときは必須 (`primary` `replica`) |
+| `initial_role` | string | "primary" | レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enabled が true のときは必須 (`primary` `replica`) |
 <!-- END GENERATED: options replication -->
 
-`initial_role` を読むのは、ノードにレプリケーションの状態がまだ無い間だけです。それ以降は保存された状態が役割を決めます。`listen.enable` が true のとき、`initial_role` を明示し、`wal.enabled` と `wal.include_vectors` をどちらも true にしていなければ読み込みは失敗します。レプリカは先行書き込みログからデータを組み立て直すためです。`password` は `CONFIG SHOW` と実行時変数 `replication.password` で `***` に伏せられます。`wal_retain_mb` と `max_lag_mb` は実行時に変更できます。
+`initial_role` を読むのは、ノードにレプリケーションの状態がまだ無い間だけです。それ以降は保存された状態が役割を決めます。`listen.enabled` が true のとき、`initial_role` を明示し、`wal.enabled` と `wal.include_vectors` をどちらも true にしていなければ読み込みは失敗します。レプリカは先行書き込みログからデータを組み立て直すためです。`password` は `CONFIG SHOW` と実行時変数 `replication.password` で `***` に伏せられます。`wal_retain_mb` と `max_lag_mb` は実行時に変更できます。
 
 ### `replication.listen`
 
 <!-- BEGIN GENERATED: options replication.listen -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `enable` | bool | false | レプリケーションの待受を開く。wal.enabled と wal.include_vectors が true で、initial_role を明示していることが必要 |
+| `enabled` | bool | false | レプリケーションの待受を開く。wal.enabled と wal.include_vectors が true で、initial_role を明示していることが必要 |
 | `bind` | string | "127.0.0.1" | レプリケーションのバインドアドレス（"0.0.0.0" は全インターフェースで待ち受ける） |
 | `port` | int | 11019 | レプリケーションのポート（0 = OS が空いているポートを選ぶ） (0-65535) |
 <!-- END GENERATED: options replication.listen -->
@@ -373,7 +371,7 @@ network:
 
 ```yaml
 vectors:
-  default_dimension: 384
+  index_presize_dimension: 384
 
 api:
   tcp:
@@ -393,15 +391,15 @@ network:
 
 ```yaml
 events:
-  ctx_buffer_size: 100
+  context_buffer_size: 100
   max_contexts: 500000
   max_neighbors_per_item: 200
   min_support: 0.5
   decay_interval_sec: 3600
-  decay_alpha: 0.99
+  decay_factor: 0.99
 
 vectors:
-  default_dimension: 768
+  index_presize_dimension: 768
   distance_metric: "cosine"
 
 similarity:
@@ -412,8 +410,8 @@ similarity:
   hnsw_ef_construction: 400
   hnsw_ef_search: 100
   adaptive_fusion: true
-  adaptive_min_alpha: 0.2
-  adaptive_max_alpha: 0.9
+  adaptive_min_vector_weight: 0.2
+  adaptive_max_vector_weight: 0.9
   adaptive_maturity_threshold: 50
 
 snapshot:
@@ -426,7 +424,7 @@ snapshot:
 wal:
   enabled: true
   dir: "/var/lib/nvecd/wal"
-  max_file_size: 134217728
+  max_file_size_bytes: 134217728
   sync_on_write: false
   sync_interval_ms: 100
   include_vectors: true
@@ -436,19 +434,19 @@ performance:
   max_connections: 2000
   max_connections_per_ip: 50
   connection_timeout_sec: 120
-  max_query_length: 1048576
+  max_query_bytes: 1048576
 
 api:
   tcp:
     bind: "10.0.1.5"
     port: 11017
   http:
-    enable: true
+    enabled: true
     bind: "10.0.1.5"
     port: 8080
     timeout_sec: 10
   rate_limiting:
-    enable: true
+    enabled: true
     capacity: 200
     refill_rate: 50
     max_clients: 20000
@@ -464,7 +462,7 @@ cache:
   enabled: true
   max_memory_mb: 512
   min_query_cost_ms: 5.0
-  ttl_seconds: 600
+  ttl_sec: 600
 
 logging:
   level: "info"
@@ -480,7 +478,7 @@ Configuration file is valid
 
 Configuration summary:
   Events:
-    ctx_buffer_size: 100
+    context_buffer_size: 100
 ...
 ```
 
@@ -496,7 +494,7 @@ enabled: true
 eviction_batch_size: 10
 max_memory_mb: 32
 min_query_cost_ms: 10.0
-ttl_seconds: 3600
+ttl_sec: 3600
 END
 ```
 
@@ -516,7 +514,7 @@ HTTP の `GET /config` が返すのはずっと狭い要約で、バインドア
 | `logging.json` | レコードの形式を切り替える |
 | `cache.enabled` | クエリキャッシュを有効・無効にする |
 | `cache.min_query_cost_ms` | どの検索をキャッシュする価値があるかを変える |
-| `cache.ttl_seconds` | エントリの寿命を変える |
+| `cache.ttl_sec` | エントリの寿命を変える |
 | `replication.wal_retain_mb` | 再接続するレプリカのために残す WAL の量を変える |
 | `replication.max_lag_mb` | レプリカが切り離されるまでに遅れてよい量を変える |
 | `memory.limit_mb` | メモリ上限を動かす。0 で無効になる |
@@ -524,7 +522,7 @@ HTTP の `GET /config` が返すのはずっと狭い要約で、バインドア
 このページのその他のキーは `GET` と `SHOW VARIABLES` で読めますが、書き込みは `Variable '<name>' is immutable (requires restart)` で拒否されます。
 
 ```text
-> SET cache.ttl_seconds 600
+> SET cache.ttl_sec 600
 OK SET
 
 > SET logging.level debug
@@ -543,7 +541,7 @@ END
 ERROR ARG Invalid cache.enabled value: maybe (must be true, false, on, off, yes, no, 1 or 0)
 ```
 
-整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` で、`cache.ttl_seconds` と `cache.min_query_cost_ms` は `(must be 0 or greater)` です。
+整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` で、`cache.ttl_sec` と `cache.min_query_cost_ms` は `(must be 0 or greater)` です。
 
 `SHOW VARIABLES LIKE <prefix>%` は名前と値と可変性を一覧します。入力では `performance.` の接頭辞を `perf.` と綴ることもできますが、内省は常に `performance.` で報告します。
 

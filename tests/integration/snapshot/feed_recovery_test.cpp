@@ -520,7 +520,7 @@ TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
   const std::string snapshot_path = root + "/snap.nvec";
 
   config::EventsConfig events_cfg;
-  events_cfg.ctx_buffer_size = 3;
+  events_cfg.context_buffer_size = 3;
   events_cfg.max_contexts = 2;
   events_cfg.dedup_cache_size = 0;
   events_cfg.retract_on_evict = true;

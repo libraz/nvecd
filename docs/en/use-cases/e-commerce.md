@@ -26,11 +26,11 @@ nvecd does not produce embeddings. Encode each product with whatever model the c
 nvecd-cli -p 11017 VECSET lamp 0.82 0.31 0.11 0.05
 ```
 
-The store fixes its dimension on the first vector it accepts, and every later `VECSET` must match that width. `vectors.default_dimension` pre-sizes the ANN index rather than enforcing a width, so a store whose first vector has 768 components serves 768-dimensional queries regardless of what the key says. The examples in this guide use four components so the commands fit on one line.
+The store fixes its dimension on the first vector it accepts, and every later `VECSET` must match that width. `vectors.index_presize_dimension` pre-sizes the ANN index rather than enforcing a width, so a store whose first vector has 768 components serves 768-dimensional queries regardless of what the key says. The examples in this guide use four components so the commands fit on one line.
 
 `vectors.distance_metric` selects how closeness is measured: `cosine` (the default), `dot` or `l2`. Match it to what the encoder was trained for.
 
-Metadata rides along on the same write over HTTP, which avoids a second round trip per product. The HTTP server is off by default; set `api.http.enable: true` to reach it.
+Metadata rides along on the same write over HTTP, which avoids a second round trip per product. The HTTP server is off by default; set `api.http.enabled: true` to reach it.
 
 ```bash
 curl -s -X POST http://127.0.0.1:8080/vecset \
@@ -50,23 +50,23 @@ nvecd-cli -p 11017 METASET lamp category:lighting,in_stock:true
 
 ## Fusion
 
-`mode=fusion` runs both searches and merges them. Each side is min-max normalised to `[0, 1]` within its own result set, then combined as `alpha × vector_score + beta × event_score`, where `alpha` and `beta` are `similarity.fusion_alpha` and `similarity.fusion_beta` rescaled to sum to 1. When only one side returns candidates, that side is used alone, unnormalised and at weight 1.
+`mode=fusion` runs both searches and merges them. Each side is min-max normalised to `[0, 1]` within its own result set, then combined as `vector_weight × vector_score + event_weight × event_score`, where `vector_weight` and `event_weight` are `similarity.fusion_vector_weight` and `similarity.fusion_event_weight` rescaled to sum to 1. When only one side returns candidates, that side is used alone, unnormalised and at weight 1.
 
 The union matters: the vector search runs over the whole store rather than over the event neighbours, so a content-similar product that has never been co-purchased can still surface, and a co-purchased product with no vector can too.
 
 ## Adaptive weighting
 
-A fixed blend serves a mature catalogue and fails a new listing. A product stored yesterday has little purchase history. With none at all the vector side is used alone, but once a few co-purchases exist, a fixed `beta` gives those sparse event scores the same share of the blend as a mature product's.
+A fixed blend serves a mature catalogue and fails a new listing. A product stored yesterday has little purchase history. With none at all the vector side is used alone, but once a few co-purchases exist, a fixed `event_weight` gives those sparse event scores the same share of the blend as a mature product's.
 
 `similarity.adaptive_fusion` makes the blend follow how much event data the query item actually has. The weight is interpolated from the item's co-occurrence neighbour count:
 
 ```text
 ratio = min(1, neighbour_count / adaptive_maturity_threshold)
-alpha = adaptive_max_alpha - ratio × (adaptive_max_alpha - adaptive_min_alpha)
-beta  = 1 - alpha
+vector_weight = adaptive_max_vector_weight - ratio × (adaptive_max_vector_weight - adaptive_min_vector_weight)
+event_weight  = 1 - vector_weight
 ```
 
-A new item sits near `adaptive_max_alpha` and is ranked mostly by its vector; a well-observed one approaches `adaptive_min_alpha` and is ranked mostly by behaviour. The neighbour count is read from the co-occurrence index directly rather than from the truncated result list, so a small `top_k` cannot make a mature item look new.
+A new item sits near `adaptive_max_vector_weight` and is ranked mostly by its vector; a well-observed one approaches `adaptive_min_vector_weight` and is ranked mostly by behaviour. The neighbour count is read from the co-occurrence index directly rather than from the truncated result list, so a small `top_k` cannot make a mature item look new.
 
 Per query, `adaptive=on` and `adaptive=off` override the configured default.
 
@@ -74,20 +74,20 @@ Per query, `adaptive=on` and `adaptive=off` override the configured default.
 
 ```yaml
 events:
-  ctx_buffer_size: 100
+  context_buffer_size: 100
   decay_interval_sec: 86400
-  decay_alpha: 0.98
+  decay_factor: 0.98
 
 vectors:
-  default_dimension: 768
+  index_presize_dimension: 768
   distance_metric: "cosine"
 
 similarity:
-  fusion_alpha: 0.6
-  fusion_beta: 0.4
+  fusion_vector_weight: 0.6
+  fusion_event_weight: 0.4
   adaptive_fusion: true
-  adaptive_min_alpha: 0.2
-  adaptive_max_alpha: 0.9
+  adaptive_min_vector_weight: 0.2
+  adaptive_max_vector_weight: 0.9
   adaptive_maturity_threshold: 50
 ```
 
@@ -149,7 +149,7 @@ nvecd-cli -p 11017 SIM lamp 5 mode=fusion
 3) desk (score: 0)
 ```
 
-`lamp` has two co-occurrence neighbours against a maturity threshold of 50, so the ratio is `0.04` and `alpha` lands at `0.872`. The same query with the fixed weights shows what that bought:
+`lamp` has two co-occurrence neighbours against a maturity threshold of 50, so the ratio is `0.04` and `vector_weight` lands at `0.872`. The same query with the fixed weights shows what that bought:
 
 ```bash
 nvecd-cli -p 11017 SIM lamp 5 mode=fusion adaptive=off

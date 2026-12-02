@@ -105,7 +105,7 @@ utils::Expected<std::unique_ptr<Manager>, utils::Error> Manager::Open(HandlerCon
   if (!manager->store_.exists()) {
     const bool replica = ctx->config->replication.initial_role == "replica";
     // A primary no replica can reach keeps its root history in memory until its first FOLLOW.
-    if (!replica && !ctx->config->replication.listen.enable) {
+    if (!replica && !ctx->config->replication.listen.enabled) {
       manager->store_.HoldInMemory();
     }
     auto initialized = manager->store_.Update([replica](ReplicationState& state) {

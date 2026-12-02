@@ -4,7 +4,7 @@ nvecd serves a line-delimited text protocol on its TCP port and, when configured
 
 ## Connecting
 
-The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enable: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is disconnected without a response, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and each refused connection is logged with the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
+The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enabled: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is disconnected without a response, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and each refused connection is logged with the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
 
 Any line-oriented client works. With `nc`:
 
@@ -47,7 +47,7 @@ A response is a sequence of CRLF-terminated lines with exactly one trailing CRLF
 
 Option names, boolean spellings and enum values (`mode=`, `fusion_method=`, `events_norm=`) are ASCII case-insensitive, so `MODE=EVENTS` and `explain=On` are accepted. Item IDs, context IDs, metadata keys and values, and filter fields and values are case-sensitive. An error text echoes a rejected value as the client spelled it: `MODE=Vectorz` is answered `Invalid mode value: Vectorz (must be events, vectors or fusion)`. See [Quoting](#quoting) for the three places a value may be double-quoted.
 
-A request longer than `performance.max_query_length` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
+A request longer than `performance.max_query_bytes` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
 
 A response is framed by its first line alone. A reply whose first line is listed below continues up to the first line that is exactly `END`; a line that only begins with `END`, such as the result row `END 0.5` for an item named `END`, does not end it.
 
@@ -148,7 +148,7 @@ A context holds one state per item, and each verb is a transition of it:
 | `SET n` | `n` |
 | `DEL` | 0; the item stays in the context as seen, with no signal |
 
-An event that leaves the state as it is, with the same score and a timestamp no later than the stored one, is answered `OK EVENT` like a duplicate, is not written to the WAL and does not change co-occurrence or popularity. Re-sending a `SET` or `DEL` with the same `timestamp=` is therefore idempotent. The same score with a newer timestamp, which includes an event without `timestamp=`, updates the state's recency only. `events.ctx_buffer_size` is the number of distinct items a context keeps. What each transition does to the co-occurrence graph and to popularity is described in [events-and-co-occurrence.md](./events-and-co-occurrence.md).
+An event that leaves the state as it is, with the same score and a timestamp no later than the stored one, is answered `OK EVENT` like a duplicate, is not written to the WAL and does not change co-occurrence or popularity. Re-sending a `SET` or `DEL` with the same `timestamp=` is therefore idempotent. The same score with a newer timestamp, which includes an event without `timestamp=`, updates the state's recency only. `events.context_buffer_size` is the number of distinct items a context keeps. What each transition does to the co-occurrence graph and to popularity is described in [events-and-co-occurrence.md](./events-and-co-occurrence.md).
 
 Both identifiers are validated: neither may be empty, and neither may carry a byte at or below `0x20` or the `0x7F` delete byte, because such a byte in an ID lets one ingestion surface corrupt another's framing. Bytes at or above `0x80` are left alone, so multi-byte UTF-8 identifiers work. A space-delimited command cannot carry either violation, so these rejections are reached through the JSON surface rather than from here.
 
@@ -160,7 +160,7 @@ An event for an item that `ITEMDEL` deleted is answered `OK EVENT` and then drop
 VECSET <id> <f1> <f2> ... <fN>
 ```
 
-Registers or replaces the vector for `<id>`. The dimension is taken from the number of float tokens and must match the dimension the store is already using. The first stored vector fixes that dimension; `vectors.default_dimension` only pre-sizes the ANN index.
+Registers or replaces the vector for `<id>`. The dimension is taken from the number of float tokens and must match the dimension the store is already using. The first stored vector fixes that dimension; `vectors.index_presize_dimension` only pre-sizes the ANN index.
 
 `<id>` follows the same identifier rule as an `EVENT` item ID. A space-delimited command cannot violate it, so a rejection is reached through the JSON surface, where it is a 400 and nothing is stored or logged.
 
@@ -275,7 +275,7 @@ OK CTXDEL
 
 The reply is the same whether or not the server knew the context, and an unknown context is not written to the WAL, so a repeated `CTXDEL` does nothing. A known one is logged to the WAL before it is applied, and the cached results of every item it held are invalidated. `CTXDEL` is a write command: it needs the write privilege and is refused while a lock-mode save holds the stores.
 
-What is subtracted is what the context's state table still holds. A state that `events.ctx_buffer_size` or `events.max_contexts` already dropped, a pair trimmed by `events.max_neighbors_per_item` or `events.min_support`, a negative signal and a value loaded from a snapshot of an older format cannot be taken back exactly; [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) lists them. The cost grows with the square of the number of states in the context, about 5,000 pairs for 100 states and about 50 million at the 10,000 limit, and other writes wait while it runs. The HTTP form is `POST /ctxdel`.
+What is subtracted is what the context's state table still holds. A state that `events.context_buffer_size` or `events.max_contexts` already dropped, a pair trimmed by `events.max_neighbors_per_item` or `events.min_support`, a negative signal and a value loaded from a snapshot of an older format cannot be taken back exactly; [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) lists them. The cost grows with the square of the number of states in the context, about 5,000 pairs for 100 states and about 50 million at the 10,000 limit, and other writes wait while it runs. The HTTP form is `POST /ctxdel`.
 
 ## Read commands
 
@@ -299,7 +299,7 @@ The identifiers cannot contain a space or a newline, so a row never collides wit
 
 Reading changes nothing: it does not move a state in the order, is not written to the WAL, does not pass through the query cache and is not counted as an event. The command group is `ctxget`, which `INFO` and `/metrics` report. While a snapshot load is publishing, it is refused with `ERROR LOADING Snapshot load in progress`, like the search commands. The HTTP form is `GET /ctxget`.
 
-The count tells an application whether a context is full: a context holding `events.ctx_buffer_size` states pushes one out on every event for a new item.
+The count tells an application whether a context is full: a context holding `events.context_buffer_size` states pushes one out on every event for a new item.
 
 ## Search commands
 
@@ -505,13 +505,13 @@ gasket 180.0000
 END
 ```
 
-Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha`, an item whose score falls to `1e-6` or below drops out, and with `events.decay_interval_sec: 0` the score does not age. Pruning does not touch it. An item that no context holds at a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
+Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_factor`, an item whose score falls to `1e-6` or below drops out, and with `events.decay_interval_sec: 0` the score does not age. Pruning does not touch it. An item that no context holds at a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
 
 `TOP` takes neither `min_score=`, `mode=` nor `adaptive=`, which are answered `Invalid TOP option: <token>`, and it refuses `explain=` with `explain option is not supported`. Its results are not cached.
 
 ### `exclude=`
 
-`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. An empty list, `exclude=` with nothing after the equals sign, excludes nothing and is answered like a request without the option. An entry may not be empty: `a||b`, a leading `|` and a trailing `|` are `exclude contains an empty ID`, and so is `exclude=""`. The list holds at most 10000 IDs, counted before duplicates are collapsed. An ID containing `|`, a space or `"` is written [quoted](#quoting), as in `exclude="a|b"|c`, which excludes the two IDs `a|b` and `c`. The HTTP surface takes the list as a JSON array and has no count limit. The request as a whole is still bounded by `performance.max_query_length`, so very long IDs reach that limit before the count.
+`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. An empty list, `exclude=` with nothing after the equals sign, excludes nothing and is answered like a request without the option. An entry may not be empty: `a||b`, a leading `|` and a trailing `|` are `exclude contains an empty ID`, and so is `exclude=""`. The list holds at most 10000 IDs, counted before duplicates are collapsed. An ID containing `|`, a space or `"` is written [quoted](#quoting), as in `exclude="a|b"|c`, which excludes the two IDs `a|b` and `c`. The HTTP surface takes the list as a JSON array and has no count limit. The request as a whole is still bounded by `performance.max_query_bytes`, so very long IDs reach that limit before the count.
 
 A `SIM` or `SIMV` with a non-empty `exclude=` neither reads nor fills the query cache.
 
@@ -756,7 +756,7 @@ The `# Maintenance` section reports the background work on the co-occurrence ind
 | `cooccurrence_sweep_passes` | complete passes of the background sweep over the index |
 | `cooccurrence_sweep_removed` | edges the sweep removed |
 | `contexts_evicted` | contexts evicted by `events.max_contexts` |
-| `context_states_evicted` | states dropped by `events.ctx_buffer_size` |
+| `context_states_evicted` | states dropped by `events.context_buffer_size` |
 | `snapshot_last_size_bytes` | size of the newest successful snapshot, 0 before the first |
 | `snapshot_last_duration_ms` | how long that snapshot took |
 
@@ -799,7 +799,7 @@ enabled: true
 eviction_batch_size: 10
 max_memory_mb: 32
 min_query_cost_ms: 10.0
-ttl_seconds: 3600
+ttl_sec: 3600
 END
 ```
 
@@ -942,7 +942,7 @@ cache_entries: 0
 cache_memory_bytes: 0
 cache_memory_mb: 0.00
 min_query_cost_ms: 10.00
-ttl_seconds: 3600
+ttl_sec: 3600
 compression_enabled: 1
 eviction_batch_size: 10
 max_memory_mb: 32
@@ -1006,10 +1006,10 @@ GET <variable>
 SHOW VARIABLES [LIKE <pattern>]
 ```
 
-`SET` returns `OK SET`; `GET` returns the variable as a one-row `SHOW VARIABLES` reply. Only eight variables are mutable — `logging.level`, `logging.json`, `cache.enabled`, `cache.min_query_cost_ms`, `cache.ttl_seconds`, `replication.wal_retain_mb`, `replication.max_lag_mb` and `memory.limit_mb` — and every other known variable is readable but rejects a write. `GET` and `SET` of an unknown variable answer `ERROR NOTFOUND`.
+`SET` returns `OK SET`; `GET` returns the variable as a one-row `SHOW VARIABLES` reply. Only eight variables are mutable — `logging.level`, `logging.json`, `cache.enabled`, `cache.min_query_cost_ms`, `cache.ttl_sec`, `replication.wal_retain_mb`, `replication.max_lag_mb` and `memory.limit_mb` — and every other known variable is readable but rejects a write. `GET` and `SET` of an unknown variable answer `ERROR NOTFOUND`.
 
 ```text
-> SET cache.ttl_seconds 600
+> SET cache.ttl_sec 600
 OK SET
 
 > GET cache.enabled
@@ -1017,14 +1017,14 @@ OK VARIABLES 1
 cache.enabled: true (mutable)
 END
 
-> SET vectors.default_dimension 8
-ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
+> SET vectors.index_presize_dimension 8
+ERROR ARG Variable 'vectors.index_presize_dimension' is immutable (requires restart)
 
 > GET nosuch
 ERROR NOTFOUND Unknown variable: nosuch
 ```
 
-Boolean values accept `true`/`false`, `on`/`off`, `yes`/`no` and `1`/`0`, in any ASCII case, and are stored canonically as `true` or `false`; anything else is refused with the boolean text listed under [Error responses](#error-responses). An integer variable takes decimal digits within its range, and a value that is not an integer reads the same as one out of range: `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`. `cache.ttl_seconds` and `cache.min_query_cost_ms` read `(must be 0 or greater)`, and `logging.level` lists its allowed words.
+Boolean values accept `true`/`false`, `on`/`off`, `yes`/`no` and `1`/`0`, in any ASCII case, and are stored canonically as `true` or `false`; anything else is refused with the boolean text listed under [Error responses](#error-responses). An integer variable takes decimal digits within its range, and a value that is not an integer reads the same as one out of range: `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`. `cache.ttl_sec` and `cache.min_query_cost_ms` read `(must be 0 or greater)`, and `logging.level` lists its allowed words.
 
 `SHOW VARIABLES` returns `OK VARIABLES <n>`, one `<name>: <value> (mutable|immutable)` line per variable sorted by name, then `END`. `LIKE` matches the whole name: `%` matches any run of characters, including none, `_` matches exactly one character, and there is no escape character. Letters match regardless of ASCII case. `cache.%` lists the `cache.` variables, `%ttl%` lists every variable whose name contains `ttl`, and a pattern without a wildcard, such as `cache`, matches only a variable of exactly that name.
 
@@ -1036,7 +1036,7 @@ cache.enabled: true (mutable)
 cache.eviction_batch_size: 10 (immutable)
 cache.max_memory_mb: 32 (immutable)
 cache.min_query_cost_ms: 10 (mutable)
-cache.ttl_seconds: 600 (mutable)
+cache.ttl_sec: 600 (mutable)
 END
 
 > SHOW VARIABLES LIKE cache
@@ -1082,7 +1082,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Command must be a single line` | embedded CR or LF |
 | `Command must not contain embedded NUL bytes` | NUL byte in the request |
 | `Unknown command: <NAME>` | unrecognised first token |
-| `Request too large` | request exceeds `performance.max_query_length`, or the reactor's shared buffer budget is exhausted |
+| `Request too large` | request exceeds `performance.max_query_bytes`, or the reactor's shared buffer budget is exhausted |
 | `Request too large (no newline detected)` | limit reached before any newline arrived |
 | `Worker pool is saturated` | the worker pool could not accept the request |
 | `Rate limit exceeded` | a TCP client address over the `api.rate_limiting` budget; Unix-socket connections are exempt |
@@ -1241,7 +1241,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Variable '<name>' is immutable (requires restart)` | write to an immutable variable |
 | `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` | `SET` of a boolean variable to another spelling |
 | `Invalid <name>: <v> (must be 0 to <max>)` | `SET` of `replication.wal_retain_mb`, `replication.max_lag_mb` or `memory.limit_mb` to a value that is not an integer or is outside its range, such as `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` |
-| `Invalid <name>: <v> (must be 0 or greater)` | `SET` of `cache.ttl_seconds` or `cache.min_query_cost_ms` to a value that is not a number or is negative |
+| `Invalid <name>: <v> (must be 0 or greater)` | `SET` of `cache.ttl_sec` or `cache.min_query_cost_ms` to a value that is not a number or is negative |
 | `Invalid logging.level value: <v> (must be trace, debug, info, warn or error)` | `SET logging.level` to an unknown level |
 
 Error codes are partitioned by module: 1000–1999 configuration, 2000–2999 event processing, 3000–3999 command parsing, 4000–4999 vector and similarity, 5000–5999 storage and snapshot, 6000–6999 network and server, 7000–7999 client, 8000–8999 cache. The TCP surface reports the message only; the [HTTP surface](./http-api.md) maps the code to a status.

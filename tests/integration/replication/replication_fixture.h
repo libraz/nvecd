@@ -188,7 +188,7 @@ class ReplicationFixture : public ::testing::Test {
     node.http_port = node.server->GetHttpPort();
     node.config.api.tcp.port = node.tcp_port;
     node.config.api.http.port = node.http_port;
-    if (node.config.replication.listen.enable) {
+    if (node.config.replication.listen.enabled) {
       node.replication_port = ReadBackReplicationPort(node);
       node.config.replication.listen.port = node.replication_port;
       if (node.replication_port == 0) {
@@ -471,7 +471,7 @@ class ReplicationFixture : public ::testing::Test {
     config::Config config;
     config.api.tcp.bind = kLoopback;
     config.api.tcp.port = 0;
-    config.api.http.enable = true;
+    config.api.http.enabled = true;
     config.api.http.bind = kLoopback;
     config.api.http.port = 0;
     config.network.allow_cidrs = {"127.0.0.1/32"};
@@ -483,17 +483,17 @@ class ReplicationFixture : public ::testing::Test {
     config.snapshot.mode = "lock";
     config.snapshot.interval_sec = 0;
 
-    config.events.ctx_buffer_size = 100;
-    config.events.decay_alpha = 0.95;
+    config.events.context_buffer_size = 100;
+    config.events.decay_factor = 0.95;
     config.events.decay_interval_sec = 300;
-    config.vectors.default_dimension = static_cast<uint32_t>(dimension);
+    config.vectors.index_presize_dimension = static_cast<uint32_t>(dimension);
 
     // Replication streams WAL records, so the WAL must be on and carry vector bodies.
     config.wal.enabled = true;
     config.wal.dir = node.wal_dir.string();
     config.wal.include_vectors = true;
 
-    config.replication.listen.enable = role != NodeRole::kStandalone;
+    config.replication.listen.enabled = role != NodeRole::kStandalone;
     config.replication.listen.bind = kLoopback;
     config.replication.listen.port = 0;
     config.replication.initial_role = role == NodeRole::kReplica ? "replica" : "primary";

@@ -520,10 +520,9 @@ def check_schema_wiring(source_root: Path) -> None:
 
     # A key the server never reads configures nothing, however carefully it is
     # parsed and documented. The struct field is named after the schema key
-    # except where the parser converts units or folds a legacy alias.
+    # except where the parser converts units.
     field_names = {
         "cache.max_memory_mb": "max_memory_bytes",
-        "similarity.ivf_enabled": "index_type",
     }
     consumers = "\n".join(
         path.read_text(encoding="utf-8", errors="ignore")
@@ -838,6 +837,32 @@ INFO_FIELD_ROW = re.compile(
     r"\{\s*InfoSection::k(\w+),\s*\"(\w+)\",\s*InfoKind::k(\w+),\s*([^,]+),\s*TextFormat::k(\w+),"
     r"\s*\"(\w*)\",\s*MetricValue::k(\w+),\s*\"((?:[^\"\\]|\\.)*)\""
 )
+BANNED_SWITCH_SPELLINGS = re.compile(r"^enable$|enable_|_enable$")
+BANNED_TIME_SUFFIXES = ("_seconds", "_secs", "_millis")
+BYTES_UNIT = re.compile(r"\bbytes\b", re.I)
+
+
+def schema_key_naming_problems(schema: dict) -> list[str]:
+    """Schema leaves whose names break the switch, time-unit or byte-unit spelling."""
+    problems = []
+    for dotted, node in sorted(schema_leaves(schema).items()):
+        key = dotted.rsplit(".", 1)[-1]
+        if BANNED_SWITCH_SPELLINGS.search(key):
+            problems.append(f"{dotted}: a switch is spelled `enabled` or `*_enabled`")
+        if key.endswith(BANNED_TIME_SUFFIXES):
+            problems.append(f"{dotted}: time suffixes are `_sec` and `_ms`")
+        if BYTES_UNIT.search(node.get("description", "")) and not key.endswith(("_bytes", "_mb")):
+            problems.append(f"{dotted}: a size in bytes is named `*_bytes` or `*_mb`")
+    return problems
+
+
+def check_schema_key_naming(source_root: Path) -> None:
+    """Configuration keys spell switches, time units and byte units one way."""
+    schema = json.loads((source_root / "src" / "config" / "config-schema.json").read_text(encoding="utf-8"))
+    for problem in schema_key_naming_problems(schema):
+        fail(f"schema key naming: {problem}")
+
+
 INFO_SURFACES = {"kOnInfo": (True, False), "kOnCacheStats": (False, True), "kOnInfo | kOnCacheStats": (True, True)}
 COMMAND_FAMILIES = ("nvecd_commands_total", "nvecd_commands_failed_total")
 METRIC_TABLE_HEADER = "| Metric | Type | INFO key | Meaning |"
@@ -1072,6 +1097,27 @@ def check_cache_stats_fields(source_root: Path) -> None:
             shown = re.findall(r'^\s*"(\w+)"\s*:', block, re.M)
             if shown and sorted(shown) != sorted(http):
                 fail(f"{language}/http-api.md /cache/stats sample differs from the handler: {shown}")
+
+
+CACHE_STATS_SETTING_ROWS = (
+    "min_query_cost_ms",
+    "ttl_sec",
+    "compression_enabled",
+    "eviction_batch_size",
+    "max_memory_mb",
+)
+
+
+def check_cache_stats_settings(source_root: Path) -> None:
+    """The CACHE STATS rows that echo settings are cache.* schema keys."""
+    schema = json.loads((source_root / "src" / "config" / "config-schema.json").read_text(encoding="utf-8"))
+    leaves = schema_leaves(schema)
+    rows = {row["key"] for row in info_field_rows(source_root) if row["on_cache_stats"]}
+    for key in CACHE_STATS_SETTING_ROWS:
+        if key not in rows:
+            fail(f"CACHE STATS has no row named {key}")
+        if f"cache.{key}" not in leaves:
+            fail(f"CACHE STATS row {key} is not a cache.* schema key")
 
 
 def check_info_samples(source_root: Path) -> None:
@@ -1473,6 +1519,7 @@ def main() -> int:
     check_required_text(source_root)
     check_generated_docs(source_root)
     check_schema_wiring(source_root)
+    check_schema_key_naming(source_root)
     check_source_scanner()
     check_wire_vocabulary(source_root)
     check_reply_words(source_root)
@@ -1481,6 +1528,7 @@ def main() -> int:
     check_metrics_exposition(source_root)
     check_metric_naming(source_root)
     check_cache_stats_fields(source_root)
+    check_cache_stats_settings(source_root)
     check_info_samples(source_root)
     check_ivf_numbers(source_root)
     check_client_api_signatures(source_root)

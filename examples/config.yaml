@@ -9,10 +9,10 @@
 # Event store and co-occurrence tracking configuration
 events:
   # Maximum item states kept per context; when full, the state changed longest ago is dropped [10-10000]
-  ctx_buffer_size: 50
+  context_buffer_size: 50
   # Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) [0-100000000]
   max_contexts: 0
-  # Retract the co-occurrence and popularity contribution of every state that ctx_buffer_size or max_contexts drops
+  # Retract the co-occurrence and popularity contribution of every state that context_buffer_size or max_contexts drops
   retract_on_evict: false
   # Maximum retained co-occurrence neighbors per item (0 = unlimited) [0-1000000]
   max_neighbors_per_item: 0
@@ -21,7 +21,7 @@ events:
   # Decay interval in seconds (0 = disabled) [0-86400]
   decay_interval_sec: 3600
   # Decay factor [0.0-1.0]
-  decay_alpha: 0.99
+  decay_factor: 0.99
   # Deduplication time window in seconds (0 = disabled) [0-86400]
   dedup_window_sec: 60
   # Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable [0-1000000]
@@ -40,7 +40,7 @@ events:
 # Vector store configuration
 vectors:
   # Dimension the ANN index is pre-sized for; the first stored vector fixes the dimension the store accepts [1-4096]
-  default_dimension: 768
+  index_presize_dimension: 768
   # Distance metric for similarity search [cosine dot l2]
   distance_metric: "cosine"
 
@@ -51,13 +51,11 @@ similarity:
   # Maximum number of results allowed in similarity searches [1-10000]
   max_top_k: 1000
   # Weight for the vector-similarity component in fusion mode [0.0-1.0]
-  fusion_alpha: 0.6
+  fusion_vector_weight: 0.6
   # Weight for the co-occurrence component in fusion mode [0.0-1.0]
-  fusion_beta: 0.4
+  fusion_event_weight: 0.4
   # Random sampling size for approximate search; sampling engages only when the live vectors exceed twice this value and the query has no filter (0 = never sample), and the maximum is the largest value whose doubling stays inside the 32-bit counter that comparison uses [0-2147483647]
   sample_size: 10000
-  # Enable IVF (Inverted File) approximate nearest neighbor search
-  ivf_enabled: false
   # Number of Voronoi cells/clusters for IVF index (0 = auto sqrt(n)) [0-65536]
   ivf_nlist: 256
   # Number of clusters to probe at query time [1-65536]
@@ -69,9 +67,9 @@ similarity:
   # Enable adaptive fusion weight computation based on item maturity
   adaptive_fusion: false
   # Minimum vector weight, used for mature items with many co-occurrences [0.0-1.0]
-  adaptive_min_alpha: 0.2
+  adaptive_min_vector_weight: 0.2
   # Maximum vector weight, used for new items with few co-occurrences [0.0-1.0]
-  adaptive_max_alpha: 0.9
+  adaptive_max_vector_weight: 0.9
   # Co-occurrence neighbor count at which an item is considered mature; the maximum is the range of the type it is read into, not a tuning limit [1-4294967295]
   adaptive_maturity_threshold: 50
   # ANN index type: hnsw, ivf, or flat (brute-force) [hnsw ivf flat]
@@ -109,11 +107,11 @@ performance:
   # Idle timeout, and the deadline for receiving the first complete request, in seconds [1-3600]
   connection_timeout_sec: 300
   # TCP receive buffer size in bytes [1024-1048576]
-  recv_buffer_size: 4096
+  recv_buffer_bytes: 4096
   # TCP send buffer size in bytes [1024-16777216]
-  send_buffer_size: 65536
+  send_buffer_bytes: 65536
   # Maximum bytes accepted for a single request [1024-16777216]
-  max_query_length: 1048576
+  max_query_bytes: 1048576
   # Graceful shutdown timeout in milliseconds [100-60000]
   shutdown_timeout_ms: 5000
   # Process-wide cap for bytes buffered by the TCP reactor [1048576-1073741824]
@@ -125,7 +123,7 @@ api:
   # TCP server configuration
   tcp:
     # Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled)
-    enable: true
+    enabled: true
     # TCP bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # TCP port [1-65535]
@@ -134,13 +132,13 @@ api:
   # HTTP server configuration
   http:
     # Enable HTTP server
-    enable: false
+    enabled: false
     # HTTP bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # HTTP port [1-65535]
     port: 8080
     # Enable CORS headers
-    enable_cors: false
+    cors_enabled: false
     # Value for Access-Control-Allow-Origin header when CORS is enabled
     cors_allow_origin: ""
     # HTTP read/write timeout in seconds [1-300]
@@ -154,7 +152,7 @@ api:
   # Rate limiting configuration (token bucket algorithm)
   rate_limiting:
     # Enable rate limiting
-    enable: false
+    enabled: false
     # Maximum number of tokens per client (burst size) [1-10000]
     capacity: 100
     # Tokens added per second per client [1-1000]
@@ -189,7 +187,7 @@ cache:
   # Minimum query cost to cache (ms) [>= 0.0]
   min_query_cost_ms: 10.0
   # Cache entry TTL (seconds, 0 = no TTL); the maximum is the range of the type it is read into, not a tuning limit [0-2147483647]
-  ttl_seconds: 3600
+  ttl_sec: 3600
   # Enable LZ4 compression
   compression_enabled: true
   # Number of entries to evict at once; the maximum is the range of the type it is read into, not a tuning limit [1-2147483647]
@@ -207,7 +205,7 @@ wal:
   # Directory holding WAL segment files
   dir: "/var/lib/nvecd/wal"
   # Maximum size per WAL file in bytes; the maximum is the largest integer the configuration reader carries, not a tuning limit [1-9223372036854775807]
-  max_file_size: 67108864
+  max_file_size_bytes: 67108864
   # fsync after every append (high durability, lower throughput); sync_interval_ms selects the batch interval when this is false
   sync_on_write: false
   # Batch fsync interval in milliseconds when sync_on_write is false (0 = fsync on every append); the maximum is the range of the type it is read into, not a tuning limit [0-4294967295]
@@ -221,7 +219,7 @@ replication:
   # Replication listener that replicas connect to
   listen:
     # Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role
-    enable: false
+    enabled: false
     # Replication bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # Replication port (0 = the OS picks a free port) [0-65535]
@@ -230,11 +228,11 @@ replication:
   password: ""
   # Milliseconds without a frame after which either side drops the replication link; heartbeats and acknowledgements are sent every quarter of it [1000-600000]
   timeout_ms: 10000
-  # WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enable is true; changeable at runtime [0-1048576]
+  # WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enabled is true; changeable at runtime [0-1048576]
   wal_retain_mb: 1024
   # WAL a single replica may hold back from truncation before the primary disconnects it, in MiB (0 = unlimited); changeable at runtime [0-1048576]
   max_lag_mb: 4096
-  # Role taken when no replication state file exists yet; required when listen.enable is true [primary replica]
+  # Role taken when no replication state file exists yet; required when listen.enabled is true [primary replica]
   initial_role: "primary"
 
 # Memory guard

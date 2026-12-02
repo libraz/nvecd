@@ -242,11 +242,11 @@ std::vector<EvictedStates> EventStore::EnforceLimits() {
   // Walked in write order, so the retraction order does not depend on the hash order.
   for (const std::string& ctx : ctx_lru_) {
     const auto it = ctx_states_.find(ctx);
-    if (it == ctx_states_.end() || it->second.size() <= config_.ctx_buffer_size) {
+    if (it == ctx_states_.end() || it->second.size() <= config_.context_buffer_size) {
       continue;
     }
     auto& states = it->second;
-    const size_t dropped = states.size() - config_.ctx_buffer_size;
+    const size_t dropped = states.size() - config_.context_buffer_size;
     if (config_.retract_on_evict) {
       evicted.push_back(EvictedStates{ToItemStates(states), dropped});
     }
@@ -535,7 +535,7 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   if (old != nullptr) {
     item_ids_.Release(old->item);
     states.erase(states.begin() + (old - states.data()));
-  } else if (!states.empty() && states.size() >= config_.ctx_buffer_size) {
+  } else if (!states.empty() && states.size() >= config_.context_buffer_size) {
     // Reported only when retracted; otherwise the contribution stays in the index and fades with decay.
     if (config_.retract_on_evict) {
       transition.evicted = ToItemState(states.front());

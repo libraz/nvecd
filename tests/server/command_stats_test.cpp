@@ -95,7 +95,7 @@ TEST(CommandStatsTest, VectorMatrixBytesCountsTheVectorMatrixOnly) {
   std::atomic<bool> loading{false};
   std::atomic<bool> read_only{false};
   config::VectorsConfig vectors_config;
-  vectors_config.default_dimension = 4;
+  vectors_config.index_presize_dimension = 4;
   vectors::VectorStore store(vectors_config);
   ASSERT_TRUE(store.SetVector("a", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
   ASSERT_TRUE(store.SetVector("b", {0.0F, 1.0F, 0.0F, 0.0F}).has_value());

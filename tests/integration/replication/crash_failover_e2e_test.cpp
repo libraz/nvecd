@@ -84,22 +84,23 @@ class CrashFailoverE2ETest : public ReplicationFixture {
     node.tcp_port = FreePort();
     node.replication_port = FreePort();
     node.config.api.tcp.port = node.tcp_port;
-    node.config.api.http.enable = false;
+    node.config.api.http.enabled = false;
     node.config.replication.listen.port = node.replication_port;
     const auto& c = node.config;
     std::ofstream(ChildConfigPath(index))
         << "api:\n  tcp:\n    bind: \"" << c.api.tcp.bind << "\"\n    port: " << c.api.tcp.port
-        << "\n  http:\n    enable: false\n"
+        << "\n  http:\n    enabled: false\n"
         << "network:\n  allow_cidrs: [\"127.0.0.1/32\"]\n"
         << "performance:\n  thread_pool_size: " << c.perf.thread_pool_size
         << "\n  max_connections: " << c.perf.max_connections << "\n"
         << "snapshot:\n  dir: \"" << c.snapshot.dir << "\"\n  mode: \"" << c.snapshot.mode
         << "\"\n  interval_sec: " << c.snapshot.interval_sec << "\n"
-        << "events:\n  ctx_buffer_size: " << c.events.ctx_buffer_size << "\n  decay_alpha: " << c.events.decay_alpha
-        << "\n  decay_interval_sec: " << c.events.decay_interval_sec << "\n"
-        << "vectors:\n  default_dimension: " << c.vectors.default_dimension << "\n"
+        << "events:\n  context_buffer_size: " << c.events.context_buffer_size
+        << "\n  decay_factor: " << c.events.decay_factor << "\n  decay_interval_sec: " << c.events.decay_interval_sec
+        << "\n"
+        << "vectors:\n  index_presize_dimension: " << c.vectors.index_presize_dimension << "\n"
         << "wal:\n  enabled: true\n  dir: \"" << c.wal.dir << "\"\n  include_vectors: true\n"
-        << "replication:\n  listen:\n    enable: true\n    bind: \"" << c.replication.listen.bind
+        << "replication:\n  listen:\n    enabled: true\n    bind: \"" << c.replication.listen.bind
         << "\"\n    port: " << c.replication.listen.port << "\n  initial_role: \"primary\"\n"
         << "logging:\n  file: \"" << (node.root / "server.log").string() << "\"\n";
     return index;

@@ -1,13 +1,13 @@
 # HTTP API
 
-The HTTP server exposes the data, search, cache and snapshot commands of the [TCP protocol](./protocol.md) as JSON routes, plus health probes and a Prometheus scrape endpoint. `AUTH`, the runtime-variable commands (`SET`, `GET`, `SHOW VARIABLES`), `CONFIG HELP` and `CONFIG VERIFY` have no HTTP route. It is disabled by default and is enabled with `api.http.enable`.
+The HTTP server exposes the data, search, cache and snapshot commands of the [TCP protocol](./protocol.md) as JSON routes, plus health probes and a Prometheus scrape endpoint. `AUTH`, the runtime-variable commands (`SET`, `GET`, `SHOW VARIABLES`), `CONFIG HELP` and `CONFIG VERIFY` have no HTTP route. It is disabled by default and is enabled with `api.http.enabled`.
 
 ## Enabling the server
 
 ```yaml
 api:
   http:
-    enable: true
+    enabled: true
     bind: "127.0.0.1"
     port: 8080
     timeout_sec: 5
@@ -16,7 +16,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address; the server logs the warning `network_acl_empty` once at startup and tags each refused request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_length`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enable` is set, requests are token-bucketed per client address.
+The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address; the server logs the warning `network_acl_empty` once at startup and tags each refused request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_bytes`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enabled` is set, requests are token-bucketed per client address.
 
 All request bodies are JSON, and a `POST` that carries a body must declare `Content-Type: application/json` (see [Content type](#content-type)). Every JSON response is served as `application/json` except `/metrics`.
 
@@ -115,7 +115,7 @@ Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`.
 | `GET` routes, including the health probes and `/metrics` | `GET, HEAD` |
 | `POST` routes | `POST` |
 
-When `api.http.enable_cors` is true, `, OPTIONS` is appended to both values. A path outside the table is `404` with `{"error":"Not Found","code":"NOTFOUND"}` whatever the method.
+When `api.http.cors_enabled` is true, `, OPTIONS` is appended to both values. A path outside the table is `404` with `{"error":"Not Found","code":"NOTFOUND"}` whatever the method.
 
 The `network.allow_cidrs` check runs first, so a denied address gets `403` even for a wrong method. A `405` is answered without an authentication check and is not counted as a command.
 
@@ -154,7 +154,7 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 | `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`, for follow, promote and handover only) |
 | `410` | a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `405` | a known path reached with a method it does not take (see [Methods](#methods)) |
-| `413` | request body larger than `performance.max_query_length` |
+| `413` | request body larger than `performance.max_query_bytes` |
 | `415` | a `POST` body without `Content-Type: application/json` (see [Content type](#content-type)) |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded, with `Retry-After: 1` |
@@ -643,7 +643,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "monitoring_allow_cidrs_configured": false
   },
   "events": {
-    "ctx_buffer_size": 50,
+    "context_buffer_size": 50,
     "max_contexts": 0,
     "max_neighbors_per_item": 0,
     "min_support": 0.0,
@@ -651,8 +651,8 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "retract_on_evict": false,
     "seed_recency_floor": 1e-6
   },
-  "vectors": {"default_dimension": 4},
-  "similarity": {"default_top_k": 100, "fusion_alpha": 0.6},
+  "vectors": {"index_presize_dimension": 4},
+  "similarity": {"default_top_k": 100, "fusion_vector_weight": 0.6},
   "notes": "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details."
 }
 ```
@@ -669,7 +669,7 @@ This is a deliberately narrow summary: bind addresses, ports, the password and t
   "cache_memory_bytes": 0,
   "cache_memory_mb": 0.0,
   "min_query_cost_ms": 10.0,
-  "ttl_seconds": 600,
+  "ttl_sec": 600,
   "compression_enabled": true,
   "eviction_batch_size": 10,
   "max_memory_mb": 32,
@@ -687,7 +687,7 @@ This is a deliberately narrow summary: bind addresses, ports, the password and t
 }
 ```
 
-`ttl_seconds` and `min_query_cost_ms` reflect the live values, which the `cache.ttl_seconds` and `cache.min_query_cost_ms` runtime variables can change. When no cache controller is wired the route answers `500`.
+`ttl_sec` and `min_query_cost_ms` reflect the live values, which the `cache.ttl_sec` and `cache.min_query_cost_ms` runtime variables can change. When no cache controller is wired the route answers `500`.
 
 The keys are those of TCP `CACHE STATS`, in the same order after `status`: `cache_enabled` and `compression_enabled` are JSON booleans (`0` and `1` over TCP) and the rest are numbers.
 
@@ -715,7 +715,7 @@ Neither takes a field: send an empty body or `{}`. Any field is `Unknown field: 
 {"enabled":false,"status":"ok"}
 ```
 
-`enable` replies `"enabled":true` and `disable` replies `"enabled":false`. Both set the `cache.enabled` runtime variable, so the change survives until it is set again or the server restarts.
+`enabled` replies `"enabled":true` and `disable` replies `"enabled":false`. Both set the `cache.enabled` runtime variable, so the change survives until it is set again or the server restarts.
 
 ## Snapshot management
 
@@ -1013,7 +1013,7 @@ nvecd_deleted_items 0
 # TYPE nvecd_deleted_item_events_dropped_total counter
 nvecd_deleted_item_events_dropped_total 0
 
-# HELP nvecd_decay_runs_total Decays applied with alpha below 1
+# HELP nvecd_decay_runs_total Decays applied with events.decay_factor below 1
 # TYPE nvecd_decay_runs_total counter
 nvecd_decay_runs_total 0
 
@@ -1041,7 +1041,7 @@ nvecd_cooccurrence_sweep_removed_total 0
 # TYPE nvecd_contexts_evicted_total counter
 nvecd_contexts_evicted_total 0
 
-# HELP nvecd_context_states_evicted_total Item states dropped by events.ctx_buffer_size
+# HELP nvecd_context_states_evicted_total Item states dropped by events.context_buffer_size
 # TYPE nvecd_context_states_evicted_total counter
 nvecd_context_states_evicted_total 0
 
@@ -1128,14 +1128,14 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_events_total` | counter | `total_events` | events that changed a context's state since start; a deduplicated event and a no-op one are not counted |
 | `nvecd_deleted_items` | gauge | `deleted_items` | item IDs permanently deleted by `ITEMDEL` |
 | `nvecd_deleted_item_events_dropped_total` | counter | `deleted_item_events_dropped` | events dropped because their item was deleted |
-| `nvecd_decay_runs_total` | counter | `decay_runs` | decays applied with `alpha` below 1 since start, a catch-up after downtime counted once and WAL replay included |
+| `nvecd_decay_runs_total` | counter | `decay_runs` | decays applied with `events.decay_factor` below 1 since start, a catch-up after downtime counted once and WAL replay included |
 | `nvecd_decay_last_duration_seconds` | gauge | `decay_last_duration_ms` | how long the newest decay held the co-occurrence index exclusively, the longest a reader waited on it, in seconds |
 | `nvecd_decay_last_timestamp_seconds` | gauge | `decay_last_timestamp` | Unix time of the newest decay, 0 when none was applied |
 | `nvecd_cooccurrence_pairs` | gauge | `cooccurrence_pairs` | directed co-occurrence edges stored, including those below the threshold the sweep has not yet removed |
 | `nvecd_cooccurrence_sweep_passes_total` | counter | `cooccurrence_sweep_passes` | full passes of the background sweep over the index |
 | `nvecd_cooccurrence_sweep_removed_total` | counter | `cooccurrence_sweep_removed` | edges the background sweep removed |
 | `nvecd_contexts_evicted_total` | counter | `contexts_evicted` | contexts evicted by `events.max_contexts` |
-| `nvecd_context_states_evicted_total` | counter | `context_states_evicted` | item states dropped by `events.ctx_buffer_size` |
+| `nvecd_context_states_evicted_total` | counter | `context_states_evicted` | item states dropped by `events.context_buffer_size` |
 | `nvecd_snapshot_last_size_bytes` | gauge | `snapshot_last_size_bytes` | size of the newest successful snapshot, 0 before the first |
 | `nvecd_snapshot_last_duration_seconds` | gauge | `snapshot_last_duration_ms` | time that snapshot took, in seconds |
 | `nvecd_replication_role` | gauge | `role` | 1 on a primary, 0 on a replica |
@@ -1157,7 +1157,7 @@ There is no unlabelled total: sum the `command` series, for example `sum(rate(nv
 
 ## CORS
 
-CORS headers are emitted only when `api.http.enable_cors` is true. `api.http.cors_allow_origin` supplies the value of `Access-Control-Allow-Origin`; when it is empty the header is omitted entirely rather than sent as `null`, because `null` names the origin used by sandboxed iframes and `file://` pages. The remaining headers are still set, so a deployment can front the server with a proxy that injects the origin.
+CORS headers are emitted only when `api.http.cors_enabled` is true. `api.http.cors_allow_origin` supplies the value of `Access-Control-Allow-Origin`; when it is empty the header is omitted entirely rather than sent as `null`, because `null` names the origin used by sandboxed iframes and `file://` pages. The remaining headers are still set, so a deployment can front the server with a proxy that injects the origin.
 
 ```bash
 $ curl -i -X OPTIONS http://127.0.0.1:8080/sim -H 'Origin: https://example.com'

@@ -122,18 +122,18 @@ class Release070RecoveryTest : public ::testing::Test {
     config::Config config;
     config.api.tcp.bind = "127.0.0.1";
     config.api.tcp.port = 0;
-    config.api.http.enable = false;
+    config.api.http.enabled = false;
     config.network.allow_cidrs = {"127.0.0.1/32"};
     config.snapshot.dir = (data / "snapshots").string();
     config.snapshot.default_filename = "nvecd.nvec";
     config.snapshot.mode = "lock";
     config.snapshot.interval_sec = 0;
-    config.events.ctx_buffer_size = 50;
+    config.events.context_buffer_size = 50;
     config.events.dedup_window_sec = 0;
     // Alpha 1.0 makes the maintenance ticks in the log, and any taken during the test, leave scores unchanged.
     config.events.decay_interval_sec = 1;
-    config.events.decay_alpha = 1.0;
-    config.vectors.default_dimension = 4;
+    config.events.decay_factor = 1.0;
+    config.vectors.index_presize_dimension = 4;
     config.vectors.distance_metric = "cosine";
     config.similarity.index_type = "flat";
     config.cache.enabled = false;

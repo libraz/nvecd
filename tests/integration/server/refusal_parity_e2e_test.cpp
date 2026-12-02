@@ -252,7 +252,7 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
         return;
       case State::kRate:
         node = AddNode(NodeRole::kStandalone);
-        Node(node).config.api.rate_limiting.enable = true;
+        Node(node).config.api.rate_limiting.enabled = true;
         Node(node).config.api.rate_limiting.capacity = 1;
         Node(node).config.api.rate_limiting.refill_rate = 1;
         ASSERT_TRUE(StartNode(node));

@@ -42,7 +42,7 @@ The store fixes its dimension on the first vector it accepts, and every later `V
 (error) ARG Query vector dimension mismatch: expected 4, got 3
 ```
 
-`vectors.default_dimension` pre-sizes the ANN index rather than enforcing a width. `vectors.distance_metric` selects `cosine` (the default), `dot` or `l2`, and must match what the encoder was trained for — a model trained for cosine similarity ranked by raw dot product gives systematically wrong answers on documents of differing length.
+`vectors.index_presize_dimension` pre-sizes the ANN index rather than enforcing a width. `vectors.distance_metric` selects `cosine` (the default), `dot` or `l2`, and must match what the encoder was trained for — a model trained for cosine similarity ranked by raw dot product gives systematically wrong answers on documents of differing length.
 
 Attach whatever the search needs to scope on:
 
@@ -138,7 +138,7 @@ An application that wants both can run `SIMV` to find the documents, then `SIM <
 
 ## A worked integration
 
-The HTTP API carries the same operations as JSON, which suits a search service better than the line protocol. Set `api.http.enable: true` to expose it.
+The HTTP API carries the same operations as JSON, which suits a search service better than the line protocol. Set `api.http.enabled: true` to expose it.
 
 ```python
 import json

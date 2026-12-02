@@ -80,11 +80,11 @@ class HttpServerTest : public ::testing::Test {
   void SetUp() override {
     // Create config
     config_ = std::make_unique<config::Config>();
-    config_->events.ctx_buffer_size = 50;
-    config_->vectors.default_dimension = 4;
+    config_->events.context_buffer_size = 50;
+    config_->vectors.index_presize_dimension = 4;
     config_->similarity.default_top_k = 10;
-    config_->similarity.fusion_alpha = 0.6f;
-    config_->similarity.fusion_beta = 0.4f;
+    config_->similarity.fusion_vector_weight = 0.6f;
+    config_->similarity.fusion_event_weight = 0.4f;
     config_->cache.enabled = true;
 
     // Initialize components
@@ -359,7 +359,7 @@ TEST_F(HttpServerTest, ConfigReportsWhetherTcpIsEnabled) {
   ASSERT_TRUE(enabled);
   EXPECT_EQ(json::parse(enabled->body)["network"]["tcp_enabled"], true);
 
-  config_->api.tcp.enable = false;
+  config_->api.tcp.enabled = false;
   auto disabled = client_->Get("/config");
   ASSERT_TRUE(disabled);
   EXPECT_EQ(json::parse(disabled->body)["network"]["tcp_enabled"], false);
@@ -1079,7 +1079,7 @@ TEST_F(HttpServerTest, CacheControlSurfacesShareEffectiveStateAndTuning) {
   EXPECT_EQ(handler_ctx_.cache.load(), nullptr);
   EXPECT_EQ(*variable_manager_->GetVariable("cache.enabled"), "false");
 
-  ASSERT_TRUE(variable_manager_->SetVariable("cache.ttl_seconds", "19"));
+  ASSERT_TRUE(variable_manager_->SetVariable("cache.ttl_sec", "19"));
   ASSERT_TRUE(variable_manager_->SetVariable("cache.min_query_cost_ms", "2.5"));
 
   auto enabled = client_->Post("/cache/enable", "{}", "application/json");
@@ -1094,7 +1094,7 @@ TEST_F(HttpServerTest, CacheControlSurfacesShareEffectiveStateAndTuning) {
   ASSERT_EQ(stats_response->status, 200);
   const auto stats = json::parse(stats_response->body);
   EXPECT_TRUE(stats["cache_enabled"].get<bool>());
-  EXPECT_EQ(stats["ttl_seconds"], 19);
+  EXPECT_EQ(stats["ttl_sec"], 19);
   EXPECT_DOUBLE_EQ(stats["min_query_cost_ms"].get<double>(), 2.5);
 }
 
@@ -3285,7 +3285,7 @@ class HttpServerAuthTest : public ::testing::Test {
 
   void SetUp() override {
     config_ = std::make_unique<config::Config>();
-    config_->vectors.default_dimension = 4;
+    config_->vectors.index_presize_dimension = 4;
     config_->similarity.default_top_k = 10;
     ConfigureServerConfig();
 
@@ -3614,7 +3614,7 @@ class HttpServerRateLimitTest : public HttpServerAuthTest {
   static constexpr int kRefillPerSec = 1;
 
   void ConfigureServerConfig() override {
-    config_->api.rate_limiting.enable = true;
+    config_->api.rate_limiting.enabled = true;
     config_->api.rate_limiting.capacity = kCapacity;
     config_->api.rate_limiting.refill_rate = kRefillPerSec;
     config_->api.rate_limiting.max_clients = 10;
@@ -3779,7 +3779,7 @@ class HttpServerCorsTest : public ::testing::Test {
  protected:
   void StartServer(const std::string& origin) {
     config_ = std::make_unique<config::Config>();
-    config_->vectors.default_dimension = 4;
+    config_->vectors.index_presize_dimension = 4;
 
     event_store_ = std::make_unique<events::EventStore>(config_->events);
     co_index_ = std::make_unique<events::CoOccurrenceIndex>();

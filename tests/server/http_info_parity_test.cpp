@@ -40,7 +40,7 @@ class HttpInfoParityTest : public ::testing::Test {
  protected:
   void SetUp() override {
     config_ = std::make_unique<config::Config>();
-    config_->vectors.default_dimension = 4;
+    config_->vectors.index_presize_dimension = 4;
     event_store_ = std::make_unique<events::EventStore>(config_->events);
     co_index_ = std::make_unique<events::CoOccurrenceIndex>();
     vector_store_ = std::make_unique<vectors::VectorStore>(config_->vectors);
@@ -553,7 +553,7 @@ TEST_F(HttpInfoParityTest, MaintenanceFiguresMatchAcrossSurfaces) {
   // A store with a one-context cap and a two-state list makes every eviction counter move.
   config::Config capped;
   capped.events.max_contexts = 1;
-  capped.events.ctx_buffer_size = 2;
+  capped.events.context_buffer_size = 2;
   events::EventStore capped_store(capped.events);
   handler_ctx_.event_store = &capped_store;
   const struct Restore {

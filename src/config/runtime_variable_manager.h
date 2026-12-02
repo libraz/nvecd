@@ -48,7 +48,7 @@ struct VariableInfo {
  * - logging.json (true/false for JSON vs text format)
  * - cache.enabled (true/false)
  * - cache.min_query_cost_ms (>=0)
- * - cache.ttl_seconds (>=0)
+ * - cache.ttl_sec (>=0)
  * - memory.limit_mb, replication.wal_retain_mb, replication.max_lag_mb
  *
  * Immutable Variables (require restart):
@@ -62,7 +62,7 @@ struct VariableInfo {
  * Feature flags are surfaced as immutable variables so operators can inspect
  * them via SHOW VARIABLES while SET attempts are rejected:
  * - events.temporal_cooccurrence, events.negative_signals
- * - similarity.adaptive_fusion, similarity.ivf_enabled
+ * - similarity.adaptive_fusion
  * - similarity.index_type (active ANN index)
  */
 class RuntimeVariableManager {
@@ -99,7 +99,7 @@ class RuntimeVariableManager {
    * Examples:
    * - SetVariable("logging.level", "debug")
    * - SetVariable("cache.enabled", "true")
-   * - SetVariable("cache.ttl_seconds", "7200")
+   * - SetVariable("cache.ttl_sec", "7200")
    */
   utils::Expected<void, utils::Error> SetVariable(const std::string& variable_name, const std::string& value);
 
@@ -195,7 +195,7 @@ class RuntimeVariableManager {
   utils::Expected<void, utils::Error> ApplyCacheMinQueryCost(double value);
 
   /**
-   * @brief Apply cache.ttl_seconds change
+   * @brief Apply cache.ttl_sec change
    */
   utils::Expected<void, utils::Error> ApplyCacheTtl(int value);
 

@@ -179,7 +179,7 @@ IntrospectionInputs GatherIntrospectionInputs(const HandlerContext* ctx, const S
     inputs.cache_avg_miss_latency_ms = cache_stats.AverageCacheMissLatency();
     inputs.cache_total_time_saved_ms = cache_stats.TotalTimeSaved();
     inputs.cache_min_query_cost_ms = cache->GetMinQueryCost();
-    inputs.cache_ttl_seconds = static_cast<uint64_t>(cache->GetTtl());
+    inputs.cache_ttl_sec = static_cast<uint64_t>(cache->GetTtl());
     inputs.cache_compression_enabled = cache->CompressionEnabled();
     inputs.cache_eviction_batch_size = cache->EvictionBatchSize();
     inputs.cache_max_memory_bytes = cache->MaxMemoryBytes();

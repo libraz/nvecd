@@ -19,11 +19,11 @@ nvecd::config::Config MakeConfig(const std::filesystem::path& root, CrashBoundar
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = 0;
-  config.api.http.enable = false;
+  config.api.http.enabled = false;
   config.network.allow_cidrs = {"127.0.0.1/32"};
   config.perf.thread_pool_size = 2;
   config.perf.max_connections = 8;
-  config.vectors.default_dimension = 3;
+  config.vectors.index_presize_dimension = 3;
   config.events.decay_interval_sec = 3600;
   config.snapshot.dir = (root / "snapshots").string();
   config.snapshot.mode = "lock";
@@ -31,7 +31,7 @@ nvecd::config::Config MakeConfig(const std::filesystem::path& root, CrashBoundar
   config.wal.enabled = true;
   config.wal.dir = (root / "wal").string();
   config.wal.sync_on_write = true;
-  config.wal.max_file_size = boundary == CrashBoundary::kRotation ? 64 : 1024 * 1024;
+  config.wal.max_file_size_bytes = boundary == CrashBoundary::kRotation ? 64 : 1024 * 1024;
   return config;
 }
 

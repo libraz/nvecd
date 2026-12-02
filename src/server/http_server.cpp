@@ -333,7 +333,7 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
 
   // Standalone HTTP users do not have NvecdServer's shared limiter. Build a
   // local one from the same config instead of silently bypassing rate limits.
-  if (rate_limiter_ == nullptr && full_config_ != nullptr && full_config_->api.rate_limiting.enable) {
+  if (rate_limiter_ == nullptr && full_config_ != nullptr && full_config_->api.rate_limiting.enabled) {
     const auto& rate = full_config_->api.rate_limiting;
     owned_rate_limiter_ = std::make_unique<RateLimiter>(rate.capacity, rate.refill_rate, rate.max_clients);
     rate_limiter_ = owned_rate_limiter_.get();
@@ -1068,15 +1068,15 @@ void HttpServer::HandleConfig(const httplib::Request& req, httplib::Response& re
 
   // Network config summary (no bind/port exposure for security)
   json net_obj;
-  net_obj["tcp_enabled"] = full_config_->api.tcp.enable;
-  net_obj["http_enabled"] = full_config_->api.http.enable;
+  net_obj["tcp_enabled"] = full_config_->api.tcp.enabled;
+  net_obj["http_enabled"] = full_config_->api.http.enabled;
   net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
   net_obj["monitoring_allow_cidrs_configured"] = !full_config_->network.monitoring_allow_cidrs.empty();
   response["network"] = net_obj;
 
   // Event store config
   json events_obj;
-  events_obj["ctx_buffer_size"] = full_config_->events.ctx_buffer_size;
+  events_obj["context_buffer_size"] = full_config_->events.context_buffer_size;
   events_obj["max_contexts"] = full_config_->events.max_contexts;
   events_obj["max_neighbors_per_item"] = full_config_->events.max_neighbors_per_item;
   events_obj["min_support"] = full_config_->events.min_support;
@@ -1087,13 +1087,13 @@ void HttpServer::HandleConfig(const httplib::Request& req, httplib::Response& re
 
   // Vector store config
   json vectors_obj;
-  vectors_obj["default_dimension"] = full_config_->vectors.default_dimension;
+  vectors_obj["index_presize_dimension"] = full_config_->vectors.index_presize_dimension;
   response["vectors"] = vectors_obj;
 
   // Similarity config
   json similarity_obj;
   similarity_obj["default_top_k"] = full_config_->similarity.default_top_k;
-  similarity_obj["fusion_alpha"] = full_config_->similarity.fusion_alpha;
+  similarity_obj["fusion_vector_weight"] = full_config_->similarity.fusion_vector_weight;
   response["similarity"] = similarity_obj;
 
   response["notes"] = "Sensitive configuration values are redacted. Use CONFIG SHOW over TCP for full details.";

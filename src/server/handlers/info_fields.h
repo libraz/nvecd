@@ -89,7 +89,7 @@ struct IntrospectionInputs {
   double cache_avg_miss_latency_ms = 0.0;
   double cache_total_time_saved_ms = 0.0;
   double cache_min_query_cost_ms = 0.0;
-  uint64_t cache_ttl_seconds = 0;
+  uint64_t cache_ttl_sec = 0;
   bool cache_compression_enabled = false;
   uint64_t cache_eviction_batch_size = 0;
   uint64_t cache_max_memory_bytes = 0;
@@ -238,8 +238,8 @@ inline constexpr InfoField kInfoFields[] = {
      }},
     {InfoSection::kCache, "min_query_cost_ms", InfoKind::kGauge, kOnCacheStats, TextFormat::kFixed2, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsReal(in.cache_min_query_cost_ms); }},
-    {InfoSection::kCache, "ttl_seconds", InfoKind::kGauge, kOnCacheStats, TextFormat::kPlain, "", MetricValue::kSame, "",
-     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.cache_ttl_seconds); }},
+    {InfoSection::kCache, "ttl_sec", InfoKind::kGauge, kOnCacheStats, TextFormat::kPlain, "", MetricValue::kSame, "",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.cache_ttl_sec); }},
     {InfoSection::kCache, "compression_enabled", InfoKind::kGauge, kOnCacheStats, TextFormat::kPlain, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsFlag(in.cache_compression_enabled); }},
     {InfoSection::kCache, "eviction_batch_size", InfoKind::kGauge, kOnCacheStats, TextFormat::kPlain, "", MetricValue::kSame, "",
@@ -286,7 +286,7 @@ inline constexpr InfoField kInfoFields[] = {
     {InfoSection::kData, "deleted_item_events_dropped", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_deleted_item_events_dropped_total", MetricValue::kSame, "Events dropped because their item was deleted",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.deleted_item_events_dropped); }},
 
-    {InfoSection::kMaintenance, "decay_runs", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_decay_runs_total", MetricValue::kSame, "Decays applied with alpha below 1",
+    {InfoSection::kMaintenance, "decay_runs", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_decay_runs_total", MetricValue::kSame, "Decays applied with events.decay_factor below 1",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.maintenance.decay_runs); }},
     {InfoSection::kMaintenance, "decay_last_duration_ms", InfoKind::kGauge, kOnInfo, TextFormat::kShortest, "nvecd_decay_last_duration_seconds", MetricValue::kMsToSeconds, "Time the newest decay held the co-occurrence index",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsReal(DecayLastDurationMs(in.maintenance)); }},
@@ -300,7 +300,7 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.maintenance.sweep_removed); }},
     {InfoSection::kMaintenance, "contexts_evicted", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_contexts_evicted_total", MetricValue::kSame, "Contexts evicted by events.max_contexts",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.maintenance.contexts_evicted); }},
-    {InfoSection::kMaintenance, "context_states_evicted", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_context_states_evicted_total", MetricValue::kSame, "Item states dropped by events.ctx_buffer_size",
+    {InfoSection::kMaintenance, "context_states_evicted", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_context_states_evicted_total", MetricValue::kSame, "Item states dropped by events.context_buffer_size",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.maintenance.context_states_evicted); }},
     {InfoSection::kMaintenance, "snapshot_last_size_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_snapshot_last_size_bytes", MetricValue::kSame, "Size of the newest successful snapshot",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.maintenance.snapshot_last_size_bytes); }},

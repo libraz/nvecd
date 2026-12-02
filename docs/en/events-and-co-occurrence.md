@@ -70,7 +70,7 @@ A context that is sent only `ADD` events (which stop at 100) and `SET 100` ends 
 with the same state regardless of arrival order, because the sum saturates at the same
 value in any order and the timestamp is the latest of the events. Two limits apply: the
 `ADD` window of `dedup_window_sec` drops a repeat by arrival time, and a state that
-`ctx_buffer_size` pushes out depends on which states were changed last. Any other `SET`
+`context_buffer_size` pushes out depends on which states were changed last. Any other `SET`
 overwrites, so the last one to arrive wins.
 
 When the context is full and the item has no state, `DEL` and `SET 0` still create a state
@@ -98,12 +98,12 @@ carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
 an item that has a state is the same no-op.
 
 That holds while every replayed item still has its state in the context. A state that
-`ctx_buffer_size` has already pushed out re-enters at the end of the list, and in a full
+`context_buffer_size` has already pushed out re-enters at the end of the list, and in a full
 context it pushes out the state at the front, which may be one from live activity.
 With `retract_on_evict` off, the contribution of the first copy is also still in the index,
 so the replay counts it twice. With it on, the contribution is subtracted when the state
 is pushed out and nothing is counted twice, but a replay into a full context still pushes
-out live states. Replay only into contexts that hold fewer than `ctx_buffer_size` states,
+out live states. Replay only into contexts that hold fewer than `context_buffer_size` states,
 which `CTXGET` counts.
 
 An event that carries the same score and a newer timestamp is stored and
@@ -132,7 +132,7 @@ states that did not change are not re-paired.
 ### The state list
 
 Each context owns a list of item states, ordered by when each was last changed,
-oldest first. `ctx_buffer_size` (default 50) is the number of distinct items a
+oldest first. `context_buffer_size` (default 50) is the number of distinct items a
 context keeps. Memory is allocated as states arrive, so a context with three
 items holds three states regardless of the limit.
 
@@ -143,7 +143,7 @@ the contribution it already made depends on `retract_on_evict`, described under
 [Retention bounds](#retention-bounds). An event for an item the context already holds
 never drops anything.
 
-`ctx_buffer_size` bounds how many items a pair can be drawn from within one
+`context_buffer_size` bounds how many items a pair can be drawn from within one
 context, so it also bounds the cost of one event: scoring compares the changed
 item with every other state in the list.
 
@@ -329,7 +329,7 @@ terms. Absolute ageing is the other mechanism's job.
 
 The decay scheduler ages the whole index. Every `decay_interval_sec` seconds
 (default 3600) it multiplies every score, co-occurrence and popularity alike, by
-`decay_alpha` (default 0.99). The multiplication is lazy: the index advances a
+`decay_factor` (default 0.99). The multiplication is lazy: the index advances a
 single decay position in constant time, whatever its size, and a value is brought
 up to date when it is next read or written. Readers and writers are not held up
 by a decay pass, and the cost does not grow with the number of edges.
@@ -350,7 +350,7 @@ pass.
 The schedule survives restarts. The index records the time of the newest decay,
 and the snapshot and the write-ahead log carry it. On start the scheduler reads
 that time, and when `n` whole intervals have elapsed since then it applies
-`decay_alpha` to the power of `n` in one step and schedules the next decay one
+`decay_factor` to the power of `n` in one step and schedules the next decay one
 interval after the last one it accounts for. A server that was down for three and
 a half hours with `decay_interval_sec: 3600` therefore decays three intervals' worth
 immediately on start, and the next decay falls half an hour later. A restart
@@ -369,8 +369,8 @@ which is the correct limit of a long enough stop.
 Setting `decay_interval_sec` to 0 disables the scheduler. Scores then keep their
 value indefinitely and nothing ages out, but the background sweep still runs.
 
-`decay_alpha` must be finite and within 0–1 inclusive; any other value is
-rejected at config load, so the server does not start with it. A `decay_alpha`
+`decay_factor` must be finite and within 0–1 inclusive; any other value is
+rejected at config load, so the server does not start with it. A `decay_factor`
 of exactly 0 clears the entire index on the next cycle.
 
 ## Negative signals
@@ -406,8 +406,8 @@ the context's items are invalidated.
 
 The cost of `CTXDEL` grows with the square of the number of states in the context,
 because every pair of states is retracted once: 100 states mean 4,950 pairs, and
-a context at the `ctx_buffer_size` limit of 10,000 means about 50 million. Other
-writes wait while it runs, reads continue between steps. Keep `ctx_buffer_size`
+a context at the `context_buffer_size` limit of 10,000 means about 50 million. Other
+writes wait while it runs, reads continue between steps. Keep `context_buffer_size`
 modest on a deployment that deletes contexts.
 
 Retraction is exact for what the state table still holds, and approximate where
@@ -417,7 +417,7 @@ the table no longer reaches:
   no value left to subtract. A retraction never drives an edge below zero, so
   it takes back nothing on such a pair, and it can take away a part of what other
   contexts added to the same edge after the trim.
-- With `retract_on_evict` off, a state dropped by `ctx_buffer_size` or by `max_contexts`
+- With `retract_on_evict` off, a state dropped by `context_buffer_size` or by `max_contexts`
   keeps the contribution it made. It is no longer in the table to be taken back, so it
   only fades with decay, and with `decay_interval_sec` at 0 it stays. With `retract_on_evict`
   on, the contribution is taken back when the state is dropped, and `CTXDEL` of every
@@ -477,7 +477,7 @@ otherwise grows without bound.
 
 ### What a dropped state leaves behind
 
-`ctx_buffer_size` drops a state and `max_contexts` drops every state of a context. The key
+`context_buffer_size` drops a state and `max_contexts` drops every state of a context. The key
 `events.retract_on_evict` chooses between two behaviours for the contribution those states
 already made.
 
@@ -498,7 +498,7 @@ When a context pushes out another one, the subtraction costs a number of pair up
 grows with the square of the states the evicted context held, as `CTXDEL` does, and other
 writes wait for it. A dropped state in a context costs one extra update of its pairs in the
 write that dropped it. Reads are held up only between steps. With `max_contexts` below the
-number of live contexts and a large `ctx_buffer_size`, the first write of a new context pays
+number of live contexts and a large `context_buffer_size`, the first write of a new context pays
 this. [performance.md](./performance.md#the-cost-of-retract_on_evict) gives measured figures.
 
 The same applies when a snapshot is loaded under smaller limits than it was written with.
@@ -510,7 +510,7 @@ it off the load only drops them.
 `INFO` reports `tracked_ids`, the number of items holding at least one neighbour,
 and `contexts`, the number of contexts holding states, and its `# Maintenance`
 section reports `contexts_evicted` and `context_states_evicted`, the contexts
-evicted by `max_contexts` and the states dropped by `ctx_buffer_size`. Watching
+evicted by `max_contexts` and the states dropped by `context_buffer_size`. Watching
 those against the configured bounds is how a bound is observed to be biting. The
 `cooccurrence_bytes` that `INFO` reports is the memory of the co-occurrence index,
 and `used_memory_bytes` includes it.
