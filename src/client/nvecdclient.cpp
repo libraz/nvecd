@@ -11,21 +11,18 @@
 
 #include <netdb.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
-#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <iomanip>
 #include <locale>
 #include <mutex>
 #include <sstream>
-#include <stdexcept>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -61,23 +58,15 @@ constexpr std::chrono::milliseconds kReadOnlyRetryMaxBackoff{500};
 /**
  * @brief Parse an unsigned 64-bit integer without throwing.
  *
- * Replaces std::stoull, which throws on malformed input. On a parse failure the
- * supplied default is returned, keeping the no-exceptions contract intact (this
- * matters across the C ABI boundary, where a thrown exception is undefined).
+ * Replaces std::stoull, which throws on malformed input. On a parse failure 0 is
+ * returned, keeping the no-exceptions contract intact (this matters across the
+ * C ABI boundary, where a thrown exception is undefined).
  *
  * @param value Text to parse.
- * @param fallback Value returned when @p value is not a valid integer.
- * @return Parsed integer, or @p fallback on failure.
+ * @return Parsed integer, or 0 on failure.
  */
-uint64_t ParseUint64(const std::string& value, uint64_t fallback = 0) {
-  uint64_t parsed = 0;
-  const char* begin = value.data();
-  const char* end = begin + value.size();
-  auto [ptr, ec] = std::from_chars(begin, end, parsed);
-  if (ec != std::errc() || ptr != end) {
-    return fallback;
-  }
-  return parsed;
+uint64_t ParseUint64(const std::string& value) {
+  return transport::ParseNumber<uint64_t>(value).value_or(0);
 }
 
 /**
@@ -190,6 +179,27 @@ std::optional<std::string> ValidateSearchOptions(const SearchOptions& options) {
   return std::nullopt;
 }
 
+/// Failure result for a request the client refuses to send.
+Unexpected<Error> InvalidArgument(const std::string& message) {
+  return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, message));
+}
+
+/**
+ * @brief Build "DUMP <verb> <filepath>" for a snapshot command that requires a path.
+ *
+ * @param label Command name used in the "cannot be empty" message.
+ */
+Expected<std::string, Error> SnapshotPathCommand(std::string_view verb, std::string_view label,
+                                                 const std::string& filepath) {
+  if (filepath.empty()) {
+    return InvalidArgument("Filepath cannot be empty for " + std::string(label));
+  }
+  if (auto err = ValidateProtocolToken(filepath, "snapshot filepath")) {
+    return InvalidArgument(*err);
+  }
+  return "DUMP " + std::string(verb) + " " + filepath;
+}
+
 /**
  * @brief Replace zero-valued tuning fields with their defaults.
  *
@@ -235,13 +245,13 @@ Expected<std::vector<ContextState>, Error> ParseContextStates(std::string_view r
   std::string_view header = line;
   const std::string_view status = transport::NextToken(header);
   const std::string_view verb = transport::NextToken(header);
-  const auto count = transport::ParseDecimal(transport::NextToken(header));
+  const auto count = transport::ParseNumber<int64_t>(transport::NextToken(header));
   if (status != "OK" || verb != "CTXGET" || !count || *count < 0 || !transport::NextToken(header).empty()) {
     return malformed();
   }
 
   std::vector<ContextState> states;
-  states.reserve(std::min<size_t>(static_cast<size_t>(*count), 256));
+  states.reserve(std::min<size_t>(static_cast<size_t>(*count), transport::kMaxReservedRows));
   for (int64_t index = 0; index < *count; ++index) {
     if (!transport::ReadResponseLine(response, next, line, next)) {
       return malformed();
@@ -253,16 +263,15 @@ Expected<std::vector<ContextState>, Error> ParseContextStates(std::string_view r
     if (id.empty() || score_token.empty() || timestamp_token.empty() || !transport::NextToken(row).empty()) {
       return malformed();
     }
-    ContextState state;
-    state.id = std::string(id);
-    const auto [score_end, score_error] =
-        std::from_chars(score_token.data(), score_token.data() + score_token.size(), state.score);
-    const auto [time_end, time_error] =
-        std::from_chars(timestamp_token.data(), timestamp_token.data() + timestamp_token.size(), state.timestamp);
-    if (score_error != std::errc{} || score_end != score_token.data() + score_token.size() ||
-        time_error != std::errc{} || time_end != timestamp_token.data() + timestamp_token.size()) {
+    const auto score = transport::ParseNumber<int>(score_token);
+    const auto timestamp = transport::ParseNumber<uint64_t>(timestamp_token);
+    if (!score || !timestamp) {
       return malformed();
     }
+    ContextState state;
+    state.id = std::string(id);
+    state.score = *score;
+    state.timestamp = *timestamp;
     states.push_back(std::move(state));
   }
 
@@ -320,7 +329,7 @@ class NvecdClient::Impl {
       sock_ = transport::ConnectUnixSocket(config_.unix_socket_path, config_.timeout_ms);
       if (sock_ < 0) {
         if (errno == ENAMETOOLONG) {
-          return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Unix socket path is too long"));
+          return InvalidArgument("Unix socket path is too long");
         }
         return MakeUnexpected(MakeError(ErrorCode::kClientConnectionFailed,
                                         "Unix socket connection failed: " + std::string(strerror(errno))));
@@ -387,7 +396,7 @@ class NvecdClient::Impl {
     // One call is exactly one command line: an embedded CR/LF would put a second
     // command on the wire and desynchronize every reply after it.
     if (auto err = transport::ValidateNoFramingBytes(command, "command")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     std::lock_guard lock(round_trip_mutex_);
@@ -400,7 +409,7 @@ class NvecdClient::Impl {
     if (retry_ms == 0 || !response || !IsRetryableRefusal(*response)) {
       return response;
     }
-    return RetryRefusedUnlocked(command, std::string(transport::ErrorBody(*response)), retry_ms);
+    return RetryRefusedUnlocked(command, ErrorBody(*response), retry_ms);
   }
 
   // Refusals a role change produces; any other READONLY reply is not transient.
@@ -461,7 +470,7 @@ class NvecdClient::Impl {
       if (!response || !IsRetryableRefusal(*response)) {
         return response;
       }
-      last_failure = std::string(transport::ErrorBody(*response));
+      last_failure = ErrorBody(*response);
     }
   }
 
@@ -544,23 +553,23 @@ class NvecdClient::Impl {
 
   Expected<void, Error> Event(const std::string& ctx, const std::string& type, const std::string& id, int score) const {
     if (auto err = ValidateIdToken(ctx, "context ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = transport::ValidateNoFramingBytes(type, "event type")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = ValidateIdToken(id, "document ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     // Validate type
     if (type != "ADD" && type != "SET" && type != "DEL") {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Event type must be ADD, SET, or DEL"));
+      return InvalidArgument("Event type must be ADD, SET, or DEL");
     }
 
     // Validate score for ADD/SET
     if ((type == "ADD" || type == "SET") && (score < 0 || score > 100)) {  // NOLINT(readability-magic-numbers)
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Score must be between 0 and 100"));
+      return InvalidArgument("Score must be between 0 and 100");
     }
 
     std::ostringstream cmd = MakeCommandStream();
@@ -569,20 +578,15 @@ class NvecdClient::Impl {
       cmd << " " << score;
     }
 
-    auto result = SendCommand(cmd.str());
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-
-    return CheckOkResponse(*result);
+    return SendExpectingOk(cmd.str());
   }
 
   Expected<void, Error> Vecset(const std::string& id, const std::vector<float>& vector) const {
     if (auto err = ValidateIdToken(id, "vector ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (vector.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Vector cannot be empty"));
+      return InvalidArgument("Vector cannot be empty");
     }
 
     std::ostringstream cmd = MakeCommandStream();
@@ -591,12 +595,7 @@ class NvecdClient::Impl {
       cmd << " " << val;
     }
 
-    auto result = SendCommand(cmd.str());
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-
-    return CheckOkResponse(*result);
+    return SendExpectingOk(cmd.str());
   }
 
   Expected<void, Error> Vecdel(const std::string& id) const { return SendIdCommand("VECDEL", id, "vector ID"); }
@@ -607,7 +606,7 @@ class NvecdClient::Impl {
 
   Expected<std::vector<ContextState>, Error> Ctxget(const std::string& ctx) const {
     if (auto err = ValidateIdToken(ctx, "context ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     auto result = SendExpectingBody("CTXGET " + ctx);
@@ -619,36 +618,31 @@ class NvecdClient::Impl {
 
   Expected<void, Error> Metaset(const std::string& id, const std::string& metadata) const {
     if (auto err = ValidateIdToken(id, "item ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = ValidateProtocolToken(metadata, "metadata")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (metadata.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Metadata cannot be empty"));
+      return InvalidArgument("Metadata cannot be empty");
     }
 
     std::ostringstream cmd = MakeCommandStream();
     cmd << "METASET " << id << " " << metadata;
 
-    auto result = SendCommand(cmd.str());
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-
-    return CheckOkResponse(*result);
+    return SendExpectingOk(cmd.str());
   }
 
   Expected<SimResponse, Error> Sim(const std::string& id, uint32_t top_k, const std::string& mode,
                                    const SearchOptions& options) const {
     if (auto err = ValidateIdToken(id, "document ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = ValidateProtocolToken(mode, "search mode")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = ValidateSearchOptions(options)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     std::ostringstream cmd = MakeCommandStream();
@@ -666,17 +660,17 @@ class NvecdClient::Impl {
   Expected<SimResponse, Error> Simv(const std::vector<float>& vector, uint32_t top_k, const std::string& mode,
                                     const SearchOptions& options) const {
     if (vector.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Vector cannot be empty"));
+      return InvalidArgument("Vector cannot be empty");
     }
     if (auto err = ValidateProtocolToken(mode, "search mode")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     // SIMV has no mode token on the wire; any other mode would be echoed back as a label it never ran.
     if (!mode.empty() && mode != kModeVectors) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "SIMV supports only the vectors search mode"));
+      return InvalidArgument("SIMV supports only the vectors search mode");
     }
     if (auto err = ValidateSearchOptions(options)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     // SIMV wire syntax places every option token before the vector components.
@@ -695,13 +689,13 @@ class NvecdClient::Impl {
   Expected<SimResponse, Error> Rec(const std::string& ctx, uint32_t top_k, const std::string& mode,
                                    const RecOptions& options) const {
     if (auto err = ValidateIdToken(ctx, "context ID")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = ValidateProtocolToken(mode, "search mode")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
     if (auto err = ValidateSearchOptions(options.search)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     std::ostringstream cmd = MakeCommandStream();
@@ -722,7 +716,7 @@ class NvecdClient::Impl {
 
   Expected<SimResponse, Error> Top(uint32_t top_k, const SearchOptions& options) const {
     if (auto err = ValidateSearchOptions(options)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     std::ostringstream cmd = MakeCommandStream();
@@ -739,13 +733,9 @@ class NvecdClient::Impl {
   //
 
   Expected<ServerInfo, Error> Info() const {
-    auto result = SendCommand("INFO");
+    auto result = SendExpectingBody("INFO");
     if (!result) {
       return MakeUnexpected(result.error());
-    }
-
-    if (transport::IsErrorResponse(*result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
     }
 
     // Parse Redis-style response (key: value lines)
@@ -810,18 +800,14 @@ class NvecdClient::Impl {
       cmd << "DUMP SAVE";
     } else {
       if (auto err = ValidateProtocolToken(filepath, "snapshot filepath")) {
-        return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+        return InvalidArgument(*err);
       }
       cmd << "DUMP SAVE " << filepath;
     }
 
-    auto result = SendCommand(cmd.str());
+    auto result = SendExpectingBody(cmd.str());
     if (!result) {
       return MakeUnexpected(result.error());
-    }
-
-    if (transport::IsErrorResponse(*result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
     }
 
     // The two success keywords are different durability guarantees, not two
@@ -842,61 +828,38 @@ class NvecdClient::Impl {
   }
 
   Expected<std::string, Error> Load(const std::string& filepath) const {
-    if (filepath.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Filepath cannot be empty for LOAD"));
+    const auto cmd = SnapshotPathCommand("LOAD", "LOAD", filepath);
+    if (!cmd) {
+      return MakeUnexpected(cmd.error());
     }
 
-    if (auto err = ValidateProtocolToken(filepath, "snapshot filepath")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
-    }
-    std::ostringstream cmd = MakeCommandStream();
-    cmd << "DUMP LOAD " << filepath;
-
-    auto result = SendCommand(cmd.str());
+    auto result = SendExpectingBody(*cmd);
     if (!result) {
       return MakeUnexpected(result.error());
     }
 
-    if (transport::IsErrorResponse(*result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
-    }
-
     constexpr std::string_view kLoadedPrefix = "OK DUMP_LOADED ";
     if (result->rfind(kLoadedPrefix, 0) == 0) {
-      std::string path = result->substr(kLoadedPrefix.size());
-      path.erase(path.find_last_not_of("\r\n") + 1);
-      return path;
+      return result->substr(kLoadedPrefix.size());
     }
 
     return MakeUnexpected(MakeError(ErrorCode::kClientProtocolError, "Unexpected DUMP LOAD response: " + *result));
   }
 
   Expected<std::string, Error> Verify(const std::string& filepath) const {
-    if (filepath.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Filepath cannot be empty for VERIFY"));
+    const auto cmd = SnapshotPathCommand("VERIFY", "VERIFY", filepath);
+    if (!cmd) {
+      return MakeUnexpected(cmd.error());
     }
-
-    if (auto err = ValidateProtocolToken(filepath, "snapshot filepath")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
-    }
-    std::ostringstream cmd = MakeCommandStream();
-    cmd << "DUMP VERIFY " << filepath;
-
-    return SendExpectingBody(cmd.str());
+    return SendExpectingBody(*cmd);
   }
 
   Expected<std::string, Error> DumpInfo(const std::string& filepath) const {
-    if (filepath.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Filepath cannot be empty for DUMP INFO"));
+    const auto cmd = SnapshotPathCommand("INFO", "DUMP INFO", filepath);
+    if (!cmd) {
+      return MakeUnexpected(cmd.error());
     }
-
-    if (auto err = ValidateProtocolToken(filepath, "snapshot filepath")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
-    }
-    std::ostringstream cmd = MakeCommandStream();
-    cmd << "DUMP INFO " << filepath;
-
-    return SendExpectingBody(cmd.str());
+    return SendExpectingBody(*cmd);
   }
 
   Expected<void, Error> EnableDebug() const {
@@ -919,14 +882,13 @@ class NvecdClient::Impl {
 
   Expected<void, Error> Auth(const std::string& password) const {
     if (password.empty()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Password cannot be empty"));
+      return InvalidArgument("Password cannot be empty");
     }
     if (password.size() > transport::kMaxPasswordBytes) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument,
-                                      "Password exceeds " + std::to_string(transport::kMaxPasswordBytes) + " bytes"));
+      return InvalidArgument("Password exceeds " + std::to_string(transport::kMaxPasswordBytes) + " bytes");
     }
     if (auto err = transport::ValidateNoFramingBytes(password, "password")) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
     std::ostringstream cmd = MakeCommandStream();
@@ -936,11 +898,7 @@ class NvecdClient::Impl {
     // bytes into part of the password.
     cmd << "AUTH " << password;
 
-    auto result = SendCommand(cmd.str());
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-    if (auto ok = CheckOkResponse(*result); !ok) {
+    if (auto ok = SendExpectingOk(cmd.str()); !ok) {
       return ok;
     }
 
@@ -953,34 +911,27 @@ class NvecdClient::Impl {
 
   Expected<std::string, Error> CacheStats() const { return SendExpectingBody("CACHE STATS"); }
 
-  Expected<void, Error> CacheClear() const { return SimpleCacheCommand("CACHE CLEAR"); }
+  Expected<void, Error> CacheClear() const { return SendExpectingOk("CACHE CLEAR"); }
 
-  Expected<void, Error> CacheEnable() const { return SimpleCacheCommand("CACHE ENABLE"); }
+  Expected<void, Error> CacheEnable() const { return SendExpectingOk("CACHE ENABLE"); }
 
-  Expected<void, Error> CacheDisable() const { return SimpleCacheCommand("CACHE DISABLE"); }
+  Expected<void, Error> CacheDisable() const { return SendExpectingOk("CACHE DISABLE"); }
 
  private:
   // Send a verb whose only operand is an id, and expect a plain OK reply.
   Expected<void, Error> SendIdCommand(std::string_view verb, const std::string& id, const char* label) const {
     if (auto err = ValidateIdToken(id, label)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
+      return InvalidArgument(*err);
     }
 
-    auto result = SendCommand(std::string(verb) + " " + id);
-    if (!result) {
-      return MakeUnexpected(result.error());
-    }
-    return CheckOkResponse(*result);
+    return SendExpectingOk(std::string(verb) + " " + id);
   }
 
   // Send a search command, map server errors consistently and parse its rows.
   Expected<SimResponse, Error> SendSearchCommand(const std::string& command, const std::string& mode) const {
-    auto result = SendCommand(command);
+    auto result = SendExpectingBody(command);
     if (!result) {
       return MakeUnexpected(result.error());
-    }
-    if (transport::IsErrorResponse(*result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientServerError, ErrorBody(*result)));
     }
     return ParseSimResponse(*result, mode);
   }
@@ -990,7 +941,6 @@ class NvecdClient::Impl {
   static SaveResult MakeSaveResult(const std::string& response, size_t prefix_length, bool completed) {
     SaveResult result;
     result.filepath = response.substr(prefix_length);
-    result.filepath.erase(result.filepath.find_last_not_of("\r\n") + 1);
     result.completed = completed;
     return result;
   }
@@ -1033,8 +983,8 @@ class NvecdClient::Impl {
     return *result;
   }
 
-  // Issue a CACHE command whose success response is a single "OK ..." line.
-  Expected<void, Error> SimpleCacheCommand(const std::string& command) const {
+  // Send a command whose success reply is a plain "OK ..." line.
+  Expected<void, Error> SendExpectingOk(const std::string& command) const {
     auto result = SendCommand(command);
     if (!result) {
       return MakeUnexpected(result.error());

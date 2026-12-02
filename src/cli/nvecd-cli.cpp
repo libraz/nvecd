@@ -17,10 +17,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -71,6 +71,26 @@ bool ValidatePassword(std::string* password, std::string* error) {
     return false;
   }
   return true;
+}
+
+/// Strips leading and trailing blanks and line breaks in place.
+void TrimWhitespace(std::string& line) {
+  line.erase(0, line.find_first_not_of(" \t\r\n"));
+  const auto pos = line.find_last_not_of(" \t\r\n");
+  if (pos != std::string::npos) {
+    line.erase(pos + 1);
+  }
+}
+
+/// Parses @p text as a decimal integer in [0, @p max]; nullopt on any other input.
+std::optional<long> ParseBoundedInt(const char* text, long max) {
+  char* end = nullptr;
+  errno = 0;
+  const long value = std::strtol(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0' || value < 0 || value > max) {
+    return std::nullopt;
+  }
+  return value;
 }
 
 std::optional<std::string> ReadPasswordFile(const std::string& path, std::string* error) {
@@ -172,7 +192,7 @@ char* KeywordGenerator(const std::vector<std::string>& keywords, const char* tex
 
   while (list_index < keywords.size()) {
     const std::string& name = keywords[list_index++];
-    if (len == 0 || strncasecmp(name.c_str(), text, len) == 0) {
+    if (strncasecmp(name.c_str(), text, len) == 0) {
       // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
       return strdup(name.c_str());
     }
@@ -186,6 +206,19 @@ std::vector<std::string> current_keywords;
 
 char* KeywordGeneratorWrapper(const char* text, int state) {
   return KeywordGenerator(current_keywords, text, state);
+}
+
+/// Offer @p keywords as the completions for the word being typed.
+char** Complete(const char* text, std::vector<std::string> keywords) {
+  current_keywords = std::move(keywords);
+  return rl_completion_matches(text, KeywordGeneratorWrapper);
+}
+
+std::string ToUpper(std::string value) {
+  for (char& character : value) {
+    character = static_cast<char>(toupper(character));
+  }
+  return value;
 }
 
 /**
@@ -204,166 +237,83 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return rl_completion_matches(text, CommandGenerator);
   }
 
-  std::string command = tokens[0];
-  // Convert to uppercase for comparison
-  for (char& character : command) {
-    character = static_cast<char>(toupper(character));
-  }
-
-  size_t token_count = tokens.size();
+  const std::string command = ToUpper(tokens[0]);
+  const size_t token_count = tokens.size();
 
   // EVENT <ctx> ADD|SET|DEL <id> [<score>]
   if (command == "EVENT") {
     if (token_count == 1) {
-      current_keywords = {"<context_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"<context_id>"});
     }
     if (token_count == 2) {
-      current_keywords = {"ADD", "SET", "DEL"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"ADD", "SET", "DEL"});
     }
     if (token_count == 3) {
-      current_keywords = {"<item_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"<item_id>"});
     }
     if (token_count == 4) {
       // Score is required for ADD/SET, omitted for DEL.
-      std::string type = tokens[2];
-      for (char& character : type) {
-        character = static_cast<char>(toupper(character));
-      }
-      if (type == "DEL") {
+      if (ToUpper(tokens[2]) == "DEL") {
         return nullptr;
       }
-      current_keywords = {"<score>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"<score>"});
     }
     return nullptr;
   }
 
   // VECSET <id> <f1> <f2> ... <fN>
   if (command == "VECSET") {
-    if (token_count == 1) {
-      current_keywords = {"<item_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    current_keywords = {"<vector_values>"};
-    return rl_completion_matches(text, KeywordGeneratorWrapper);
+    return Complete(text, {token_count == 1 ? "<item_id>" : "<vector_values>"});
   }
 
-  // VECDEL <id>
-  if (command == "VECDEL") {
-    if (token_count == 1) {
-      current_keywords = {"<item_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
+  // VECDEL <id> | ITEMDEL <id>
+  if (command == "VECDEL" || command == "ITEMDEL") {
+    return token_count == 1 ? Complete(text, {"<item_id>"}) : nullptr;
   }
 
-  // ITEMDEL <id>
-  if (command == "ITEMDEL") {
-    if (token_count == 1) {
-      current_keywords = {"<item_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
-  }
-
-  // CTXDEL <ctx>
-  if (command == "CTXDEL") {
-    if (token_count == 1) {
-      current_keywords = {"<ctx>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
-  }
-
-  // CTXGET <ctx>
-  if (command == "CTXGET") {
-    if (token_count == 1) {
-      current_keywords = {"<ctx>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
+  // CTXDEL <ctx> | CTXGET <ctx>
+  if (command == "CTXDEL" || command == "CTXGET") {
+    return token_count == 1 ? Complete(text, {"<ctx>"}) : nullptr;
   }
 
   // METASET <id> <key:value[,key:value...]>
   if (command == "METASET") {
-    if (token_count == 1) {
-      current_keywords = {"<item_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    current_keywords = {"<key:value[,key:value...]>"};
-    return rl_completion_matches(text, KeywordGeneratorWrapper);
+    return Complete(text, {token_count == 1 ? "<item_id>" : "<key:value[,key:value...]>"});
   }
 
-  // SIM <id> <top_k> [using=<mode>]
-  if (command == "SIM") {
+  // SIM <id> <top_k> [using=<mode>] | REC <ctx> <top_k> [using=<mode>]
+  if (command == "SIM" || command == "REC") {
     if (token_count == 1) {
-      current_keywords = {"<item_id>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {command == "SIM" ? "<item_id>" : "<ctx>"});
     }
     if (token_count == 2) {
-      current_keywords = {"<top_k>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"<top_k>"});
     }
     if (token_count == 3) {
-      current_keywords = {"using=vectors", "using=events", "using=fusion"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
-  }
-
-  // REC <ctx> <top_k> [using=<mode>]
-  if (command == "REC") {
-    if (token_count == 1) {
-      current_keywords = {"<ctx>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    if (token_count == 2) {
-      current_keywords = {"<top_k>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    if (token_count == 3) {
-      current_keywords = {"using=vectors", "using=events", "using=fusion"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"using=vectors", "using=events", "using=fusion"});
     }
     return nullptr;
   }
 
   // TOP <top_k>
   if (command == "TOP") {
-    if (token_count == 1) {
-      current_keywords = {"<top_k>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
+    return token_count == 1 ? Complete(text, {"<top_k>"}) : nullptr;
   }
 
   // SIMV <top_k> <f1> <f2> ... <fN>
   if (command == "SIMV") {
-    if (token_count == 1) {
-      current_keywords = {"<top_k>"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    current_keywords = {"<vector_values>"};
-    return rl_completion_matches(text, KeywordGeneratorWrapper);
+    return Complete(text, {token_count == 1 ? "<top_k>" : "<vector_values>"});
   }
 
   // CACHE STATS|CLEAR|ENABLE|DISABLE
   if (command == "CACHE") {
-    if (token_count == 1) {
-      current_keywords = {"STATS", "CLEAR", "ENABLE", "DISABLE"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
+    return token_count == 1 ? Complete(text, {"STATS", "CLEAR", "ENABLE", "DISABLE"}) : nullptr;
   }
 
   // DUMP SAVE|LOAD|VERIFY|INFO [filename] | DUMP STATUS
   if (command == "DUMP") {
     if (token_count == 1) {
-      current_keywords = {"SAVE", "LOAD", "VERIFY", "INFO", "STATUS"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"SAVE", "LOAD", "VERIFY", "INFO", "STATUS"});
     }
     // Enable filename completion for DUMP commands
     rl_attempted_completion_over = 0;
@@ -372,30 +322,20 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
 
   // DEBUG ON|OFF
   if (command == "DEBUG") {
-    if (token_count == 1) {
-      current_keywords = {"ON", "OFF"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
-    }
-    return nullptr;
+    return token_count == 1 ? Complete(text, {"ON", "OFF"}) : nullptr;
   }
 
   // REPLICATION STATUS | FOLLOW <host> <port> [DISCARD] | PROMOTE [FORCE] | HANDOVER <host> <port> <timeout_ms>
   if (command == "REPLICATION") {
     if (token_count == 1) {
-      current_keywords = {"STATUS", "FOLLOW", "PROMOTE", "HANDOVER"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"STATUS", "FOLLOW", "PROMOTE", "HANDOVER"});
     }
-    std::string subcommand = tokens[1];
-    for (char& character : subcommand) {
-      character = static_cast<char>(toupper(character));
-    }
+    const std::string subcommand = ToUpper(tokens[1]);
     if (subcommand == "FOLLOW" && token_count == 4) {
-      current_keywords = {"DISCARD"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"DISCARD"});
     }
     if (subcommand == "PROMOTE" && token_count == 2) {
-      current_keywords = {"FORCE"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"FORCE"});
     }
     return nullptr;
   }
@@ -408,17 +348,12 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
   // CONFIG SHOW [path] | HELP [path] | VERIFY <config_file>
   if (command == "CONFIG") {
     if (token_count == 1) {
-      current_keywords = {"SHOW", "HELP", "VERIFY"};
-      return rl_completion_matches(text, KeywordGeneratorWrapper);
+      return Complete(text, {"SHOW", "HELP", "VERIFY"});
     }
     if (token_count == 2) {
-      std::string subcommand = tokens[1];
-      for (char& character : subcommand) {
-        character = static_cast<char>(toupper(character));
-      }
+      const std::string subcommand = ToUpper(tokens[1]);
       if (subcommand == "SHOW" || subcommand == "HELP") {
-        current_keywords = {"<path>"};
-        return rl_completion_matches(text, KeywordGeneratorWrapper);
+        return Complete(text, {"<path>"});
       }
       if (subcommand == "VERIFY") {
         rl_attempted_completion_over = 0;
@@ -695,12 +630,7 @@ class NvecdClient {
 
       line = input.get();
 
-      // Trim whitespace
-      line.erase(0, line.find_first_not_of(" \t\r\n"));
-      auto pos = line.find_last_not_of(" \t\r\n");
-      if (pos != std::string::npos) {
-        line.erase(pos + 1);
-      }
+      TrimWhitespace(line);
 
       // Add to history if non-empty
       if (!line.empty()) {
@@ -716,12 +646,7 @@ class NvecdClient {
         break;  // EOF
       }
 
-      // Trim whitespace
-      line.erase(0, line.find_first_not_of(" \t\r\n"));
-      auto pos = line.find_last_not_of(" \t\r\n");
-      if (pos != std::string::npos) {
-        line.erase(pos + 1);
-      }
+      TrimWhitespace(line);
 #endif
 
       if (line.empty()) {
@@ -938,15 +863,13 @@ int main(int argc, char* argv[]) {
     } else if (arg == "-p") {
       if (i + 1 < argc) {
         ++i;
-        const char* port_str = argv[i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        char* end = nullptr;
-        errno = 0;
-        long port_val = std::strtol(port_str, &end, 10);
-        if (errno != 0 || end == port_str || *end != '\0' || port_val < 0 || port_val > 65535) {
+        const auto port_val = ParseBoundedInt(argv[i],  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                                              std::numeric_limits<uint16_t>::max());
+        if (!port_val) {
           std::cerr << "Error: Invalid port number" << '\n';
           return 1;
         }
-        config.port = static_cast<uint16_t>(port_val);
+        config.port = static_cast<uint16_t>(*port_val);
         tcp_endpoint_given = true;
       } else {
         std::cerr << "Error: -p requires an argument" << '\n';
@@ -962,15 +885,13 @@ int main(int argc, char* argv[]) {
     } else if (arg == "--retry") {
       if (i + 1 < argc) {
         ++i;
-        const char* retry_str = argv[i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        char* retry_end = nullptr;
-        errno = 0;
-        long retry_val = std::strtol(retry_str, &retry_end, 10);
-        if (errno != 0 || retry_end == retry_str || *retry_end != '\0' || retry_val < 0 || retry_val > INT_MAX) {
+        const auto retry_val = ParseBoundedInt(argv[i],  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+                                               INT_MAX);
+        if (!retry_val) {
           std::cerr << "Error: Invalid retry count" << '\n';
           return 1;
         }
-        config.retry_count = static_cast<int>(retry_val);
+        config.retry_count = static_cast<int>(*retry_val);
       } else {
         std::cerr << "Error: --retry requires an argument" << '\n';
         return 1;

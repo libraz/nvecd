@@ -19,10 +19,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <iomanip>
 #include <limits>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -274,17 +272,19 @@ inline ResponseFrame FrameForCommand(std::string_view command, bool debug_mode) 
   return frame;
 }
 
-inline std::optional<int64_t> ParseDecimal(std::string_view text) {
-  if (text.empty()) {
-    return std::nullopt;
-  }
-  int64_t value = 0;
+/// Parses the whole of @p text as a number; no sign prefix, whitespace or trailing bytes are accepted.
+template <typename T>
+std::optional<T> ParseNumber(std::string_view text) {
+  T value{};
   const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
   if (error != std::errc{} || end != text.data() + text.size()) {
     return std::nullopt;
   }
   return value;
 }
+
+/// Most result rows reserved up front from a count the peer announced.
+constexpr size_t kMaxReservedRows = 256;
 
 inline std::string_view LineText(const std::string& buffer, size_t start, size_t end) {
   size_t length = end - start - 1;
@@ -334,15 +334,14 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
   if (status != "OK" || results_token != "RESULTS" || count_token.empty() || !NextToken(header).empty()) {
     return std::nullopt;
   }
-  size_t count = 0;
-  const auto [count_end, count_error] =
-      std::from_chars(count_token.data(), count_token.data() + count_token.size(), count);
-  if (count_error != std::errc{} || count_end != count_token.data() + count_token.size()) {
+  const auto parsed_count = ParseNumber<size_t>(count_token);
+  if (!parsed_count) {
     return std::nullopt;
   }
+  const size_t count = *parsed_count;
 
   ParsedSearchResponse parsed;
-  parsed.results.reserve(std::min<size_t>(count, 256));
+  parsed.results.reserve(std::min<size_t>(count, kMaxReservedRows));
   cursor = next;
   for (size_t index = 0; index < count; ++index) {
     if (!ReadResponseLine(response, cursor, line, next)) {
@@ -354,13 +353,11 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     if (id.empty() || score_token.empty() || !NextToken(row).empty()) {
       return std::nullopt;
     }
-    float score = 0.0F;
-    const auto [score_end, score_error] =
-        std::from_chars(score_token.data(), score_token.data() + score_token.size(), score, std::chars_format::general);
-    if (score_error != std::errc{} || score_end != score_token.data() + score_token.size() || !std::isfinite(score)) {
+    const auto score = ParseNumber<float>(score_token);
+    if (!score || !std::isfinite(*score)) {
       return std::nullopt;
     }
-    parsed.results.push_back({std::string(id), score});
+    parsed.results.push_back({std::string(id), *score});
     cursor = next;
   }
 
@@ -376,9 +373,12 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     if (field_count_token.empty() || !NextToken(block_header).empty()) {
       return false;
     }
-    const auto [field_count_end, field_count_error] =
-        std::from_chars(field_count_token.data(), field_count_token.data() + field_count_token.size(), field_count);
-    return field_count_error == std::errc{} && field_count_end == field_count_token.data() + field_count_token.size();
+    const auto parsed_field_count = ParseNumber<size_t>(field_count_token);
+    if (!parsed_field_count) {
+      return false;
+    }
+    field_count = *parsed_field_count;
+    return true;
   };
 
   const size_t first_block_start = cursor;
@@ -444,6 +444,14 @@ inline std::optional<size_t> ScanValueLength(const std::string& buffer, Response
     scanner.completed_length = end;
     return true;
   };
+  // Marks the line consumed; yields the response length once the value is complete.
+  const auto consume_line = [&scanner, &completed_value](size_t line_end) -> std::optional<size_t> {
+    scanner.value_cursor = line_end;
+    if (completed_value(line_end)) {
+      return scanner.completed_length;
+    }
+    return std::nullopt;
+  };
 
   while (true) {
     if (scanner.pending_bulk) {
@@ -483,28 +491,25 @@ inline std::optional<size_t> ScanValueLength(const std::string& buffer, Response
     scanner.value_scan_offset = line_end;
 
     if (scanner.array_items_remaining.size() > kMaxNestingDepth) {
-      scanner.value_cursor = line_end;
-      if (completed_value(line_end)) {
-        return scanner.completed_length;
+      if (const auto done = consume_line(line_end)) {
+        return done;
       }
       continue;
     }
 
     if (line.empty()) {
-      scanner.value_cursor = line_end;
-      if (completed_value(line_end)) {
-        return scanner.completed_length;
+      if (const auto done = consume_line(line_end)) {
+        return done;
       }
       continue;
     }
 
     if (line.front() == '$') {
-      const auto length = ParseDecimal(line.substr(1));
-      if (!length || *length < -1 || *length == -1 ||
+      const auto length = ParseNumber<int64_t>(line.substr(1));
+      if (!length || *length <= -1 ||
           static_cast<uint64_t>(*length) > std::numeric_limits<size_t>::max() - line_end - 2) {
-        scanner.value_cursor = line_end;
-        if (completed_value(line_end)) {
-          return scanner.completed_length;
+        if (const auto done = consume_line(line_end)) {
+          return done;
         }
         continue;
       }
@@ -515,12 +520,10 @@ inline std::optional<size_t> ScanValueLength(const std::string& buffer, Response
     }
 
     if (line.front() == '*') {
-      const auto count = ParseDecimal(line.substr(1));
-      if (!count || *count < -1 || *count == -1 || *count == 0 ||
-          static_cast<uint64_t>(*count) > std::numeric_limits<size_t>::max()) {
-        scanner.value_cursor = line_end;
-        if (completed_value(line_end)) {
-          return scanner.completed_length;
+      const auto count = ParseNumber<int64_t>(line.substr(1));
+      if (!count || *count <= 0 || static_cast<uint64_t>(*count) > std::numeric_limits<size_t>::max()) {
+        if (const auto done = consume_line(line_end)) {
+          return done;
         }
         continue;
       }
@@ -530,9 +533,8 @@ inline std::optional<size_t> ScanValueLength(const std::string& buffer, Response
       continue;
     }
 
-    scanner.value_cursor = line_end;
-    if (completed_value(line_end)) {
-      return scanner.completed_length;
+    if (const auto done = consume_line(line_end)) {
+      return done;
     }
   }
 }
@@ -585,7 +587,7 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
           continue;
         }
         if (line.rfind(kResultsPrefix, 0) == 0) {
-          const auto count = ParseDecimal(line.substr(kResultsPrefix.size()));
+          const auto count = ParseNumber<int64_t>(line.substr(kResultsPrefix.size()));
           if (!count || *count < 0) {
             return finish(*line_end);
           }
@@ -637,7 +639,7 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
         if (line.rfind(kExplainPrefix, 0) != 0) {
           return finish(*line_end);
         }
-        const auto field_count = ParseDecimal(line.substr(kExplainPrefix.size()));
+        const auto field_count = ParseNumber<int64_t>(line.substr(kExplainPrefix.size()));
         if (!field_count || *field_count < 0) {
           return finish(*line_end);
         }
@@ -674,7 +676,7 @@ inline std::optional<size_t> ScanResponseLength(const std::string& buffer, Respo
         if (line.rfind(kDebugPrefix, 0) != 0) {
           return finish(*line_end);
         }
-        const auto field_count = ParseDecimal(line.substr(kDebugPrefix.size()));
+        const auto field_count = ParseNumber<int64_t>(line.substr(kDebugPrefix.size()));
         if (!field_count || *field_count < 0) {
           return finish(*line_end);
         }
