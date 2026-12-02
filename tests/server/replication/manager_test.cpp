@@ -215,6 +215,7 @@ class Node {
   uint16_t port() const { return listen_port_.load(); }
   Manager& manager() { return *manager_; }
   HandlerContext& ctx() { return *ctx_; }
+  config::Config& config() { return config_; }
   storage::WriteAheadLog& wal() { return wal_; }
   vectors::VectorStore& vectors() { return *vector_store_; }
   bool decay_enabled() const { return decay_enabled_.load(); }
@@ -706,6 +707,25 @@ TEST_F(ReplicationManagerTest, FollowFullSyncsThenStreamsAndTheStatusListsTheRep
   const auto primary_lineage = primary_->ReadState().lineage;
   ASSERT_EQ(state.lineage.size(), primary_lineage.size());
   EXPECT_EQ(state.lineage.back().history_id, primary_lineage.back().history_id);
+}
+
+TEST_F(ReplicationManagerTest, EventsConfigMismatchIsReportedOnBothSidesUntilTheLinkEnds) {
+  primary_ = std::make_unique<Node>(TempRoot("mismatch_primary"));
+  replica_ = std::make_unique<Node>(TempRoot("mismatch_replica"));
+  ASSERT_TRUE(primary_->vectors().SetVector("a", {1.0F, 0.0F}).has_value());
+  ASSERT_TRUE(primary_->Boot().has_value());
+  replica_->config().events.min_support = primary_->config().events.min_support + 1;
+  replica_->WriteState([](ReplicationState& state) { state.role = Role::kReplica; });
+  ASSERT_TRUE(replica_->Boot().has_value());
+  EXPECT_EQ(replica_->manager().GetStatus().replication_config_mismatch, 0U);
+
+  FollowAndStream();
+  EXPECT_EQ(replica_->manager().GetStatus().replication_config_mismatch, 1U);
+  EXPECT_EQ(primary_->manager().GetStatus().replication_config_mismatch, 1U);
+
+  const ControlResult promoted = replica_->manager().Promote(true);
+  ASSERT_EQ(promoted.error, ControlError::kNone) << promoted.detail;
+  EXPECT_EQ(replica_->manager().GetStatus().replication_config_mismatch, 0U);
 }
 
 TEST_F(ReplicationManagerTest, FollowingItselfIsRefused) {

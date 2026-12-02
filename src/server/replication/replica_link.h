@@ -58,7 +58,8 @@ struct LinkStatus {
   uint64_t applied_seq = 0;
   uint64_t lag_records = 0;
   uint64_t lag_ms = 0;
-  uint64_t full_syncs = 0;  ///< Snapshots this link received and loaded
+  uint64_t full_syncs = 0;       ///< Snapshots this link received and loaded
+  bool config_mismatch = false;  ///< The primary's events fingerprint differs from this node's
 };
 
 /// Answer to a probe HELLO.

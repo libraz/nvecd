@@ -193,9 +193,11 @@ class Peer {
     EXPECT_TRUE(Send(EncodeFrame(heartbeat)));
   }
 
-  void SendContinue(uint64_t start_seq, uint64_t durable_seq, const std::vector<LineageEntry>& lineage) {
+  void SendContinue(uint64_t start_seq, uint64_t durable_seq, const std::vector<LineageEntry>& lineage,
+                    uint64_t events_fingerprint = 0) {
     ContinueFrame frame;
     frame.run_id = MakeId(0x20);
+    frame.events_fingerprint = events_fingerprint;
     frame.start_seq = start_seq;
     frame.durable_seq = durable_seq;
     frame.lineage = lineage;
@@ -573,6 +575,27 @@ TEST_F(ReplicaLinkTest, SilenceDropsTheConnectionAndTheLinkReconnects) {
   EXPECT_NE(hello.flags & kHelloFlagHasLocalData, 0);
   ASSERT_EQ(hello.lineage.size(), 1U);
   EXPECT_EQ(hello.lineage[0].history_id, MakeId(0x30));
+}
+
+TEST_F(ReplicaLinkTest, FingerprintMismatchIsReportedPerSessionWithoutRefusingTheStream) {
+  StartLink();
+  auto first = primary_.Accept();
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->ReadHello().events_fingerprint, 0U);
+  first->SendContinue(1, 2, kPrimaryLineage, /*events_fingerprint=*/7);
+  ASSERT_TRUE(first->Send(RecordsFor(1, 2)));
+  ASSERT_TRUE(first->AwaitAck(2));
+  EXPECT_TRUE(link_->Status().config_mismatch);
+  EXPECT_EQ(link_->Status().state, "streaming");
+
+  // The next session's decision carries a matching fingerprint and clears it.
+  ASSERT_TRUE(first->AwaitClosed());
+  auto second = primary_.Accept();
+  ASSERT_NE(second, nullptr);
+  second->ReadHello();
+  second->SendContinue(3, 2, kPrimaryLineage);
+  ASSERT_TRUE(AwaitState("streaming"));
+  EXPECT_FALSE(link_->Status().config_mismatch);
 }
 
 TEST_F(ReplicaLinkTest, RefusalIsReportedAndRetried) {

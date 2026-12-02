@@ -223,6 +223,7 @@ ReplicationStatus Manager::GetStatus() const {
       status.replication_applied_sequence = link.applied_seq;
       status.replication_lag_records = link.lag_records;
       status.replication_lag_ms = link.lag_ms;
+      status.replication_config_mismatch = link.config_mismatch ? 1U : 0U;
     }
   }
   if (source_ready_.load(std::memory_order_acquire)) {

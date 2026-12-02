@@ -245,7 +245,8 @@ struct ReplicaLink::Impl {
   std::atomic<uint64_t> applied_seq{0};
   std::atomic<uint64_t> known_durable{0};
   std::atomic<uint64_t> full_syncs{0};
-  Clock::time_point caught_up_at{};  ///< Last time applied_seq reached known_durable
+  std::atomic<bool> config_mismatch{false};  ///< The primary's events fingerprint differs from ours
+  Clock::time_point caught_up_at{};          ///< Last time applied_seq reached known_durable
 
   void SetState(const std::string& next, bool is_streaming = false) {
     const std::lock_guard<std::mutex> lock(mutex);
@@ -369,7 +370,8 @@ struct ReplicaLink::Impl {
   /// Handshake, optional full sync, then streaming, on one connected session.
   SessionEnd Converse(Session& link, bool* reached_streaming) {
     const ReplicationState persisted = callbacks.state();
-    if (!link.Send(EncodeFrame(BuildHello(persisted)))) {
+    const HelloFields hello = BuildHello(persisted);
+    if (!link.Send(EncodeFrame(hello))) {
       SetState("disconnected");
       return SessionEnd::kRetry;
     }
@@ -387,6 +389,15 @@ struct ReplicaLink::Impl {
           .Warn();
       SetState(std::string("refused:") + RefuseCodeName(decision->refused.code));
       return SessionEnd::kRetry;
+    }
+
+    const uint64_t primary_fingerprint = decision->type == FrameType::kContinue
+                                             ? decision->continued.events_fingerprint
+                                             : decision->full_sync.header.events_fingerprint;
+    const bool mismatch = primary_fingerprint != hello.events_fingerprint;
+    config_mismatch.store(mismatch, std::memory_order_release);
+    if (mismatch) {
+      utils::StructuredLog().Event("replication_config_mismatch").Field("side", "replica").Warn();
     }
 
     // ACKs go out from here on, independent of whether records are being applied.
@@ -720,6 +731,7 @@ struct ReplicaLink::Impl {
     status.applied_seq = applied;
     status.lag_records = durable > applied ? durable - applied : 0;
     status.full_syncs = full_syncs.load(std::memory_order_relaxed);
+    status.config_mismatch = config_mismatch.load(std::memory_order_acquire);
     const std::lock_guard<std::mutex> lock(mutex);
     status.state = state;
     if (!(streaming && status.lag_records == 0)) {
