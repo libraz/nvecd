@@ -52,7 +52,17 @@ utils::ErrorCode SnapshotFailureCode(const utils::Error& cause, utils::ErrorCode
 /// Interval between attempts to take a load session while another session or a fork child runs.
 constexpr auto kLoadRetryInterval = std::chrono::seconds(1);
 
-/// Delete every checkpoint sidecar in @p dir and make the deletions durable.
+/// Swap @p staged into the live stores with writes and searches drained.
+void PublishDrained(HandlerContext& ctx, SnapshotCoordinator::Load& load, StagedStores& staged) {
+  auto publication = load.Publish();
+  std::unique_lock<std::mutex> write_serialization_guard;
+  if (ctx.write_serialization_gate != nullptr) {
+    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
+  }
+  staged.Publish(ctx, /*rebuild_ann=*/true);
+}
+}  // namespace
+
 utils::Expected<void, utils::Error> RemoveCheckpointSidecars(const std::string& dir) {
   const std::string suffix = storage::kWalCheckpointSuffix;
   std::error_code error;
@@ -78,17 +88,6 @@ utils::Expected<void, utils::Error> RemoveCheckpointSidecars(const std::string& 
   }
   return {};
 }
-
-/// Swap @p staged into the live stores with writes and searches drained.
-void PublishDrained(HandlerContext& ctx, SnapshotCoordinator::Load& load, StagedStores& staged) {
-  auto publication = load.Publish();
-  std::unique_lock<std::mutex> write_serialization_guard;
-  if (ctx.write_serialization_gate != nullptr) {
-    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
-  }
-  staged.Publish(ctx, /*rebuild_ann=*/true);
-}
-}  // namespace
 
 bool IsLocalDatasetEmpty(const HandlerContext& ctx) {
   return (ctx.event_store == nullptr || ctx.event_store->GetContextCount() == 0) &&

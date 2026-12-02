@@ -125,6 +125,9 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
  */
 bool IsLocalDatasetEmpty(const HandlerContext& ctx);
 
+/// Delete every WAL checkpoint sidecar in @p dir and fsync the directory.
+utils::Expected<void, utils::Error> RemoveCheckpointSidecars(const std::string& dir);
+
 /**
  * @brief Take a load session, retrying every second while another session or a fork child runs
  *

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -276,6 +277,20 @@ TEST_F(SnapshotCoordinatorServerTest, EveryDumpSaveFormIsRefusedOnceShutdownBegi
   }
   EXPECT_FALSE(fork_writer_.IsInProgress());
   EXPECT_FALSE(std::filesystem::exists(dir_ / "late.nvec"));
+}
+
+TEST_F(SnapshotCoordinatorTest, DrainAdmittedWritesWaitsForAdmittedWritersOnly) {
+  auto writer =
+      std::make_unique<SnapshotCoordinator::AccessGuard>(coordinator_.AcquireStoreAccess(StoreAccess::kWrite));
+  auto search = coordinator_.AcquireStoreAccess(StoreAccess::kSearch);
+  auto drained = std::async(std::launch::async, [this] { coordinator_.DrainAdmittedWrites(); });
+  EXPECT_EQ(drained.wait_for(kBlocked), std::future_status::timeout) << "an admitted write is still running";
+
+  writer.reset();
+  EXPECT_EQ(drained.wait_for(kPrompt), std::future_status::ready) << "a search does not hold the drain";
+  EXPECT_FALSE(loading_.load());
+  EXPECT_FALSE(read_only_.load());
+  auto next = coordinator_.AcquireStoreAccess(StoreAccess::kWrite);  // the gate is free again
 }
 
 }  // namespace

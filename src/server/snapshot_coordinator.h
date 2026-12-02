@@ -163,6 +163,14 @@ class SnapshotCoordinator {
   utils::Expected<BriefSession, utils::Error> BeginBriefSession();
 
   /**
+   * @brief Wait until every store write admitted so far has finished
+   *
+   * Takes the write gate exclusively and releases it at once; no flag changes.
+   * Callers publish their own refusal first, so no new write is admitted after.
+   */
+  void DrainAdmittedWrites() const;
+
+  /**
    * @brief Refuse every later session
    *
    * Returns once any brief session in flight has released admission, so a

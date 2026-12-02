@@ -95,6 +95,9 @@ uint64_t DecayScheduler::NowSec() const {
 }
 
 void DecayScheduler::RunDecayTick() {
+  if (!decay_enabled_.load(std::memory_order_acquire)) {
+    return;
+  }
   const uint64_t now = NowSec();
   const uint64_t last = co_index_->GetLastDecayTime();
   double alpha = 1.0;

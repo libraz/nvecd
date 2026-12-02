@@ -156,5 +156,36 @@ TEST(DecaySchedulerTest, SweepPausesWhileAForkSnapshotRuns) {
   EXPECT_TRUE(calls.empty());
 }
 
+TEST(DecaySchedulerTest, DisabledDecaySkipsTheCatchUpTick) {
+  events::CoOccurrenceIndex index;
+  index.ApplyDecay(1.0, kLastDecaySec);
+  std::vector<Call> calls;
+
+  DecayScheduler scheduler(&index, kIntervalSec, kAlpha, Recording(index, calls),
+                           FixedClock(kLastDecaySec + 3 * kIntervalSec));
+  scheduler.SetDecayEnabled(false);
+  scheduler.Start();
+  scheduler.Stop();
+
+  EXPECT_TRUE(calls.empty());
+  EXPECT_EQ(index.GetLastDecayTime(), kLastDecaySec);
+}
+
+TEST(DecaySchedulerTest, ReenablingDecayRunsNothingAtOnce) {
+  events::CoOccurrenceIndex index;
+  index.ApplyDecay(1.0, kLastDecaySec);
+  std::vector<Call> calls;
+
+  DecayScheduler scheduler(&index, kIntervalSec, kAlpha, Recording(index, calls),
+                           FixedClock(kLastDecaySec + 3 * kIntervalSec));
+  scheduler.SetDecayEnabled(false);
+  scheduler.Start();
+  scheduler.SetDecayEnabled(true);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  scheduler.Stop();
+
+  EXPECT_TRUE(calls.empty());
+}
+
 }  // namespace
 }  // namespace nvecd::server

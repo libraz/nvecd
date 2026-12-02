@@ -71,6 +71,14 @@ class DecayScheduler {
   /// @brief Stop both workers, waking them instead of waiting out their periods
   void Stop();
 
+  /**
+   * @brief Turn decay ticks off or back on; the sweep keeps running either way
+   *
+   * Callable from any thread. Turning decay back on runs nothing at once: the
+   * next tick comes at its regular time and follows the usual catch-up rule.
+   */
+  void SetDecayEnabled(bool enabled) { decay_enabled_.store(enabled, std::memory_order_release); }
+
   /// @brief Whether Start() started the workers and Stop() has not stopped them
   bool IsRunning() const { return running_; }
 
@@ -97,6 +105,7 @@ class DecayScheduler {
   std::function<bool()> sweep_paused_;
 
   std::atomic<bool> running_{false};
+  std::atomic<bool> decay_enabled_{true};
   uint64_t first_delay_sec_ = 0;
   utils::PeriodicWorker decay_worker_;
   utils::PeriodicWorker sweep_worker_;

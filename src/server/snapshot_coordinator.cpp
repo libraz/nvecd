@@ -121,4 +121,8 @@ SnapshotCoordinator::Load::Publication SnapshotCoordinator::Load::Publish() {
   return publication;
 }
 
+void SnapshotCoordinator::DrainAdmittedWrites() const {
+  const std::unique_lock drained(write_gate_);
+}
+
 }  // namespace nvecd::server
