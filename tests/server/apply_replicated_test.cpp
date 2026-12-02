@@ -247,7 +247,8 @@ TEST_F(ApplyReplicatedTest, AlreadyLatchedNodeRefusesWithoutAppending) {
   auto result = dispatcher_->ApplyReplicated(Next(Vecset("v1", {1.0F, 0.0F})));
 
   ExpectBeforeAppend(result, 0U);
-  EXPECT_EQ(result.error().error.code(), utils::ErrorCode::kReplicationRoleConflict);
+  // Not a role conflict: the link reports it as a durability failure.
+  EXPECT_EQ(result.error().error.code(), utils::ErrorCode::kStorageWriteError);
   EXPECT_FALSE(vector_store_->HasVector("v1"));
 }
 
@@ -258,6 +259,7 @@ TEST_F(ApplyReplicatedTest, RecordBeforePromotionDrainIsKeptAndRecordAfterIsRefu
   auto late = dispatcher_->ApplyReplicated(Next(Vecset("v2", {0.0F, 1.0F})));
 
   ExpectBeforeAppend(late, 1U);
+  EXPECT_EQ(late.error().error.code(), utils::ErrorCode::kReplicationRoleConflict);
   EXPECT_TRUE(vector_store_->HasVector("v1"));
   EXPECT_FALSE(vector_store_->HasVector("v2"));
   EXPECT_FALSE(ctx_->durability_failed.load());

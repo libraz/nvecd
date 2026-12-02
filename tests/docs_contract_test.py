@@ -246,7 +246,8 @@ UNLISTED_ERROR_MESSAGES = (
     "Failed to load replicated snapshot <>: <>",
     "Failed to remove <>: <>",
     "Failed to rename <> to <>: <>",
-    "Replicated record refused: not a replica or writes are stopped",
+    "Replicated record refused: this node is not a replica",
+    "Replicated record refused: writes are stopped by a durability failure",
     "WAL not initialized",
 )
 

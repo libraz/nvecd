@@ -1297,12 +1297,17 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   const auto write_serialization_guard = LockWriteGate(ctx_);
 
   // Checked under the gate so a promotion that drains the gate sees no record applied after it.
-  const auto admission =
-      EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kReplicated, ReadAdmissionState(ctx_));
+  const WriteAdmissionState admission_state = ReadAdmissionState(ctx_);
+  const auto admission = EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kReplicated, admission_state);
   if (!admission.admitted) {
-    return utils::MakeUnexpected(ReplicatedApplyError{
-        Stage::kBeforeAppend, utils::MakeError(utils::ErrorCode::kReplicationRoleConflict,
-                                               "Replicated record refused: not a replica or writes are stopped")});
+    // A promotion is a quiet stop the manager handles; a durability latch on a replica fails the link.
+    utils::Error refusal =
+        admission_state.replica
+            ? utils::MakeError(utils::ErrorCode::kStorageWriteError,
+                               "Replicated record refused: writes are stopped by a durability failure")
+            : utils::MakeError(utils::ErrorCode::kReplicationRoleConflict,
+                               "Replicated record refused: this node is not a replica");
+    return utils::MakeUnexpected(ReplicatedApplyError{Stage::kBeforeAppend, std::move(refusal)});
   }
 
   std::optional<MaintenanceRecord> maintenance;

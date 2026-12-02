@@ -682,6 +682,23 @@ TEST_F(ReplicaLinkTest, RecordAfterPromotionStopsTheLinkQuietly) {
   EXPECT_EQ(primary_.Accept(kQuietWindow), nullptr) << "a promoted node must not follow again by itself";
 }
 
+TEST_F(ReplicaLinkTest, RecordAfterADurabilityFailureFailsTheLink) {
+  StartLink();
+  auto peer = primary_.Accept();
+  ASSERT_NE(peer, nullptr);
+  peer->ReadHello();
+  peer->SendContinue(1, 1, kPrimaryLineage);
+  ASSERT_TRUE(AwaitState("streaming"));
+  ctx_->durability_failed.store(true);
+  ASSERT_TRUE(peer->Send(RecordsFor(1, 1)));
+
+  ASSERT_TRUE(peer->AwaitClosed());
+  EXPECT_TRUE(AwaitState("failed:durability")) << link_->Status().state;
+  EXPECT_EQ(wal_.CurrentSequence(), 0U);
+  EXPECT_FALSE(manager_.Get().sync_pending);
+  EXPECT_EQ(primary_.Accept(kQuietWindow), nullptr) << "a failed link must not reconnect by itself";
+}
+
 TEST_F(ReplicaLinkTest, ApplyFailureAfterAppendPersistsSyncPendingAndStops) {
   StartLink();
   auto peer = primary_.Accept();
