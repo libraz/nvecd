@@ -52,6 +52,14 @@ utils::ErrorCode SnapshotFailureCode(const utils::Error& cause, utils::ErrorCode
 /// Interval between attempts to take a load session while another session or a fork child runs.
 constexpr auto kLoadRetryInterval = std::chrono::seconds(1);
 
+/// @p message followed by the parenthesised integrity detail, when there is one.
+std::string WithIntegrity(std::string message, const std::string& integrity_message) {
+  if (!integrity_message.empty()) {
+    message += " (" + integrity_message + ")";
+  }
+  return message;
+}
+
 /// Swap @p staged into the live stores with writes and searches drained.
 void PublishDrained(HandlerContext& ctx, SnapshotCoordinator::Load& load, StagedStores& staged) {
   auto publication = load.Publish();
@@ -129,11 +137,7 @@ utils::Expected<void, utils::Error> StagedStores::Read(const std::string& path) 
 }
 
 std::string StagedStores::Describe(const utils::Error& error) const {
-  std::string message = error.message();
-  if (!integrity_message_.empty()) {
-    message += " (" + integrity_message_ + ")";
-  }
-  return message;
+  return WithIntegrity(error.message(), integrity_message_);
 }
 
 void StagedStores::Publish(HandlerContext& ctx, bool rebuild_ann) {
@@ -343,25 +347,23 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     return utils::MakeUnexpected(error);
   };
 
-  {
-    if (ctx.wal != nullptr) {
-      // DUMP LOAD is an explicit rollback to this snapshot. Make that snapshot
-      // the durable recovery base and discard the pre-load WAL tail; otherwise
-      // a later restart would replay mutations that the operator deliberately
-      // rolled back.
-      const uint64_t checkpoint_sequence = ctx.wal->CurrentSequence();
-      // Same handshake as a save: the sidecar binds the file, only then does it
-      // become the newest recovery base, and the WAL is truncated last.
-      storage::SnapshotSession session(resolved_path, utils::Expected<void, utils::Error>{}, checkpoint_sequence,
-                                       ctx.wal);
-      auto outcome = session.Finish(0);
-      if (!outcome) {
-        return fail_stop(outcome.error());
-      }
+  if (ctx.wal != nullptr) {
+    // DUMP LOAD is an explicit rollback to this snapshot. Make that snapshot
+    // the durable recovery base and discard the pre-load WAL tail; otherwise
+    // a later restart would replay mutations that the operator deliberately
+    // rolled back.
+    const uint64_t checkpoint_sequence = ctx.wal->CurrentSequence();
+    // Same handshake as a save: the sidecar binds the file, only then does it
+    // become the newest recovery base, and the WAL is truncated last.
+    storage::SnapshotSession session(resolved_path, utils::Expected<void, utils::Error>{}, checkpoint_sequence,
+                                     ctx.wal);
+    auto outcome = session.Finish(0);
+    if (!outcome) {
+      return fail_stop(outcome.error());
     }
-    utils::LogStorageInfo("dump_load", "Successfully loaded snapshot from: " + resolved_path);
-    return std::string("OK DUMP_LOADED " + resolved_path + "\r\n");
   }
+  utils::LogStorageInfo("dump_load", "Successfully loaded snapshot from: " + resolved_path);
+  return std::string("OK DUMP_LOADED " + resolved_path + "\r\n");
 }
 
 utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
@@ -487,9 +489,7 @@ utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& d
   }
 
   std::string error_msg = "Snapshot verification failed for " + resolved_path + ": " + result.error().message();
-  if (!integrity_error.message.empty()) {
-    error_msg += " (" + integrity_error.message + ")";
-  }
+  error_msg = WithIntegrity(std::move(error_msg), integrity_error.message);
   utils::LogStorageError("dump_verify", resolved_path, error_msg);
   return utils::MakeUnexpected(
       utils::MakeError(SnapshotFailureCode(result.error(), utils::ErrorCode::kSnapshotVerifyFailed), error_msg));

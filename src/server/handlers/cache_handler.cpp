@@ -13,6 +13,22 @@
 
 namespace nvecd::server::handlers {
 
+namespace {
+
+utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, const char* value, const char* reply) {
+  if (ctx.variable_manager == nullptr) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kInternalError, "Runtime variable manager is not initialized"));
+  }
+  auto result = ctx.variable_manager->SetVariable("cache.enabled", value);
+  if (!result) {
+    return utils::MakeUnexpected(result.error());
+  }
+  return std::string(reply);
+}
+
+}  // namespace
+
 utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext& ctx) {
   std::ostringstream oss;
   oss << "OK CACHE_STATS\n";
@@ -22,16 +38,17 @@ utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext
         utils::MakeError(utils::ErrorCode::kInternalError, "Cache controller is not initialized"));
   }
 
-  auto stats = ctx.cache_controller->Cache().GetStatistics();
+  const auto& cache = ctx.cache_controller->Cache();
+  auto stats = cache.GetStatistics();
   const double current_memory_mb = static_cast<double>(stats.current_memory_bytes) / (1024.0 * 1024.0);
   oss << "cache_enabled: " << (ctx.cache_controller->IsEnabled() ? "true" : "false") << "\n";
   oss << "cache_entries: " << stats.current_entries << "\n";
   oss << "cache_memory_bytes: " << stats.current_memory_bytes << "\n";
   oss << "current_memory_mb: " << std::fixed << std::setprecision(2) << current_memory_mb << "\n";
-  oss << "min_query_cost_ms: " << ctx.cache_controller->Cache().GetMinQueryCost() << "\n";
-  oss << "ttl_seconds: " << ctx.cache_controller->Cache().GetTtl() << "\n";
-  oss << "compression_enabled: " << (ctx.cache_controller->Cache().CompressionEnabled() ? "true" : "false") << "\n";
-  oss << "eviction_batch_size: " << ctx.cache_controller->Cache().EvictionBatchSize() << "\n";
+  oss << "min_query_cost_ms: " << cache.GetMinQueryCost() << "\n";
+  oss << "ttl_seconds: " << cache.GetTtl() << "\n";
+  oss << "compression_enabled: " << (cache.CompressionEnabled() ? "true" : "false") << "\n";
+  oss << "eviction_batch_size: " << cache.EvictionBatchSize() << "\n";
   oss << "total_queries: " << stats.total_queries << "\n";
   oss << "cache_hits: " << stats.cache_hits << "\n";
   oss << "cache_misses: " << stats.cache_misses << "\n";
@@ -61,27 +78,11 @@ utils::Expected<std::string, utils::Error> HandleCacheClear(HandlerContext& ctx)
 }
 
 utils::Expected<std::string, utils::Error> HandleCacheEnable(HandlerContext& ctx) {
-  if (ctx.variable_manager == nullptr) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Runtime variable manager is not initialized"));
-  }
-  auto result = ctx.variable_manager->SetVariable("cache.enabled", "true");
-  if (!result) {
-    return utils::MakeUnexpected(result.error());
-  }
-  return std::string("OK CACHE_ENABLED\n");
+  return SetCacheEnabled(ctx, "true", "OK CACHE_ENABLED\n");
 }
 
 utils::Expected<std::string, utils::Error> HandleCacheDisable(HandlerContext& ctx) {
-  if (ctx.variable_manager == nullptr) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Runtime variable manager is not initialized"));
-  }
-  auto result = ctx.variable_manager->SetVariable("cache.enabled", "false");
-  if (!result) {
-    return utils::MakeUnexpected(result.error());
-  }
-  return std::string("OK CACHE_DISABLED\n");
+  return SetCacheEnabled(ctx, "false", "OK CACHE_DISABLED\n");
 }
 
 }  // namespace nvecd::server::handlers

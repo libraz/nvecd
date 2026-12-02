@@ -17,11 +17,11 @@ bool IsWrite(CommandClass command) {
   return command == CommandClass::kGrowthWrite || command == CommandClass::kDeleteWrite;
 }
 
-/// Mark @p admission refused with an HTTP status; the caller sets the message.
-std::string* Refused(WriteAdmission& admission, int http_status) {
+/// Mark @p admission refused with an HTTP status and message.
+void Refuse(WriteAdmission& admission, int http_status, const char* message) {
   admission.admitted = false;
   admission.http_status = http_status;
-  return &admission.message;
+  admission.message = message;
 }
 
 }  // namespace
@@ -57,36 +57,30 @@ WriteAdmission EvaluateWriteAdmission(CommandClass command, WriteOrigin origin, 
   }
   const bool write = IsWrite(command);
   if (state.durability_failed && (write || command == CommandClass::kDumpLoad)) {
-    std::string* message = Refused(admission, kHttpServiceUnavailable);
-    *message = "READONLY Persistence failure; writes are refused until restart";
+    Refuse(admission, kHttpServiceUnavailable, "READONLY Persistence failure; writes are refused until restart");
     return admission;
   }
   if (state.role_change) {
-    std::string* message = Refused(admission, kHttpServiceUnavailable);
+    Refuse(admission, kHttpServiceUnavailable, "READONLY Role change in progress");
     admission.retry_after = true;
-    *message = "READONLY Role change in progress";
     return admission;
   }
   if (state.replica && write) {
-    std::string* message = Refused(admission, kHttpServiceUnavailable);
+    Refuse(admission, kHttpServiceUnavailable, "READONLY Replica; writes go to the primary");
     admission.retry_after = true;
     admission.close_connection = true;
-    *message = "READONLY Replica; writes go to the primary";
     return admission;
   }
   if (state.replica && command == CommandClass::kDumpLoad) {
-    std::string* message = Refused(admission, kHttpConflict);
-    *message = "DUMP LOAD is not allowed on a replica";
+    Refuse(admission, kHttpConflict, "DUMP LOAD is not allowed on a replica");
     return admission;
   }
   if (state.lock_snapshot && write) {
-    std::string* message = Refused(admission, kHttpServiceUnavailable);
-    *message = "READONLY Snapshot in progress";
+    Refuse(admission, kHttpServiceUnavailable, "READONLY Snapshot in progress");
     return admission;
   }
   if (state.memory_limited && command == CommandClass::kGrowthWrite) {
-    std::string* message = Refused(admission, kHttpInsufficientStorage);
-    *message = "NOMEMORY Memory limit reached; delete data or raise memory.limit_mb";
+    Refuse(admission, kHttpInsufficientStorage, "NOMEMORY Memory limit reached; delete data or raise memory.limit_mb");
     return admission;
   }
   return admission;

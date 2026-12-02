@@ -86,6 +86,16 @@ ReplicationHttpReply HttpError(int status, const std::string& message) {
   return {status, json{{"error", message}}};
 }
 
+ReplicationHttpReply HttpBadRequest(const utils::Error& error) {
+  return HttpError(kHttpBadRequest, error.message());
+}
+
+json OkResponse() {
+  json response;
+  response["status"] = "ok";
+  return response;
+}
+
 ReplicationHttpReply HttpControlError(const ControlResult& result) {
   return HttpError(ControlErrorHttpStatus(result.error), ControlErrorMessage(result));
 }
@@ -120,6 +130,14 @@ utils::Expected<HttpTarget, utils::Error> TargetFields(const json& body) {
     return utils::MakeUnexpected(port.error());
   }
   return HttpTarget{std::move(*host), *port};
+}
+
+/// Host and port of a TCP command, validated in that order; returns the port.
+utils::Expected<uint16_t, utils::Error> ParseTarget(const std::string& host, const std::string& port) {
+  if (auto valid = ValidateReplicationHost(host); !valid) {
+    return utils::MakeUnexpected(valid.error());
+  }
+  return ParseReplicationPort(port);
 }
 
 }  // namespace
@@ -265,10 +283,7 @@ utils::Expected<std::string, utils::Error> HandleReplicationStatus(const Handler
 
 utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContext& ctx, const std::string& host,
                                                                    const std::string& port, bool discard) {
-  if (auto valid = ValidateReplicationHost(host); !valid) {
-    return utils::MakeUnexpected(valid.error());
-  }
-  auto parsed_port = ParseReplicationPort(port);
+  auto parsed_port = ParseTarget(host, port);
   if (!parsed_port) {
     return utils::MakeUnexpected(parsed_port.error());
   }
@@ -296,10 +311,7 @@ utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerConte
 utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerContext& ctx, const std::string& host,
                                                                      const std::string& port,
                                                                      const std::string& timeout_ms) {
-  if (auto valid = ValidateReplicationHost(host); !valid) {
-    return utils::MakeUnexpected(valid.error());
-  }
-  auto parsed_port = ParseReplicationPort(port);
+  auto parsed_port = ParseTarget(host, port);
   if (!parsed_port) {
     return utils::MakeUnexpected(parsed_port.error());
   }
@@ -332,18 +344,18 @@ ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {
 ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std::string& body) {
   auto parsed = ParseObjectBody(body);
   if (!parsed) {
-    return HttpError(kHttpBadRequest, parsed.error().message());
+    return HttpBadRequest(parsed.error());
   }
   if (auto fields = CheckFields(*parsed, {"host", "port", "discard"}); !fields) {
-    return HttpError(kHttpBadRequest, fields.error().message());
+    return HttpBadRequest(fields.error());
   }
   auto target = TargetFields(*parsed);
   if (!target) {
-    return HttpError(kHttpBadRequest, target.error().message());
+    return HttpBadRequest(target.error());
   }
   auto discard = OptionalBool(*parsed, "discard");
   if (!discard) {
-    return HttpError(kHttpBadRequest, discard.error().message());
+    return HttpBadRequest(discard.error());
   }
   if (ctx.replication == nullptr) {
     return HttpControlError(NotEnabled());
@@ -352,8 +364,7 @@ ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std:
   if (result.error != ControlError::kNone) {
     return HttpControlError(result);
   }
-  json response;
-  response["status"] = "ok";
+  json response = OkResponse();
   response["source"] = Endpoint(target->host, target->port);
   response["mode"] = result.detail;
   return {kHttpOk, std::move(response)};
@@ -362,14 +373,14 @@ ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std:
 ReplicationHttpReply HandleReplicationPromoteHttp(HandlerContext& ctx, const std::string& body) {
   auto parsed = ParseObjectBody(body, /*allow_empty=*/true);
   if (!parsed) {
-    return HttpError(kHttpBadRequest, parsed.error().message());
+    return HttpBadRequest(parsed.error());
   }
   if (auto fields = CheckFields(*parsed, {"force"}); !fields) {
-    return HttpError(kHttpBadRequest, fields.error().message());
+    return HttpBadRequest(fields.error());
   }
   auto force = OptionalBool(*parsed, "force");
   if (!force) {
-    return HttpError(kHttpBadRequest, force.error().message());
+    return HttpBadRequest(force.error());
   }
   if (ctx.replication == nullptr) {
     return HttpControlError(NotEnabled());
@@ -378,8 +389,7 @@ ReplicationHttpReply HandleReplicationPromoteHttp(HandlerContext& ctx, const std
   if (result.error != ControlError::kNone) {
     return HttpControlError(result);
   }
-  json response;
-  response["status"] = "ok";
+  json response = OkResponse();
   response["history"] = result.detail;
   response["first_seq"] = result.sequence;
   return {kHttpOk, std::move(response)};
@@ -388,18 +398,18 @@ ReplicationHttpReply HandleReplicationPromoteHttp(HandlerContext& ctx, const std
 ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const std::string& body) {
   auto parsed = ParseObjectBody(body);
   if (!parsed) {
-    return HttpError(kHttpBadRequest, parsed.error().message());
+    return HttpBadRequest(parsed.error());
   }
   if (auto fields = CheckFields(*parsed, {"host", "port", "timeout_ms"}); !fields) {
-    return HttpError(kHttpBadRequest, fields.error().message());
+    return HttpBadRequest(fields.error());
   }
   auto target = TargetFields(*parsed);
   if (!target) {
-    return HttpError(kHttpBadRequest, target.error().message());
+    return HttpBadRequest(target.error());
   }
   auto timeout = IntegerField<uint32_t>(*parsed, "timeout_ms", &TimeoutFrom);
   if (!timeout) {
-    return HttpError(kHttpBadRequest, timeout.error().message());
+    return HttpBadRequest(timeout.error());
   }
   if (ctx.replication == nullptr) {
     return HttpControlError(NotEnabled());
@@ -408,8 +418,7 @@ ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const st
   if (result.error != ControlError::kNone) {
     return HttpControlError(result);
   }
-  json response;
-  response["status"] = "ok";
+  json response = OkResponse();
   response["final_seq"] = result.sequence;
   response["primary"] = Endpoint(target->host, target->port);
   if (result.follow_version_blocked) {
