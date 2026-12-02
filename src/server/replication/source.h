@@ -129,6 +129,9 @@ class Source {
   /// WAL bytes a session may pin before it is detached; 0 = unlimited.
   void SetMaxLagBytes(uint64_t bytes);
 
+  /// Snapshots sent through to SNAPSHOT_END since construction.
+  uint64_t FullSyncsServed() const { return full_syncs_served_.load(std::memory_order_relaxed); }
+
   /// Close every session and refuse later connections.
   void Stop();
 
@@ -178,6 +181,7 @@ class Source {
   uint32_t timeout_ms_;
   std::function<void(int fd)> release_connection_;
   std::atomic<uint64_t> max_lag_bytes_{0};
+  std::atomic<uint64_t> full_syncs_served_{0};
 
   mutable std::mutex mutex_;
   std::map<uint64_t, std::shared_ptr<Session>> sessions_;  ///< Guarded by mutex_

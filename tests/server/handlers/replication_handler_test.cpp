@@ -291,6 +291,7 @@ TEST_F(ReplicationHandlerTest, TcpStatusIsFramedLikeInfo) {
   control_.status.wal_sequence = 12;
   control_.status.replication_source = "db1:7000";
   control_.status.replication_records_skipped = 3;
+  control_.status.replication_full_syncs = 2;
 
   auto status = HandleReplicationStatus(ctx_);
   ASSERT_TRUE(status.has_value()) << status.error().message();
@@ -298,9 +299,10 @@ TEST_F(ReplicationHandlerTest, TcpStatusIsFramedLikeInfo) {
   EXPECT_NE(status->find("role: replica\n"), std::string::npos);
   EXPECT_NE(status->find("wal_sequence: 12\n"), std::string::npos);
   EXPECT_NE(status->find("replication_source: db1:7000\n"), std::string::npos);
-  EXPECT_NE(status->find("replication_records_skipped: 3\n"), std::string::npos);
+  EXPECT_NE(status->find("replication_records_skipped: 3\nreplication_full_syncs: 2\n"), std::string::npos);
   EXPECT_EQ(status->substr(status->size() - 5), "END\r\n");
   EXPECT_EQ(control_.status_calls, 1);
+  EXPECT_EQ(HandleReplicationStatusHttp(ctx_).body["replication_full_syncs"], 2);
 }
 
 TEST_F(ReplicationHandlerTest, ReplicaLinesFollowTheScalarKeysInSessionOrder) {

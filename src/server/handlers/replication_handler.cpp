@@ -158,6 +158,7 @@ std::string FormatReplicationSection(const replication::ReplicationStatus& statu
   oss << "replication_replicas: " << status.replication_replicas << "\n";
   oss << "replication_config_mismatch: " << status.replication_config_mismatch << "\n";
   oss << "replication_records_skipped: " << status.replication_records_skipped << "\n";
+  oss << "replication_full_syncs: " << status.replication_full_syncs << "\n";
   oss << "replication_handover_state: " << status.replication_handover_state << "\n";
   oss << "replication_last_handover_result: " << status.replication_last_handover_result << "\n";
   for (size_t i = 0; i < status.replicas.size(); ++i) {
@@ -183,6 +184,7 @@ json ReplicationStatusJson(const replication::ReplicationStatus& status) {
   body["replication_replicas"] = status.replication_replicas;
   body["replication_config_mismatch"] = status.replication_config_mismatch;
   body["replication_records_skipped"] = status.replication_records_skipped;
+  body["replication_full_syncs"] = status.replication_full_syncs;
   body["replication_handover_state"] = status.replication_handover_state;
   body["replication_last_handover_result"] = status.replication_last_handover_result;
   body["replicas"] = json::array();

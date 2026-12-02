@@ -705,6 +705,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
   if (!SendFrame(session, EncodeFrame(end))) {
     return {};
   }
+  full_syncs_served_.fetch_add(1, std::memory_order_relaxed);
   utils::StructuredLog()
       .Event("replication_snapshot_sent")
       .Field("session", session->id)

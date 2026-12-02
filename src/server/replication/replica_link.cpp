@@ -244,6 +244,7 @@ struct ReplicaLink::Impl {
   bool streaming = false;
   std::atomic<uint64_t> applied_seq{0};
   std::atomic<uint64_t> known_durable{0};
+  std::atomic<uint64_t> full_syncs{0};
   Clock::time_point caught_up_at{};  ///< Last time applied_seq reached known_durable
 
   void SetState(const std::string& next, bool is_streaming = false) {
@@ -475,6 +476,7 @@ struct ReplicaLink::Impl {
       return SessionEnd::kRetryFullSync;
     }
     applied_seq.store(frame.checkpoint_seq, std::memory_order_release);
+    full_syncs.fetch_add(1, std::memory_order_relaxed);
     NoteHeartbeat(link, HeartbeatFrame{frame.header.durable_seq, link.echo_time_us.load()});
     return std::nullopt;
   }
@@ -717,6 +719,7 @@ struct ReplicaLink::Impl {
     const uint64_t durable = known_durable.load(std::memory_order_acquire);
     status.applied_seq = applied;
     status.lag_records = durable > applied ? durable - applied : 0;
+    status.full_syncs = full_syncs.load(std::memory_order_relaxed);
     const std::lock_guard<std::mutex> lock(mutex);
     status.state = state;
     if (!(streaming && status.lag_records == 0)) {

@@ -58,6 +58,7 @@ struct LinkStatus {
   uint64_t applied_seq = 0;
   uint64_t lag_records = 0;
   uint64_t lag_ms = 0;
+  uint64_t full_syncs = 0;  ///< Snapshots this link received and loaded
 };
 
 /// Answer to a probe HELLO.
