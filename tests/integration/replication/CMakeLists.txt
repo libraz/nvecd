@@ -128,3 +128,42 @@ gtest_discover_tests(replication_support_test
     TIMEOUT 300
     LABELS integration
 )
+
+add_executable(full_sync_restart_e2e_test
+  full_sync_restart_e2e_test.cpp
+)
+target_link_libraries(full_sync_restart_e2e_test
+  nvecd_server
+  nvecd_storage
+  nvecdclient
+  gtest_main
+)
+gtest_discover_tests(full_sync_restart_e2e_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 300
+    LABELS integration
+)
+
+# The primary runs as the server binary in a child process so it can be killed with SIGKILL
+add_executable(crash_failover_e2e_test
+  crash_failover_e2e_test.cpp
+)
+target_link_libraries(crash_failover_e2e_test
+  nvecd_server
+  nvecd_storage
+  nvecdclient
+  gtest_main
+)
+target_compile_definitions(crash_failover_e2e_test PRIVATE NVECD_BINARY="$<TARGET_FILE:nvecd>")
+add_dependencies(crash_failover_e2e_test nvecd)
+gtest_discover_tests(crash_failover_e2e_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 300
+    LABELS integration
+)
