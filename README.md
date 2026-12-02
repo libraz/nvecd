@@ -83,7 +83,7 @@ The concept pages explain what the engine is doing: [events and co-occurrence](d
 ## What it doesn't do
 
 - **No embeddings.** nvecd stores and searches vectors; it does not produce them. Encode items with whatever model you already use and send the result with `VECSET`.
-- **Single node.** The dataset lives in the memory of one process. There is no sharding, no replication and no cross-node query.
+- **One writable node.** The dataset lives in the memory of one process. [Replicas](docs/en/replication.md) can serve reads from a full copy, but writes go to the primary only. There is no sharding and no cross-node query.
 - **Memory-resident.** Snapshots and a write-ahead log make a restart recoverable, but nothing is served from disk. A dataset larger than RAM is out of scope.
 - **No model serving.** Ranking is a weighted merge of two score lists, not an inference step.
 
