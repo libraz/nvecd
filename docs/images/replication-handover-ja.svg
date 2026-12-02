@@ -58,11 +58,11 @@
   <text class="lbl" x="56" y="292">移行先のレプリカ</text>
   <rect class="card" x="140" y="112" width="170" height="74" rx="6"/>
   <text class="h" x="152" y="134">書き込みを止める</text>
-  <text class="s" x="152" y="154">処理中の書き込みを終え</text>
-  <text class="s" x="152" y="170">fsync、final_seq を記録</text>
+  <text class="s" x="152" y="154">書き込みを終え fsync</text>
+  <text class="s" x="152" y="170">final_sequence を記録</text>
   <rect class="card" x="330" y="112" width="170" height="74" rx="6"/>
   <text class="h" x="342" y="134">移行先を待つ</text>
-  <text class="s" x="342" y="154">final_seq の確認応答を</text>
+  <text class="s" x="342" y="154">final_sequence の ACK を</text>
   <text class="s" x="342" y="170">最長 timeout_ms 待つ</text>
   <rect class="card" x="520" y="112" width="170" height="74" rx="6"/>
   <text class="h" x="532" y="134">役割を渡す</text>
@@ -79,17 +79,17 @@
   <rect class="card" x="520" y="302" width="170" height="74" rx="6"/>
   <text class="h" x="532" y="324">プライマリになる</text>
   <text class="s" x="532" y="344">新しい履歴の開始は</text>
-  <text class="mono" x="532" y="360">final_seq + 1</text>
+  <text class="mono" x="532" y="360">final_sequence + 1</text>
   <rect class="chip" x="710" y="302" width="170" height="74" rx="6"/>
   <text class="h" x="722" y="324">書き込みを受ける</text>
   <text class="s" x="722" y="344">元のプライマリを</text>
   <text class="s" x="722" y="360">レプリカとして扱う</text>
   <path class="ln" d="M 415 302 V 186" marker-end="url(#a)"/>
-  <text class="mono" x="423" y="244">ACK ≥ final_seq</text>
+  <text class="mono" x="423" y="244">ACK ≥ final_sequence</text>
   <path class="ln" d="M 605 186 V 302" marker-end="url(#a)"/>
   <text class="mono" x="613" y="244">PROMOTE</text>
   <path class="ln2" d="M 795 302 V 186" marker-end="url(#b)"/>
   <text class="s" x="803" y="244">レコード</text>
-  <text class="s" x="40" y="428">確認応答済みの書き込みは失われません。役割が移る前に、移行先が final_seq を持っています。</text>
+  <text class="s" x="40" y="428">確認応答済みの書き込みは失われません。役割が移る前に、移行先が final_sequence を持っています。</text>
   <text class="s" x="40" y="446">タイムアウトか拒否: 元のプライマリはプライマリのまま。PROMOTE に応答が無い: 移行先のレプリカのまま unresolved になります。</text>
 </svg>

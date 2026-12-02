@@ -64,6 +64,8 @@ A request that times out on the client side may still be applied. The server han
 
 A path that is not in this table, or a registered path reached with the wrong method, is answered `404`.
 
+The replication routes, their request bodies and their reply objects are described in the [HTTP section of replication.md](./replication.md#http).
+
 Each route declares the TCP command it is the HTTP form of, and that single declaration decides both its privilege and which per-command counter the request lands in, so the two surfaces cannot drift apart on either. A request to a command route that is refused with `403` or `429` before routing still counts as one failed command of that route's group. A path outside the table, and the health and metrics endpoints, are not commands and are not counted.
 
 ## Authentication
@@ -108,7 +110,7 @@ Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`.
 | `401` | credentials missing (`NOAUTH`) or wrong (`WRONGPASS`) on a gated route, with `WWW-Authenticate: Bearer realm="nvecd"` |
 | `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
 | `404` | unknown route or method; a snapshot or configuration file not found. A search for an unknown item or context answers `200` with no results |
-| `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`) |
+| `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`, for follow, promote and handover only) |
 | `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `413` | request body larger than `performance.max_query_length` |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |

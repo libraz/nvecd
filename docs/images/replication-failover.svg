@@ -69,10 +69,11 @@
   <text class="warnt" x="68" y="270">they are not on the new primary.</text>
   <text class="s" x="56" y="320">Make sure the old primary cannot</text>
   <text class="s" x="56" y="338">reach clients before promoting.</text>
-  <rect class="card" x="366" y="72" width="238" height="70" rx="6"/>
+  <rect class="card" x="366" y="72" width="238" height="86" rx="6"/>
   <text class="mono" x="378" y="94">REPLICATION PROMOTE</text>
-  <text class="mono" x="378" y="110">OK PROMOTE history=… </text>
-  <text class="mono" x="378" y="126">first_seq=48212</text>
+  <text class="mono" x="378" y="110">OK REPLICATION_PROMOTED</text>
+  <text class="mono" x="378" y="126">replication_history_id=…</text>
+  <text class="mono" x="378" y="142">first_sequence=48212</text>
   <rect class="chip" x="366" y="160" width="238" height="92" rx="6"/>
   <text class="h" x="378" y="182">New history</text>
   <text class="s" x="378" y="202">starts after the last applied record</text>

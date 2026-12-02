@@ -6,10 +6,10 @@
  * a virtual IP: retrying TCP clients (readonly_retry_ms), HTTP clients that
  * honour Retry-After, and one raw TCP client that records every refusal. The
  * primary hands over to its replica within a 5000 ms HANDOVER timeout, the test
- * moves the proxy upstream on OK HANDOVER, and every acknowledged write must be
- * on the new primary. The only refusals allowed are READONLY Replica and
- * READONLY Role change, and a replica closes the TCP or HTTP connection after
- * the former.
+ * moves the proxy upstream on OK REPLICATION_HANDED_OVER, and every acknowledged
+ * write must be on the new primary. The only refusals allowed are READONLY
+ * Replica and READONLY Role change, and a replica closes the TCP or HTTP
+ * connection after the former.
  * Searches go directly to both nodes and must never fail.
  */
 
@@ -184,7 +184,7 @@ class HandoverE2ETest : public ReplicationFixture {
       return ok;
     }
     const std::string reply = Follow(replica, primary);
-    if (reply.rfind("OK FOLLOW", 0) != 0) {
+    if (reply.rfind("OK REPLICATION_FOLLOWING", 0) != 0) {
       return ::testing::AssertionFailure() << "REPLICATION FOLLOW failed: " << reply;
     }
     if (auto ok = WaitForLinkState(replica, "streaming"); !ok) {
@@ -251,7 +251,7 @@ class HandoverE2ETest : public ReplicationFixture {
   void HandOverAndSwitch() {
     ASSERT_TRUE(WaitForPrimarySeesStreaming(0));
     const std::string reply = Handover(0, 1, kHandoverTimeout);
-    ASSERT_EQ(reply.rfind("OK HANDOVER final_seq=", 0), 0U) << reply;
+    ASSERT_EQ(reply.rfind("OK REPLICATION_HANDED_OVER final_sequence=", 0), 0U) << reply;
     PointProxiesAt(1);
   }
 

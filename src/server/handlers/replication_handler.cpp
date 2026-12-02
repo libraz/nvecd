@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "config/config.h"
+#include "server/handlers/info_handler.h"
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
 #include "server/refusals.h"
@@ -120,6 +121,15 @@ json OkResponse() {
   return response;
 }
 
+/// A peer as an HTTP reply spells it.
+json EndpointJson(const std::string& host, uint16_t port) {
+  return json{{"host", host}, {"port", port}};
+}
+
+const char* BoolWord(bool value) {
+  return value ? "true" : "false";
+}
+
 ReplicationHttpReply HttpControlError(const ControlResult& result) {
   return HttpError(ControlErrorHttpStatus(result.error), ControlFailureCode(result.error), ControlErrorMessage(result));
 }
@@ -209,7 +219,7 @@ std::string FormatReplicationSection(const replication::ReplicationStatus& statu
   oss << "replication_last_handover_result: " << status.replication_last_handover_result << "\n";
   for (size_t i = 0; i < status.replicas.size(); ++i) {
     const auto& replica = status.replicas[i];
-    oss << "replica" << i << ":addr=" << replica.addr << ",state=" << replica.state
+    oss << "replica" << i << ": addr=" << replica.addr << ",state=" << replica.state
         << ",acked_sequence=" << replica.acked_sequence << ",lag_records=" << replica.lag_records
         << ",lag_ms=" << replica.lag_ms << "\n";
   }
@@ -308,12 +318,9 @@ int ControlErrorHttpStatus(ControlError error) {
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationStatus(const HandlerContext& ctx) {
-  if (ctx.replication == nullptr) {
-    return utils::MakeUnexpected(ControlFailure(NotEnabled()));
-  }
   std::ostringstream oss;
-  oss << utils::kOkPrefix << utils::kReplyReplication << "\n\n"
-      << FormatReplicationSection(ctx.replication->GetStatus()) << utils::kEndLine << "\r\n";
+  oss << utils::kOkPrefix << utils::kReplyReplicationStatus << "\n\n"
+      << FormatReplicationSection(GatherReplicationStatus(ctx)) << utils::kEndLine << "\r\n";
   return oss.str();
 }
 
@@ -330,7 +337,7 @@ utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContex
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return "OK FOLLOW source=" + Endpoint(host, *parsed_port) + " mode=" + result.detail + "\r\n";
+  return "OK REPLICATION_FOLLOWING source=" + Endpoint(host, *parsed_port) + " sync=" + result.detail + "\r\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerContext& ctx, bool force) {
@@ -341,7 +348,8 @@ utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerConte
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return "OK PROMOTE history=" + result.detail + " first_seq=" + std::to_string(result.sequence) + "\r\n";
+  return "OK REPLICATION_PROMOTED replication_history_id=" + result.detail +
+         " first_sequence=" + std::to_string(result.sequence) + "\r\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerContext& ctx, const std::string& host,
@@ -362,19 +370,13 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  std::string reply =
-      "OK HANDOVER final_seq=" + std::to_string(result.sequence) + " primary=" + Endpoint(host, *parsed_port);
-  if (result.follow_version_blocked) {
-    reply += " follow=version-blocked";
-  }
-  return reply + "\r\n";
+  return "OK REPLICATION_HANDED_OVER final_sequence=" + std::to_string(result.sequence) +
+         " primary=" + Endpoint(host, *parsed_port) + " follow_blocked=" + BoolWord(result.follow_version_blocked) +
+         "\r\n";
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {
-  if (ctx.replication == nullptr) {
-    return HttpControlError(NotEnabled());
-  }
-  return {kHttpOk, ReplicationStatusJson(ctx.replication->GetStatus())};
+  return {kHttpOk, ReplicationStatusJson(GatherReplicationStatus(ctx))};
 }
 
 ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std::string& body) {
@@ -401,8 +403,8 @@ ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std:
     return HttpControlError(result);
   }
   json response = OkResponse();
-  response["source"] = Endpoint(target->host, target->port);
-  response["mode"] = result.detail;
+  response["source"] = EndpointJson(target->host, target->port);
+  response["sync"] = result.detail;
   return {kHttpOk, std::move(response)};
 }
 
@@ -426,8 +428,8 @@ ReplicationHttpReply HandleReplicationPromoteHttp(HandlerContext& ctx, const std
     return HttpControlError(result);
   }
   json response = OkResponse();
-  response["history"] = result.detail;
-  response["first_seq"] = result.sequence;
+  response["replication_history_id"] = result.detail;
+  response["first_sequence"] = result.sequence;
   return {kHttpOk, std::move(response)};
 }
 
@@ -455,11 +457,9 @@ ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const st
     return HttpControlError(result);
   }
   json response = OkResponse();
-  response["final_seq"] = result.sequence;
-  response["primary"] = Endpoint(target->host, target->port);
-  if (result.follow_version_blocked) {
-    response["follow"] = "version-blocked";
-  }
+  response["final_sequence"] = result.sequence;
+  response["primary"] = EndpointJson(target->host, target->port);
+  response["follow_blocked"] = result.follow_version_blocked;
   return {kHttpOk, std::move(response)};
 }
 

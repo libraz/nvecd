@@ -4,8 +4,9 @@
  *
  * Both surfaces validate arguments, call replication::Control and turn its
  * result into a reply here, so the wording and the HTTP status of every
- * outcome cannot differ by surface. A null HandlerContext::replication answers
- * every command with "replication is not enabled".
+ * outcome cannot differ by surface. With a null HandlerContext::replication,
+ * STATUS reports the node as a primary with no link, and FOLLOW, PROMOTE and
+ * HANDOVER answer "replication is not enabled".
  */
 
 #pragma once
@@ -47,7 +48,7 @@ utils::Expected<uint32_t, utils::Error> ParseReplicationTimeout(const std::strin
  * @brief The `# Replication` section as INFO and REPLICATION STATUS print it
  *
  * The header line, one `key: value` line per scalar field, then one
- * `replica<N>:addr=...,state=...,acked_sequence=...,lag_records=...,lag_ms=...`
+ * `replica<N>: addr=...,state=...,acked_sequence=...,lag_records=...,lag_ms=...`
  * line per replica, N from 0.
  */
 std::string FormatReplicationSection(const replication::ReplicationStatus& status);
@@ -61,31 +62,33 @@ std::string ControlErrorMessage(const replication::ControlResult& result);
 /// HTTP status of a ControlError: 409, 502, 400 or 504.
 int ControlErrorHttpStatus(replication::ControlError error);
 
-/// REPLICATION STATUS over TCP, framed like INFO.
+/// REPLICATION STATUS over TCP: `OK REPLICATION_STATUS`, INFO's `# Replication` section, then END.
 utils::Expected<std::string, utils::Error> HandleReplicationStatus(const HandlerContext& ctx);
 
-/// REPLICATION FOLLOW <host> <port> [DISCARD] over TCP; arguments as sent.
+/// REPLICATION FOLLOW <host> <port> [DISCARD] over TCP; `OK REPLICATION_FOLLOWING source=<host:port> sync=<kind>`.
 utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContext& ctx, const std::string& host,
                                                                    const std::string& port, bool discard);
 
-/// REPLICATION PROMOTE [FORCE] over TCP.
+/// REPLICATION PROMOTE [FORCE] over TCP; `OK REPLICATION_PROMOTED replication_history_id=<hex> first_sequence=<n>`.
 utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerContext& ctx, bool force);
 
-/// REPLICATION HANDOVER <host> <port> <timeout_ms> over TCP; arguments as sent.
+/// REPLICATION HANDOVER <host> <port> <timeout_ms> over TCP;
+/// `OK REPLICATION_HANDED_OVER final_sequence=<n> primary=<host:port> follow_blocked=<true|false>`.
 utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerContext& ctx, const std::string& host,
                                                                      const std::string& port,
                                                                      const std::string& timeout_ms);
 
-/// GET /replication/status.
+/// GET /replication/status; the same object as the `replication` member of GET /info.
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx);
 
-/// POST /replication/follow with body {"host", "port", "discard"?}.
+/// POST /replication/follow with body {"host", "port", "discard"?}; replies `source` as {"host", "port"} and `sync`.
 ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std::string& body);
 
-/// POST /replication/promote with an optional body {"force"?}.
+/// POST /replication/promote with an optional body {"force"?}; replies `replication_history_id`, `first_sequence`.
 ReplicationHttpReply HandleReplicationPromoteHttp(HandlerContext& ctx, const std::string& body);
 
-/// POST /replication/handover with body {"host", "port", "timeout_ms"}.
+/// POST /replication/handover with body {"host", "port", "timeout_ms"}; replies `final_sequence`, `primary` as
+/// {"host", "port"} and `follow_blocked`.
 ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const std::string& body);
 
 }  // namespace nvecd::server::handlers

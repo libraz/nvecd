@@ -51,8 +51,8 @@ enum class ControlError : uint8_t {
 /// Outcome of a role-changing operation.
 struct ControlResult {
   ControlError error = ControlError::kNone;
-  std::string detail;     ///< Variable part of the error text; on success the mode or the history id in hex
-  uint64_t sequence = 0;  ///< HANDOVER final_seq, PROMOTE first_seq
+  std::string detail;     ///< Variable part of the error text; on success the sync kind or the history id in hex
+  uint64_t sequence = 0;  ///< HANDOVER final_sequence, PROMOTE first_sequence
   std::string peer;       ///< host:port
   bool follow_version_blocked = false;
 };

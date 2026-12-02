@@ -222,7 +222,7 @@ TEST_F(CrashFailoverE2ETest, KilledPrimaryIsReplacedByItsReplicaAndRejoinsAfterD
   proxy_.SetUpstream(kLoopback, Node(old_primary).replication_port);
   ASSERT_TRUE(
       StartsWith(Send(replica, "REPLICATION FOLLOW " + std::string(kLoopback) + " " + std::to_string(proxy_.port())),
-                 "OK FOLLOW"));
+                 "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(replica, "streaming"));
   const auto base = StatusNumber(old_primary, "wal_sequence");
   ASSERT_TRUE(base.has_value());
@@ -246,7 +246,7 @@ TEST_F(CrashFailoverE2ETest, KilledPrimaryIsReplacedByItsReplicaAndRejoinsAfterD
   const auto applied = StatusNumber(replica, "replication_applied_sequence");
   ASSERT_TRUE(applied.has_value());
   const std::string promoted = Promote(replica);
-  ASSERT_TRUE(StartsWith(promoted, "OK PROMOTE history=")) << promoted;
+  ASSERT_TRUE(StartsWith(promoted, "OK REPLICATION_PROMOTED replication_history_id=")) << promoted;
 
   // One writer and nothing else written: write n carries sequence base + n + 1, so the replica holds a prefix.
   const std::vector<std::string> sent = Sent();
@@ -284,7 +284,7 @@ TEST_F(CrashFailoverE2ETest, KilledPrimaryIsReplacedByItsReplicaAndRejoinsAfterD
   EXPECT_EQ(Follow(old_primary, replica), "ERROR CONFLICT follow refused: diverged\r\n");
   EXPECT_EQ(StatusField(old_primary, "role"), "replica");
 
-  ASSERT_TRUE(StartsWith(Follow(old_primary, replica, /*discard=*/true), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(old_primary, replica, /*discard=*/true), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(old_primary, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(old_primary, replica));
   EXPECT_TRUE(NodesEquivalent(replica, old_primary));

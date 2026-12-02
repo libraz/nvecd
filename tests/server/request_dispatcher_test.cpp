@@ -375,14 +375,21 @@ TEST_F(RequestDispatcherTest, RoleChangeRefusesWritesAndDumps) {
   }
 }
 
-TEST_F(RequestDispatcherTest, ReplicationCommandsReportNotEnabledWithoutAControl) {
-  for (const char* request : {"REPLICATION STATUS\r\n", "REPLICATION FOLLOW db1 7000\r\n", "REPLICATION PROMOTE\r\n",
-                              "REPLICATION HANDOVER db1 7000 1000\r\n"}) {
+TEST_F(RequestDispatcherTest, ReplicationRoleChangesReportNotEnabledWithoutAControl) {
+  for (const char* request :
+       {"REPLICATION FOLLOW db1 7000\r\n", "REPLICATION PROMOTE\r\n", "REPLICATION HANDOVER db1 7000 1000\r\n"}) {
     SCOPED_TRACE(request);
     const std::string reply = Dispatch(request);
     EXPECT_EQ(reply.rfind("ERROR CONFLICT replication is not enabled", 0), 0U) << reply;
   }
   EXPECT_EQ(Dispatch("REPLICATION FOLLOW db1 0\r\n").rfind("ERROR ARG Invalid port: 0 (must be 1 to 65535)", 0), 0U);
+}
+
+TEST_F(RequestDispatcherTest, ReplicationStatusWithoutAControlReportsAPrimaryWithNoLink) {
+  const std::string reply = Dispatch("REPLICATION STATUS\r\n");
+  EXPECT_EQ(reply.rfind("OK REPLICATION_STATUS\n\n# Replication\nrole: primary\n", 0), 0U) << reply;
+  EXPECT_NE(reply.find("replication_link_state: none\n"), std::string::npos) << reply;
+  EXPECT_EQ(reply.substr(reply.size() - 5), "END\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ReadsAndWritesAreRejectedWhileSnapshotLoadIsInProgress) {

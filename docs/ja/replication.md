@@ -58,7 +58,7 @@ nvecd-cli -h 10.0.0.12 REPLICATION FOLLOW 10.0.0.11 11019
 ```
 
 ```text
-OK FOLLOW source=10.0.0.11:11019 mode=fullsync
+OK REPLICATION_FOLLOWING source=10.0.0.11:11019 sync=fullsync
 ```
 
 `mode` は、役割を変える前に送った問い合わせへのプライマリの答えです。空のレプリカなら `fullsync`、すでにプライマリの履歴の上にあるレプリカなら `continue` になります。空のレプリカに `DISCARD` は要りません。接続先は状態ファイルに保存されるので、再起動したレプリカは自分で接続し直します。問い合わせが失敗したときは何も変わらず、コマンドが理由を返します。
@@ -88,7 +88,7 @@ nvecd --standby /etc/nvecd/config.yaml
 
 WAL とベクトル本体を有効にし、`replication.listen.enable` を false にしたノードも、すべての `REPLICATION` コマンドを受け付け、プライマリを `FOLLOW` できます。自分ではレプリカを受け入れず、レプリカのための WAL も残さないので、そこでは `replication.wal_retain_mb` は効きません。このノードが一度も誰もフォローしていないプライマリである間は、レプリケーションの状態をメモリ上に持ち、状態ファイルを書かず、`replication_history_id` は空です。最初の `FOLLOW` で状態ファイルが書かれます。
 
-WAL が無効なノードや、`wal.include_vectors` が false のノードはレプリケーションできません。`REPLICATION` コマンドはすべて `ERROR CONFLICT replication is not enabled` を返し、`INFO` はリンクのないプライマリとして報告します。
+WAL が無効なノードや、`wal.include_vectors` が false のノードはレプリケーションできません。`REPLICATION STATUS` は成功し、`INFO` と同じくリンクもレプリカの行も無いプライマリとして報告します。`FOLLOW`、`PROMOTE`、`HANDOVER` は `ERROR CONFLICT replication is not enabled` を返します。
 
 ## 継続と全体同期
 
@@ -129,7 +129,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
    ```
 
    ```text
-   replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48211,lag_records=0,lag_ms=0
+   replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48211,lag_records=0,lag_ms=0
    ```
 
 2. プライマリにハンドオーバーを送ります。
@@ -139,10 +139,10 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
    ```
 
    ```text
-   OK HANDOVER final_seq=48230 primary=10.0.0.12:11019
+   OK REPLICATION_HANDED_OVER final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false
    ```
 
-   元のプライマリは書き込みの受け付けを止め、処理中の書き込みが終わるのを待ち、WAL を永続化して、最後のシーケンスを `final_seq` として記録します。移行先がそのシーケンスを確認応答するまで最長 `timeout_ms` 待ちます。それから自分を移行先のレプリカとして記録し、`timeout_ms` の残りを期限として移行先に昇格を求めます。成功すると元のプライマリは移行先をフォローし、拒否されるとプライマリとして記録し直します。`OK` を返す前に、元のプライマリは新しいプライマリへ問い合わせを送るので、応答が最長で `replication.timeout_ms` 遅れることがあります。
+   元のプライマリは書き込みの受け付けを止め、処理中の書き込みが終わるのを待ち、WAL を永続化して、最後のシーケンスを `final_sequence` として記録します。移行先がそのシーケンスを確認応答するまで最長 `timeout_ms` 待ちます。それから自分を移行先のレプリカとして記録し、`timeout_ms` の残りを期限として移行先に昇格を求めます。成功すると元のプライマリは移行先をフォローし、拒否されるとプライマリとして記録し直します。`OK` を返す前に、元のプライマリは新しいプライマリへ問い合わせを送るので、応答が最長で `replication.timeout_ms` 遅れることがあります。
 
 3. クライアントの通信を移します。`GET /health/primary` で振り分ける仮想 IP やプロキシは自動で追従します。それ以外は、ここで向け先を変えます。
 
@@ -159,7 +159,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 | 応答 | その後の状態 | 対処 |
 |---|---|---|
 | `ERROR CONFLICT handover target is not a streaming replica` | 変化なし。プライマリのまま | `REPLICATION STATUS` で移行先の行を確かめる。`state=streaming` で、ポートが `<port>` と等しく、`<host>` がそのアドレスに解決される必要がある |
-| `ERROR INTERNAL handover timed out; still primary` | プライマリのまま。書き込みを再開する | 移行先が `timeout_ms` の間に `final_seq` へ届かなかった。`lag_records` を確かめ、長いタイムアウトでやり直す |
+| `ERROR INTERNAL handover timed out; still primary` | プライマリのまま。書き込みを再開する | 移行先が `timeout_ms` の間に `final_sequence` へ届かなかった。`lag_records` を確かめ、長いタイムアウトでやり直す |
 | `ERROR CONFLICT handover rejected: <code>; still primary` | プライマリのまま。書き込みを再開する | 移行先が拒否した（`not-following`、`position-mismatch`、`loading`、`durability-failed`、`window-exceeded`）。移行先を直し、再び `state=streaming` になるのを待ってやり直す |
 | `ERROR CONFLICT handover failed: <reason>; still primary` | プライマリのままだが、再起動まで書き込みは `PERSISTENCE Writes are refused until restart` で拒否され、`/health/primary` は `durability failed` を報告する | WAL の同期か状態ファイルの書き込みに失敗した。ディスクを直し、再起動してからやり直す |
 | `ERROR INTERNAL handover unresolved; this node is now a replica` | 移行先のレプリカ。`replication_handover_state: unresolved` | 下記を参照 |
@@ -167,16 +167,16 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 | `ERROR CONFLICT not primary` | 変化なし | `HANDOVER` をレプリカに送った。プライマリに送る |
 | `ERROR CONFLICT cannot change role: <reason>` | 変化なし | `durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。終わってからやり直す。`durability failed` は再起動が要る。役割の変更中にシャットダウンが始まった場合は `ERROR SHUTDOWN Server is shutting down` を返す |
 | `ERROR ARG Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`、`ERROR ARG Invalid port: <v> (must be 1 to 65535)`、`ERROR ARG Invalid timeout_ms: <v> (must be 1 to 600000)` | 変化なし | 引数が範囲外。文言は拒否した値をそのまま含む |
-| `ERROR CONFLICT replication is not enabled` | 変化なし | ノードにベクトル本体を含む WAL が無い |
+| `ERROR CONFLICT replication is not enabled` | 変化なし | ベクトル本体を含む WAL が無いノードでの `FOLLOW`、`PROMOTE`、`HANDOVER` |
 
 **unresolved** は、移行先に昇格を求めたものの、時間内に答えが返らなかった状態です。元のプライマリはすでに移行先のレプリカになっていて、フォローを試み続けます。場合は 2 つです。
 
 - 移行先がプライマリになった。元のプライマリのリンクが `streaming` に達し、unresolved は自動で消えます。移行先で `REPLICATION STATUS` を実行し、`role: primary` を確かめます。
 - 移行先がプライマリにならなかった。プライマリのノードがありません。どちらかを意図して昇格させます。移行先では `REPLICATION PROMOTE`、元のプライマリでは `REPLICATION PROMOTE FORCE` です。元のプライマリでの単なる `PROMOTE` は `ERROR CONFLICT handover unresolved; promote <host>:<port> or use FORCE` で拒否されます。すでに役割を引き継いだかもしれない移行先と並んで、元のプライマリが 2 台目のプライマリになるのを防ぐためです。`FORCE` は、移行先がプライマリではなく、これからもならないと確かめてから使います。
 
-新しいプライマリが、元のプライマリではフォローできない新しいバージョンで動いているとき、応答の末尾に `follow=version-blocked` が付きます。ハンドオーバー自体は成功しています。フォローするには、元のプライマリを更新します。
+新しいプライマリが、元のプライマリではフォローできない新しいバージョンで動いているとき、応答に `follow_blocked=true` が付きます。そうでなければ `follow_blocked=false` です。ハンドオーバー自体は成功しています。フォローするには、元のプライマリを更新します。
 
-元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_seq=48230 primary=10.0.0.12:11019`、`timed out`、`rejected: position-mismatch`、`unresolved` です。
+元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed out`、`rejected: position-mismatch`、`unresolved` です。
 
 ## 計画外のフェイルオーバー
 
@@ -195,14 +195,14 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
    ```
 
    ```text
-   OK PROMOTE history=4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e first_seq=48212
+   OK REPLICATION_PROMOTED replication_history_id=4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e first_sequence=48212
    ```
 
    レプリカはリンクを止め、WAL を永続化して、最後に適用したレコードの次から新しい履歴を始めます。そのレコードより後に元のプライマリが応答した書き込みは、新しいプライマリにはありません。
 
-4. 他のレプリカを `REPLICATION FOLLOW 10.0.0.12 11019` で新しいプライマリに向けます。新しいプライマリの `first_seq` の 1 つ前より先まで適用していたレプリカは `ERROR CONFLICT follow refused: diverged` で拒否されます。`FOLLOW ... DISCARD` はそれらのレコードを捨てて全体同期を受けます。
+4. 他のレプリカを `REPLICATION FOLLOW 10.0.0.12 11019` で新しいプライマリに向けます。新しいプライマリの `first_sequence` の 1 つ前より先まで適用していたレプリカは `ERROR CONFLICT follow refused: diverged` で拒否されます。`FOLLOW ... DISCARD` はそれらのレコードを捨てて全体同期を受けます。
 
-レプリカが全体同期を受け取っている間や取り込んでいる間、また同期を終えられなかった後は、完全なデータセットを持っていないので、`PROMOTE` は `ERROR CONFLICT cannot promote: loading` で拒否されます。プライマリでは `ERROR CONFLICT already primary`、`FOLLOW` の項で挙げた理由では `ERROR CONFLICT cannot change role: <reason>`、WAL の同期か状態ファイルの書き込みに失敗したときは `ERROR CONFLICT cannot promote: <reason>` で拒否されます。例外は、一度も同期しておらず履歴も持たないレプリカです。この場合 `PROMOTE` は空のデータセットで `first_seq=1` のプライマリにします。設定を変えずに新しいノードをプライマリとして始める方法がこれです。
+レプリカが全体同期を受け取っている間や取り込んでいる間、また同期を終えられなかった後は、完全なデータセットを持っていないので、`PROMOTE` は `ERROR CONFLICT cannot promote: loading` で拒否されます。プライマリでは `ERROR CONFLICT already primary`、`FOLLOW` の項で挙げた理由では `ERROR CONFLICT cannot change role: <reason>`、WAL の同期か状態ファイルの書き込みに失敗したときは `ERROR CONFLICT cannot promote: <reason>` で拒否されます。例外は、一度も同期しておらず履歴も持たないレプリカです。この場合 `PROMOTE` は空のデータセットで `first_sequence=1` のプライマリにします。設定を変えずに新しいノードをプライマリとして始める方法がこれです。
 
 **プライマリが 2 台になることは防げません。** 元のプライマリがまだ動いていてクライアントから届く状態でレプリカを昇格させると、両方が書き込みを受け、統合できない 2 つの履歴ができます。昇格させる前に、元のプライマリが止まっているか、クライアントから切り離されていることを確かめます。元のプライマリがまだ生きているなら、ハンドオーバーを使います。
 
@@ -213,7 +213,7 @@ nvecd --standby /etc/nvecd/config.yaml
 nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019
 ```
 
-新しいプライマリが昇格したレコードより後に、元のプライマリが書き込みを受けていなければ、`DISCARD` なしで受け入れられます。新しいプライマリが次のレコードをまだ持っていれば継続し、持っていなければ全体同期（`mode=fullsync`）を受けます。受けていれば、その書き込みは元のプライマリにしか無いので、`ERROR CONFLICT follow refused: diverged` で拒否されます。`DISCARD` を付けてやり直すと、それらを捨てて全体同期を受けます。
+新しいプライマリが昇格したレコードより後に、元のプライマリが書き込みを受けていなければ、`DISCARD` なしで受け入れられます。新しいプライマリが次のレコードをまだ持っていれば継続し、持っていなければ全体同期（`sync=fullsync`）を受けます。受けていれば、その書き込みは元のプライマリにしか無いので、`ERROR CONFLICT follow refused: diverged` で拒否されます。`DISCARD` を付けてやり直すと、それらを捨てて全体同期を受けます。
 
 ```bash
 nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019 DISCARD
@@ -240,7 +240,7 @@ C++ クライアントが再試行するのは `READONLY` クラスの拒否だ�
 `REPLICATION STATUS`（TCP）と `GET /replication/status`（HTTP）は、ノードのレプリケーションの状態を報告します。`INFO` の `# Replication` セクションにも同じキーが載ります。
 
 ```text
-OK REPLICATION
+OK REPLICATION_STATUS
 
 # Replication
 role: replica
@@ -280,7 +280,7 @@ END
 プライマリは、接続中のレプリカごとに 1 行を足します。
 
 ```text
-replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0,lag_ms=0
+replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0,lag_ms=0
 ```
 
 `addr` はレプリカのアドレスと、そのレプリカ自身のレプリケーション用リスナーのポートです。リスナーが無ければポートは `0` です。`state` は、全体同期を送っている間は `syncing`、レコードが流れ始めると `streaming` です。プライマリが新しいスナップショットを取るのを待っているレプリカは、まだ一覧に載らず、`replication_replicas` にも数えられません。
@@ -334,10 +334,18 @@ replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0
 |---|---|---|
 | `GET /replication/status` | — | 状態のキーを JSON で返し、`{addr, state, acked_sequence, lag_records, lag_ms}` の配列 `replicas` を含む |
 | `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":"host:port","mode":"continue"}` |
-| `POST /replication/promote` | `{"force": false}` か空 | `{"status":"ok","history":"...","first_seq":48212}` |
-| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_seq":48230,"primary":"host:port"}` |
+| `POST /replication/promote` | `{"force": false}` か空 | `{"status":"ok","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","first_sequence":48212}` |
+| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_sequence":48230,"primary":{"host":"10.0.0.12","port":11019},"follow_blocked":false}` |
 
-エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（`replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。
+`sync` は `continue` か `fullsync` です。`follow_blocked` はハンドオーバーの応答に必ず含まれ、このノードが新しいプライマリのバージョンをフォローできないときに `true` になります。
+
+`GET /replication/status` は `GET /info` の `replication` と同じオブジェクトを返し、レプリケーションの無いノードでも `200` を返します。
+
+```json
+{"role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":0,"replication_records_skipped":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+```
+
+エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（follow、promote、handover での `replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。
 
 ## 制約と対象外のこと
 

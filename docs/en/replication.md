@@ -58,7 +58,7 @@ nvecd-cli -h 10.0.0.12 REPLICATION FOLLOW 10.0.0.11 11019
 ```
 
 ```text
-OK FOLLOW source=10.0.0.11:11019 mode=fullsync
+OK REPLICATION_FOLLOWING source=10.0.0.11:11019 sync=fullsync
 ```
 
 `mode` is the primary's answer to a probe sent before the role changes: `fullsync` for an empty replica, `continue` for one already on the primary's history. An empty replica needs no `DISCARD`. The source is saved in the state file, so a restarted replica reconnects by itself. When the probe fails, nothing changes and the command returns the reason:
@@ -88,7 +88,7 @@ It keeps the history in the state file and clears the source and any unfinished 
 
 A node with the WAL and vector bodies on, but `replication.listen.enable` false, still accepts every `REPLICATION` command and can `FOLLOW` a primary. It accepts no replicas of its own and keeps no WAL for them, so `replication.wal_retain_mb` has no effect there. While such a node is a primary that has never followed anyone, it keeps its replication state in memory and writes no state file, and `replication_history_id` is empty. Its first `FOLLOW` writes the file.
 
-A node without the WAL, or with `wal.include_vectors` false, cannot replicate. Every `REPLICATION` command answers `ERROR CONFLICT replication is not enabled`, and `INFO` reports it as a primary with no link.
+A node without the WAL, or with `wal.include_vectors` false, cannot replicate. `REPLICATION STATUS` succeeds and reports a primary with no link and no replica lines, as `INFO` does; `FOLLOW`, `PROMOTE` and `HANDOVER` answer `ERROR CONFLICT replication is not enabled`.
 
 ## Catching up: continue or full sync
 
@@ -129,7 +129,7 @@ A replica holding vectors of a different dimension from the primary's is refused
    ```
 
    ```text
-   replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48211,lag_records=0,lag_ms=0
+   replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48211,lag_records=0,lag_ms=0
    ```
 
 2. Send the handover to the primary:
@@ -139,10 +139,10 @@ A replica holding vectors of a different dimension from the primary's is refused
    ```
 
    ```text
-   OK HANDOVER final_seq=48230 primary=10.0.0.12:11019
+   OK REPLICATION_HANDED_OVER final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false
    ```
 
-   The old primary stops admitting writes, waits for in-flight writes to finish, makes its WAL durable, and records the last sequence as `final_seq`. It waits up to `timeout_ms` for the target to acknowledge that sequence. It then records itself as a replica of the target and asks the target to become primary, giving it the rest of `timeout_ms` to do so. On success the old primary follows the target; on a rejection it records itself as primary again. Before replying `OK`, the old primary probes the new one, which can add up to `replication.timeout_ms` to the reply.
+   The old primary stops admitting writes, waits for in-flight writes to finish, makes its WAL durable, and records the last sequence as `final_sequence`. It waits up to `timeout_ms` for the target to acknowledge that sequence. It then records itself as a replica of the target and asks the target to become primary, giving it the rest of `timeout_ms` to do so. On success the old primary follows the target; on a rejection it records itself as primary again. Before replying `OK`, the old primary probes the new one, which can add up to `replication.timeout_ms` to the reply.
 
 3. Move client traffic. A virtual IP or a proxy that routes by `GET /health/primary` follows by itself; anything else is repointed now.
 
@@ -159,7 +159,7 @@ Every reply other than `OK` is one of these:
 | Reply | State afterwards | What to do |
 |---|---|---|
 | `ERROR CONFLICT handover target is not a streaming replica` | Unchanged; still primary | Check the target's line in `REPLICATION STATUS`: it must be `state=streaming`, its port must equal `<port>`, and `<host>` must resolve to its address |
-| `ERROR INTERNAL handover timed out; still primary` | Still primary; writes resume | The target did not reach `final_seq` within `timeout_ms`. Check its `lag_records`, then retry with a longer timeout |
+| `ERROR INTERNAL handover timed out; still primary` | Still primary; writes resume | The target did not reach `final_sequence` within `timeout_ms`. Check its `lag_records`, then retry with a longer timeout |
 | `ERROR CONFLICT handover rejected: <code>; still primary` | Still primary; writes resume | The target refused: `not-following`, `position-mismatch`, `loading`, `durability-failed` or `window-exceeded`. Fix the target, wait for `state=streaming` again, retry |
 | `ERROR CONFLICT handover failed: <reason>; still primary` | Primary, but writes are refused with `PERSISTENCE Writes are refused until restart` until restart and `/health/primary` reports `durability failed` | The WAL sync or the state-file write failed. Fix the disk and restart before retrying |
 | `ERROR INTERNAL handover unresolved; this node is now a replica` | Replica of the target, `replication_handover_state: unresolved` | See below |
@@ -167,16 +167,16 @@ Every reply other than `OK` is one of these:
 | `ERROR CONFLICT not primary` | Unchanged | `HANDOVER` was sent to a replica; send it to the primary |
 | `ERROR CONFLICT cannot change role: <reason>` | Unchanged | `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running). Retry once it has passed; `durability failed` needs a restart. A shutdown that begins during the role change is answered `ERROR SHUTDOWN Server is shutting down` |
 | `ERROR ARG Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`, `ERROR ARG Invalid port: <v> (must be 1 to 65535)`, `ERROR ARG Invalid timeout_ms: <v> (must be 1 to 600000)` | Unchanged | An argument is out of range; the text echoes the rejected value |
-| `ERROR CONFLICT replication is not enabled` | Unchanged | The node has no WAL with vector bodies |
+| `ERROR CONFLICT replication is not enabled` | Unchanged | `FOLLOW`, `PROMOTE` or `HANDOVER` on a node that has no WAL with vector bodies |
 
 **Unresolved** means the target was asked to become primary and no answer came back within the window. The old primary has already made itself a replica of the target and keeps trying to follow it. Two cases:
 
 - The target became primary. The old primary's link reaches `streaming` and the unresolved state clears by itself. Check the target with `REPLICATION STATUS`: `role: primary`.
 - The target did not become primary. No node is primary. Promote one of them deliberately: `REPLICATION PROMOTE` on the target, or `REPLICATION PROMOTE FORCE` on the old primary. Plain `PROMOTE` on the old primary is refused with `ERROR CONFLICT handover unresolved; promote <host>:<port> or use FORCE`, so the old primary does not become a second primary beside a target that may already have taken the role. Use `FORCE` only after confirming the target is not primary and cannot become one.
 
-When the new primary runs a newer version the old primary cannot follow, the reply ends with `follow=version-blocked`. The handover itself succeeded; upgrade the old primary before it can follow.
+When the new primary runs a newer version the old primary cannot follow, the reply carries `follow_blocked=true`; otherwise it carries `follow_blocked=false`. The handover itself succeeded; upgrade the old primary before it can follow.
 
-`REPLICATION STATUS` on the old primary reports the result as `replication_last_handover_result`, for example `ok final_seq=48230 primary=10.0.0.12:11019`, `timed out`, `rejected: position-mismatch` or `unresolved`.
+`REPLICATION STATUS` on the old primary reports the result as `replication_last_handover_result`, for example `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`, `timed out`, `rejected: position-mismatch` or `unresolved`.
 
 ## Unplanned failover
 
@@ -195,14 +195,14 @@ When the primary is gone:
    ```
 
    ```text
-   OK PROMOTE history=4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e first_seq=48212
+   OK REPLICATION_PROMOTED replication_history_id=4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e first_sequence=48212
    ```
 
    The replica stops its link, makes its WAL durable, and starts a new history whose first sequence follows the last record it applied. Writes the old primary acknowledged after that record are not on the new primary.
 
-4. Point the other replicas at the new primary with `REPLICATION FOLLOW 10.0.0.12 11019`. One that had applied past the new primary's `first_seq` minus one is refused with `ERROR CONFLICT follow refused: diverged`; `FOLLOW ... DISCARD` drops those records and takes a full sync.
+4. Point the other replicas at the new primary with `REPLICATION FOLLOW 10.0.0.12 11019`. One that had applied past the new primary's `first_sequence` minus one is refused with `ERROR CONFLICT follow refused: diverged`; `FOLLOW ... DISCARD` drops those records and takes a full sync.
 
-`PROMOTE` is refused with `ERROR CONFLICT cannot promote: loading` while the replica is receiving or installing a full sync, or after one did not finish, because it holds no complete dataset. It is also refused with `ERROR CONFLICT already primary` on a primary, with `ERROR CONFLICT cannot change role: <reason>` for the reasons listed under `FOLLOW`, and with `ERROR CONFLICT cannot promote: <reason>` when the WAL sync or the state-file write fails. A replica that has never synced and holds no history is the exception: `PROMOTE` makes it a primary with an empty dataset and `first_seq=1`, which is how a fresh node is started as a primary without a configuration change.
+`PROMOTE` is refused with `ERROR CONFLICT cannot promote: loading` while the replica is receiving or installing a full sync, or after one did not finish, because it holds no complete dataset. It is also refused with `ERROR CONFLICT already primary` on a primary, with `ERROR CONFLICT cannot change role: <reason>` for the reasons listed under `FOLLOW`, and with `ERROR CONFLICT cannot promote: <reason>` when the WAL sync or the state-file write fails. A replica that has never synced and holds no history is the exception: `PROMOTE` makes it a primary with an empty dataset and `first_sequence=1`, which is how a fresh node is started as a primary without a configuration change.
 
 **Nothing prevents two primaries.** Promoting a replica while the old primary is still running and reachable by clients leaves both accepting writes, on two histories that cannot be merged. Make sure the old primary is stopped or fenced off from clients before promoting, or use a handover when it is still alive.
 
@@ -213,7 +213,7 @@ nvecd --standby /etc/nvecd/config.yaml
 nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019
 ```
 
-If the old primary accepted no writes after the record the new primary was promoted at, it is accepted without `DISCARD`: it continues when the new primary still holds the next record, and otherwise takes a full sync (`mode=fullsync`). If it did, the follow is refused with `ERROR CONFLICT follow refused: diverged`, because those writes exist only on the old primary. Repeat with `DISCARD` to drop them and take a full sync:
+If the old primary accepted no writes after the record the new primary was promoted at, it is accepted without `DISCARD`: it continues when the new primary still holds the next record, and otherwise takes a full sync (`sync=fullsync`). If it did, the follow is refused with `ERROR CONFLICT follow refused: diverged`, because those writes exist only on the old primary. Repeat with `DISCARD` to drop them and take a full sync:
 
 ```bash
 nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019 DISCARD
@@ -240,7 +240,7 @@ The C++ client retries the `READONLY` class only: a replica, a role change and a
 `REPLICATION STATUS` (TCP) and `GET /replication/status` (HTTP) report the node's replication state; `INFO` carries the same keys in its `# Replication` section.
 
 ```text
-OK REPLICATION
+OK REPLICATION_STATUS
 
 # Replication
 role: replica
@@ -280,7 +280,7 @@ END
 A primary adds one line per connected replica:
 
 ```text
-replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0,lag_ms=0
+replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0,lag_ms=0
 ```
 
 `addr` is the replica's address and its own replication listener port, `0` when it has none. `state` is `syncing` while the replica is being sent a full sync and `streaming` once records flow. A replica waiting for the primary to take a fresh snapshot for it is not listed yet and not counted in `replication_replicas`.
@@ -333,11 +333,19 @@ The replication listener admits peers by `network.allow_cidrs`, the same list as
 | Route | Body | Reply |
 |---|---|---|
 | `GET /replication/status` | — | The status keys as JSON, with a `replicas` array of `{addr, state, acked_sequence, lag_records, lag_ms}` |
-| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":"host:port","mode":"continue"}` |
-| `POST /replication/promote` | `{"force": false}`, or empty | `{"status":"ok","history":"...","first_seq":48212}` |
-| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_seq":48230,"primary":"host:port"}` |
+| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":{"host":"10.0.0.11","port":11019},"sync":"continue"}` |
+| `POST /replication/promote` | `{"force": false}`, or empty | `{"status":"ok","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","first_sequence":48212}` |
+| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_sequence":48230,"primary":{"host":"10.0.0.12","port":11019},"follow_blocked":false}` |
 
-Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled`), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. An invalid argument echoes the JSON member as written, so a string port `"80"` is `Invalid port: "80" (must be 1 to 65535)`. See [HTTP API](./http-api.md).
+`sync` is `continue` or `fullsync`. `follow_blocked` is always present in the handover reply and is `true` when this node cannot follow the new primary's version.
+
+`GET /replication/status` answers with the same object `GET /info` carries under `replication`, and answers `200` on a node without replication:
+
+```json
+{"role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":0,"replication_records_skipped":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+```
+
+Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled` on follow, promote and handover), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. An invalid argument echoes the JSON member as written, so a string port `"80"` is `Invalid port: "80" (must be 1 to 65535)`. See [HTTP API](./http-api.md).
 
 ## Limits and non-goals
 

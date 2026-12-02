@@ -86,7 +86,7 @@ class ResyncE2ETest : public ReplicationFixture {
       return ok;
     }
     const std::string reply = Follow(1, 0);
-    if (!StartsWith(reply, "OK FOLLOW")) {
+    if (!StartsWith(reply, "OK REPLICATION_FOLLOWING")) {
       return ::testing::AssertionFailure() << "REPLICATION FOLLOW failed: " << reply;
     }
     return WaitForLinkState(1, "streaming");
@@ -98,7 +98,7 @@ class ResyncE2ETest : public ReplicationFixture {
     ASSERT_TRUE(WaitUntil([&] { return StatusField(1, "replication_link_state") != "streaming"; },
                           kReplicationWaitDeadline, "node1 to notice the primary is gone"));
     const std::string promoted = Promote(1);
-    ASSERT_TRUE(StartsWith(promoted, "OK PROMOTE history=")) << promoted;
+    ASSERT_TRUE(StartsWith(promoted, "OK REPLICATION_PROMOTED replication_history_id=")) << promoted;
     EXPECT_EQ(StatusField(1, "role"), "primary");
     WriteVectors(1, "after_promote", 5);
   }
@@ -216,7 +216,7 @@ TEST_F(ResyncE2ETest, FullSyncCutDuringSnapshotTransferKeepsReplicaUnreadableUnt
   ASSERT_FALSE(HasFailure());
 
   proxy_.DropAfterUpstreamBytes(kCutInsideSnapshotBytes);
-  ASSERT_TRUE(StartsWith(FollowThroughProxy(replica), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(FollowThroughProxy(replica), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForCut());
   ExpectUnreadable(replica);
 
@@ -242,7 +242,7 @@ TEST_F(ResyncE2ETest, FullSyncCutAfterSnapshotEndServesOnlyTheSnapshotImageUntil
   // Calibration: with no record after the base, a session's bytes at streaming end exactly at SNAPSHOT_END.
   const size_t calibration = StartWideReplica();
   ASSERT_FALSE(HasFailure());
-  ASSERT_TRUE(StartsWith(FollowThroughProxy(calibration), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(FollowThroughProxy(calibration), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(calibration, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(calibration, 0));
   const auto calibrated = proxy_.UpstreamBytesPerConnection();
@@ -255,7 +255,7 @@ TEST_F(ResyncE2ETest, FullSyncCutAfterSnapshotEndServesOnlyTheSnapshotImageUntil
   const size_t replica = StartWideReplica();
   ASSERT_FALSE(HasFailure());
   proxy_.DropAfterUpstreamBytes(snapshot_end);
-  ASSERT_TRUE(StartsWith(FollowThroughProxy(replica), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(FollowThroughProxy(replica), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForCut());
   ASSERT_TRUE(WaitUntil([&] { return HttpGet(replica, "/health/ready").status == 200; }, kReplicationWaitDeadline,
                         "the replica to install the snapshot it received whole"));
@@ -295,7 +295,7 @@ TEST_F(ResyncE2ETest, ReplicaStartedWithSyncPendingRefusesReadsUntilSynced) {
   const HttpReply not_ready = HttpGet(1, "/health/ready");
   EXPECT_EQ(not_ready.status, 503) << not_ready.body;
 
-  ASSERT_TRUE(StartsWith(Follow(1, 0), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(1, 0), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(1, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(1, 0));
   const HttpReply ready = HttpGet(1, "/health/ready");
@@ -321,7 +321,7 @@ TEST_F(ResyncE2ETest, ReplicaIsRefusedAfterDumpLoadOnPrimaryAndFollowsAgainWithA
   EXPECT_EQ(StatusField(1, "role"), "replica");
   EXPECT_EQ(Follow(1, 0), "ERROR CONFLICT follow refused: unknown-history\r\n");
 
-  ASSERT_TRUE(StartsWith(Follow(1, 0, /*discard=*/true), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(1, 0, /*discard=*/true), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(1, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(1, 0));
   EXPECT_EQ(StatusNumber(0, "replication_full_syncs"), *primary_full_syncs + 1);
@@ -357,7 +357,7 @@ TEST_F(ResyncE2ETest, EmptyReplicaWithDifferentConfiguredDimensionIsAcceptedAndC
   ASSERT_TRUE(StartNode(replica));
   WriteVectors(primary, "item", 3);
 
-  ASSERT_TRUE(StartsWith(Follow(replica, primary), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(replica, primary), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(replica, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(replica, primary));
   EXPECT_TRUE(NodesEquivalent(primary, replica));
@@ -385,7 +385,7 @@ TEST_F(ResyncE2ETest, EventsConfigMismatchIsReportedOnBothNodesWithoutRefusingTh
   ASSERT_TRUE(StartNode(primary));
   ASSERT_TRUE(StartNode(replica));
 
-  ASSERT_TRUE(StartsWith(Follow(replica, primary), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(replica, primary), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(replica, "streaming"));
   EXPECT_TRUE(WaitForStatusField(replica, "replication_config_mismatch", "1"));
   EXPECT_TRUE(WaitForStatusField(primary, "replication_config_mismatch", "1"));
@@ -411,7 +411,7 @@ TEST_F(ResyncE2ETest, OldPrimaryStartedAsStandbyFollowsNewPrimaryAndConverges) {
   EXPECT_EQ(StatusField(0, "role"), "replica");
   EXPECT_EQ(Send(0, "VECSET standby_write 1.0 0.0 0.0"), "ERROR READONLY Replica; writes go to the primary\r\n");
 
-  ASSERT_TRUE(StartsWith(Follow(0, 1), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(0, 1), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(0, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(0, 1));
   EXPECT_TRUE(NodesEquivalent(1, 0));
@@ -428,14 +428,14 @@ TEST_F(ResyncE2ETest, OldPrimaryWithDivergedTailIsRefusedUnlessFollowDiscardsIt)
   StopNode(0);
   ASSERT_TRUE(StartNode(1));
   const std::string promoted = Promote(1);
-  ASSERT_TRUE(StartsWith(promoted, "OK PROMOTE history=")) << promoted;
+  ASSERT_TRUE(StartsWith(promoted, "OK REPLICATION_PROMOTED replication_history_id=")) << promoted;
   WriteVectors(1, "after_promote", 5);
 
   ASSERT_TRUE(StartNode(0, NodeStart::kStandby));
   EXPECT_EQ(Follow(0, 1), "ERROR CONFLICT follow refused: diverged\r\n");
   EXPECT_EQ(StatusField(0, "role"), "replica");
 
-  ASSERT_TRUE(StartsWith(Follow(0, 1, /*discard=*/true), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(0, 1, /*discard=*/true), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(0, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(0, 1));
 

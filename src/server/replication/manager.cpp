@@ -549,8 +549,8 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
       result.peer = peer;
       result.follow_version_blocked =
           probe.kind == ProbeResult::kRefused && static_cast<RefuseCode>(probe.refuse_code) == RefuseCode::kVersion;
-      record("ok final_seq=" + std::to_string(final_seq) + " primary=" + peer +
-             (result.follow_version_blocked ? " follow=version-blocked" : ""));
+      record("ok final_sequence=" + std::to_string(final_seq) + " primary=" + peer +
+             " follow_blocked=" + (result.follow_version_blocked ? "true" : "false"));
       return result;
     }
     case PromoteReply::kRejected: {
@@ -704,7 +704,7 @@ PromoteReply Manager::OnPromote(uint64_t final_seq, const Id128& history_id, uin
   utils::StructuredLog()
       .Event("replication_promoted")
       .Field("history_id", IdToHex(entry.history_id))
-      .Field("first_seq", entry.first_seq)
+      .Field("first_sequence", entry.first_seq)
       .Info();
 
   PromoteReply reply;

@@ -401,15 +401,15 @@ TEST(NvecdCliTest, HelpListsReplicationCommands) {
 
 TEST(NvecdCliTest, ReplicationStatusPrintsTheWholeSectionAndTheNextReplyStaysAligned) {
   nvecd::testing::CannedResponseServer server(
-      {"OK REPLICATION\n\n# Replication\nrole: primary\n"
-       "replica0:addr=10.0.0.2:7001,state=streaming,acked_sequence=4,lag_records=0,lag_ms=0\nEND\r\n",
+      {"OK REPLICATION_STATUS\n\n# Replication\nrole: primary\n"
+       "replica0: addr=10.0.0.2:7001,state=streaming,acked_sequence=4,lag_records=0,lag_ms=0\nEND\r\n",
        "OK RESULTS 1\r\nitem 0.9000\r\nEND\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
                                 "REPLICATION STATUS\nSIM item 1 mode=vectors\n");
 
-  EXPECT_NE(run.output.find("replica0:addr=10.0.0.2:7001"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("replica0: addr=10.0.0.2:7001"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("item (score: 0.9)"), std::string::npos) << run.output;
 }
 

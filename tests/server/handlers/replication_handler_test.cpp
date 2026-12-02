@@ -172,14 +172,14 @@ TEST_F(ReplicationHandlerTest, HostEdgeRows) {
   }
 }
 
-TEST_F(ReplicationHandlerTest, NullControlAnswersNotEnabledOnEverySurface) {
+TEST_F(ReplicationHandlerTest, NullControlReportsStatusAndRefusesRoleChangesOnEverySurface) {
   Install(nullptr);
   const std::string expected = "replication is not enabled";
 
   auto status = HandleReplicationStatus(ctx_);
-  ASSERT_FALSE(status.has_value());
-  EXPECT_EQ(status.error().message(), expected);
-  EXPECT_EQ(status.error().code(), utils::ErrorCode::kReplicationRoleConflict);
+  ASSERT_TRUE(status.has_value()) << status.error().message();
+  EXPECT_EQ(status->rfind("OK REPLICATION_STATUS\n\n# Replication\nrole: primary\n", 0), 0U) << *status;
+  EXPECT_NE(status->find("replication_link_state: none\n"), std::string::npos) << *status;
   auto follow = HandleReplicationFollow(ctx_, "db1", "7000", true);
   ASSERT_FALSE(follow.has_value());
   EXPECT_EQ(follow.error().message(), expected);
@@ -190,8 +190,12 @@ TEST_F(ReplicationHandlerTest, NullControlAnswersNotEnabledOnEverySurface) {
   ASSERT_FALSE(handover.has_value());
   EXPECT_EQ(handover.error().message(), expected);
 
+  const auto http_status = HandleReplicationStatusHttp(ctx_);
+  EXPECT_EQ(http_status.status, 200);
+  EXPECT_EQ(http_status.body.value("role", ""), "primary");
+  EXPECT_EQ(http_status.body.value("replication_link_state", ""), "none");
+
   const ReplicationHttpReply replies[] = {
-      HandleReplicationStatusHttp(ctx_),
       HandleReplicationFollowHttp(ctx_, R"({"host":"db1","port":7000})"),
       HandleReplicationPromoteHttp(ctx_, ""),
       HandleReplicationHandoverHttp(ctx_, R"({"host":"db1","port":7000,"timeout_ms":1000})"),
@@ -319,25 +323,26 @@ TEST_F(ReplicationHandlerTest, TcpSuccessShapes) {
   control_.result.detail = "incremental";
   auto follow = HandleReplicationFollow(ctx_, "db1.local", "7000", true);
   ASSERT_TRUE(follow.has_value()) << follow.error().message();
-  EXPECT_EQ(*follow, "OK FOLLOW source=db1.local:7000 mode=incremental\r\n");
+  EXPECT_EQ(*follow, "OK REPLICATION_FOLLOWING source=db1.local:7000 sync=incremental\r\n");
 
   control_.result = ControlResult{};
   control_.result.detail = "0123456789abcdef0123456789abcdef";
   control_.result.sequence = 42;
   auto promote = HandleReplicationPromote(ctx_, false);
   ASSERT_TRUE(promote.has_value()) << promote.error().message();
-  EXPECT_EQ(*promote, "OK PROMOTE history=0123456789abcdef0123456789abcdef first_seq=42\r\n");
+  EXPECT_EQ(*promote,
+            "OK REPLICATION_PROMOTED replication_history_id=0123456789abcdef0123456789abcdef first_sequence=42\r\n");
 
   control_.result = ControlResult{};
   control_.result.sequence = 99;
   auto handover = HandleReplicationHandover(ctx_, "db2", "7001", "5000");
   ASSERT_TRUE(handover.has_value()) << handover.error().message();
-  EXPECT_EQ(*handover, "OK HANDOVER final_seq=99 primary=db2:7001\r\n");
+  EXPECT_EQ(*handover, "OK REPLICATION_HANDED_OVER final_sequence=99 primary=db2:7001 follow_blocked=false\r\n");
 
   control_.result.follow_version_blocked = true;
   auto blocked = HandleReplicationHandover(ctx_, "db2", "7001", "5000");
   ASSERT_TRUE(blocked.has_value()) << blocked.error().message();
-  EXPECT_EQ(*blocked, "OK HANDOVER final_seq=99 primary=db2:7001 follow=version-blocked\r\n");
+  EXPECT_EQ(*blocked, "OK REPLICATION_HANDED_OVER final_sequence=99 primary=db2:7001 follow_blocked=true\r\n");
 
   const std::vector<std::string> expected_calls = {"follow db1.local 7000 discard", "promote", "handover db2 7001 5000",
                                                    "handover db2 7001 5000"};
@@ -354,7 +359,7 @@ TEST_F(ReplicationHandlerTest, TcpStatusIsFramedLikeInfo) {
 
   auto status = HandleReplicationStatus(ctx_);
   ASSERT_TRUE(status.has_value()) << status.error().message();
-  EXPECT_EQ(status->rfind("OK REPLICATION\n\n# Replication\n", 0), 0U);
+  EXPECT_EQ(status->rfind("OK REPLICATION_STATUS\n\n# Replication\n", 0), 0U);
   EXPECT_NE(status->find("role: replica\n"), std::string::npos);
   EXPECT_NE(status->find("wal_sequence: 12\n"), std::string::npos);
   EXPECT_NE(status->find("replication_source: db1:7000\n"), std::string::npos);
@@ -372,14 +377,14 @@ TEST_F(ReplicationHandlerTest, ReplicaLinesFollowTheScalarKeysInSessionOrder) {
   const std::string section = FormatReplicationSection(control_.status);
   const std::string lines =
       "replication_last_handover_result: \n"
-      "replica0:addr=10.0.0.2:7001,state=streaming,acked_sequence=40,lag_records=2,lag_ms=15\n"
-      "replica1:addr=10.0.0.3:7002,state=syncing,acked_sequence=0,lag_records=42,lag_ms=900\n";
+      "replica0: addr=10.0.0.2:7001,state=streaming,acked_sequence=40,lag_records=2,lag_ms=15\n"
+      "replica1: addr=10.0.0.3:7002,state=syncing,acked_sequence=0,lag_records=42,lag_ms=900\n";
   ASSERT_GE(section.size(), lines.size());
   EXPECT_EQ(section.substr(section.size() - lines.size()), lines);
 
   auto status = HandleReplicationStatus(ctx_);
   ASSERT_TRUE(status.has_value()) << status.error().message();
-  EXPECT_EQ(*status, "OK REPLICATION\n\n" + section + "END\r\n");
+  EXPECT_EQ(*status, "OK REPLICATION_STATUS\n\n" + section + "END\r\n");
 
   const auto http = HandleReplicationStatusHttp(ctx_);
   EXPECT_EQ(http.status, 200);
@@ -396,7 +401,7 @@ TEST_F(ReplicationHandlerTest, NoReplicasPrintsNoLinesAndAnEmptyArray) {
   control_.status.role = "replica";
 
   const std::string section = FormatReplicationSection(control_.status);
-  EXPECT_EQ(section.find("replica0:"), std::string::npos);
+  EXPECT_EQ(section.find("replica0: "), std::string::npos);
   EXPECT_EQ(section.substr(section.size() - 35), "replication_last_handover_result: \n");
 
   const auto http = HandleReplicationStatusHttp(ctx_);
@@ -419,25 +424,30 @@ TEST_F(ReplicationHandlerTest, HttpSuccessShapes) {
   control_.result.detail = "full";
   const auto follow = HandleReplicationFollowHttp(ctx_, R"({"host":"db1","port":7000,"discard":true})");
   EXPECT_EQ(follow.status, 200);
-  EXPECT_EQ(follow.body, (nlohmann::json{{"status", "ok"}, {"source", "db1:7000"}, {"mode", "full"}}));
+  EXPECT_EQ(follow.body,
+            (nlohmann::json{{"status", "ok"}, {"source", {{"host", "db1"}, {"port", 7000}}}, {"sync", "full"}}));
 
   control_.result = ControlResult{};
   control_.result.detail = "ffffffffffffffffffffffffffffffff";
   control_.result.sequence = 5;
   const auto promote = HandleReplicationPromoteHttp(ctx_, "");
   EXPECT_EQ(promote.status, 200);
-  EXPECT_EQ(promote.body,
-            (nlohmann::json{{"status", "ok"}, {"history", "ffffffffffffffffffffffffffffffff"}, {"first_seq", 5}}));
+  EXPECT_EQ(promote.body, (nlohmann::json{{"status", "ok"},
+                                          {"replication_history_id", "ffffffffffffffffffffffffffffffff"},
+                                          {"first_sequence", 5}}));
 
   control_.result = ControlResult{};
   control_.result.sequence = 8;
   const auto handover = HandleReplicationHandoverHttp(ctx_, R"({"host":"db2","port":7001,"timeout_ms":600000})");
   EXPECT_EQ(handover.status, 200);
-  EXPECT_EQ(handover.body, (nlohmann::json{{"status", "ok"}, {"final_seq", 8}, {"primary", "db2:7001"}}));
+  EXPECT_EQ(handover.body, (nlohmann::json{{"status", "ok"},
+                                           {"final_sequence", 8},
+                                           {"primary", {{"host", "db2"}, {"port", 7001}}},
+                                           {"follow_blocked", false}}));
 
   control_.result.follow_version_blocked = true;
   const auto blocked = HandleReplicationHandoverHttp(ctx_, R"({"host":"db2","port":7001,"timeout_ms":1})");
-  EXPECT_EQ(blocked.body.value("follow", ""), "version-blocked");
+  EXPECT_EQ(blocked.body["follow_blocked"], true);
 
   const std::vector<std::string> expected_calls = {"follow db1 7000 discard", "promote", "handover db2 7001 600000",
                                                    "handover db2 7001 1"};

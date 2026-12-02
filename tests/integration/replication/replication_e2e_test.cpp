@@ -87,7 +87,7 @@ class ReplicationE2ETest : public ReplicationFixture {
       return ok;
     }
     const std::string reply = Follow(replica, primary);
-    if (!StartsWith(reply, "OK FOLLOW")) {
+    if (!StartsWith(reply, "OK REPLICATION_FOLLOWING")) {
       return ::testing::AssertionFailure() << "REPLICATION FOLLOW failed: " << reply;
     }
     return WaitForLinkState(replica, "streaming");
@@ -179,7 +179,7 @@ TEST_F(ReplicationE2ETest, NeverSyncedReplicaRefusesReadsAndIsNotReadyUntilItSyn
   const HttpReply not_ready = HttpGet(replica, "/health/ready");
   EXPECT_EQ(not_ready.status, 503) << not_ready.body;
 
-  ASSERT_EQ(Follow(replica, primary).rfind("OK FOLLOW", 0), 0U);
+  ASSERT_EQ(Follow(replica, primary).rfind("OK REPLICATION_FOLLOWING", 0), 0U);
   ASSERT_TRUE(WaitForLinkState(replica, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(replica, primary));
 
@@ -211,9 +211,9 @@ TEST_F(ReplicationE2ETest, NodesStayEquivalentAcrossDecayAfterPromotion) {
   ASSERT_TRUE(WaitUntil([&] { return StatusField(1, "replication_link_state") != "streaming"; },
                         kReplicationWaitDeadline, "node1 to notice the primary is gone"));
   const std::string promoted = Promote(1);
-  ASSERT_TRUE(StartsWith(promoted, "OK PROMOTE history=")) << promoted;
+  ASSERT_TRUE(StartsWith(promoted, "OK REPLICATION_PROMOTED replication_history_id=")) << promoted;
   ASSERT_TRUE(StartNode(0, NodeStart::kStandby));
-  ASSERT_TRUE(StartsWith(Follow(0, 1), "OK FOLLOW"));
+  ASSERT_TRUE(StartsWith(Follow(0, 1), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(0, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(0, 1));
 

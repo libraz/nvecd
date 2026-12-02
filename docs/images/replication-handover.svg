@@ -59,11 +59,11 @@
   <rect class="card" x="140" y="112" width="170" height="74" rx="6"/>
   <text class="h" x="152" y="134">Stop writes</text>
   <text class="s" x="152" y="154">drain writes in flight</text>
-  <text class="s" x="152" y="170">fsync, record final_seq</text>
+  <text class="s" x="152" y="170">fsync, note final_sequence</text>
   <rect class="card" x="330" y="112" width="170" height="74" rx="6"/>
   <text class="h" x="342" y="134">Wait for the target</text>
-  <text class="s" x="342" y="154">until it acknowledges</text>
-  <text class="s" x="342" y="170">final_seq, up to timeout_ms</text>
+  <text class="s" x="342" y="154">until ACK of final_sequence</text>
+  <text class="s" x="342" y="170">up to timeout_ms</text>
   <rect class="card" x="520" y="112" width="170" height="74" rx="6"/>
   <text class="h" x="532" y="134">Hand over the role</text>
   <text class="s" x="532" y="154">becomes its replica,</text>
@@ -79,17 +79,17 @@
   <rect class="card" x="520" y="302" width="170" height="74" rx="6"/>
   <text class="h" x="532" y="324">Becomes primary</text>
   <text class="s" x="532" y="344">new history starting at</text>
-  <text class="mono" x="532" y="360">final_seq + 1</text>
+  <text class="mono" x="532" y="360">final_sequence + 1</text>
   <rect class="chip" x="710" y="302" width="170" height="74" rx="6"/>
   <text class="h" x="722" y="324">Takes writes</text>
   <text class="s" x="722" y="344">serves the old primary</text>
   <text class="s" x="722" y="360">as its replica</text>
   <path class="ln" d="M 415 302 V 186" marker-end="url(#a)"/>
-  <text class="mono" x="423" y="244">ACK ≥ final_seq</text>
+  <text class="mono" x="423" y="244">ACK ≥ final_sequence</text>
   <path class="ln" d="M 605 186 V 302" marker-end="url(#a)"/>
   <text class="mono" x="613" y="244">PROMOTE</text>
   <path class="ln2" d="M 795 302 V 186" marker-end="url(#b)"/>
   <text class="s" x="803" y="244">records</text>
-  <text class="s" x="40" y="428">No acknowledged write is lost: the target holds final_seq before the role moves.</text>
+  <text class="s" x="40" y="428">No acknowledged write is lost: the target holds final_sequence before the role moves.</text>
   <text class="s" x="40" y="446">Timed out or rejected: the old primary stays primary. No reply to PROMOTE: it stays a replica of the target, unresolved.</text>
 </svg>

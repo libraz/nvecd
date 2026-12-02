@@ -126,7 +126,7 @@ class HttpInfoParityTest : public ::testing::Test {
     return {};
   }
 
-  /// "key: value" lines of the INFO section headed @p header; a "replicaN:..." line is keyed "replicaN".
+  /// "key: value" lines of the INFO section headed @p header; a "replicaN: ..." line is keyed "replicaN".
   static std::map<std::string, std::string> InfoSection(const std::string& info, const std::string& header) {
     std::map<std::string, std::string> fields;
     std::istringstream lines(info);
@@ -140,14 +140,9 @@ class HttpInfoParityTest : public ::testing::Test {
       if (!inside) {
         continue;
       }
-      auto sep = line.find(": ");
-      size_t value_at = sep + 2;
-      if (sep == std::string::npos) {
-        sep = line.find(':');
-        value_at = sep + 1;
-      }
+      const auto sep = line.find(": ");
       if (sep != std::string::npos) {
-        fields[line.substr(0, sep)] = line.substr(value_at);
+        fields[line.substr(0, sep)] = line.substr(sep + 2);
       }
     }
     return fields;

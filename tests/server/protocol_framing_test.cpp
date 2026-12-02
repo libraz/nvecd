@@ -328,7 +328,7 @@ TEST_F(ReplyFramingTest, MultiLineRepliesOpenWithAHeaderAndEndWithEnd) {
       {"INFO", "INFO"},
       {"DUMP INFO snap.nvec", "DUMP_INFO"},
       {"DUMP STATUS", "DUMP_STATUS"},
-      {"REPLICATION STATUS", "REPLICATION"},
+      {"REPLICATION STATUS", "REPLICATION_STATUS"},
       {"CONFIG SHOW logging.level", ""},
       {"CONFIG HELP", ""},
   };

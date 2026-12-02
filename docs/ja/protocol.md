@@ -60,7 +60,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 | `OK INFO` | `key: value` の行をまとめたセクション | `INFO` |
 | `OK DUMP_INFO <filepath>` | `key: value` の行 | `DUMP INFO` |
 | `OK DUMP_STATUS` | `key: value` の行 | `DUMP STATUS` |
-| `OK REPLICATION` | `key: value` の行 | `REPLICATION STATUS` |
+| `OK REPLICATION_STATUS` | `key: value` の行 | `REPLICATION STATUS` |
 | `+OK` | ヘルプ、設定、検証結果のテキスト | `CONFIG HELP`、`CONFIG SHOW`、`CONFIG VERIFY` |
 
 それ以外の応答はすべてちょうど 1 行です。
@@ -73,7 +73,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 | `OK DEBUG_ON`、`OK DEBUG_OFF` | `DEBUG` |
 | `OK CACHE_CLEARED`、`OK CACHE_ENABLED`、`OK CACHE_DISABLED` | `CACHE CLEAR`、`CACHE ENABLE`、`CACHE DISABLE` |
 | `OK DUMP_SAVED <filepath>`、`OK DUMP_SAVE_STARTED <filepath>`、`OK DUMP_LOADED <filepath>`、`OK DUMP_VERIFIED <filepath>` | `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY` |
-| `OK FOLLOW ...`、`OK PROMOTE ...`、`OK HANDOVER ...` | `REPLICATION FOLLOW`、`REPLICATION PROMOTE`、`REPLICATION HANDOVER` |
+| `OK REPLICATION_FOLLOWING ...`、`OK REPLICATION_PROMOTED ...`、`OK REPLICATION_HANDED_OVER ...` | `REPLICATION FOLLOW`、`REPLICATION PROMOTE`、`REPLICATION HANDOVER` |
 | `ERROR <TOKEN> <text>` | すべての失敗 |
 
 したがってクライアントは、送ったコマンドも接続の `DEBUG` 状態も知らずに応答の終わりを見つけられます。
@@ -880,14 +880,14 @@ REPLICATION HANDOVER <host> <port> <timeout_ms>
 
 | サブコマンド | 応答 |
 |---|---|
-| `STATUS` | `OK REPLICATION` の後に、`INFO` で説明する `# Replication` セクションと `END` |
-| `FOLLOW <host> <port> [DISCARD]` | `OK FOLLOW source=<host>:<port> mode=<continue\|fullsync>`。ノードは、レプリケーションのリスナーが `<host>:<port>` にあるプライマリのレプリカになる |
-| `PROMOTE [FORCE]` | `OK PROMOTE history=<id> first_seq=<n>`。レプリカが新しい履歴のプライマリになる |
-| `HANDOVER <host> <port> <timeout_ms>` | `OK HANDOVER final_seq=<n> primary=<host>:<port>`。このノードが新しいプライマリのバージョンをフォローできないときは末尾に ` follow=version-blocked` が付く |
+| `STATUS` | `OK REPLICATION_STATUS` の後に、`INFO` で説明する `# Replication` セクションと `END` |
+| `FOLLOW <host> <port> [DISCARD]` | `OK REPLICATION_FOLLOWING source=<host>:<port> sync=<continue\|fullsync>`。ノードは、レプリケーションのリスナーが `<host>:<port>` にあるプライマリのレプリカになる |
+| `PROMOTE [FORCE]` | `OK REPLICATION_PROMOTED replication_history_id=<id> first_sequence=<n>`。レプリカが新しい履歴のプライマリになる |
+| `HANDOVER <host> <port> <timeout_ms>` | `OK REPLICATION_HANDED_OVER final_sequence=<n> primary=<host>:<port> follow_blocked=<true\|false>`。`follow_blocked` は必ず付き、このノードが新しいプライマリのバージョンをフォローできないときに `true` になる（ハンドオーバー自体は成功している） |
 
 `<host>` は空白を含まない 1 から 255 バイトの印字可能な ASCII、`<port>` は 1 から 65535 の 10 進数、`<timeout_ms>` は 1 から 600000 の 10 進数で、他の何より先に検査し、それぞれ `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`、`Invalid port: <v> (must be 1 to 65535)`、`Invalid timeout_ms: <v> (must be 1 to 600000)` で拒否します。`DISCARD` や `FORCE` を置くべき位置に別の語があると `Invalid REPLICATION FOLLOW option: <t>` または `Invalid REPLICATION PROMOTE option: <t>` で、余分な引数はそのサブコマンド固有の引数の個数の文言で拒否されます。`DISCARD` と `FORCE` は大文字小文字を区別しません。`STATUS` は読み取りコマンドで、残りの 3 つは管理コマンドです。
 
-`wal.enabled` と `wal.include_vectors` が有効でないノードは、すべてのサブコマンドに `ERROR CONFLICT replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR CONFLICT role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
+`wal.enabled` と `wal.include_vectors` が有効でないノードは、`STATUS` にはリンクも `replica<N>:` の行も無いプライマリを返し、`FOLLOW`、`PROMOTE`、`HANDOVER` には `ERROR CONFLICT replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR CONFLICT role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
 
 ### `CACHE`
 
@@ -1189,7 +1189,7 @@ END
 | `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)` | 空、255 バイト超、または印字可能な ASCII 以外のバイトを含む `REPLICATION FOLLOW`・`HANDOVER` のホスト |
 | `Invalid port: <v> (must be 1 to 65535)` | 1 から 65535 の 10 進数でないポート |
 | `Invalid timeout_ms: <v> (must be 1 to 600000)` | 1 から 600000 の 10 進数でない `REPLICATION HANDOVER` のタイムアウト |
-| `replication is not enabled` | `wal.enabled` と `wal.include_vectors` が有効でないサーバーでの `REPLICATION` コマンド |
+| `replication is not enabled` | `wal.enabled` と `wal.include_vectors` が有効でないサーバーでの `REPLICATION FOLLOW`、`PROMOTE`、`HANDOVER` |
 | `role change in progress` | 別の `REPLICATION` コマンドの実行中に送った `REPLICATION` コマンド |
 | `cannot change role: <reason>` | 耐久性の失敗を確定している（`durability failed`）、`lock` モードで保存している（`snapshot in progress`）、プライマリとしてスナップショットを読み込んでいる（`loading`）ために拒否された `FOLLOW`・`PROMOTE`・`HANDOVER`、または状態ファイルを書けなかった `FOLLOW` |
 | `cannot connect: <detail>` | `FOLLOW` がプライマリのレプリケーション用リスナーに届かなかった |

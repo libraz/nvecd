@@ -32,12 +32,12 @@ inline constexpr std::string_view kReplyCacheStats = "CACHE_STATS";
 inline constexpr std::string_view kReplyInfo = "INFO";
 inline constexpr std::string_view kReplyDumpInfo = "DUMP_INFO";
 inline constexpr std::string_view kReplyDumpStatus = "DUMP_STATUS";
-inline constexpr std::string_view kReplyReplication = "REPLICATION";
+inline constexpr std::string_view kReplyReplicationStatus = "REPLICATION_STATUS";
 
 /// Words whose "OK <WORD>" first line opens a reply that ends at kEndLine.
 inline constexpr std::array<std::string_view, 8> kMultiLineReplyWords = {
     kReplyResults, kReplyVariables, kReplyCtxget,     kReplyCacheStats,
-    kReplyInfo,    kReplyDumpInfo,  kReplyDumpStatus, kReplyReplication,
+    kReplyInfo,    kReplyDumpInfo,  kReplyDumpStatus, kReplyReplicationStatus,
 };
 
 /// The word of a success reply's first line ("OK <WORD> ..."), or empty for any other line.

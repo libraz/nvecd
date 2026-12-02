@@ -4,8 +4,8 @@
  *
  * Defaults: no replication listener, no replication state file, no WAL kept
  * past a checkpoint, no memory guard, and the existing replies and HTTP status
- * codes unchanged. Without WAL every REPLICATION command is refused as not
- * enabled.
+ * codes unchanged. Without replication, REPLICATION STATUS reports a primary
+ * with no link and FOLLOW, PROMOTE and HANDOVER are refused as not enabled.
  */
 
 #include <gtest/gtest.h>
@@ -154,14 +154,17 @@ TEST_F(DefaultConfigTest, DefaultServerKeepsExistingRepliesAndHttpStatuses) {
   EXPECT_EQ(HttpPost(node, "/sim", R"({"id":"item3","top_k":5,"mode":"vectors"})").status, 200);
 }
 
-TEST_F(DefaultConfigTest, ServerWithoutWalAnswersEveryReplicationCommandWithNotEnabled) {
+TEST_F(DefaultConfigTest, ServerWithoutWalReportsStatusAndRefusesRoleChangesAsNotEnabled) {
   const size_t node = AddDefaultNode();
   Node(node).config.wal = config::WalConfig{};
   Node(node).config.wal.dir = Node(node).wal_dir.string();
   ASSERT_TRUE(StartNode(node));
 
   constexpr const char* kNotEnabled = "ERROR CONFLICT replication is not enabled\r\n";
-  EXPECT_EQ(Send(node, "REPLICATION STATUS"), kNotEnabled);
+  const std::string status = Send(node, "REPLICATION STATUS");
+  EXPECT_EQ(status.rfind("OK REPLICATION_STATUS\r\n", 0), 0U) << status;
+  EXPECT_NE(status.find("role: primary"), std::string::npos) << status;
+  EXPECT_NE(status.find("replication_link_state: none"), std::string::npos) << status;
   EXPECT_EQ(Send(node, "REPLICATION FOLLOW 127.0.0.1 11019"), kNotEnabled);
   EXPECT_EQ(Send(node, "REPLICATION PROMOTE"), kNotEnabled);
   EXPECT_EQ(Send(node, "REPLICATION HANDOVER 127.0.0.1 11019 5000"), kNotEnabled);

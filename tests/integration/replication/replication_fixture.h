@@ -87,7 +87,7 @@ inline std::map<std::string, std::string> ParseKeyValueSection(const std::string
     }
     const size_t colon = line.find(':');
     if (colon == std::string::npos || line.find(' ') < colon) {
-      continue;  // Status line ("OK REPLICATION") or END
+      continue;  // Status line ("OK REPLICATION_STATUS") or END
     }
     std::string value = line.substr(colon + 1);
     if (!value.empty() && value.front() == ' ') {
@@ -233,7 +233,7 @@ class ReplicationFixture : public ::testing::Test {
       return ok;
     }
     const std::string reply = Follow(replica, primary);
-    if (reply.rfind("OK FOLLOW", 0) != 0) {
+    if (reply.rfind("OK REPLICATION_FOLLOWING", 0) != 0) {
       return ::testing::AssertionFailure() << "REPLICATION FOLLOW failed: " << reply;
     }
     if (auto ok = WaitForLinkState(replica, "streaming"); !ok) {

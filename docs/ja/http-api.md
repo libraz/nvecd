@@ -64,6 +64,8 @@ network:
 
 この表にないパス、および登録済みのパスに誤ったメソッドで到達した場合は `404` を返します。
 
+レプリケーションのルートのリクエストボディと応答オブジェクトは、[replication.md の HTTP の節](./replication.md#http)で説明します。
+
 各ルートは自分がどの TCP コマンドの HTTP 形であるかを宣言し、その 1 つの宣言が権限とリクエストの計上先カウンタの両方を決めます。そのため 2 つの面がどちらの点でも食い違うことはありません。コマンドのルートへのリクエストがルーティング前に `403` や `429` で拒否された場合も、そのルートのグループで失敗したコマンド 1 件として計上されます。表にないパスと、ヘルスチェックおよびメトリクスのエンドポイントはコマンドではないので計上されません。
 
 ## 認証
@@ -110,7 +112,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `401` | 対象ルートで資格情報がない（`NOAUTH`）、または誤っている（`WRONGPASS`）。`WWW-Authenticate: Bearer realm="nvecd"` が付く |
 | `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
 | `404` | 未知のルートまたはメソッド、スナップショットや設定ファイルが見つからない。未知のアイテムやコンテキストの検索は `200` と空の結果を返します |
-| `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`） |
+| `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`。follow、promote、handover のみ） |
 | `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `413` | リクエストボディが `performance.max_query_length` より大きい |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |

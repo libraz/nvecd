@@ -4017,19 +4017,28 @@ std::string HttpErrorCode(const httplib::Result& res) {
   return res ? json::parse(res->body).value("code", "") : "<no response>";
 }
 
-TEST_F(HttpServerTest, ReplicationRoutesWithoutAManagerAnswerNotEnabledLikeTcp) {
+TEST_F(HttpServerTest, ReplicationRoutesWithoutAManagerReportStatusAndRefuseRoleChangesLikeTcp) {
   handler_ctx_.replication = nullptr;
-  const std::string tcp_text = server::handlers::HandleReplicationStatus(handler_ctx_).error().message();
-  EXPECT_EQ(tcp_text, "replication is not enabled");
+  const std::string tcp_text = "replication is not enabled";
+  const auto tcp_follow = server::handlers::HandleReplicationFollow(handler_ctx_, "db1", "7000", false);
+  ASSERT_FALSE(tcp_follow.has_value());
+  EXPECT_EQ(tcp_follow.error().message(), tcp_text);
 
-  EXPECT_EQ(HttpError(client_->Get("/replication/status")), std::make_pair(409, tcp_text));
+  auto status = client_->Get("/replication/status");
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->status, 200);
+  auto status_body = json::parse(status->body);
+  EXPECT_EQ(status_body["role"], "primary");
+  EXPECT_EQ(status_body["replication_link_state"], "none");
+  EXPECT_EQ(status_body["replicas"], json::array());
   EXPECT_EQ(HttpError(client_->Post("/replication/follow", R"({"host":"db1","port":7000})", "application/json")),
             std::make_pair(409, tcp_text));
   EXPECT_EQ(HttpError(client_->Post("/replication/promote", "{}", "application/json")), std::make_pair(409, tcp_text));
   EXPECT_EQ(HttpError(client_->Post("/replication/handover", R"({"host":"db1","port":7000,"timeout_ms":1000})",
                                     "application/json")),
             std::make_pair(409, tcp_text));
-  EXPECT_EQ(HttpErrorCode(client_->Get("/replication/status")), "CONFLICT");
+  EXPECT_EQ(HttpErrorCode(client_->Post("/replication/follow", R"({"host":"db1","port":7000})", "application/json")),
+            "CONFLICT");
   EXPECT_EQ(HttpErrorCode(client_->Post("/replication/promote", "{}", "application/json")), "CONFLICT");
 }
 
@@ -4055,7 +4064,8 @@ TEST_F(HttpServerTest, ReplicationRoutesReturnTheSuccessShapes) {
       client_->Post("/replication/follow", R"({"host":"db1","port":7000,"discard":true})", "application/json");
   ASSERT_TRUE(follow);
   EXPECT_EQ(follow->status, 200);
-  EXPECT_EQ(json::parse(follow->body), (json{{"status", "ok"}, {"source", "db1:7000"}, {"mode", "continue"}}));
+  EXPECT_EQ(json::parse(follow->body),
+            (json{{"status", "ok"}, {"source", {{"host", "db1"}, {"port", 7000}}}, {"sync", "continue"}}));
 
   control.result = {};
   control.result.detail = "00112233445566778899aabbccddeeff";
@@ -4063,8 +4073,9 @@ TEST_F(HttpServerTest, ReplicationRoutesReturnTheSuccessShapes) {
   auto promote = client_->Post("/replication/promote", R"({"force":true})", "application/json");
   ASSERT_TRUE(promote);
   EXPECT_EQ(promote->status, 200);
-  EXPECT_EQ(json::parse(promote->body),
-            (json{{"status", "ok"}, {"history", "00112233445566778899aabbccddeeff"}, {"first_seq", 12}}));
+  EXPECT_EQ(
+      json::parse(promote->body),
+      (json{{"status", "ok"}, {"replication_history_id", "00112233445566778899aabbccddeeff"}, {"first_sequence", 12}}));
 
   control.result = {};
   control.result.sequence = 40;
@@ -4074,9 +4085,9 @@ TEST_F(HttpServerTest, ReplicationRoutesReturnTheSuccessShapes) {
   ASSERT_TRUE(handover);
   EXPECT_EQ(handover->status, 200);
   auto handover_body = json::parse(handover->body);
-  EXPECT_EQ(handover_body["final_seq"], 40);
-  EXPECT_EQ(handover_body["primary"], "db2:7001");
-  EXPECT_EQ(handover_body["follow"], "version-blocked");
+  EXPECT_EQ(handover_body["final_sequence"], 40);
+  EXPECT_EQ(handover_body["primary"], (json{{"host", "db2"}, {"port", 7001}}));
+  EXPECT_EQ(handover_body["follow_blocked"], true);
 
   const std::vector<std::string> expected_calls = {"follow db1 7000 discard", "promote force",
                                                    "handover db2 7001 5000"};

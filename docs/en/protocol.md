@@ -60,7 +60,7 @@ A response is framed by its first line alone. A reply whose first line is listed
 | `OK INFO` | sections of `key: value` lines | `INFO` |
 | `OK DUMP_INFO <filepath>` | `key: value` lines | `DUMP INFO` |
 | `OK DUMP_STATUS` | `key: value` lines | `DUMP STATUS` |
-| `OK REPLICATION` | `key: value` lines | `REPLICATION STATUS` |
+| `OK REPLICATION_STATUS` | `key: value` lines | `REPLICATION STATUS` |
 | `+OK` | help text, configuration or verification result | `CONFIG HELP`, `CONFIG SHOW`, `CONFIG VERIFY` |
 
 Every other reply is exactly one line:
@@ -73,7 +73,7 @@ Every other reply is exactly one line:
 | `OK DEBUG_ON`, `OK DEBUG_OFF` | `DEBUG` |
 | `OK CACHE_CLEARED`, `OK CACHE_ENABLED`, `OK CACHE_DISABLED` | `CACHE CLEAR`, `CACHE ENABLE`, `CACHE DISABLE` |
 | `OK DUMP_SAVED <filepath>`, `OK DUMP_SAVE_STARTED <filepath>`, `OK DUMP_LOADED <filepath>`, `OK DUMP_VERIFIED <filepath>` | `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY` |
-| `OK FOLLOW ...`, `OK PROMOTE ...`, `OK HANDOVER ...` | `REPLICATION FOLLOW`, `REPLICATION PROMOTE`, `REPLICATION HANDOVER` |
+| `OK REPLICATION_FOLLOWING ...`, `OK REPLICATION_PROMOTED ...`, `OK REPLICATION_HANDED_OVER ...` | `REPLICATION FOLLOW`, `REPLICATION PROMOTE`, `REPLICATION HANDOVER` |
 | `ERROR <TOKEN> <text>` | any failure |
 
 A client therefore needs neither the command it sent nor the connection's `DEBUG` state to find the end of a reply.
@@ -880,14 +880,14 @@ Controls this node's role in a primary and replica set. [replication.md](./repli
 
 | Subcommand | Reply |
 |---|---|
-| `STATUS` | `OK REPLICATION`, then the `# Replication` section described under `INFO`, then `END` |
-| `FOLLOW <host> <port> [DISCARD]` | `OK FOLLOW source=<host>:<port> mode=<continue\|fullsync>`; the node becomes a replica of the primary whose replication listener is at `<host>:<port>` |
-| `PROMOTE [FORCE]` | `OK PROMOTE history=<id> first_seq=<n>`; the replica becomes a primary on a new history |
-| `HANDOVER <host> <port> <timeout_ms>` | `OK HANDOVER final_seq=<n> primary=<host>:<port>`, with ` follow=version-blocked` appended when this node cannot follow the new primary's version |
+| `STATUS` | `OK REPLICATION_STATUS`, then the `# Replication` section described under `INFO`, then `END` |
+| `FOLLOW <host> <port> [DISCARD]` | `OK REPLICATION_FOLLOWING source=<host>:<port> sync=<continue\|fullsync>`; the node becomes a replica of the primary whose replication listener is at `<host>:<port>` |
+| `PROMOTE [FORCE]` | `OK REPLICATION_PROMOTED replication_history_id=<id> first_sequence=<n>`; the replica becomes a primary on a new history |
+| `HANDOVER <host> <port> <timeout_ms>` | `OK REPLICATION_HANDED_OVER final_sequence=<n> primary=<host>:<port> follow_blocked=<true\|false>`; `follow_blocked` is always present and is `true` when this node cannot follow the new primary's version, the handover itself having succeeded |
 
 `<host>` is 1 to 255 printable ASCII bytes without spaces, `<port>` a decimal from 1 to 65535, and `<timeout_ms>` a decimal from 1 to 600000; these are checked before anything else and are refused as `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`, `Invalid port: <v> (must be 1 to 65535)` and `Invalid timeout_ms: <v> (must be 1 to 600000)`. A word other than `DISCARD` or `FORCE` where one belongs is `Invalid REPLICATION FOLLOW option: <t>` or `Invalid REPLICATION PROMOTE option: <t>`, and an extra argument is refused by the subcommand's own arity text. `DISCARD` and `FORCE` are case-insensitive. `STATUS` is a read command; the other three are admin commands.
 
-A node without `wal.enabled` and `wal.include_vectors` answers every subcommand with `ERROR CONFLICT replication is not enabled`. A second role change while one is running is refused with `ERROR CONFLICT role change in progress`. The other refusals are listed under [Error responses](#error-responses).
+A node without `wal.enabled` and `wal.include_vectors` answers `STATUS` with a primary that has no link and no `replica<N>:` lines, and answers `FOLLOW`, `PROMOTE` and `HANDOVER` with `ERROR CONFLICT replication is not enabled`. A second role change while one is running is refused with `ERROR CONFLICT role change in progress`. The other refusals are listed under [Error responses](#error-responses).
 
 ### `CACHE`
 
@@ -1189,7 +1189,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)` | `REPLICATION FOLLOW` or `HANDOVER` host that is empty, longer than 255 bytes, or holds a byte outside printable ASCII |
 | `Invalid port: <v> (must be 1 to 65535)` | port that is not a decimal from 1 to 65535 |
 | `Invalid timeout_ms: <v> (must be 1 to 600000)` | `REPLICATION HANDOVER` timeout that is not a decimal from 1 to 600000 |
-| `replication is not enabled` | any `REPLICATION` command on a server without `wal.enabled` and `wal.include_vectors` |
+| `replication is not enabled` | `REPLICATION FOLLOW`, `PROMOTE` or `HANDOVER` on a server without `wal.enabled` and `wal.include_vectors` |
 | `role change in progress` | a `REPLICATION` command while another one is running |
 | `cannot change role: <reason>` | `FOLLOW`, `PROMOTE` or `HANDOVER` refused because the server has latched a durability failure (`durability failed`), is in a lock-mode save (`snapshot in progress`) or is loading a snapshot as a primary (`loading`), or because `FOLLOW` could not write the state file |
 | `cannot connect: <detail>` | `FOLLOW` could not reach the primary's replication listener |
