@@ -20,7 +20,27 @@
 #error "HeapBytesInUse() needs glibc or macOS"
 #endif
 
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+#define NVECD_TEST_SANITIZED_HEAP 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
+#define NVECD_TEST_SANITIZED_HEAP 1
+#endif
+#endif
+
 namespace nvecd::test {
+
+/// False in a sanitizer build, whose allocator bypasses the system heap HeapBytesInUse() reads.
+constexpr bool HeapProbeMeasuresThisBuild() {
+#if defined(NVECD_TEST_SANITIZED_HEAP)
+  return false;
+#else
+  return true;
+#endif
+}
+
+/// Reason a heap-growth test gives when it skips itself.
+inline constexpr const char* kHeapProbeSkipReason = "the sanitizer allocator bypasses the heap HeapBytesInUse() reads";
 
 /// Bytes currently allocated through malloc across every arena or zone.
 inline size_t HeapBytesInUse() {

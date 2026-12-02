@@ -207,6 +207,9 @@ TEST(ItemIdTableTest, RandomOperationsMatchReferenceCounts) {
 }
 
 TEST(ItemIdTableTest, MemoryUsageMatchesHeapGrowth) {
+  if (!test::HeapProbeMeasuresThisBuild()) {
+    GTEST_SKIP() << test::kHeapProbeSkipReason;
+  }
   constexpr uint32_t kCount = 20'000;
   ItemIdTable table;
   std::vector<std::string> names;

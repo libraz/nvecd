@@ -204,6 +204,9 @@ TEST(FlatU32MapTest, MovableValuesSurviveRehashAndErase) {
 }
 
 TEST(FlatU32MapTest, MemoryUsageMatchesHeapGrowth) {
+  if (!test::HeapProbeMeasuresThisBuild()) {
+    GTEST_SKIP() << test::kHeapProbeSkipReason;
+  }
   constexpr size_t kMaps = 2000;
   constexpr uint32_t kEntries = 40;
   const size_t before = test::HeapBytesInUse();

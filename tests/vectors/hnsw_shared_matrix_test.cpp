@@ -153,6 +153,9 @@ class HnswSharedMatrixTest : public ::testing::Test {
 // ---------------------------------------------------------------------------
 
 TEST_F(HnswSharedMatrixTest, IndexHeapStaysWellBelowTheMatrixItReads) {
+  if (!test::HeapProbeMeasuresThisBuild()) {
+    GTEST_SKIP() << test::kHeapProbeSkipReason;
+  }
   constexpr size_t kDim = 768;
   constexpr size_t kCount = 10'000;
   constexpr size_t kOverwrites = 2'000;

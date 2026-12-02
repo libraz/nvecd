@@ -78,6 +78,9 @@ void ExpectReferencesBalanced(const CoOccurrenceIndex& index) {
 // ============================================================================
 
 TEST(CoOccurrenceMemoryTest, DirectedEdgeCostsAtMostFortyBytes) {
+  if (!test::HeapProbeMeasuresThisBuild()) {
+    GTEST_SKIP() << test::kHeapProbeSkipReason;
+  }
   constexpr uint32_t kItems = 10000;
   // Each item links to the next 16, so every item ends with 32 neighbours.
   constexpr uint32_t kHalfDegree = 16;

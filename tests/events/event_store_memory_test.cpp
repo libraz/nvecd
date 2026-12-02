@@ -77,6 +77,9 @@ void ExpectReferencesMatchStates(const EventStore& store, const char* where) {
 // ============================================================================
 
 TEST(EventStoreMemoryTest, StatesCostAtMostFortyBytesEach) {
+  if (!test::HeapProbeMeasuresThisBuild()) {
+    GTEST_SKIP() << test::kHeapProbeSkipReason;
+  }
   constexpr size_t kContexts = 10000;
   constexpr size_t kStatesPerContext = 50;
   constexpr size_t kItemPool = 1000;
