@@ -65,7 +65,6 @@ ERROR_CODES_WITHOUT_CONSTRUCTOR = (
     "kStorageDecompressionFailed",
     "kStorageDocIdExhausted",
     "kStorageFileNotFound",
-    "kStorageReadError",
     "kStorageSnapshotBuildFailed",
     "kStorageVersionMismatch",
     "kSuccess",
@@ -166,6 +165,10 @@ PENDING_WIRE_MESSAGES = (
     "invalid timeout_ms",
     "invalid host",
     "unknown option",
+    "REPLICATION requires subcommand: STATUS|FOLLOW|PROMOTE|HANDOVER",
+    "Unknown REPLICATION subcommand: <>",
+    "REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]",
+    "REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>",
     # SET of a runtime-changeable size.
     "<> must be between 0 and <>",
 )
