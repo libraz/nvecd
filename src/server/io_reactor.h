@@ -104,6 +104,7 @@ class IoReactor {
 
   void EventLoop();
   void ReapIdleConnections();
+  void SetInterest(int fd, uint8_t bit, bool enabled, const char* action);
   std::shared_ptr<ReactorConnection> Find(reactor::RegistrationToken token, int fd) const;
 
   ReactorConfig config_;

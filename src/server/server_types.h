@@ -60,6 +60,9 @@ class Control;
 
 namespace nvecd::server {
 
+/// client_ip of a Unix-domain-socket peer, which has no IP address.
+inline constexpr std::string_view kUnixPeer = "unix";
+
 // Default constants
 constexpr uint16_t kDefaultPort = 11017;       // nvecd default port
 constexpr int kDefaultMaxConnections = 10000;  // Maximum concurrent connections

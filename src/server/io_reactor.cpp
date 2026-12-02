@@ -137,34 +137,28 @@ void IoReactor::Unregister(int fd, const ReactorConnection* expected_owner) {
     close_callback(fd);
 }
 
-void IoReactor::ArmWrite(int fd) {
+void IoReactor::SetInterest(int fd, uint8_t bit, bool enabled, const char* action) {
   std::lock_guard<std::mutex> lock(connections_mutex_);
   const auto found = connections_.find(fd);
   if (found == connections_.end() || !running_.load(std::memory_order_acquire))
     return;
-  const uint8_t wanted = found->second.interest | reactor::event::kWritable;
+  const uint8_t wanted = enabled ? static_cast<uint8_t>(found->second.interest | bit)
+                                 : static_cast<uint8_t>(found->second.interest & static_cast<uint8_t>(~bit));
   if (wanted == found->second.interest)
     return;
   auto result = multiplexer_->Modify(fd, wanted, found->second.token);
   if (result)
     found->second.interest = wanted;
   else
-    spdlog::warn("I/O reactor failed to arm write for fd {}: {}", fd, result.error().message());
+    spdlog::warn("I/O reactor failed to {} for fd {}: {}", action, fd, result.error().message());
+}
+
+void IoReactor::ArmWrite(int fd) {
+  SetInterest(fd, reactor::event::kWritable, true, "arm write");
 }
 
 void IoReactor::DisarmWrite(int fd) {
-  std::lock_guard<std::mutex> lock(connections_mutex_);
-  const auto found = connections_.find(fd);
-  if (found == connections_.end() || !running_.load(std::memory_order_acquire))
-    return;
-  const uint8_t wanted = found->second.interest & static_cast<uint8_t>(~reactor::event::kWritable);
-  if (wanted == found->second.interest)
-    return;
-  auto result = multiplexer_->Modify(fd, wanted, found->second.token);
-  if (result)
-    found->second.interest = wanted;
-  else
-    spdlog::warn("I/O reactor failed to disarm write for fd {}: {}", fd, result.error().message());
+  SetInterest(fd, reactor::event::kWritable, false, "disarm write");
 }
 
 void IoReactor::DisarmRead(int fd) {
@@ -172,19 +166,7 @@ void IoReactor::DisarmRead(int fd) {
 }
 
 void IoReactor::SetReadEnabled(int fd, bool enabled) {
-  std::lock_guard<std::mutex> lock(connections_mutex_);
-  const auto found = connections_.find(fd);
-  if (found == connections_.end() || !running_.load(std::memory_order_acquire))
-    return;
-  const uint8_t wanted = enabled ? static_cast<uint8_t>(found->second.interest | reactor::event::kReadable)
-                                 : static_cast<uint8_t>(found->second.interest & ~reactor::event::kReadable);
-  if (wanted == found->second.interest)
-    return;
-  auto result = multiplexer_->Modify(fd, wanted, found->second.token);
-  if (result)
-    found->second.interest = wanted;
-  else
-    spdlog::warn("I/O reactor failed to update read interest for fd {}: {}", fd, result.error().message());
+  SetInterest(fd, reactor::event::kReadable, enabled, "update read interest");
 }
 
 void IoReactor::SetCloseCallback(std::function<void(int)> callback) {
@@ -213,7 +195,7 @@ std::shared_ptr<ReactorConnection> IoReactor::Find(reactor::RegistrationToken to
 
 void IoReactor::EventLoop() {
   std::vector<reactor::ReadyEvent> ready;
-  ready.reserve(64);
+  ready.reserve(reactor::kInitialEventCapacity);
   while (running_.load(std::memory_order_acquire)) {
     auto result = multiplexer_->Poll(config_.poll_timeout_ms, ready);
     if (!result) {
@@ -230,7 +212,7 @@ void IoReactor::EventLoop() {
       if (keep && (event.events & reactor::event::kWritable) != 0U)
         keep = connection->OnWritable();
       if (keep && (event.events & reactor::event::kError) != 0U) {
-        keep = connection->OnError();
+        keep = false;
       }
       if (!keep)
         Unregister(connection->Fd(), connection.get());
@@ -244,8 +226,6 @@ void IoReactor::EventLoop() {
 }
 
 void IoReactor::ReapIdleConnections() {
-  if (config_.idle_timeout_sec <= 0 && config_.initial_read_timeout_sec <= 0)
-    return;
   const auto now = std::chrono::steady_clock::now();
   const auto cutoff = now - std::chrono::seconds(config_.idle_timeout_sec);
   std::vector<std::pair<int, std::shared_ptr<ReactorConnection>>> stale;

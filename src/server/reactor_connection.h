@@ -47,7 +47,6 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   int Fd() const { return fd_.Get(); }
   bool OnReadable();
   bool OnWritable();
-  bool OnError();
   std::chrono::steady_clock::time_point LastActive() const;
   std::chrono::steady_clock::time_point CreatedAt() const;
   bool HasReceivedFrame() const { return received_frame_.load(std::memory_order_acquire); }

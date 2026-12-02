@@ -452,23 +452,15 @@ void ConnectionAcceptor::AcceptLoop() {
       struct sockaddr_un client_addr_un {};
       socklen_t client_len_un = sizeof(client_addr_un);
       client_fd = accept(listen_fd, ToSockaddrUn(&client_addr_un), &client_len_un);
-      client_ip = "unix";  // UDS connections have no IP
+      client_ip = kUnixPeer;
     } else {
       struct sockaddr_in client_addr = {};
       socklen_t client_len = sizeof(client_addr);
       client_fd = accept(listen_fd, ToSockaddr(&client_addr), &client_len);
 
       // Convert client IP to string for ACL checks
-      // C-style array required by POSIX inet_ntop API
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-      char ip_buffer[INET_ADDRSTRLEN] = {};
-      // Array-to-pointer decay required by POSIX inet_ntop API
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-      if (inet_ntop(AF_INET, &client_addr.sin_addr, ip_buffer, sizeof(ip_buffer)) != nullptr) {
-        // Array-to-pointer decay required by std::string::assign
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-        client_ip.assign(ip_buffer);
-      } else {
+      client_ip = nvecd::utils::IPv4ToString(ntohl(client_addr.sin_addr.s_addr));
+      if (client_ip.empty()) {
         nvecd::utils::StructuredLog().Event("server_warning").Field("type", "client_address_parse_failed").Warn();
       }
     }
@@ -532,7 +524,7 @@ void ConnectionAcceptor::AcceptLoop() {
     }
 
     // Per-IP connection limit check
-    if (config_.max_connections_per_ip > 0 && !client_ip.empty() && client_ip != "unix") {
+    if (config_.max_connections_per_ip > 0 && !client_ip.empty() && client_ip != kUnixPeer) {
       std::lock_guard<std::mutex> lock(fds_mutex_);
       auto it = per_ip_connections_.find(client_ip);
       if (it != per_ip_connections_.end() && it->second >= config_.max_connections_per_ip) {
@@ -568,7 +560,7 @@ void ConnectionAcceptor::AcceptLoop() {
       std::lock_guard<std::mutex> lock(fds_mutex_);
       active_fds_.insert(client_fd);
       slot.Commit();
-      if (!client_ip.empty() && client_ip != "unix") {
+      if (!client_ip.empty() && client_ip != kUnixPeer) {
         per_ip_connections_[client_ip]++;
         fd_to_ip_[client_fd] = client_ip;
       }

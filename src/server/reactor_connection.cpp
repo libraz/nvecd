@@ -42,19 +42,16 @@ ReactorConnection::ReactorConnection(utils::FDGuard fd, IoReactor* reactor, Thre
       thread_pool_(thread_pool),
       config_(config),
       processor_(std::move(processor)) {
-  if (reactor_ != nullptr)
-    memory_budget_ = reactor_->MemoryBudget();
+  memory_budget_ = reactor_->MemoryBudget();
   context_.client_fd = Fd();
   sockaddr_storage peer{};
   socklen_t peer_len = sizeof(peer);
   if (::getpeername(Fd(), reinterpret_cast<sockaddr*>(&peer), &peer_len) == 0) {
     if (peer.ss_family == AF_INET) {
       const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(&peer);
-      char address[INET_ADDRSTRLEN]{};
-      if (::inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address)) != nullptr)
-        context_.client_ip = address;
+      context_.client_ip = utils::IPv4ToString(ntohl(ipv4->sin_addr.s_addr));
     } else if (peer.ss_family == AF_UNIX) {
-      context_.client_ip = "unix";
+      context_.client_ip = kUnixPeer;
     }
   }
   const auto now = std::chrono::steady_clock::now();
@@ -246,10 +243,6 @@ bool ReactorConnection::OnWritable() {
     reactor_->DisarmWrite(Fd());
   }
   return !close_after_flush_.load(std::memory_order_acquire);
-}
-
-bool ReactorConnection::OnError() {
-  return false;
 }
 
 bool ReactorConnection::ScheduleDrain() {

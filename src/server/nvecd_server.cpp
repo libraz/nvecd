@@ -52,9 +52,8 @@ std::string PeerIpv4(int fd) {
   if (::getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &peer_len) != 0 || peer.ss_family != AF_INET) {
     return {};
   }
-  char address[INET_ADDRSTRLEN]{};
   const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(&peer);
-  return ::inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address)) != nullptr ? address : std::string();
+  return utils::IPv4ToString(ntohl(ipv4->sin_addr.s_addr));
 }
 }  // namespace
 
@@ -121,10 +120,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
   auto register_connection = [this](int client_fd) {
     IOConfig io_config;
-    io_config.recv_buffer_size = static_cast<size_t>(config_.perf.recv_buffer_size);
     io_config.max_query_length = static_cast<size_t>(config_.perf.max_query_length);
     io_config.max_accumulated_bytes = static_cast<size_t>(config_.perf.max_query_length) * 2;
-    io_config.recv_timeout_sec = config_.perf.connection_timeout_sec;
     // Increment before Register: the event loop may close a peer immediately
     // after registration and invoke the close callback on another thread.
     stats_.total_connections.fetch_add(1, std::memory_order_relaxed);
@@ -810,7 +807,7 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   }
 
   // Rate limit check
-  if (rate_limiter_ && !conn_ctx.client_ip.empty() && conn_ctx.client_ip != "unix") {
+  if (rate_limiter_ && !conn_ctx.client_ip.empty() && conn_ctx.client_ip != kUnixPeer) {
     if (!rate_limiter_->Allow(conn_ctx.client_ip)) {
       return dispatcher_->Refuse(request, "Rate limit exceeded");
     }

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -15,6 +16,10 @@
 namespace nvecd::server::reactor {
 
 using RegistrationToken = uint64_t;
+
+/// Readiness events fetched per poll: initial size, doubling up to the maximum.
+inline constexpr size_t kInitialEventCapacity = 64;
+inline constexpr size_t kMaxEventCapacity = 4096;
 
 namespace event {
 constexpr uint8_t kNone = 0;

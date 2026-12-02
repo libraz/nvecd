@@ -70,10 +70,8 @@ bool PeerClosed(int fd, int timeout_ms = 1000) {
 
 IOConfig TestIoConfig() {
   IOConfig config;
-  config.recv_buffer_size = 64;
   config.max_query_length = 64;
   config.max_accumulated_bytes = 256;
-  config.recv_timeout_sec = 0;
   return config;
 }
 
@@ -203,7 +201,6 @@ TEST(IoReactorTest, RequestOverTheConfiguredLimitIsRefusedWithoutReachingTheProc
   int sockets[2];
   ASSERT_EQ(MakeSocketPair(sockets), 0);
   IOConfig config = TestIoConfig();
-  config.recv_buffer_size = 32;
   config.max_query_length = 8;
   config.max_accumulated_bytes = 16;
   std::atomic<int> processor_calls{0};
@@ -306,7 +303,6 @@ TEST(IoReactorTest, PipelineOfLargeRequestsIsThrottledByQueuedBytes) {
   int sockets[2];
   ASSERT_EQ(MakeSocketPair(sockets), 0);
   IOConfig config = TestIoConfig();
-  config.recv_buffer_size = 4096;
   std::atomic<bool> release_processor{false};
   ASSERT_TRUE(reactor.Register(sockets[0], &pool, config, [&release_processor](const std::string&, ConnectionContext&) {
     while (!release_processor.load(std::memory_order_acquire))

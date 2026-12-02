@@ -29,6 +29,14 @@ utils::Expected<void, utils::Error> SyscallError(const char* operation) {
       utils::MakeError(utils::ErrorCode::kIOError, std::string(operation) + ": " + std::strerror(errno)));
 }
 
+/// Double @p events when a poll filled it, up to kMaxEventCapacity.
+template <typename T>
+void GrowIfFull(std::vector<T>& events, int count) {
+  if (static_cast<size_t>(count) == events.size() && events.size() < kMaxEventCapacity) {
+    events.resize(events.size() * 2);
+  }
+}
+
 #if defined(__linux__)
 class EpollMultiplexer final : public EventMultiplexer {
  public:
@@ -56,7 +64,7 @@ class EpollMultiplexer final : public EventMultiplexer {
     if (::epoll_ctl(fd_, EPOLL_CTL_ADD, wake_fd_, &event) != 0) {
       return SyscallError("epoll_ctl wake add");
     }
-    events_.resize(64);
+    events_.resize(kInitialEventCapacity);
     return {};
   }
 
@@ -102,9 +110,7 @@ class EpollMultiplexer final : public EventMultiplexer {
         flags |= event::kHangup;
       ready.push_back({-1, flags, item.data.u64});
     }
-    if (static_cast<size_t>(count) == events_.size() && events_.size() < 4096) {
-      events_.resize(events_.size() * 2);
-    }
+    GrowIfFull(events_, count);
     return {};
   }
 
@@ -155,7 +161,7 @@ class KqueueMultiplexer final : public EventMultiplexer {
     if (::kevent(fd_, &event, 1, nullptr, 0, nullptr) < 0) {
       return SyscallError("kevent wake add");
     }
-    events_.resize(64);
+    events_.resize(kInitialEventCapacity);
     return {};
   }
 
@@ -214,8 +220,7 @@ class KqueueMultiplexer final : public EventMultiplexer {
       ready.push_back({static_cast<int>(item.ident), flags,
                        static_cast<RegistrationToken>(reinterpret_cast<uintptr_t>(item.udata))});
     }
-    if (static_cast<size_t>(count) == events_.size() && events_.size() < 4096)
-      events_.resize(events_.size() * 2);
+    GrowIfFull(events_, count);
     return {};
   }
 

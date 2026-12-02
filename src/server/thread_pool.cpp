@@ -137,32 +137,26 @@ void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
         return;
       }
 
-      // Get next task
-      // Note: This check is technically redundant after the wait() condition,
-      // but kept for defensive programming and clarity
-      if (!state->tasks.empty()) {
-        state->active_workers++;  // Increment while holding lock to prevent premature shutdown detection
-        task = std::move(state->tasks.front());
-        state->tasks.pop();
-      }
+      // The wait predicate and the exit check above leave the queue non-empty.
+      state->active_workers++;  // Increment while holding lock to prevent premature shutdown detection
+      task = std::move(state->tasks.front());
+      state->tasks.pop();
     }
 
-    // Execute task (outside lock)
-    if (task) {
-      try {
-        task();
-      } catch (const std::exception& e) {
-        nvecd::utils::StructuredLog()
-            .Event("server_error")
-            .Field("type", "worker_thread_exception")
-            .Field("error", e.what())
-            .Error();
-      } catch (...) {
-        nvecd::utils::StructuredLog().Event("server_error").Field("type", "worker_thread_unknown_exception").Error();
-      }
-      state->active_workers--;  // Decrement after task completes
-      state->idle_condition.notify_all();
+    // Execute task (outside lock); Submit() never queues an empty task.
+    try {
+      task();
+    } catch (const std::exception& e) {
+      nvecd::utils::StructuredLog()
+          .Event("server_error")
+          .Field("type", "worker_thread_exception")
+          .Field("error", e.what())
+          .Error();
+    } catch (...) {
+      nvecd::utils::StructuredLog().Event("server_error").Field("type", "worker_thread_unknown_exception").Error();
     }
+    state->active_workers--;  // Decrement after task completes
+    state->idle_condition.notify_all();
   }
 }
 
