@@ -6,7 +6,6 @@
 #include "events/event_store.h"
 
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <iterator>
 
@@ -76,13 +75,6 @@ auto FindState(States& states, uint32_t item) -> decltype(states.data()) {
   const auto found =
       std::find_if(states.begin(), states.end(), [item](const auto& state) { return state.item == item; });
   return found == states.end() ? nullptr : &*found;
-}
-
-/// @brief Take one more reference to live @p id.
-uint32_t AddItemRef(ItemIdTable& table, uint32_t id) {
-  const uint32_t same = table.Acquire(table.Name(id));
-  assert(same == id);
-  return same;
 }
 
 /// @brief Reference held for one operation, so an entry dropped and recreated in it keeps its id.
@@ -222,7 +214,8 @@ utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& 
   // Both caps wait for EnforceLimits(), which sees the whole restored table.
   auto& states = ctx_states_.try_emplace(ctx).first->second;
   TouchContextLocked(ctx);
-  states.push_back(StoredState{AddItemRef(item_ids_, item.id()), state.score, state.timestamp, state.decay_log});
+  item_ids_.AddRef(item.id());
+  states.push_back(StoredState{item.id(), state.score, state.timestamp, state.decay_log});
   total_events_.fetch_add(1, std::memory_order_relaxed);
   return {};
 }
@@ -552,8 +545,9 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
     states_evicted_.fetch_add(1, std::memory_order_relaxed);
   }
   transition.others = ToItemStates(states);
-  states.push_back(StoredState{AddItemRef(item_ids_, item.id()), transition.after.score, transition.after.timestamp,
-                               transition.after.decay_log});
+  item_ids_.AddRef(item.id());
+  states.push_back(
+      StoredState{item.id(), transition.after.score, transition.after.timestamp, transition.after.decay_log});
 
   result.transition = std::move(transition);
   return result;

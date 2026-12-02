@@ -579,9 +579,6 @@ class CoOccurrenceIndex {
   /// @brief The row of @p name when it has one; never changes the id table
   const Row* FindRowLocked(const std::string& name) const;
 
-  /// @brief Take one more reference to live @p id
-  void AddRefLocked(uint32_t id);
-
   /// @brief Rewind the sweep cursor so an entry created at @p id is visited by the current pass
   void NoteCreatedLocked(uint32_t id);
 
@@ -662,6 +659,13 @@ class CoOccurrenceIndex {
   /// @brief Remove the sub-threshold edges of one row in both directions
   /// @return Directed edges removed
   size_t SweepRowLocked(uint32_t id);
+
+  /// @brief Neighbours of @p row whose effective value is below the threshold
+  std::vector<uint32_t> CollectSubThresholdLocked(const Row& row) const;
+
+  /// @brief Erase each @p neighbors -> @p id edge, then its reverse
+  /// @return Directed edges removed
+  size_t EraseEdgePairsLocked(uint32_t id, const std::vector<uint32_t>& neighbors);
 
   /// @brief Estimate memory usage assuming the caller already holds the lock
   size_t MemoryUsageLocked() const;

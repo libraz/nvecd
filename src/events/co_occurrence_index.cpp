@@ -72,7 +72,7 @@ class CoOccurrenceIndex::IdPins {
   std::optional<uint32_t> PinExisting(const std::string& name) {
     const auto id = index_.ids_.Find(name);
     if (id.has_value()) {
-      index_.AddRefLocked(*id);
+      index_.ids_.AddRef(*id);
       pinned_.push_back(*id);
     }
     return id;
@@ -132,7 +132,7 @@ double CoOccurrenceIndex::DecayFactorSinceLocked(double position) const {
   if (position <= floor_log_) {
     return 0.0;
   }
-  return std::exp(position - decay_log_);
+  return position == decay_log_ ? 1.0 : std::exp(position - decay_log_);
 }
 
 double CoOccurrenceIndex::PairContributionLocked(const ItemState& first, const ItemState& second, bool temporal_enabled,
@@ -161,11 +161,6 @@ const CoOccurrenceIndex::Row* CoOccurrenceIndex::FindRowLocked(const std::string
   assert(*id < rows_.size());
   const Row& row = rows_[*id];
   return row.neighbors.Empty() ? nullptr : &row;
-}
-
-void CoOccurrenceIndex::AddRefLocked(uint32_t id) {
-  // The name is live, so Acquire only counts the reference.
-  ids_.Acquire(ids_.Name(id));
 }
 
 void CoOccurrenceIndex::NoteCreatedLocked(uint32_t id) {
@@ -199,10 +194,28 @@ void CoOccurrenceIndex::RescaleRowLocked(uint32_t id) {
     }
   });
   row.decay_log = decay_log_;
-  for (const uint32_t neighbor : dropped) {
-    EraseDirectedLocked(neighbor, id);
+  EraseEdgePairsLocked(id, dropped);
+}
+
+std::vector<uint32_t> CoOccurrenceIndex::CollectSubThresholdLocked(const Row& row) const {
+  const double factor = RowFactorLocked(row);
+  std::vector<uint32_t> dropped;
+  row.neighbors.ForEach([&](uint32_t neighbor, double stored) {
+    double effective = 0.0;
+    if (!EffectiveEdge(stored, factor, &effective)) {
+      dropped.push_back(neighbor);
+    }
+  });
+  return dropped;
+}
+
+size_t CoOccurrenceIndex::EraseEdgePairsLocked(uint32_t id, const std::vector<uint32_t>& neighbors) {
+  size_t removed = 0;
+  for (const uint32_t neighbor : neighbors) {
+    removed += EraseDirectedLocked(neighbor, id) ? 2 : 1;
     EraseDirectedLocked(id, neighbor);
   }
+  return removed;
 }
 
 void CoOccurrenceIndex::InsertDirectedLocked(uint32_t from, uint32_t to, double value) {
@@ -210,11 +223,11 @@ void CoOccurrenceIndex::InsertDirectedLocked(uint32_t from, uint32_t to, double 
   if (row.neighbors.Empty()) {
     row.decay_log = decay_log_;
     ++row_count_;
-    AddRefLocked(from);
+    ids_.AddRef(from);
     NoteCreatedLocked(from);
   }
   *row.neighbors.TryEmplace(to).first = value;
-  AddRefLocked(to);
+  ids_.AddRef(to);
 }
 
 bool CoOccurrenceIndex::EraseDirectedLocked(uint32_t from, uint32_t to) {
@@ -436,7 +449,7 @@ void CoOccurrenceIndex::StoreItemScoreLocked(uint32_t id, double stored) {
   auto [value, inserted] = item_scores_.TryEmplace(id);
   if (inserted) {
     *value = stored;
-    AddRefLocked(id);
+    ids_.AddRef(id);
     NoteCreatedLocked(id);
     InsertTopItemLocked({stored, id});
     return;
@@ -516,12 +529,8 @@ size_t CoOccurrenceIndex::GetNeighborCount(const std::string& item_id) const {
   if (row == nullptr) {
     return 0;
   }
-  const double factor = RowFactorLocked(*row);
   size_t count = 0;
-  row->neighbors.ForEach([&](uint32_t /*neighbor*/, double stored) {
-    double effective = 0.0;
-    count += EffectiveEdge(stored, factor, &effective) ? 1 : 0;
-  });
+  ForEachEffectiveEdgeLocked(*row, [&count](uint32_t /*neighbor*/, double /*effective*/) { ++count; });
   return count;
 }
 
@@ -531,12 +540,9 @@ size_t CoOccurrenceIndex::GetPositiveNeighborCount(const std::string& item_id) c
   if (row == nullptr) {
     return 0;
   }
-  const double factor = RowFactorLocked(*row);
   size_t count = 0;
-  row->neighbors.ForEach([&](uint32_t /*neighbor*/, double stored) {
-    double effective = 0.0;
-    count += EffectiveEdge(stored, factor, &effective) && effective > 0.0 ? 1 : 0;
-  });
+  ForEachEffectiveEdgeLocked(*row,
+                             [&count](uint32_t /*neighbor*/, double effective) { count += effective > 0.0 ? 1 : 0; });
   return count;
 }
 
@@ -554,13 +560,11 @@ std::vector<std::pair<std::string, float>> CoOccurrenceIndex::GetSimilar(const s
 
   // Rank by id so only the kept neighbours are copied. One factor covers the row, so the
   // effective values order exactly as the stored ones do.
-  const double factor = RowFactorLocked(*row);
   std::vector<std::pair<double, uint32_t>> ranked;
   ranked.reserve(row->neighbors.Size());
 
-  row->neighbors.ForEach([&](uint32_t other_id, double stored) {
-    double effective = 0.0;
-    if (EffectiveEdge(stored, factor, &effective) && effective > 0.0) {  // Only include positive scores
+  ForEachEffectiveEdgeLocked(*row, [&ranked](uint32_t other_id, double effective) {
+    if (effective > 0.0) {  // Only include positive scores
       ranked.emplace_back(effective, other_id);
     }
   });
@@ -695,20 +699,7 @@ size_t CoOccurrenceIndex::SweepRowLocked(uint32_t id) {
     return 0;
   }
 
-  const double factor = RowFactorLocked(row);
-  std::vector<uint32_t> dropped;
-  row.neighbors.ForEach([&](uint32_t neighbor, double stored) {
-    double effective = 0.0;
-    if (!EffectiveEdge(stored, factor, &effective)) {
-      dropped.push_back(neighbor);
-    }
-  });
-  size_t removed = 0;
-  for (const uint32_t neighbor : dropped) {
-    removed += EraseDirectedLocked(neighbor, id) ? 2 : 1;
-    EraseDirectedLocked(id, neighbor);
-  }
-  return removed;
+  return EraseEdgePairsLocked(id, CollectSubThresholdLocked(row));
 }
 
 size_t CoOccurrenceIndex::GetItemCount() const {
@@ -754,10 +745,8 @@ WeightedNeighborSums CoOccurrenceIndex::GetWeightedNeighborSums(const std::vecto
       continue;
     }
     // Rows sit at different positions, so each seed's row brings its own factor.
-    const double factor = RowFactorLocked(*row);
-    row->neighbors.ForEach([&](uint32_t neighbor, double stored) {
-      double effective = 0.0;
-      if (!EffectiveEdge(stored, factor, &effective) || !(effective > 0.0)) {
+    ForEachEffectiveEdgeLocked(*row, [&](uint32_t neighbor, double effective) {
+      if (!(effective > 0.0)) {
         return;
       }
       const double value = seed.weight * effective;
@@ -840,7 +829,7 @@ void CoOccurrenceIndex::InsertTopItemLocked(const TopItemEntry& entry) {
     return;
   }
   if (top_items_.insert(entry).second) {
-    AddRefLocked(entry.second);
+    ids_.AddRef(entry.second);
   }
   if (top_items_.size() > kTopItemsCacheCapacity) {
     const auto worst = std::prev(top_items_.end());
@@ -861,7 +850,7 @@ void CoOccurrenceIndex::RebuildTopItemsLocked() {
   const auto best = SelectTopItemsLocked(kTopItemsCacheCapacity);
   for (const TopItemEntry& entry : best) {
     top_items_.insert(top_items_.end(), entry);
-    AddRefLocked(entry.second);
+    ids_.AddRef(entry.second);
   }
 }
 
@@ -998,20 +987,8 @@ bool CoOccurrenceIndex::PruneItemLocked(uint32_t id) {
     return false;
   }
 
-  const double factor = RowFactorLocked(row);
-
   // Readers already treat these as absent, so dropping them is not a visible change.
-  std::vector<uint32_t> dropped;
-  row.neighbors.ForEach([&](uint32_t neighbor, double stored) {
-    double effective = 0.0;
-    if (!EffectiveEdge(stored, factor, &effective)) {
-      dropped.push_back(neighbor);
-    }
-  });
-  for (const uint32_t neighbor : dropped) {
-    EraseDirectedLocked(neighbor, id);
-    EraseDirectedLocked(id, neighbor);
-  }
+  EraseEdgePairsLocked(id, CollectSubThresholdLocked(row));
 
   // Trim to max_neighbors if needed
   bool state_changed = false;
@@ -1197,7 +1174,7 @@ utils::Expected<void, utils::Error> CoOccurrenceIndex::RestoreRawRow(const std::
   for (const auto& [neighbor_id, stored] : row.neighbors) {
     const uint32_t neighbor = pins.Pin(neighbor_id);
     *neighbors.TryEmplace(neighbor).first = stored;
-    AddRefLocked(neighbor);
+    ids_.AddRef(neighbor);
   }
 
   Row& target = rows_[id];
@@ -1207,7 +1184,7 @@ utils::Expected<void, utils::Error> CoOccurrenceIndex::RestoreRawRow(const std::
   target.decay_log = row.decay_log;
   target.neighbors = std::move(neighbors);
   ++row_count_;
-  AddRefLocked(id);
+  ids_.AddRef(id);
   NoteCreatedLocked(id);
   generation_.fetch_add(1, std::memory_order_release);
   return {};

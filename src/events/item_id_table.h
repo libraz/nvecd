@@ -60,6 +60,12 @@ class ItemIdTable {
     return id;
   }
 
+  /// Takes one more reference to live @p id.
+  void AddRef(uint32_t id) {
+    assert(id < refs_.size() && refs_[id] > 0);
+    ++refs_[id];
+  }
+
   /// Drops one reference to live @p id; at zero frees its name and recycles the id.
   /// The last live id going frees every array, so the next Acquire starts at id 0.
   void Release(uint32_t id) {
