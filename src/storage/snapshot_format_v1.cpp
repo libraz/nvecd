@@ -1,9 +1,6 @@
 /**
  * @file snapshot_format_v1.cpp
  * @brief Snapshot file format Version 1 implementation
- *
- * Reference: ../mygram-db/src/storage/dump_format_v1.cpp
- * Reusability: 85% (adapted for nvecd stores)
  */
 
 #include "storage/snapshot_format_v1.h"
@@ -330,6 +327,13 @@ class FieldWriter {
     return *this;
   }
 
+  /// Writes every value under one failure message.
+  template <typename... Ts>
+  FieldWriter& All(const char* failure, const Ts&... values) {
+    ((*this)(values, failure), ...);
+    return *this;
+  }
+
   Expected<void, Error> Result() const {
     if (error_) {
       return MakeUnexpected(*error_);
@@ -359,6 +363,13 @@ class FieldReader {
     if (!error_ && !ReadString(input_stream_, value)) {
       error_ = MakeError(ErrorCode::kStorageDumpReadError, failure);
     }
+    return *this;
+  }
+
+  /// Reads every value under one failure message.
+  template <typename... Ts>
+  FieldReader& All(const char* failure, Ts&... values) {
+    ((*this)(values, failure), ...);
     return *this;
   }
 
@@ -539,25 +550,6 @@ Expected<void, Error> WriteStreamedSection(std::ostream& output_stream, FileCrc&
   }
   return {};
 }
-
-}  // namespace
-
-// ============================================================================
-// CRC32 Calculation
-// ============================================================================
-
-uint32_t CalculateCRC32(const void* data, size_t length) {
-  // FileCrc folds in chunks, since zlib's length argument is narrower than a section can be.
-  FileCrc crc;
-  crc.Fold(data, length);
-  return crc.Value();
-}
-
-uint32_t CalculateCRC32(const std::string& str) {
-  return CalculateCRC32(str.data(), str.size());
-}
-
-namespace {
 
 Expected<void, Error> FailFileIntegrity(snapshot_format::IntegrityError* integrity_error, const std::string& message) {
   if (integrity_error != nullptr) {
@@ -806,17 +798,13 @@ Expected<void, Error> DeserializeContextEvents(std::istream& input_stream, event
     uint8_t event_type = 0;
     uint64_t timestamp = 0;
 
-    if (!ReadString(input_stream, item_id)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read event id"));
-    }
-    if (!ReadBinary(input_stream, score)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read event score"));
-    }
-    if (!ReadBinary(input_stream, event_type)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read event type"));
-    }
-    if (!ReadBinary(input_stream, timestamp)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read event timestamp"));
+    FieldReader fields(input_stream);
+    fields(item_id, "Failed to read event id");
+    fields(score, "Failed to read event score");
+    fields(event_type, "Failed to read event type");
+    fields(timestamp, "Failed to read event timestamp");
+    if (auto read = fields.Result(); !read) {
+      return read;
     }
     if (event_type > static_cast<uint8_t>(events::EventType::DEL)) {
       return MakeUnexpected(
@@ -836,9 +824,10 @@ Expected<void, Error> DeserializeContextEvents(std::istream& input_stream, event
 /// Read a version 3 co-occurrence section: the decay scalars, then each row verbatim.
 Expected<void, Error> DeserializeRawRows(std::istream& input_stream, events::CoOccurrenceIndex& co_index) {
   events::CoOccurrenceIndex::DecayState decay;
-  if (!ReadBinary(input_stream, decay.decay_log) || !ReadBinary(input_stream, decay.floor_log) ||
-      !ReadBinary(input_stream, decay.last_decay_time)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read decay state"));
+  FieldReader decay_fields(input_stream);
+  decay_fields.All("Failed to read decay state", decay.decay_log, decay.floor_log, decay.last_decay_time);
+  if (auto read = decay_fields.Result(); !read) {
+    return read;
   }
   // The item_scores section that follows restores the popularity base.
   decay.popularity_base_log = decay.decay_log;
@@ -859,9 +848,10 @@ Expected<void, Error> DeserializeRawRows(std::istream& input_stream, events::CoO
     std::string item;
     events::CoOccurrenceIndex::RawRow row;
     uint32_t neighbor_count = 0;
-    if (!ReadString(input_stream, item) || !ReadBinary(input_stream, row.decay_log) ||
-        !ReadBinary(input_stream, neighbor_count)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read co-occurrence row header"));
+    FieldReader header_fields(input_stream);
+    header_fields.All("Failed to read co-occurrence row header", item, row.decay_log, neighbor_count);
+    if (auto read = header_fields.Result(); !read) {
+      return read;
     }
     if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(neighbor_count) * kMinSerializedNeighborSize)) {
       return MakeUnexpected(
@@ -871,8 +861,10 @@ Expected<void, Error> DeserializeRawRows(std::istream& input_stream, events::CoO
     for (uint32_t co_idx = 0; co_idx < neighbor_count; ++co_idx) {
       std::string neighbor;
       double stored = 0.0;
-      if (!ReadString(input_stream, neighbor) || !ReadBinary(input_stream, stored)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read co-occurrence neighbour"));
+      FieldReader neighbor_fields(input_stream);
+      neighbor_fields.All("Failed to read co-occurrence neighbour", neighbor, stored);
+      if (auto read = neighbor_fields.Result(); !read) {
+        return read;
       }
       row.neighbors.emplace_back(std::move(neighbor), stored);
     }
@@ -920,11 +912,11 @@ Expected<void, Error> DeserializeLegacyEdges(std::istream& input_stream, events:
       std::string item2;
       float score = 0.0F;
 
-      if (!ReadString(input_stream, item2)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read co-item name"));
-      }
-      if (!ReadBinary(input_stream, score)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read co-occurrence score"));
+      FieldReader fields(input_stream);
+      fields(item2, "Failed to read co-item name");
+      fields(score, "Failed to read co-occurrence score");
+      if (auto read = fields.Result(); !read) {
+        return read;
       }
 
       // Restored through the same validation the live path uses: a self-edge or
@@ -1012,9 +1004,10 @@ Expected<void, Error> DeserializeEventStore(std::istream& input_stream, events::
 Expected<void, Error> SerializeCoOccurrenceIndex(std::ostream& output_stream,
                                                  const events::CoOccurrenceIndex& co_index) {
   const auto decay = co_index.GetDecayState();
-  if (!WriteBinary(output_stream, decay.decay_log) || !WriteBinary(output_stream, decay.floor_log) ||
-      !WriteBinary(output_stream, decay.last_decay_time)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write decay state"));
+  FieldWriter decay_fields(output_stream);
+  decay_fields.All("Failed to write decay state", decay.decay_log, decay.floor_log, decay.last_decay_time);
+  if (auto written = decay_fields.Result(); !written) {
+    return written;
   }
 
   const std::vector<std::string> items = co_index.GetRowItems();
@@ -1043,8 +1036,10 @@ Expected<void, Error> SerializeCoOccurrenceIndex(std::ostream& output_stream,
       continue;
     }
     for (const auto& [neighbor, stored] : row->neighbors) {
-      if (!WriteString(output_stream, neighbor) || !WriteBinary(output_stream, stored)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write co-occurrence score"));
+      FieldWriter fields(output_stream);
+      fields.All("Failed to write co-occurrence score", neighbor, stored);
+      if (auto written = fields.Result(); !written) {
+        return written;
       }
     }
   }
@@ -1215,26 +1210,34 @@ Expected<void, Error> SerializeMetadataStore(std::ostream& output_stream,
 
       if (std::holds_alternative<std::string>(value)) {
         auto type = static_cast<uint8_t>(MetadataValueType::kString);
-        if (!WriteBinary(output_stream, type) || !WriteString(output_stream, std::get<std::string>(value))) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write string metadata"));
+        FieldWriter fields(output_stream);
+        fields.All("Failed to write string metadata", type, std::get<std::string>(value));
+        if (auto written = fields.Result(); !written) {
+          return written;
         }
       } else if (std::holds_alternative<int64_t>(value)) {
         auto type = static_cast<uint8_t>(MetadataValueType::kInt64);
         auto data = std::get<int64_t>(value);
-        if (!WriteBinary(output_stream, type) || !WriteBinary(output_stream, data)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write integer metadata"));
+        FieldWriter fields(output_stream);
+        fields.All("Failed to write integer metadata", type, data);
+        if (auto written = fields.Result(); !written) {
+          return written;
         }
       } else if (std::holds_alternative<double>(value)) {
         auto type = static_cast<uint8_t>(MetadataValueType::kDouble);
         auto data = std::get<double>(value);
-        if (!WriteBinary(output_stream, type) || !WriteBinary(output_stream, data)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write double metadata"));
+        FieldWriter fields(output_stream);
+        fields.All("Failed to write double metadata", type, data);
+        if (auto written = fields.Result(); !written) {
+          return written;
         }
       } else if (std::holds_alternative<bool>(value)) {
         auto type = static_cast<uint8_t>(MetadataValueType::kBool);
         auto data = std::get<bool>(value);
-        if (!WriteBinary(output_stream, type) || !WriteBinary(output_stream, data)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write bool metadata"));
+        FieldWriter fields(output_stream);
+        fields.All("Failed to write bool metadata", type, data);
+        if (auto written = fields.Result(); !written) {
+          return written;
         }
       }
     }
@@ -1381,12 +1384,16 @@ Expected<void, Error> SerializeItemScores(std::ostream& output_stream, const eve
   if (!item_count) {
     return MakeUnexpected(item_count.error());
   }
-  if (!WriteBinary(output_stream, base_log) || !WriteBinary(output_stream, *item_count)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write item score header"));
+  FieldWriter header_fields(output_stream);
+  header_fields.All("Failed to write item score header", base_log, *item_count);
+  if (auto written = header_fields.Result(); !written) {
+    return written;
   }
   for (const auto& [item_id, score] : scores) {
-    if (!WriteString(output_stream, item_id) || !WriteBinary(output_stream, score)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write item score"));
+    FieldWriter fields(output_stream);
+    fields.All("Failed to write item score", item_id, score);
+    if (auto written = fields.Result(); !written) {
+      return written;
     }
   }
   return {};
@@ -1417,8 +1424,10 @@ Expected<void, Error> DeserializeItemScores(std::istream& input_stream, events::
   for (uint32_t item_idx = 0; item_idx < item_count; ++item_idx) {
     std::string item_id;
     double score = 0.0;
-    if (!ReadString(input_stream, item_id) || !ReadBinary(input_stream, score)) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read item score"));
+    FieldReader fields(input_stream);
+    fields.All("Failed to read item score", item_id, score);
+    if (auto read = fields.Result(); !read) {
+      return read;
     }
     if (!seen.insert(item_id).second) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Duplicate item score '" + item_id + "'"));

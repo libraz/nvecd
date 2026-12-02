@@ -30,6 +30,7 @@
 #include <utility>
 #include <vector>
 
+#include "config/config.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -142,9 +143,9 @@ class WriteAheadLog {
  public:
   struct Config {
     std::string directory;
-    uint64_t max_file_size = 64ULL * 1024 * 1024;  ///< 64MB per file
-    bool sync_on_write = false;                    ///< fsync every write (high durability)
-    uint32_t sync_interval_ms = 100;               ///< Batch fsync interval
+    uint64_t max_file_size = config::defaults::kDefaultWalSegmentBytes;  ///< 64MB per file
+    bool sync_on_write = false;                                          ///< fsync every write (high durability)
+    uint32_t sync_interval_ms = 100;                                     ///< Batch fsync interval
   };
 
   WriteAheadLog() = default;

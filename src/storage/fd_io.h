@@ -23,6 +23,12 @@ bool ReadAll(int fd, void* buf, size_t n);
 /// An empty path means the current directory. errno describes the failure.
 bool FsyncDirectory(const std::string& directory);
 
+/// CRC32 (zlib polynomial) of n bytes; lengths beyond zlib's 32-bit limit are folded in chunks.
+uint32_t CalculateCRC32(const void* data, size_t n);
+
+/// CRC32 of a string's bytes.
+uint32_t CalculateCRC32(const std::string& str);
+
 inline void WriteU32(uint8_t* output, uint32_t value) {
   for (size_t i = 0; i < sizeof(value); ++i) {
     output[i] = static_cast<uint8_t>((value >> (8 * i)) & 0xFFU);

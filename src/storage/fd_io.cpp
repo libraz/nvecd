@@ -7,7 +7,9 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#include <zlib.h>
 
+#include <algorithm>
 #include <cerrno>
 
 namespace nvecd::storage::fd_io {
@@ -59,6 +61,25 @@ bool FsyncDirectory(const std::string& directory) {
   const bool synced = ::fsync(fd) == 0;
   const bool closed = ::close(fd) == 0;
   return synced && closed;
+}
+
+uint32_t CalculateCRC32(const void* data, size_t n) {
+  constexpr size_t kChunkBytes = 1U << 20;
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  const auto* cursor = reinterpret_cast<const Bytef*>(data);
+  uLong crc = crc32(0L, Z_NULL, 0);
+  size_t remaining = n;
+  while (remaining > 0) {
+    const auto chunk = static_cast<uInt>(std::min(remaining, kChunkBytes));
+    crc = crc32(crc, cursor, chunk);
+    cursor += chunk;
+    remaining -= chunk;
+  }
+  return static_cast<uint32_t>(crc);
+}
+
+uint32_t CalculateCRC32(const std::string& str) {
+  return CalculateCRC32(str.data(), str.size());
 }
 
 }  // namespace nvecd::storage::fd_io

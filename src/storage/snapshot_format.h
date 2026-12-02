@@ -2,9 +2,6 @@
  * @file snapshot_format.h
  * @brief Binary format definitions for snapshot files (.dmp)
  *
- * Reference: ../mygram-db/src/storage/dump_format.h
- * Reusability: 90% (adapted for nvecd stores instead of tables)
- *
  * This file defines constants and data structures for nvecd snapshot files.
  * Snapshots are binary files that contain the complete database state including
  * configuration, event store, co-occurrence index, and vector store.

@@ -2,9 +2,6 @@
  * @file snapshot_format_v1.h
  * @brief Snapshot file format serialization/deserialization (versions 1 to 3)
  *
- * Reference: ../mygram-db/src/storage/dump_format_v1.h
- * Reusability: 85% (adapted for nvecd stores: EventStore, CoOccurrenceIndex, VectorStore)
- *
  * This file defines the snapshot format for nvecd. Snapshots are binary files
  * (.dmp) that contain the complete database state including configuration,
  * event store, co-occurrence index, and vector store. Version 2 is the Version 1
@@ -111,6 +108,7 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "storage/fd_io.h"
 #include "storage/snapshot_format.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -423,20 +421,7 @@ Expected<void, Error> ReadSnapshotV1(const std::string& filepath, config::Config
 Expected<void, Error> VerifySnapshotIntegrity(const std::string& filepath,
                                               snapshot_format::IntegrityError& integrity_error);
 
-/**
- * @brief Calculate CRC32 checksum for data
- * @param data Data pointer
- * @param length Data length in bytes
- * @return CRC32 checksum
- */
-uint32_t CalculateCRC32(const void* data, size_t length);
-
-/**
- * @brief Calculate CRC32 checksum for string
- * @param str String data
- * @return CRC32 checksum
- */
-uint32_t CalculateCRC32(const std::string& str);
+using fd_io::CalculateCRC32;
 
 /**
  * @brief Snapshot file metadata information
