@@ -1,9 +1,6 @@
 /**
  * @file config.h
  * @brief Configuration structures and YAML parser for nvecd
- *
- * Reference: ../mygram-db/src/config/config.h
- * Reusability: 75% (removed MySQL/Table configs, added nvecd-specific configs)
  */
 
 #pragma once
@@ -43,6 +40,8 @@ constexpr uint32_t kSampleSize = 10000;  ///< Default sample size for approximat
 
 // Cache defaults
 constexpr size_t kBytesPerMB = 1024 * 1024;  // Bytes in one megabyte
+constexpr double kBytesPerMBDouble = 1024.0 * 1024.0;
+constexpr uint64_t kDefaultWalSegmentBytes = 64ULL * kBytesPerMB;  // Default WAL file size cap
 
 // Snapshot defaults
 constexpr int kSnapshotIntervalSec = 0;  // 0 = disabled
@@ -249,9 +248,9 @@ struct SecurityConfig {
  * @brief Write-Ahead Log (WAL) configuration
  */
 struct WalConfig {
-  bool enabled = false;                                    ///< Enable WAL-based crash recovery (default: disabled)
-  std::string dir = "/var/lib/nvecd/wal";                  ///< Directory holding WAL segment files
-  uint64_t max_file_size = 64ULL * defaults::kBytesPerMB;  ///< Maximum size per WAL file in bytes (default: 64MB)
+  bool enabled = false;                                        ///< Enable WAL-based crash recovery (default: disabled)
+  std::string dir = "/var/lib/nvecd/wal";                      ///< Directory holding WAL segment files
+  uint64_t max_file_size = defaults::kDefaultWalSegmentBytes;  ///< Maximum size per WAL file in bytes (default: 64MB)
   bool sync_on_write = false;       ///< fsync after every write (high durability, lower throughput)
   uint32_t sync_interval_ms = 100;  ///< Batch fsync interval in milliseconds
   bool include_vectors = true;      ///< Persist vector bodies in VECSET WAL records

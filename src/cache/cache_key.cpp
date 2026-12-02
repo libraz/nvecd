@@ -2,8 +2,6 @@
  * @file cache_key.cpp
  * @brief Cache key generation implementation
  *
- * Reference: ../mygram-db/src/cache/cache_key.cpp
- * Reusability: 100% (namespace change only)
  * Adapted for: nvecd similarity search caching
  */
 

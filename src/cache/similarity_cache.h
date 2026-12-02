@@ -2,8 +2,6 @@
  * @file similarity_cache.h
  * @brief LRU cache for similarity search results
  *
- * Reference: ../mygram-db/src/cache/query_cache.h
- * Reusability: 90% (adapted for SIM/SIMV results instead of DocId)
  * Adapted for: nvecd similarity search caching
  */
 
@@ -538,6 +536,10 @@ class SimilarityCache {
 
   /// Count a cache miss and the specific @p reason counter.
   void CountMiss(std::atomic<uint64_t>& reason);
+
+  /// Count a miss under @p reason, record its latency since @p start_time, and return an empty lookup result.
+  std::optional<std::vector<similarity::SimilarityResult>> Miss(
+      std::atomic<uint64_t>& reason, std::chrono::high_resolution_clock::time_point start_time);
 
   /// Erase @p key if it still holds the entry created at @p created_at. Takes mutex_ exclusively; caller holds no lock.
   void EraseIfSameEntry(const CacheKey& key, std::chrono::steady_clock::time_point created_at);

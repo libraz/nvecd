@@ -2,8 +2,6 @@
  * @file similarity_cache.cpp
  * @brief LRU cache for similarity search results implementation
  *
- * Reference: ../mygram-db/src/cache/query_cache.cpp
- * Reusability: 90% (adapted for SIM/SIMV results instead of DocId)
  * Adapted for: nvecd similarity search caching
  */
 
@@ -77,6 +75,13 @@ void SimilarityCache::CountMiss(std::atomic<uint64_t>& reason) {
   reason++;
 }
 
+std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Miss(
+    std::atomic<uint64_t>& reason, std::chrono::high_resolution_clock::time_point start_time) {
+  CountMiss(reason);
+  RecordMissLatency(start_time);
+  return std::nullopt;
+}
+
 void SimilarityCache::EraseIfSameEntry(const CacheKey& key, std::chrono::steady_clock::time_point created_at) {
   std::unique_lock write_lock(mutex_);
   auto iter = cache_map_.find(key);
@@ -119,20 +124,12 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
 
   auto iter = cache_map_.find(key);
   if (iter == cache_map_.end()) {
-    CountMiss(stats_.cache_misses_not_found);
-
-    RecordMissLatency(start_time);
-
-    return std::nullopt;
+    return Miss(stats_.cache_misses_not_found, start_time);
   }
 
   // Check invalidation flag
   if (iter->second.first.invalidated.load()) {
-    CountMiss(stats_.cache_misses_invalidated);
-
-    RecordMissLatency(start_time);
-
-    return std::nullopt;
+    return Miss(stats_.cache_misses_invalidated, start_time);
   }
 
   // Check TTL expiration.
@@ -140,23 +137,21 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
   // effective TTL at insert time) has passed, or the caller-supplied effective
   // TTL would expire it relative to its creation time. The latter covers a
   // global TTL that was set or lowered after the entry was inserted.
-  {
-    if (IsExpired(iter->second.first, std::chrono::steady_clock::now(), effective_ttl_seconds)) {
-      // Entry has expired - treat as miss
-      CountMiss(stats_.cache_misses_not_found);
-      stats_.ttl_expirations++;
+  if (IsExpired(iter->second.first, std::chrono::steady_clock::now(), effective_ttl_seconds)) {
+    // Entry has expired - treat as miss
+    CountMiss(stats_.cache_misses_not_found);
+    stats_.ttl_expirations++;
 
-      // Save created_at for verification after lock upgrade
-      auto expired_created_at = iter->second.first.created_at;
+    // Save created_at for verification after lock upgrade
+    auto expired_created_at = iter->second.first.created_at;
 
-      // Release shared lock, acquire unique lock to erase expired entry
-      lock.unlock();
-      EraseIfSameEntry(key, expired_created_at);
+    // Release shared lock, acquire unique lock to erase expired entry
+    lock.unlock();
+    EraseIfSameEntry(key, expired_created_at);
 
-      RecordMissLatency(start_time);
+    RecordMissLatency(start_time);
 
-      return std::nullopt;
-    }
+    return std::nullopt;
   }
 
   // Decompress result and copy query_cost_ms before releasing lock

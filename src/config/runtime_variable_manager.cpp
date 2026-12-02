@@ -1,9 +1,6 @@
 /**
  * @file runtime_variable_manager.cpp
  * @brief Runtime variable manager implementation
- *
- * Reference: ../mygram-db/src/config/runtime_variable_manager.cpp
- * Reusability: 70% (removed MySQL-specific, focused on nvecd settings)
  */
 
 #include "config/runtime_variable_manager.h"
@@ -42,6 +39,10 @@ std::string CanonicalVariableName(const std::string& variable_name) {
     return "performance." + variable_name.substr(kLegacyPrefix.size());
   }
   return variable_name;
+}
+
+const char* BoolText(bool value) {
+  return value ? "true" : "false";
 }
 
 }  // namespace
@@ -173,8 +174,8 @@ Expected<std::unique_ptr<RuntimeVariableManager>, Error> RuntimeVariableManager:
 void RuntimeVariableManager::InitializeRuntimeValues() {
   // Initialize only mutable variables
   runtime_values_["logging.level"] = base_config_.logging.level;
-  runtime_values_["logging.json"] = base_config_.logging.json ? "true" : "false";
-  runtime_values_["cache.enabled"] = base_config_.cache.enabled ? "true" : "false";
+  runtime_values_["logging.json"] = BoolText(base_config_.logging.json);
+  runtime_values_["cache.enabled"] = BoolText(base_config_.cache.enabled);
   runtime_values_["cache.min_query_cost_ms"] = utils::FormatShortestDouble(base_config_.cache.min_query_cost_ms);
   runtime_values_["cache.ttl_seconds"] = std::to_string(base_config_.cache.ttl_seconds);
   runtime_values_["replication.wal_retain_mb"] = std::to_string(base_config_.replication.wal_retain_mb);
@@ -216,7 +217,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     if (!json_enabled) {
       return MakeUnexpected(json_enabled.error());
     }
-    canonical_value = *json_enabled ? "true" : "false";
+    canonical_value = BoolText(*json_enabled);
     result = ApplyLoggingFormat(*json_enabled ? "json" : "text");
     store_typed_value = [this, json = *json_enabled] { base_config_.logging.json = json; };
   } else if (canonical_name == "cache.enabled") {
@@ -224,7 +225,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     if (!enabled) {
       return MakeUnexpected(enabled.error());
     }
-    canonical_value = *enabled ? "true" : "false";
+    canonical_value = BoolText(*enabled);
     result = ApplyCacheEnabled(*enabled);
     store_typed_value = [this, enabled = *enabled] { base_config_.cache.enabled = enabled; };
   } else if (canonical_name == "cache.min_query_cost_ms") {
@@ -414,7 +415,7 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.cache.max_memory_bytes / defaults::kBytesPerMB);
   }
   if (variable_name == "cache.compression_enabled") {
-    return base_config_.cache.compression_enabled ? "true" : "false";
+    return BoolText(base_config_.cache.compression_enabled);
   }
   if (variable_name == "cache.eviction_batch_size") {
     return std::to_string(base_config_.cache.eviction_batch_size);
@@ -422,7 +423,7 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
 
   // API TCP
   if (variable_name == "api.tcp.enable") {
-    return base_config_.api.tcp.enable ? "true" : "false";
+    return BoolText(base_config_.api.tcp.enable);
   }
   if (variable_name == "api.tcp.bind") {
     return base_config_.api.tcp.bind;
@@ -433,7 +434,7 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
 
   // API HTTP
   if (variable_name == "api.http.enable") {
-    return base_config_.api.http.enable ? "true" : "false";
+    return BoolText(base_config_.api.http.enable);
   }
   if (variable_name == "api.http.bind") {
     return base_config_.api.http.bind;
@@ -442,7 +443,7 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.api.http.port);
   }
   if (variable_name == "api.http.enable_cors") {
-    return base_config_.api.http.enable_cors ? "true" : "false";
+    return BoolText(base_config_.api.http.enable_cors);
   }
   if (variable_name == "api.http.cors_allow_origin") {
     return base_config_.api.http.cors_allow_origin;
@@ -450,7 +451,7 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
 
   // API rate limiting
   if (variable_name == "api.rate_limiting.enable") {
-    return base_config_.api.rate_limiting.enable ? "true" : "false";
+    return BoolText(base_config_.api.rate_limiting.enable);
   }
   if (variable_name == "api.rate_limiting.capacity") {
     return std::to_string(base_config_.api.rate_limiting.capacity);
@@ -470,7 +471,7 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.events.max_contexts);
   }
   if (variable_name == "events.retract_on_evict") {
-    return base_config_.events.retract_on_evict ? "true" : "false";
+    return BoolText(base_config_.events.retract_on_evict);
   }
   if (variable_name == "events.max_neighbors_per_item") {
     return std::to_string(base_config_.events.max_neighbors_per_item);
@@ -491,10 +492,10 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.events.dedup_cache_size);
   }
   if (variable_name == "events.temporal_cooccurrence") {
-    return base_config_.events.temporal_cooccurrence ? "true" : "false";
+    return BoolText(base_config_.events.temporal_cooccurrence);
   }
   if (variable_name == "events.negative_signals") {
-    return base_config_.events.negative_signals ? "true" : "false";
+    return BoolText(base_config_.events.negative_signals);
   }
 
   // Vectors
@@ -519,13 +520,13 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.similarity.max_top_k);
   }
   if (variable_name == "similarity.adaptive_fusion") {
-    return base_config_.similarity.adaptive_fusion ? "true" : "false";
+    return BoolText(base_config_.similarity.adaptive_fusion);
   }
   if (variable_name == "similarity.index_type") {
     return base_config_.similarity.index_type;
   }
   if (variable_name == "similarity.ivf_enabled") {
-    return base_config_.similarity.ivf_enabled ? "true" : "false";
+    return BoolText(base_config_.similarity.ivf_enabled);
   }
 
   // Snapshot
@@ -624,19 +625,19 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
   if (variable_name == "security.requirepass")
     return base_config_.security.requirepass.empty() ? "" : "***";
   if (variable_name == "wal.enabled")
-    return base_config_.wal.enabled ? "true" : "false";
+    return BoolText(base_config_.wal.enabled);
   if (variable_name == "wal.dir")
     return base_config_.wal.dir;
   if (variable_name == "wal.max_file_size")
     return std::to_string(base_config_.wal.max_file_size);
   if (variable_name == "wal.sync_on_write")
-    return base_config_.wal.sync_on_write ? "true" : "false";
+    return BoolText(base_config_.wal.sync_on_write);
   if (variable_name == "wal.sync_interval_ms")
     return std::to_string(base_config_.wal.sync_interval_ms);
   if (variable_name == "wal.include_vectors")
-    return base_config_.wal.include_vectors ? "true" : "false";
+    return BoolText(base_config_.wal.include_vectors);
   if (variable_name == "replication.listen.enable")
-    return base_config_.replication.listen.enable ? "true" : "false";
+    return BoolText(base_config_.replication.listen.enable);
   if (variable_name == "replication.listen.bind")
     return base_config_.replication.listen.bind;
   if (variable_name == "replication.listen.port")

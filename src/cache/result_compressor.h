@@ -2,8 +2,6 @@
  * @file result_compressor.h
  * @brief LZ4 compression for cached search results
  *
- * Reference: ../mygram-db/src/cache/result_compressor.h
- * Reusability: 90% (added SimilarityResult support)
  * Adapted for: nvecd similarity search caching
  */
 

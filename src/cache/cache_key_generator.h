@@ -2,8 +2,6 @@
  * @file cache_key_generator.h
  * @brief Cache key generation for similarity queries
  *
- * Reference: ../mygram-db/src/cache/query_normalizer.h
- * Reusability: 50% (concept reused, implementation is nvecd-specific)
  * Adapted for: SIM/SIMV query cache keys
  */
 

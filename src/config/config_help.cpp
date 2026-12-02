@@ -2,8 +2,6 @@
  * @file config_help.cpp
  * @brief Configuration help system implementation
  *
- * Reference: ../mygram-db/src/config/config_help.cpp
- * Reusability: 90% (namespace changes, ConfigToJson rewritten for nvecd)
  * Adapted for: nvecd configuration structure
  */
 

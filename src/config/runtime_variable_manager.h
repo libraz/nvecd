@@ -1,9 +1,6 @@
 /**
  * @file runtime_variable_manager.h
  * @brief Runtime variable manager for SET/SHOW VARIABLES support
- *
- * Reference: ../mygram-db/src/config/runtime_variable_manager.h
- * Reusability: 70% (removed MySQL-specific, focused on nvecd settings)
  */
 
 #pragma once

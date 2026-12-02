@@ -2,8 +2,6 @@
  * @file config_help.h
  * @brief Configuration help system for runtime configuration guidance
  *
- * Reference: ../mygram-db/src/config/config_help.h
- * Reusability: 95% (namespace and type changes)
  * Adapted for: nvecd configuration schema
  */
 

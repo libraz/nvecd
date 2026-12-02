@@ -2,8 +2,6 @@
  * @file cache_key.h
  * @brief Cache key generation using MD5 hashing
  *
- * Reference: ../mygram-db/src/cache/cache_key.h
- * Reusability: 100% (namespace change only)
  * Adapted for: nvecd similarity search caching
  */
 

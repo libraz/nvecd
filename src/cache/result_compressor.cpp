@@ -2,8 +2,6 @@
  * @file result_compressor.cpp
  * @brief LZ4 compression implementation
  *
- * Reference: ../mygram-db/src/cache/result_compressor.cpp
- * Reusability: 90% (added SimilarityResult support)
  * Adapted for: nvecd similarity search caching
  */
 

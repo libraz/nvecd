@@ -1,9 +1,6 @@
 /**
  * @file config.cpp
  * @brief Configuration parser implementation for nvecd
- *
- * Reference: ../mygram-db/src/config/config.cpp
- * Reusability: 70% (YAML parsing pattern, adapted for nvecd-specific configs)
  */
 
 #include "config/config.h"
@@ -50,7 +47,6 @@ bool OutsideRange(T value, T low, T high) {
 
 /**
  * @brief Convert YAML node to JSON (recursive)
- * Reference: ../mygram-db/src/config/config.cpp:YamlToJson
  *
  * @param yaml_node YAML node to convert
  * @return nlohmann::json JSON representation
@@ -454,7 +450,6 @@ MemoryConfig ParseMemoryConfig(const YAML::Node& node) {
 
 /**
  * @brief Validate configuration against JSON Schema
- * Reference: ../mygram-db/src/config/config.cpp:ValidateConfigJson
  *
  * @param config_json JSON representation of configuration
  * @return Expected<void, Error> with success or validation error
@@ -749,7 +744,8 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "performance.shutdown_timeout_ms must be between 100 and 60000"));
   }
-  if (OutsideRange(config.perf.reactor_max_total_buffered_bytes, 1024 * 1024, 1024 * 1024 * 1024)) {
+  if (OutsideRange(config.perf.reactor_max_total_buffered_bytes, static_cast<int>(defaults::kBytesPerMB),
+                   1024 * static_cast<int>(defaults::kBytesPerMB))) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                          "performance.reactor_max_total_buffered_bytes must be between 1048576 and 1073741824"));
