@@ -4,8 +4,10 @@
  *
  * Each holder of an id takes one reference through Acquire and drops it
  * through Release. At zero the name's storage is freed and the id goes onto a
- * LIFO free list, so ids stay dense as names come and go. Id values depend on
- * the order names were first seen: never order results by id, compare names.
+ * LIFO free list, so ids stay dense as names come and go. When no id is live
+ * the table frees everything and starts over from id 0, so an empty owner
+ * holds no memory. Id values depend on the order names were first seen: never
+ * persist ids or order results by them, compare names.
  *
  * The name lookup is an open-addressing table of ids hashed by their names, so
  * each name is stored once. Find never changes the table.
@@ -59,9 +61,14 @@ class ItemIdTable {
   }
 
   /// Drops one reference to live @p id; at zero frees its name and recycles the id.
+  /// The last live id going frees every array, so the next Acquire starts at id 0.
   void Release(uint32_t id) {
     assert(id < refs_.size() && refs_[id] > 0);
     if (--refs_[id] != 0) {
+      return;
+    }
+    if (live_count_ == 1) {
+      *this = ItemIdTable();
       return;
     }
     EraseSlot(id);

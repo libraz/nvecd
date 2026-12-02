@@ -90,6 +90,39 @@ TEST(ItemIdTableTest, ReleasedNameReturnsUnderAnotherIdWhenItsOldIdWasTaken) {
   EXPECT_EQ(table.Name(new_id), "gone");
 }
 
+TEST(ItemIdTableTest, LastReleaseFreesEverythingAndRestartsIds) {
+  ItemIdTable table;
+  const size_t empty = table.MemoryUsage();
+  for (int i = 0; i < 100; ++i) {
+    table.Acquire(NameOf(i));
+  }
+  for (uint32_t id = 0; id < 100; ++id) {
+    table.Release(id);
+  }
+  EXPECT_EQ(table.LiveCount(), 0U);
+  EXPECT_EQ(table.SlotCount(), 0U);
+  EXPECT_EQ(table.MemoryUsage(), empty);
+  EXPECT_FALSE(table.Find(NameOf(5)).has_value());
+  EXPECT_EQ(table.Acquire("fresh"), 0U);
+  EXPECT_EQ(table.Acquire("second"), 1U);
+}
+
+TEST(ItemIdTableTest, HeldReferenceKeepsIdAcrossDropAndRecreate) {
+  ItemIdTable table;
+  // An operation pins the name, drops the only stored reference, then stores it again.
+  const uint32_t stored = table.Acquire("only");
+  const uint32_t held = table.Acquire("only");
+  ASSERT_EQ(held, stored);
+  table.Release(stored);
+  EXPECT_EQ(table.LiveCount(), 1U);
+  EXPECT_EQ(table.Acquire("only"), held);
+  table.Release(held);
+  EXPECT_EQ(table.Name(held), "only");
+  EXPECT_EQ(table.SlotCount(), 1U);
+  table.Release(held);
+  EXPECT_EQ(table.LiveCount(), 0U);
+}
+
 TEST(ItemIdTableTest, RandomOperationsMatchReferenceCounts) {
   constexpr uint32_t kNames = 3000;
   std::mt19937 rng(29);
@@ -133,6 +166,11 @@ TEST(ItemIdTableTest, RandomOperationsMatchReferenceCounts) {
         refs.erase(live);
         ids.erase(name);
         freed.push_back(id);
+        if (refs.empty()) {
+          // The last live id resets the table: ids restart at 0.
+          freed.clear();
+          slot_count = 0;
+        }
       }
     } else {
       const auto found = table.Find(name);
@@ -161,6 +199,8 @@ TEST(ItemIdTableTest, RandomOperationsMatchReferenceCounts) {
     }
   }
   EXPECT_EQ(table.LiveCount(), 0U);
+  EXPECT_EQ(table.SlotCount(), 0U);
+  EXPECT_EQ(table.MemoryUsage(), 0U);
   for (uint32_t index = 0; index < kNames; ++index) {
     ASSERT_FALSE(table.Find(NameOf(index)).has_value());
   }
@@ -183,12 +223,13 @@ TEST(ItemIdTableTest, MemoryUsageMatchesHeapGrowth) {
   EXPECT_GT(grown, reported * 0.8);
   EXPECT_LT(grown, reported * 1.25);
 
-  // Releasing frees name storage; the per-id arrays and the lookup table keep their capacity.
-  const size_t full = table.MemoryUsage();
+  // Releasing the last live id gives every array back.
   for (uint32_t id = 0; id < kCount; ++id) {
     table.Release(id);
   }
-  EXPECT_LT(table.MemoryUsage(), full);
+  EXPECT_EQ(table.MemoryUsage(), 0U);
+  EXPECT_EQ(table.SlotCount(), 0U);
+  EXPECT_LT(test::HeapBytesInUse(), with_names + 4096);
 }
 
 }  // namespace
