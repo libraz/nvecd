@@ -181,6 +181,18 @@ void nvecdclient_disconnect(NvecdClient_C* client);
  */
 int nvecdclient_is_connected(const NvecdClient_C* client);
 
+/**
+ * @brief Set how long writes refused by a role change are retried
+ *
+ * Same as ClientConfig::readonly_retry_ms in the C++ client (0 = no retry,
+ * the default). Takes effect from the next command.
+ *
+ * @param client Client handle
+ * @param ms Retry deadline in milliseconds
+ * @return 0 on success, -1 on error
+ */
+int nvecdclient_set_readonly_retry_ms(NvecdClient_C* client, uint32_t ms);
+
 //
 // nvecd-specific commands
 //

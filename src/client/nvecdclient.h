@@ -189,6 +189,19 @@ struct ClientConfig {
   uint32_t timeout_ms = 5000;         ///< Default timeout in milliseconds
   uint32_t recv_buffer_size = 65536;  ///< Default buffer size (64KB)
   std::string unix_socket_path;       ///< Unix socket path (empty = use TCP)
+  /**
+   * How long a command refused with `READONLY Replica` or `READONLY Role change`
+   * keeps being retried, in milliseconds; 0 = return the refusal at once.
+   *
+   * On such a refusal the client closes the connection, waits (50 ms doubling
+   * up to 500 ms), reconnects, repeats the last successful Auth() and DEBUG ON
+   * if it was on, and resends the command. A refusal precedes any apply, so
+   * the resend cannot apply a write twice. Past the deadline the command fails
+   * with kClientReadOnly and the client is left disconnected. Other refusals
+   * (`READONLY Persistence failure`, `READONLY Snapshot in progress`) and a
+   * transport failure after the resend are returned as they are.
+   */
+  uint32_t readonly_retry_ms = 0;
 };
 // NOLINTEND(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
 
@@ -277,6 +290,11 @@ class NvecdClient {
    * @return true if connected
    */
   [[nodiscard]] bool IsConnected() const;
+
+  /**
+   * @brief Change ClientConfig::readonly_retry_ms; takes effect from the next command
+   */
+  void SetReadOnlyRetryMs(uint32_t ms);
 
   //
   // nvecd-specific commands
@@ -419,7 +437,9 @@ class NvecdClient {
    *
    * Required when the server is configured with @c security.requirepass. Must be
    * called after Connect() and before issuing write/admin commands. Read
-   * commands work without authentication.
+   * commands work without authentication. The client keeps the password of
+   * the last successful call so a read-only retry can authenticate its new
+   * connection; Connect() and Disconnect() forget it.
    *
    * @param password Server password
    * @return Expected<void, Error> - success, or an error on invalid password

@@ -334,6 +334,7 @@ static int run_id_command(NvecdClient_C* client, const char* id,
 #define nvecdclient_connect nvecdclient_connect_impl
 #define nvecdclient_disconnect nvecdclient_disconnect_impl
 #define nvecdclient_is_connected nvecdclient_is_connected_impl
+#define nvecdclient_set_readonly_retry_ms nvecdclient_set_readonly_retry_ms_impl
 #define nvecdclient_event nvecdclient_event_impl
 #define nvecdclient_vecset nvecdclient_vecset_impl
 #define nvecdclient_vecdel nvecdclient_vecdel_impl
@@ -440,6 +441,15 @@ int nvecdclient_is_connected(const NvecdClient_C* client) {
   }
 
   return client->client->IsConnected() ? 1 : 0;
+}
+
+int nvecdclient_set_readonly_retry_ms(NvecdClient_C* client, uint32_t ms) {
+  if (!args_usable(client, {})) {
+    return -1;
+  }
+
+  client->client->SetReadOnlyRetryMs(ms);
+  return 0;
 }
 
 //
@@ -844,6 +854,7 @@ void nvecdclient_free_string(char* str) {
 #undef nvecdclient_connect
 #undef nvecdclient_disconnect
 #undef nvecdclient_is_connected
+#undef nvecdclient_set_readonly_retry_ms
 #undef nvecdclient_event
 #undef nvecdclient_vecset
 #undef nvecdclient_vecdel
@@ -943,6 +954,8 @@ int nvecdclient_is_connected(const NvecdClient_C* client) {
     return 0;
   }
 }
+
+NVECD_C_INT_BARRIER(nvecdclient_set_readonly_retry_ms, (NvecdClient_C * client, uint32_t ms), (client, ms), client)
 
 NVECD_C_INT_BARRIER(nvecdclient_event,
                     (NvecdClient_C * client, const char* ctx, const char* type, const char* id, int score),

@@ -12,11 +12,13 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -31,22 +33,34 @@ namespace nvecd::testing {
 /**
  * @brief Loopback TCP or Unix socket listener that replies to each request line from a fixed script
  *
- * Accepts a single connection. The n-th complete line received is answered
- * with the n-th scripted reply; once the script is exhausted the last reply is
- * repeated. The peer must disconnect before the server is destroyed. A non-zero
+ * Serves one scripted session per accepted connection, in order; the default
+ * constructor scripts a single session. Within a session the n-th complete line
+ * received is answered with the n-th reply; once the script is exhausted the
+ * last reply is repeated. A session ends when the peer disconnects, or after its
+ * last reply when it closes after the script. The peer must disconnect before
+ * the server is destroyed; sessions never connected are skipped. A non-zero
  * @c reply_delay holds every reply back for that long after its request line.
  * A non-empty @c unix_socket_path listens on that Unix socket path instead of TCP;
  * the path is unlinked before binding and when the server is destroyed.
  */
 class CannedResponseServer {
  public:
+  /// The script of one accepted connection.
+  struct Session {
+    std::vector<std::string> replies;
+    bool close_after_script = false;
+  };
+
   explicit CannedResponseServer(std::vector<std::string> replies, bool close_after_script = false,
                                 std::chrono::milliseconds reply_delay = std::chrono::milliseconds::zero(),
                                 std::string unix_socket_path = {})
-      : replies_(std::move(replies)),
-        close_after_script_(close_after_script),
-        reply_delay_(reply_delay),
-        unix_socket_path_(std::move(unix_socket_path)) {
+      : CannedResponseServer(std::vector<Session>{Session{std::move(replies), close_after_script}}, reply_delay,
+                             std::move(unix_socket_path)) {}
+
+  explicit CannedResponseServer(std::vector<Session> sessions,
+                                std::chrono::milliseconds reply_delay = std::chrono::milliseconds::zero(),
+                                std::string unix_socket_path = {})
+      : sessions_(std::move(sessions)), reply_delay_(reply_delay), unix_socket_path_(std::move(unix_socket_path)) {
     if (!unix_socket_path_.empty()) {
       ListenOnUnixSocket();
       return;
@@ -73,6 +87,7 @@ class CannedResponseServer {
   }
 
   ~CannedResponseServer() {
+    stopping_.store(true);
     if (worker_.joinable()) {
       worker_.join();
     }
@@ -105,6 +120,9 @@ class CannedResponseServer {
     return commands_;
   }
 
+  /// Connections accepted so far.
+  [[nodiscard]] size_t Accepted() const { return accepted_.load(); }
+
  private:
   void ListenOnUnixSocket() {
     sockaddr_un address = {};
@@ -128,13 +146,36 @@ class CannedResponseServer {
   }
 
   void Serve() {
-    if (replies_.empty()) {
-      return;
+    for (const Session& session : sessions_) {
+      if (session.replies.empty()) {
+        return;
+      }
+      const int connection = AcceptUnlessStopping();
+      if (connection < 0) {
+        return;
+      }
+      accepted_.fetch_add(1);
+      ServeSession(connection, session);
     }
-    const int connection = ::accept(listener_, nullptr, nullptr);
-    if (connection < 0) {
-      return;
+  }
+
+  // Wait for a connection in short polls so the destructor can end an unused session.
+  int AcceptUnlessStopping() {
+    pollfd listening = {listener_, POLLIN, 0};
+    while (!stopping_.load()) {
+      const int ready = ::poll(&listening, 1, kAcceptPollMs);
+      if (ready > 0) {
+        return ::accept(listener_, nullptr, nullptr);
+      }
+      if (ready < 0 && errno != EINTR) {
+        return -1;
+      }
     }
+    return -1;
+  }
+
+  void ServeSession(int connection, const Session& session) {
+    const std::vector<std::string>& replies = session.replies;
     std::string pending;
     size_t reply_index = 0;
     while (true) {
@@ -151,7 +192,7 @@ class CannedResponseServer {
           commands_.emplace_back(pending.data(), line_end + 1);
         }
         pending.erase(0, line_end + 1);
-        const std::string& reply = replies_[reply_index < replies_.size() ? reply_index : replies_.size() - 1];
+        const std::string& reply = replies[reply_index < replies.size() ? reply_index : replies.size() - 1];
         ++reply_index;
         if (reply_delay_ > std::chrono::milliseconds::zero()) {
           std::this_thread::sleep_for(reply_delay_);
@@ -160,7 +201,7 @@ class CannedResponseServer {
           ::close(connection);
           return;
         }
-        if (close_after_script_ && reply_index >= replies_.size()) {
+        if (session.close_after_script && reply_index >= replies.size()) {
           ::close(connection);
           return;
         }
@@ -170,14 +211,17 @@ class CannedResponseServer {
     ::close(connection);
   }
 
-  std::vector<std::string> replies_;
+  static constexpr int kAcceptPollMs = 20;
+
+  std::vector<Session> sessions_;
   mutable std::mutex commands_mutex_;
   std::vector<std::string> commands_;
   int listener_ = -1;
   uint16_t port_ = 0;
-  bool close_after_script_ = false;
   std::chrono::milliseconds reply_delay_;
   std::string unix_socket_path_;
+  std::atomic<bool> stopping_{false};
+  std::atomic<size_t> accepted_{0};
   std::thread worker_;
 };
 

@@ -1073,13 +1073,9 @@ gtest_discover_tests(nvecdclient_test
 add_executable(readonly_retry_test
   client/readonly_retry_test.cpp
 )
+# Scripted peers only: no server libraries, so server-tree breakage cannot block it.
 target_link_libraries(readonly_retry_test
   nvecdclient
-  nvecd_server
-  nvecd_config
-  nvecd_similarity
-  nvecd_events
-  nvecd_vectors
   nvecd_utils
   gtest
   gtest_main

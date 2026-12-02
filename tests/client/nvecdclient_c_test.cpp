@@ -940,3 +940,25 @@ TEST(NvecdClientCSnapshotTest, LoadAndVerifyReturnOwnedStringsAndLeaveOutputNull
   nvecdclient_disconnect(client);
   nvecdclient_destroy(client);
 }
+
+TEST(NvecdClientCReadOnlyRetryTest, SetterEnablesTheRetryAndRejectsANullHandle) {
+  EXPECT_EQ(nvecdclient_set_readonly_retry_ms(nullptr, 1000), -1);
+
+  using Session = nvecd::testing::CannedResponseServer::Session;
+  nvecd::testing::CannedResponseServer server(std::vector<Session>{
+      Session{{"ERROR READONLY Replica; writes go to the primary\r\n"}, true}, Session{{"OK\r\n"}, false}});
+  ASSERT_GT(server.Port(), 0);
+
+  NvecdClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = server.Port();
+  NvecdClient_C* client = nvecdclient_create(&config);
+  ASSERT_NE(client, nullptr);
+  EXPECT_EQ(nvecdclient_set_readonly_retry_ms(client, 5000), 0);
+  ASSERT_EQ(nvecdclient_connect(client), 0) << nvecdclient_get_last_error(client);
+  EXPECT_EQ(nvecdclient_vecdel(client, "item1"), 0) << nvecdclient_get_last_error(client);
+  nvecdclient_disconnect(client);
+  nvecdclient_destroy(client);
+
+  EXPECT_EQ(server.Accepted(), 2U);
+}

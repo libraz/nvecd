@@ -15,9 +15,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstring>
 #include <iomanip>
 #include <locale>
@@ -25,6 +27,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -46,6 +49,14 @@ namespace {
 // decimal mantissa uniquely identifies any float, so serialized vectors parse
 // back to the exact same value on the server.
 constexpr int kFloatRoundTripPrecision = 9;
+
+// Error bodies of the refusals a role change produces; the server documents them as stable.
+constexpr std::string_view kReadOnlyReplicaPrefix = "READONLY Replica";
+constexpr std::string_view kReadOnlyRoleChangePrefix = "READONLY Role change";
+
+// Read-only retry backoff: doubles from the first value up to the cap.
+constexpr std::chrono::milliseconds kReadOnlyRetryFirstBackoff{50};
+constexpr std::chrono::milliseconds kReadOnlyRetryMaxBackoff{500};
 
 /**
  * @brief Parse an unsigned 64-bit integer without throwing.
@@ -281,7 +292,9 @@ bool IsResponseComplete(const std::string& buffer) {
 class NvecdClient::Impl {
  public:
   explicit Impl(ClientConfig config)
-      : config_(WithDefaults(std::move(config))), receive_buffer_(config_.recv_buffer_size) {}
+      : config_(WithDefaults(std::move(config))),
+        receive_buffer_(config_.recv_buffer_size),
+        readonly_retry_ms_(config_.readonly_retry_ms) {}
 
   ~Impl() { Disconnect(); }
 
@@ -297,7 +310,11 @@ class NvecdClient::Impl {
     if (sock_ >= 0) {
       return MakeUnexpected(MakeError(ErrorCode::kClientAlreadyConnected, "Already connected"));
     }
+    auth_password_.clear();
+    return ConnectUnlocked();
+  }
 
+  Expected<void, Error> ConnectUnlocked() const {
     // Unix domain socket connection
     if (!config_.unix_socket_path.empty()) {
       sock_ = transport::ConnectUnixSocket(config_.unix_socket_path, config_.timeout_ms);
@@ -346,8 +363,11 @@ class NvecdClient::Impl {
 
   void Disconnect() const {
     std::lock_guard lock(round_trip_mutex_);
+    auth_password_.clear();
     DisconnectUnlocked();
   }
+
+  void SetReadOnlyRetryMs(uint32_t ms) { readonly_retry_ms_.store(ms, std::memory_order_relaxed); }
 
   void DisconnectUnlocked() const {
     if (sock_ >= 0) {
@@ -375,6 +395,78 @@ class NvecdClient::Impl {
       return MakeUnexpected(MakeError(ErrorCode::kClientNotConnected, "Not connected"));
     }
 
+    auto response = RoundTripUnlocked(command);
+    const uint32_t retry_ms = readonly_retry_ms_.load(std::memory_order_relaxed);
+    if (retry_ms == 0 || !response || !IsRetryableRefusal(*response)) {
+      return response;
+    }
+    return RetryRefusedUnlocked(command, std::string(transport::ErrorBody(*response)), retry_ms);
+  }
+
+  // Refusals a role change produces; any other READONLY reply is not transient.
+  static bool IsRetryableRefusal(const std::string& response) {
+    if (!transport::IsErrorResponse(response)) {
+      return false;
+    }
+    const std::string_view body = transport::ErrorBody(response);
+    return body.rfind(kReadOnlyReplicaPrefix, 0) == 0 || body.rfind(kReadOnlyRoleChangePrefix, 0) == 0;
+  }
+
+  // Reconnect, restore the session (AUTH, DEBUG ON) and resend until the command is not refused or the deadline passes.
+  Expected<std::string, Error> RetryRefusedUnlocked(const std::string& command, std::string last_failure,
+                                                    uint32_t retry_ms) const {
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(retry_ms);
+    const bool restore_debug = debug_mode_;
+    std::chrono::milliseconds backoff = kReadOnlyRetryFirstBackoff;
+    while (true) {
+      DisconnectUnlocked();
+      const auto now = Clock::now();
+      if (now >= deadline) {
+        return MakeUnexpected(
+            MakeError(ErrorCode::kClientReadOnly, "Still refused at the read-only retry deadline: " + last_failure));
+      }
+      std::this_thread::sleep_for(std::min<Clock::duration>(backoff, deadline - now));
+      backoff = std::min(backoff * 2, kReadOnlyRetryMaxBackoff);
+
+      if (auto connected = ConnectUnlocked(); !connected) {
+        last_failure = connected.error().message();
+        continue;
+      }
+      if (!auth_password_.empty()) {
+        auto reply = RoundTripUnlocked("AUTH " + auth_password_);
+        if (!reply) {
+          last_failure = reply.error().message();
+          continue;
+        }
+        // A password the new server rejects will not start working by retrying.
+        if (auto ok = CheckOkResponse(*reply); !ok) {
+          DisconnectUnlocked();
+          return MakeUnexpected(ok.error());
+        }
+      }
+      if (restore_debug) {
+        auto reply = RoundTripUnlocked("DEBUG ON");
+        if (!reply) {
+          last_failure = reply.error().message();
+          continue;
+        }
+        if (auto ok = CheckDebugToggleResponse(*reply, "OK DEBUG_ON"); !ok) {
+          last_failure = ok.error().message();
+          continue;
+        }
+      }
+
+      auto response = RoundTripUnlocked(command);
+      if (!response || !IsRetryableRefusal(*response)) {
+        return response;
+      }
+      last_failure = std::string(transport::ErrorBody(*response));
+    }
+  }
+
+  // One request/response on the open connection; the caller holds round_trip_mutex_ and has checked sock_.
+  Expected<std::string, Error> RoundTripUnlocked(const std::string& command) const {
     // Send command with \r\n terminator
     std::string msg = command + "\r\n";
     int io_error = 0;
@@ -848,8 +940,13 @@ class NvecdClient::Impl {
     if (!result) {
       return MakeUnexpected(result.error());
     }
+    if (auto ok = CheckOkResponse(*result); !ok) {
+      return ok;
+    }
 
-    return CheckOkResponse(*result);
+    std::lock_guard lock(round_trip_mutex_);
+    auth_password_ = password;
+    return {};
   }
 
   Expected<std::string, Error> DumpStatus() const { return SendExpectingBody("DUMP STATUS"); }
@@ -951,6 +1048,8 @@ class NvecdClient::Impl {
   mutable std::vector<char> receive_buffer_;
   mutable std::string response_buffer_;
   mutable bool debug_mode_ = false;
+  mutable std::string auth_password_;  ///< Last successful Auth(); guarded by round_trip_mutex_
+  std::atomic<uint32_t> readonly_retry_ms_;
 };
 
 //
@@ -997,6 +1096,12 @@ void NvecdClient::Disconnect() {
 
 bool NvecdClient::IsConnected() const {
   return impl_ != nullptr && impl_->IsConnected();
+}
+
+void NvecdClient::SetReadOnlyRetryMs(uint32_t ms) {
+  if (impl_ != nullptr) {
+    impl_->SetReadOnlyRetryMs(ms);
+  }
 }
 
 Expected<void, Error> NvecdClient::Event(const std::string& ctx, const std::string& type, const std::string& id,
