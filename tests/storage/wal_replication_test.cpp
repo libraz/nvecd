@@ -429,6 +429,7 @@ TEST_F(WalReplicationTest, RetentionAndPinsBoundTruncation) {
     WriteAheadLog wal;
     OpenFiveSegments(wal);
     wal.SetRetainBytes(row.retain_bytes);
+    EXPECT_EQ(wal.RetainBytes(), row.retain_bytes);
     if (row.pin != kNoPin) {
       wal.Pin(row.pin);
     }

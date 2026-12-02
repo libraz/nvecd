@@ -753,6 +753,11 @@ void WriteAheadLog::SetRetainBytes(uint64_t bytes) {
   retain_bytes_ = bytes;
 }
 
+uint64_t WriteAheadLog::RetainBytes() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return retain_bytes_;
+}
+
 WriteAheadLog::PinId WriteAheadLog::Pin(uint64_t from_seq) {
   std::lock_guard<std::mutex> lock(mutex_);
   const PinId id = next_pin_id_++;

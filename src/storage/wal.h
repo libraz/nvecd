@@ -262,6 +262,11 @@ class WriteAheadLog {
    */
   void SetRetainBytes(uint64_t bytes);
 
+  /**
+   * @brief Retention budget last set by SetRetainBytes
+   */
+  uint64_t RetainBytes() const;
+
   using PinId = uint64_t;
 
   /**
