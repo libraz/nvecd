@@ -9,7 +9,7 @@ The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (d
 Any line-oriented client works. With `nc`:
 
 ```bash
-$ printf 'VECSET item1 0.1 0.2 0.3 0.4\nSIM item1 5 using=vectors\n' | nc 127.0.0.1 11017
+$ printf 'VECSET item1 0.1 0.2 0.3 0.4\nSIM item1 5 mode=vectors\n' | nc 127.0.0.1 11017
 OK VECSET
 OK RESULTS 1
 item2 0.9940
@@ -165,14 +165,14 @@ The TCP form carries no metadata; use `METASET` for that.
 VECDEL <id>
 ```
 
-Removes the vector and its ANN entry. The item's metadata stays: metadata belongs to the item, not to the vector, so a later `VECSET` of the same ID finds its metadata still in place. `ITEMDEL` is the command that removes everything. An ID with no vector is an error, not a silent success.
+Removes the vector and its ANN entry. The item's metadata stays: metadata belongs to the item, not to the vector, so a later `VECSET` of the same ID finds its metadata still in place. `ITEMDEL` is the command that removes everything. `VECDEL` is idempotent: an ID with no vector answers `OK VECDEL` as well, and writes nothing to the WAL.
 
 ```text
 > VECDEL item2
 OK VECDEL
 
 > VECDEL nope
-ERROR NOTFOUND Vector not found: nope
+OK VECDEL
 ```
 
 ### `METASET`
@@ -222,8 +222,8 @@ After the delete, each command treats the ID as follows:
 |---|---|
 | `EVENT` | `OK EVENT`; the event is dropped and counted in `deleted_item_events_dropped` |
 | `VECSET`, `METASET` | `ERROR GONE Item is deleted: <id>` |
-| `VECDEL` | `ERROR NOTFOUND Vector not found: <id>` |
-| `SIM <id>` | an empty result in events mode, `Query vector not found` in vectors and fusion mode |
+| `VECDEL` | `OK VECDEL`, no change |
+| `SIM <id>`, `REC` seeded by it | an empty result in every mode |
 | `ITEMDEL` | `OK ITEMDEL`, no change |
 
 Registration writes fail loudly because a periodic sync job that re-sends a deleted item is a bug in that job; a refused write keeps the item from coming back silently. Events are dropped quietly because they arrive late from clients that cannot know about the delete.
@@ -278,37 +278,37 @@ The count tells an application whether a context is full: a context holding `eve
 ### `SIM`
 
 ```text
-SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+SIM <id> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
                  [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
-                 [events_norm=none|popularity] [fusion=linear|rrf]
+                 [events_norm=none|popularity] [fusion_method=linear|rrf]
 ```
 
 Searches for items similar to `<id>`. `top_k` is a positive integer and must not exceed `similarity.max_top_k`. Options may appear in any order after `top_k`; an unrecognised token is rejected rather than ignored.
 
 | Option | Values | Default |
 |---|---|---|
-| `using=` | `events`, `vectors`, `fusion` | `fusion` |
+| `mode=` | `events`, `vectors`, `fusion` | `fusion` |
 | `adaptive=` | `on`, `off` | server's `similarity.adaptive_fusion` |
 | `filter=` | a filter expression (see below) | no filter |
-| `min_score=` | any finite float | `0.0` |
+| `min_score=` | any finite float | no cut |
 | `exclude=` | item IDs separated by `\|` | nothing excluded |
 | `diversify=` | `<field>:<n>` | no cap |
 | `explain=` | `on`, `off` | `off` |
 | `events_norm=` | `none`, `popularity` | `none` |
-| `fusion=` | `linear`, `rrf` | `linear` |
+| `fusion_method=` | `linear`, `rrf` | `linear` |
 
 When an option appears more than once, the last occurrence wins.
 
-`adaptive=` applies to fusion mode only. `min_score=` is applied after the search, so it trims the result set rather than widening it. The default `0.0` excludes rows with a negative score.
+`adaptive=` applies to fusion mode only. `min_score=` is applied after the search, so it trims the result set rather than widening it. Without it no row is cut, so rows with a negative score are returned; `min_score=0` keeps rows with a score of 0 or more.
 
-`events_norm=popularity` divides each co-occurrence score by the popularity of the two items it joins before candidates are ranked, so an item that co-occurs with everything no longer outranks a specific neighbour by volume alone; [Events and co-occurrence](./events-and-co-occurrence.md) gives the formula. It changes the `events` mode and the events side of `fusion`, and has no effect under `using=vectors`. `fusion=rrf` blends the two lists by rank instead of by normalized score, as described in [Fusion](./fusion.md), and changes `using=fusion` only. A value with no effect in the request's mode is still accepted. `SIMV` and `TOP` refuse both options as `Invalid SIMV option: <t>` and `Invalid TOP option: <t>`, and `SIM` refuses `explore=` as `Invalid SIM option: <t>`.
+`events_norm=popularity` divides each co-occurrence score by the popularity of the two items it joins before candidates are ranked, so an item that co-occurs with everything no longer outranks a specific neighbour by volume alone; [Events and co-occurrence](./events-and-co-occurrence.md) gives the formula. It changes the `events` mode and the events side of `fusion`, and has no effect under `mode=vectors`. `fusion_method=rrf` blends the two lists by rank instead of by normalized score, as described in [Fusion](./fusion.md), and changes `mode=fusion` only. A value with no effect in the request's mode is still accepted. `SIMV` and `TOP` refuse both options as `Invalid SIMV option: <t>` and `Invalid TOP option: <t>`, and `SIM` refuses `explore=` as `Invalid SIM option: <t>`.
 
 ```text
-> SIM item1 5 using=vectors
+> SIM item1 5 mode=vectors
 OK RESULTS 1
 item2 0.9940
 
-> SIM item1 5 using=fusion adaptive=on min_score=0.5
+> SIM item1 5 mode=fusion adaptive=on min_score=0.5
 OK RESULTS 1
 item2 0.9947
 ```
@@ -327,14 +327,14 @@ Any other unknown token is a syntax error:
 ERROR SYNTAX Invalid SIM option: bogus=1
 ```
 
-An ID with no vector cannot seed a `using=vectors` search. Under `using=fusion` it fails the same way only when it also has no co-occurrence candidate that passes `filter=` and `exclude=`; otherwise fusion ranks those candidates alone:
+An ID with no vector and no co-occurrence neighbours, including one nvecd has never seen or one that was deleted, answers `OK RESULTS 0` in every mode instead of an error:
 
 ```text
 > SIM nosuch 5
-ERROR NOTFOUND Query vector not found: nosuch
+OK RESULTS 0
 ```
 
-`using=events` never consults the vector store, so an ID with no co-occurrence neighbours, including one nvecd has never seen, answers `OK RESULTS 0` instead of an error. A deployment that has no vectors therefore adds `using=events` to every `SIM` and `REC`; the default `fusion` mode answers an ID without vectors only when it has co-occurrence candidates. The HTTP routes take the same choice as `mode` and answer `404` where TCP answers `Query vector not found`.
+A `mode=vectors` search needs a vector for the ID, and `mode=fusion` ranks the co-occurrence candidates alone when the ID has none. `mode=events` never consults the vector store. The HTTP routes take the same choice as `mode` and answer `200` with an empty `results` array.
 
 The three modes are described in [vector-search.md](./vector-search.md) and [fusion.md](./fusion.md).
 
@@ -344,7 +344,7 @@ The three modes are described in [vector-search.md](./vector-search.md) and [fus
 SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|<id>...] [diversify=<field>:<n>] <f1> <f2> ... <fN>
 ```
 
-Searches by a query vector rather than by an existing ID. Every option token must precede the vector: the parser stops treating tokens as options at the first token containing no `=`, and reads the rest as floats. `SIMV` accepts no `using=` and no `adaptive=`; it always searches vectors.
+Searches by a query vector rather than by an existing ID. Every option token must precede the vector: the parser stops treating tokens as options at the first token containing no `=`, and reads the rest as floats. `SIMV` accepts no `mode=` and no `adaptive=`; it always searches vectors.
 
 ```text
 > SIMV 3 0.1 0.2 0.3 0.4
@@ -374,16 +374,16 @@ ERROR SYNTAX explain option is not supported
 ### `REC`
 
 ```text
-REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
-                  [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
-                  [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
+REC <ctx> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+                  [max_seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+                  [events_norm=none|popularity] [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
 ```
 
-Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`, plus the `# EXPLORE` block when the request carries `explore=`. `using=`, `adaptive=`, `filter=`, `min_score=`, `events_norm=` and `fusion=` behave as they do on `SIM`; the options only `REC` takes are:
+Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`, plus the `# EXPLORE` block when the request carries `explore=`. `mode=`, `adaptive=`, `filter=`, `min_score=`, `events_norm=` and `fusion_method=` behave as they do on `SIM`; the options only `REC` takes are:
 
 | Option | Values | Default |
 |---|---|---|
-| `seeds=` | integer from 1 to 10000 | every seed |
+| `max_seeds=` | integer from 1 to 10000 | every seed |
 | `exclude_seen=` | `on`, `off` | `on` |
 | `explore=` | `<ratio>:<max_popularity>` | no exploration rows |
 
@@ -391,7 +391,7 @@ The seeds are chosen from the context's states:
 
 - An item is a seed when its current score is positive. An item at score 0, which is what `DEL` leaves, is not a seed.
 - Its weight is its score, decayed by `events.temporal_half_life_sec` relative to the newest timestamp among the context's states, a state at score 0 included, and the decay factor never falls below `events.seed_recency_floor`. The half-life applies here whether or not `events.temporal_cooccurrence` is on.
-- Seeds are ordered by their timestamp, newest first, a tie going to the state changed more recently, and `seeds=<n>` keeps the first `n`. The `timestamp=` of the events decides the order, so a bulk import stamped in the past does not push recent activity out of the seeds.
+- Seeds are ordered by their timestamp, newest first, a tie going to the state changed more recently, and `max_seeds=<n>` keeps the first `n`. The `timestamp=` of the events decides the order, so a bulk import stamped in the past does not push recent activity out of the seeds.
 - The kept weights are normalized to sum to 1.
 
 A bulk import that stamps every event with one timestamp gives all its states the same recency. The first later event is then weighted against them with the whole elapsed time discounted at once, so the age of that import timestamp sets how much the import counts against live activity.
@@ -421,11 +421,11 @@ OK EVENT
 > EVENT carol ADD gasket 100 timestamp=1767225600
 OK EVENT
 
-> REC carol 10 using=events
+> REC carol 10 mode=events
 OK RESULTS 1
 flange 4750.0000
 
-> REC carol 10 using=events exclude_seen=off
+> REC carol 10 mode=events exclude_seen=off
 OK RESULTS 3
 gasket 5000.0000
 widget 5000.0000
@@ -434,7 +434,7 @@ flange 4750.0000
 
 Both of carol's items have weight 100 at the same timestamp, so each is a seed of weight 0.5. `flange` co-occurs with `widget` at 100 × 95 = 9500 in dave's context and scores 0.5 × 9500 = 4750. The two seeds co-occur with each other at 100 × 100 = 10000 in carol's context, so with `exclude_seen=off` each comes back as the other's neighbour at 0.5 × 10000 = 5000.
 
-An unknown context, a context with no seeds, and a search with no candidates all answer `OK RESULTS 0`, never an error. `using=vectors` with no seed that has a vector is also an empty result, unlike `SIM`, which reports `Query vector not found` in the same situation. Under the default `using=fusion`, seeds without vectors leave the answer to the events side alone. An application that gets an empty answer can fall back to `TOP`.
+An unknown context, a context with no seeds, and a search with no candidates all answer `OK RESULTS 0`, never an error. `mode=vectors` with no seed that has a vector is also an empty result. Under the default `mode=fusion`, seeds without vectors leave the answer to the events side alone. An application that gets an empty answer can fall back to `TOP`.
 
 When the context holds a single item, `exclude_seen` is `on` and `SIM` on that item succeeds, `REC` returns exactly what `SIM <item>` with the same options returns, in all three modes. With `exclude_seen=off` the item can come back as its own vector neighbour.
 
@@ -455,7 +455,7 @@ gasket 180.0000
 
 Popularity decays with the co-occurrence graph: each decay pass multiplies every score by `events.decay_alpha`, an item whose score falls to `1e-6` or below drops out, and with `events.decay_interval_sec: 0` the score does not age. Pruning does not touch it. An item that no context holds at a positive score, such as one that only has a vector, never appears. A score beyond the float range is reported as the float maximum, with the order decided on the full value.
 
-`TOP` takes neither `min_score=`, `using=` nor `adaptive=`, which are answered `Invalid TOP option: <token>`, and it refuses `explain=` with `explain option is not supported`. Its results are not cached.
+`TOP` takes neither `min_score=`, `mode=` nor `adaptive=`, which are answered `Invalid TOP option: <token>`, and it refuses `explain=` with `explain option is not supported`. Its results are not cached.
 
 ### `exclude=`
 
@@ -479,8 +479,8 @@ OK RESULTS 2
 item7 1.0000
 item3 0.0000
 # EXPLAIN 2
-item7 event_score=10000.0000 event_norm=1.0000 vector_score=0.9940 vector_norm=1.0000 event_weight=0.4000 vector_weight=0.6000
-item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0.6000
+item7 event_score=10000.0000 event_score_normalized=1.0000 vector_score=0.9940 vector_score_normalized=1.0000 event_weight=0.4000 vector_weight=0.6000
+item3 vector_score=0.6667 vector_score_normalized=0.0000 event_weight=0.4000 vector_weight=0.6000
 ```
 
 The block follows every successful reply to an `explain=on` request, as `# EXPLAIN 0` when there are no results, and never an `ERROR`. The reply does not announce it, so a reader decides from its own request whether to expect it, the same way as `# DEBUG`. A `REC` with `explore=` puts its `# EXPLORE` block after `# EXPLAIN`, and on a `DEBUG ON` connection `# DEBUG` comes last.
@@ -488,7 +488,7 @@ The block follows every successful reply to an `explain=on` request, as `# EXPLA
 The block has one line per result row, in the same order:
 
 - A component is omitted when its source produced no candidate for that row.
-- `event_norm` and `vector_norm` are the values the blend used; on a single-source result they equal the raw score.
+- `event_score_normalized` and `vector_score_normalized` are the values the blend used; on a single-source result they equal the raw score.
 - The weights are the effective ones after adaptive weighting.
 - On `REC`, `seeds=` lists the seeds that contributed to the events score, largest contribution first, ties by ascending ID. The line omits it when the events side contributed nothing.
 - A seed is listed even when it fails the filter, because the filter applies to candidates, not to the seeds.
@@ -503,7 +503,7 @@ A row that `min_score=` drops leaves the block as well. An `explain=on` request 
 The exploration rows come back in their own block:
 
 ```text
-> REC carol 4 using=events explore=0.5:0
+> REC carol 4 mode=events explore=0.5:0
 OK RESULTS 1
 flange 4750.0000
 # EXPLORE 2
@@ -512,7 +512,7 @@ cold2 0.5800
 ```
 
 - `OK RESULTS <n>` counts the main rows only. `# EXPLORE <e>` gives the number of exploration rows, and each row has the `<id> <score>` form of a result row.
-- An exploration row's score is its similarity to the context's query vector, on the scale of a `using=vectors` row. Rows are ordered by that score, highest first, ties by ascending ID.
+- An exploration row's score is its similarity to the context's query vector, on the scale of a `mode=vectors` row. Rows are ordered by that score, highest first, ties by ascending ID.
 - The block follows every successful `REC` that carried `explore=`, as `# EXPLORE 0` when no slot was filled. An unknown context or one without seeds answers `OK RESULTS 0` followed by `# EXPLORE 0`. A request without the option never gets the block, and an `ERROR` never carries it.
 - The reply does not announce the block; as with `# EXPLAIN`, a reader decides from its own request whether to expect it.
 - The blocks come in the order result rows, `# EXPLAIN` (with `explain=on`), `# EXPLORE`, `# DEBUG` (on a `DEBUG ON` connection). `# EXPLAIN` covers the main rows only; an exploration row carries no breakdown.
@@ -539,11 +539,11 @@ A filter expression is a comma-separated list of conditions, all of which must m
 `in(...)` and `nin(...)` are written as a value after `=` or `:`, with `|` separating members; an empty member makes the whole expression invalid. `nin(...)` is the conjunction of `!=` against each member. Conditions combine with `,` as a conjunction, and there is no disjunction between conditions and no grouping — `in(...)` is the way to express a set.
 
 ```text
-> SIM item1 5 using=vectors filter=active:true,price>10
+> SIM item1 5 mode=vectors filter=active:true,price>10
 OK RESULTS 1
 item2 0.9940
 
-> SIM item1 5 using=vectors filter=bogus
+> SIM item1 5 mode=vectors filter=bogus
 ERROR SYNTAX Invalid filter condition: 'bogus'
 ```
 
@@ -878,7 +878,7 @@ OK DEBUG_ON
 While it is on, every `SIM`, `SIMV`, `REC` and `TOP` response carries an extra block after the results:
 
 ```text
-> SIM item1 3 using=vectors
+> SIM item1 3 mode=vectors
 OK RESULTS 0
 # DEBUG 4
 mode: vectors
@@ -887,7 +887,7 @@ candidates: 0
 results: 0
 ```
 
-`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vector` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a `REC` with `explore=` both count the main rows left after the exploration slots were taken, never the `# EXPLORE` rows. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
+`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vectors` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a `REC` with `explore=` both count the main rows left after the exploration slots were taken, never the `# EXPLORE` rows. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
 
 ### Runtime variables
 
@@ -1017,7 +1017,6 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Query vector norm must be finite and non-zero` | `SIMV` query vector whose norm cannot be used |
 | `Query vector dimension mismatch: expected <n>, got <m>` | `SIMV` dimension |
 | `VECDEL requires 1 argument: <id>` | `VECDEL` arity |
-| `Vector not found: <id>` | `VECDEL` on an unknown ID |
 | `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` arity |
 | `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` arity |
 | `CTXGET requires 1 argument: <ctx>` | `CTXGET` arity |
@@ -1033,16 +1032,16 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `SIMV requires at least one vector float` | `SIMV` whose tokens were all options |
 | `top_k must be positive, got <n>` | non-positive `top_k` |
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` above `similarity.max_top_k`, however large |
-| `Invalid using value: <v> (must be events, vectors, or fusion)` | unknown mode |
+| `Invalid mode value: <v> (must be events, vectors or fusion)` | unknown mode |
 | `Invalid <name> value: <v> (must be on or off)` | `adaptive=`, `exclude_seen=` or `explain=` value other than `on` or `off` |
-| `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `using=` and `adaptive=` on `TOP`; `seeds=`, `exclude_seen=` and `explore=` outside `REC`; `events_norm=` and `fusion=` on `SIMV` and `TOP`) |
+| `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `mode=` and `adaptive=` on `TOP`; `max_seeds=`, `exclude_seen=` and `explore=` outside `REC`; `events_norm=` and `fusion_method=` on `SIMV` and `TOP`) |
 | `exclude contains an empty ID` | `exclude=` list with an empty entry such as `a\|\|b` |
 | `exclude accepts at most 10000 IDs, got <n>` | `exclude=` list longer than 10000 entries (counted before duplicates are collapsed) |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` without a `:`, with an empty field, a field containing `,`, `:`, `=`, `<`, `>` or `!`, or a non-integer limit |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` limit below 1 or above `similarity.max_top_k` |
-| `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` that is not an integer from 1 to 10000 |
+| `Invalid max_seeds value: <v> (must be between 1 and 10000)` | `max_seeds=` that is not an integer from 1 to 10000 |
 | `Invalid events_norm value: <v> (must be none or popularity)` | `events_norm=` value other than `none` or `popularity` |
-| `Invalid fusion value: <v> (must be linear or rrf)` | `fusion=` value other than `linear` or `rrf` |
+| `Invalid fusion_method value: <v> (must be linear or rrf)` | `fusion_method=` value other than `linear` or `rrf` |
 | `Invalid explore value: <v> (expected <ratio>:<max_popularity>)` | `explore=` that is not two finite decimal numbers separated by one `:` |
 | `explore ratio <v> is out of range (0 to 1)` | `explore=` ratio below 0 or above 1 |
 | `explore max_popularity <v> is out of range (0 or greater)` | `explore=` max_popularity below 0 |
@@ -1050,7 +1049,6 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `explain=` on `SIMV` or `TOP` |
 | `Invalid filter condition: '<pair>'` | malformed `filter=` condition |
-| `Query vector not found: <id>` | `SIM` on an ID with no vector |
 | `INFO takes no arguments` | `INFO` followed by any token |
 | `CONFIG requires subcommand: HELP\|SHOW\|VERIFY` | `CONFIG` arity |
 | `Unknown CONFIG subcommand: <S>` | unknown `CONFIG` subcommand |
@@ -1198,12 +1196,12 @@ $ NVECD_PASSWORD=s3cret nvecd-cli --password-env NVECD_PASSWORD VECSET item1 0.1
 VECSET
 ```
 
-When built with readline available, interactive mode has history and context-aware tab completion for command names, subcommands, `using=` values, `events_norm=popularity` and `fusion=rrf`.
+When built with readline available, interactive mode has history and context-aware tab completion for command names, subcommands, `mode=` values, `events_norm=popularity` and `fusion_method=rrf`.
 
 Search replies are printed as a count and numbered rows. A `# EXPLAIN` or `# DEBUG` block is printed line by line, and the `# EXPLORE` rows are numbered the same way as the results:
 
 ```bash
-$ nvecd-cli -p 11017 REC carol 4 using=events explore=0.5:0
+$ nvecd-cli -p 11017 REC carol 4 mode=events explore=0.5:0
 (1 results)
 1) flange (score: 4750)
 # EXPLORE 2

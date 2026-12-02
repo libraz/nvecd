@@ -101,7 +101,7 @@ alice が 2 本のクリップを続けて見ます。
 NOW=$(date +%s)
 nvecd-cli -p 11017 EVENT u_alice ADD clip_sunset 90 timestamp=$NOW
 nvecd-cli -p 11017 EVENT u_alice ADD clip_reef   95 timestamp=$NOW
-nvecd-cli -p 11017 SIM clip_sunset 5 using=events
+nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 ```
 
 ```text
@@ -116,7 +116,7 @@ bob は `clip_sunset` を 1 時間前に、`clip_forest` をたった今見ま�
 ```bash
 nvecd-cli -p 11017 EVENT u_bob ADD clip_sunset 90 timestamp=$((NOW - 3600))
 nvecd-cli -p 11017 EVENT u_bob ADD clip_forest 95 timestamp=$NOW
-nvecd-cli -p 11017 SIM clip_sunset 5 using=events
+nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 ```
 
 ```text
@@ -131,7 +131,7 @@ nvecd-cli -p 11017 SIM clip_sunset 5 using=events
 
 ```bash
 nvecd-cli -p 11017 EVENT u_alice DEL clip_reef
-nvecd-cli -p 11017 SIM clip_sunset 5 using=events
+nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 ```
 
 ```text
@@ -151,7 +151,7 @@ nvecd-cli -p 11017 REC u_alice 20 events_norm=popularity
 
 正規化した値は生の合計と尺度が違うので、生の合計で調整した `min_score` は選び直す必要があります。式、下限、減衰や `max_neighbors_per_item` との関係は[イベントと共起](../events-and-co-occurrence.md#人気による正規化)にあります。
 
-`using=fusion` では、`fusion=rrf` が 2 つのソースを min-max の値ではなく順位で統合します。共起のリストの先頭に飛び抜けて大きな合計が 1 つあっても、残りが 0 の近くへ押し縮められることはありません。その代わり、片方のソースだけが返した候補は下がりやすくなります。それが効いてくる条件は[統合検索](../fusion.md#順位による統合)にあります。3 つの順位付けのオプションは互いに独立で、組み合わせて使えます。
+`mode=fusion` では、`fusion_method=rrf` が 2 つのソースを min-max の値ではなく順位で統合します。共起のリストの先頭に飛び抜けて大きな合計が 1 つあっても、残りが 0 の近くへ押し縮められることはありません。その代わり、片方のソースだけが返した候補は下がりやすくなります。それが効いてくる条件は[統合検索](../fusion.md#順位による統合)にあります。3 つの順位付けのオプションは互いに独立で、組み合わせて使えます。
 
 ## 探索枠
 
@@ -179,9 +179,9 @@ nvecd-cli -p 11017 REC u_alice 20 explore=0.1:5
 
 ### 枠の埋め方
 
-まず主結果を、オプションがないときとまったく同じに計算します。`explain=on` の内訳も同じです。枠の候補は、コンテキストの問い合わせベクトルによるベクトル検索から取ります。問い合わせベクトルは `using=vectors` が使うのと同じ、シードのベクトルの重みつき平均で、要求の `using=` によりません。この検索は要求の `filter=` を掛け、要求の `exclude=` の一覧、選ばれたすべてのシード、`exclude_seen` が on ならコンテキストのアイテム、主結果のすべての行を除きます。返った候補のうち人気が `max_popularity` 以下のものを、類似度の順に採ります。条件を満たすものが足りず、ストアにまだベクトルがあれば、取得幅を 4 倍にして `similarity.max_top_k` まで検索をやり直します。
+まず主結果を、オプションがないときとまったく同じに計算します。`explain=on` の内訳も同じです。枠の候補は、コンテキストの問い合わせベクトルによるベクトル検索から取ります。問い合わせベクトルは `mode=vectors` が使うのと同じ、シードのベクトルの重みつき平均で、要求の `mode=` によりません。この検索は要求の `filter=` を掛け、要求の `exclude=` の一覧、選ばれたすべてのシード、`exclude_seen` が on ならコンテキストのアイテム、主結果のすべての行を除きます。返った候補のうち人気が `max_popularity` 以下のものを、類似度の順に採ります。条件を満たすものが足りず、ストアにまだベクトルがあれば、取得幅を 4 倍にして `similarity.max_top_k` まで検索をやり直します。
 
-`e` 個の枠が埋まると、応答は主結果の先頭 `top_k − e` 行と、その `explain=on` の内訳、そして別のブロックの `e` 行の探索行を持ちます。探索行は問い合わせベクトルとの類似度の降順で、同点は ID の昇順です。探索行のスコアはその類似度で、`using=vectors` の行と同じ尺度です。内訳は付きません。TCP では、このブロックは結果の行と説明のブロックの後に `# EXPLORE <e>` として続き、`e` が 0 でも現れます。HTTP では `explored` の配列です。正確な形は[プロトコル](../protocol.md)と [HTTP API](../http-api.md) にあります。
+`e` 個の枠が埋まると、応答は主結果の先頭 `top_k − e` 行と、その `explain=on` の内訳、そして別のブロックの `e` 行の探索行を持ちます。探索行は問い合わせベクトルとの類似度の降順で、同点は ID の昇順です。探索行のスコアはその類似度で、`mode=vectors` の行と同じ尺度です。内訳は付きません。TCP では、このブロックは結果の行と説明のブロックの後に `# EXPLORE <e>` として続き、`e` が 0 でも現れます。HTTP では `explored` の配列です。正確な形は[プロトコル](../protocol.md)と [HTTP API](../http-api.md) にあります。
 
 この順序から、次のことが言えます。
 
@@ -202,7 +202,7 @@ nvecd-cli -p 11017 REC u_alice 20 explore=0.1:5
 | `exclude=`、`exclude_seen` | 掛かります。シードは `exclude_seen=off` でも除きます |
 | `diversify=` | 上限は、`explore=` なしの応答の `top_k` 行と探索行を合わせて数えます。主結果から切られた行のぶんの枠は戻らないので、埋まる探索行が減ることがあります |
 | `min_score` | 掛かりません。2 つのブロックは尺度が違います |
-| `using=`、`events_norm=`、`fusion=`、`adaptive=`、`seeds=` | 主結果だけを決めます。問い合わせベクトルは、どのモードでもシードのベクトルから作ります |
+| `mode=`、`events_norm=`、`fusion_method=`、`adaptive=`、`max_seeds=` | 主結果だけを決めます。問い合わせベクトルは、どのモードでもシードのベクトルから作ります |
 | `explain=on` | 主結果にだけ付きます |
 | `DEBUG` | `candidates` と `results` は、切ったあとの主結果だけを数えます |
 

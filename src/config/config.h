@@ -113,7 +113,7 @@ struct VectorsConfig {
  * @brief Similarity search configuration
  */
 struct SimilarityConfig {
-  uint32_t default_top_k = defaults::kDefaultTopK;  ///< Default number of results
+  uint32_t default_top_k = defaults::kDefaultTopK;  ///< Result count for an HTTP search body without top_k
   uint32_t max_top_k = defaults::kMaxTopK;          ///< Maximum number of results
   double fusion_alpha = defaults::kFusionAlpha;     ///< Weight for vector similarity in fusion mode
   double fusion_beta = defaults::kFusionBeta;       ///< Weight for co-occurrence in fusion mode

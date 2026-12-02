@@ -145,8 +145,8 @@ TEST(WalRecoveryIntegration, ReplayAppliesMetadataWhoseVectorTheConfigOmitted) {
     b.OpenWal(wal_dir);
     auto replayed = b.TryReplay(/*from=*/0);
     ASSERT_TRUE(replayed.has_value()) << replayed.error().message();
-    EXPECT_EQ(*replayed, 2U);  // the METASET applies, the VECDEL is skipped
-    EXPECT_EQ(b.stats.wal_replay_records_skipped.load(), 1U);
+    EXPECT_EQ(*replayed, 2U);  // the METASET applies, the VECDEL finds nothing to remove
+    EXPECT_EQ(b.stats.wal_replay_records_skipped.load(), 0U);
     EXPECT_FALSE(b.vector_store->HasVector("orphan"));
     EXPECT_TRUE(b.metadata_store->Get("orphan").has_value());
   }

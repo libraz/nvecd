@@ -153,7 +153,7 @@ TEST(NvecdCliTest, ARefusedDebugCommandDoesNotLatchDebugFraming) {
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run =
-      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "DEBUG ON\nSIM item 1 using=vectors\n");
+      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "DEBUG ON\nSIM item 1 mode=vectors\n");
 
   EXPECT_EQ(run.output.find("SERVER_TIMEOUT"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("item (score: 0.9)"), std::string::npos) << run.output;
@@ -165,7 +165,7 @@ TEST(NvecdCliTest, DebugBlockAfterSearchResultsIsPrintedVerbatim) {
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run =
-      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "DEBUG ON\nSIM item 1 using=vectors\n");
+      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "DEBUG ON\nSIM item 1 mode=vectors\n");
 
   EXPECT_NE(run.output.find("item (score: 0.9)"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("# DEBUG 2"), std::string::npos) << run.output;
@@ -207,8 +207,12 @@ TEST(NvecdCliTest, HelpListsTheRankingOptions) {
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
-  EXPECT_NE(run.output.find("[events_norm=none|popularity] [fusion=linear|rrf]\n"), std::string::npos) << run.output;
-  EXPECT_NE(run.output.find("[fusion=linear|rrf] [explore=<ratio>:<max_popularity>]"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("[events_norm=none|popularity] [fusion_method=linear|rrf]\n"), std::string::npos)
+      << run.output;
+  EXPECT_NE(run.output.find("[max_seeds=<n>] [events_norm=none|popularity] [fusion_method=linear|rrf]\n"),
+            std::string::npos)
+      << run.output;
+  EXPECT_NE(run.output.find("      [explore=<ratio>:<max_popularity>]\n"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, DebugStateTracksRepliesAcrossWhitespaceVariantsAndCommands) {
@@ -221,7 +225,7 @@ TEST(NvecdCliTest, DebugStateTracksRepliesAcrossWhitespaceVariantsAndCommands) {
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
-                                "DEBUG\tON\nSIM item 1 using=vectors\nDEBUG  OFF\nSIM item 1 using=vectors\n");
+                                "DEBUG\tON\nSIM item 1 mode=vectors\nDEBUG  OFF\nSIM item 1 mode=vectors\n");
 
   EXPECT_EQ(run.output.find("SERVER_TIMEOUT"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("mode: vectors"), std::string::npos) << run.output;
@@ -250,12 +254,12 @@ TEST(NvecdCliTest, ABareErrorReplyIsPrintedWithoutCrashing) {
 }
 
 TEST(NvecdCliTest, AnErrorReplyKeepsItsClassToken) {
-  nvecd::testing::CannedResponseServer server({"ERROR NOTFOUND Query vector not found: missing\r\n"});
+  nvecd::testing::CannedResponseServer server({"ERROR NOTFOUND Item not found: missing\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "SIM", "missing", "5"});
   EXPECT_EQ(run.exit_code, 1) << run.output;
-  EXPECT_NE(run.output.find("(error) NOTFOUND Query vector not found: missing"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("(error) NOTFOUND Item not found: missing"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, ConnectsOverAUnixSocket) {
@@ -298,7 +302,7 @@ TEST(NvecdCliTest, HelpListsFeedCommands) {
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "help\n");
   EXPECT_NE(run.output.find("ITEMDEL <id>"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("CTXDEL <ctx>"), std::string::npos) << run.output;
-  EXPECT_NE(run.output.find("REC <ctx> <top_k> [using=<mode>]"), std::string::npos) << run.output;
+  EXPECT_NE(run.output.find("REC <ctx> <top_k> [mode=<mode>]"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("TOP <top_k>"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("VECDEL <id>"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("Delete vector"), std::string::npos) << run.output;
@@ -318,7 +322,7 @@ TEST(NvecdCliTest, InteractiveSessionExitsWhenTheServerClosesMidResponse) {
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run =
-      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "SIM item 2 using=vectors\nINFO\n");
+      RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "SIM item 2 mode=vectors\nINFO\n");
 
   EXPECT_NE(run.output.find("Connection to server lost"), std::string::npos) << run.output;
   EXPECT_EQ(run.output.find("Not connected"), std::string::npos) << run.output;
@@ -330,7 +334,7 @@ TEST(NvecdCliTest, DumpInfoPrintsTheWholeBlockAndTheNextReplyStaysAligned) {
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
-                                "DUMP INFO /tmp/snap.dmp\nSIM item 1 using=vectors\n");
+                                "DUMP INFO /tmp/snap.dmp\nSIM item 1 mode=vectors\n");
 
   EXPECT_NE(run.output.find("stores: 3"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("item (score: 0.9)"), std::string::npos) << run.output;
@@ -355,7 +359,7 @@ TEST(NvecdCliTest, ReplicationStatusPrintsTheWholeSectionAndTheNextReplyStaysAli
   ASSERT_GT(server.Port(), 0);
 
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())},
-                                "REPLICATION STATUS\nSIM item 1 using=vectors\n");
+                                "REPLICATION STATUS\nSIM item 1 mode=vectors\n");
 
   EXPECT_NE(run.output.find("replica0:addr=10.0.0.2:7001"), std::string::npos) << run.output;
   EXPECT_NE(run.output.find("item (score: 0.9)"), std::string::npos) << run.output;

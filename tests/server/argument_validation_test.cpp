@@ -41,12 +41,13 @@ TEST(ArgumentValidationTest, EventTypeIsCaseInsensitive) {
 }
 
 TEST(ArgumentValidationTest, SearchModesAreExactlyTheNamedSet) {
-  EXPECT_TRUE(IsValidSearchMode(kSearchModeEvents));
-  EXPECT_TRUE(IsValidSearchMode(kSearchModeVectors));
-  EXPECT_TRUE(IsValidSearchMode(kSearchModeFusion));
-  EXPECT_FALSE(IsValidSearchMode("Fusion"));
-  EXPECT_FALSE(IsValidSearchMode(""));
-  EXPECT_FALSE(IsValidSearchMode("vector"));
+  EXPECT_TRUE(ParseSearchMode(kSearchModeEvents).has_value());
+  EXPECT_TRUE(ParseSearchMode(kSearchModeVectors).has_value());
+  EXPECT_TRUE(ParseSearchMode(kSearchModeFusion).has_value());
+  EXPECT_FALSE(ParseSearchMode("Fusion").has_value());
+  EXPECT_FALSE(ParseSearchMode("").has_value());
+  EXPECT_FALSE(ParseSearchMode("vector").has_value());
+  EXPECT_FALSE(ParseSearchMode(kSearchModePopularity).has_value());
 }
 
 TEST(ArgumentValidationTest, ParseOnOffAcceptsOnlyOnAndOff) {
@@ -193,7 +194,8 @@ TEST(ArgumentValidationTest, SeedsRules) {
     auto result = ParseSeeds(text);
     ASSERT_FALSE(result.has_value()) << text;
     EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
-    EXPECT_EQ(result.error().message(), std::string("Invalid seeds value: ") + text + " (must be between 1 and 10000)")
+    EXPECT_EQ(result.error().message(),
+              std::string("Invalid max_seeds value: ") + text + " (must be between 1 and 10000)")
         << text;
   }
   EXPECT_TRUE(ValidateSeeds(10000).has_value());
@@ -246,7 +248,8 @@ TEST(ArgumentValidationTest, FusionMethodRules) {
     auto result = ParseFusionMethod(text);
     ASSERT_FALSE(result.has_value()) << text;
     EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
-    EXPECT_EQ(result.error().message(), std::string("Invalid fusion value: ") + text + " (must be linear or rrf)")
+    EXPECT_EQ(result.error().message(),
+              std::string("Invalid fusion_method value: ") + text + " (must be linear or rrf)")
         << text;
   }
 }

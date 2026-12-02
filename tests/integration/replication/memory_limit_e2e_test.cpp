@@ -61,7 +61,7 @@ TEST_F(MemoryLimitE2ETest, LimitBelowRssRefusesGrowingWritesOverTcp) {
 TEST_F(MemoryLimitE2ETest, LimitBelowRssKeepsReadsAndDeletesWorking) {
   ASSERT_TRUE(SetLimitAndWait(kTrippingLimitMb, "1"));
 
-  EXPECT_EQ(Send(node_, "SIM item1 5 using=vectors").rfind("OK RESULTS", 0), 0U);
+  EXPECT_EQ(Send(node_, "SIM item1 5 mode=vectors").rfind("OK RESULTS", 0), 0U);
   EXPECT_EQ(Send(node_, "CTXGET ctx1").rfind("OK CTXGET", 0), 0U);
   EXPECT_EQ(Send(node_, "INFO").rfind("OK INFO", 0), 0U);
   EXPECT_EQ(Send(node_, "EVENT ctx1 DEL item2 timestamp=1004"), "OK EVENT\r\n");

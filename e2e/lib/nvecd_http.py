@@ -60,7 +60,7 @@ class NvecdHttp:
         return self.request("DELETE", path, body, **kwargs)
 
     def sim(self, item: str, top_k: int, **fields: Any) -> tuple[int, Any]:
-        """POST /sim; keyword fields (``mode``, ``events_norm``, ``fusion``, ...) go in the body."""
+        """POST /sim; keyword fields (``mode``, ``events_norm``, ``fusion_method``, ...) go in the body."""
         return self.post("/sim", {"id": item, "top_k": top_k, **fields})
 
     def rec(

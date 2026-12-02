@@ -381,7 +381,7 @@ TEST_F(RequestDispatcherTest, ReadsAndWritesAreRejectedWhileSnapshotLoadIsInProg
   loading_.store(true, std::memory_order_release);
 
   EXPECT_EQ(Dispatch("VECSET item 1 0\r\n"), "ERROR LOADING Snapshot load in progress\r\n");
-  EXPECT_EQ(Dispatch("SIM item 10 using=vectors\r\n"), "ERROR LOADING Snapshot load in progress\r\n");
+  EXPECT_EQ(Dispatch("SIM item 10 mode=vectors\r\n"), "ERROR LOADING Snapshot load in progress\r\n");
   EXPECT_FALSE(vector_store_->HasVector("item"));
 }
 
@@ -443,7 +443,60 @@ TEST_F(RequestDispatcherTest, VecdelKeepsMetadata) {
   EXPECT_NE(response.find("OK VECDEL"), std::string::npos);
   EXPECT_FALSE(vector_store_->HasVector("item"));
   EXPECT_TRUE(metadata_store_->Get("item").has_value());
-  EXPECT_NE(Dispatch("VECDEL item\r\n").find("Vector not found"), std::string::npos);
+  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "OK VECDEL\r\n");
+  EXPECT_TRUE(metadata_store_->Get("item").has_value());
+}
+
+/// Fixture with an open write-ahead log, so a test can read the sequence a command left behind.
+class RequestDispatcherWalTest : public RequestDispatcherTest {
+ protected:
+  void SetUp() override {
+    RequestDispatcherTest::SetUp();
+    std::string dir_template = (std::filesystem::temp_directory_path() / "nvecd_dispatcher_wal_XXXXXX").string();
+    ASSERT_NE(mkdtemp(dir_template.data()), nullptr);
+    wal_dir_ = dir_template;
+    nvecd::storage::WriteAheadLog::Config wal_config;
+    wal_config.directory = wal_dir_;
+    ASSERT_TRUE(wal_.Open(wal_config).has_value());
+    ctx_->wal = &wal_;
+  }
+
+  void TearDown() override {
+    ctx_->wal = nullptr;
+    wal_.Close();
+    std::filesystem::remove_all(wal_dir_);
+    RequestDispatcherTest::TearDown();
+  }
+
+  nvecd::storage::WriteAheadLog wal_;
+  std::string wal_dir_;
+};
+
+TEST_F(RequestDispatcherWalTest, VecdelOfUnknownIdSucceedsAndAppendsNoWalRecord) {
+  ASSERT_EQ(Dispatch("VECSET other 1 0\r\n"), "OK VECSET\r\n");
+  const uint64_t sequence_before = wal_.CurrentSequence();
+  const auto generation_before = vector_store_->GetGeneration();
+
+  EXPECT_EQ(Dispatch("VECDEL ghost\r\n"), "OK VECDEL\r\n");
+
+  EXPECT_EQ(wal_.CurrentSequence(), sequence_before);
+  EXPECT_EQ(vector_store_->GetGeneration(), generation_before);
+  EXPECT_TRUE(vector_store_->HasVector("other"));
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+}
+
+TEST_F(RequestDispatcherWalTest, VecdelOfKnownIdAppendsOneWalRecord) {
+  ASSERT_EQ(Dispatch("VECSET item 1 0\r\n"), "OK VECSET\r\n");
+  const uint64_t sequence_before = wal_.CurrentSequence();
+
+  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "OK VECDEL\r\n");
+
+  EXPECT_EQ(wal_.CurrentSequence(), sequence_before + 1);
+  EXPECT_FALSE(vector_store_->HasVector("item"));
+
+  // The id is gone now, so repeating the delete writes nothing more.
+  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "OK VECDEL\r\n");
+  EXPECT_EQ(wal_.CurrentSequence(), sequence_before + 1);
 }
 
 TEST_F(RequestDispatcherTest, AuthFailure) {
@@ -652,7 +705,7 @@ TEST_F(RequestDispatcherTest, SimFilterUsesMetadataStore) {
   metadata_store_->Set("active", {{"status", std::string("active")}});
   metadata_store_->Set("draft", {{"status", std::string("draft")}});
 
-  auto response = Dispatch("SIM query 10 using=vectors filter=status:draft\r\n");
+  auto response = Dispatch("SIM query 10 mode=vectors filter=status:draft\r\n");
   EXPECT_NE(response.find("OK RESULTS 1"), std::string::npos);
   EXPECT_NE(response.find("draft"), std::string::npos);
   EXPECT_EQ(response.find("active"), std::string::npos);
@@ -666,7 +719,7 @@ TEST_F(RequestDispatcherTest, MetasetStoresMetadataForFiltering) {
   EXPECT_NE(Dispatch("METASET item1 status:active,rank:10\r\n").find("OK METASET"), std::string::npos);
   EXPECT_NE(Dispatch("METASET item2 status:draft,rank:5\r\n").find("OK METASET"), std::string::npos);
 
-  auto response = Dispatch("SIM query 10 using=vectors filter=status:active\r\n");
+  auto response = Dispatch("SIM query 10 mode=vectors filter=status:active\r\n");
   EXPECT_NE(response.find("OK RESULTS 1"), std::string::npos);
   EXPECT_NE(response.find("item1"), std::string::npos);
   EXPECT_EQ(response.find("item2"), std::string::npos);
@@ -687,7 +740,7 @@ TEST_F(RequestDispatcherTest, EventsFilterMatchesVectorlessItemMetadata) {
   ASSERT_FALSE(vector_store_->HasVector("keep"));
   ASSERT_FALSE(vector_store_->HasVector("drop"));
 
-  auto response = Dispatch("SIM query 10 using=events filter=status:active\r\n");
+  auto response = Dispatch("SIM query 10 mode=events filter=status:active\r\n");
   EXPECT_NE(response.find("OK RESULTS 1"), std::string::npos);
   EXPECT_NE(response.find("keep"), std::string::npos);
   EXPECT_EQ(response.find("drop"), std::string::npos);
@@ -778,12 +831,12 @@ TEST_F(RequestDispatcherTest, VecsetInvalidatesCachedSimResultsForNewVector) {
   ASSERT_NE(Dispatch("VECSET query 1 0\r\n").find("OK"), std::string::npos);
   ASSERT_NE(Dispatch("VECSET item1 1 0\r\n").find("OK"), std::string::npos);
 
-  auto warm = Dispatch("SIM query 10 using=vectors min_score=0\r\n");
+  auto warm = Dispatch("SIM query 10 mode=vectors min_score=0\r\n");
   ASSERT_NE(warm.find("OK RESULTS 1"), std::string::npos);
 
   ASSERT_NE(Dispatch("VECSET item2 1 0\r\n").find("OK"), std::string::npos);
 
-  auto again = Dispatch("SIM query 10 using=vectors min_score=0\r\n");
+  auto again = Dispatch("SIM query 10 mode=vectors min_score=0\r\n");
   EXPECT_NE(again.find("OK RESULTS 2"), std::string::npos);
   EXPECT_NE(again.find("item2"), std::string::npos);
 }
@@ -795,13 +848,13 @@ TEST_F(RequestDispatcherTest, VectorsSimCacheSurvivesUnrelatedEventMutation) {
 
   ASSERT_NE(Dispatch("VECSET query 1 0\r\n").find("OK"), std::string::npos);
   ASSERT_NE(Dispatch("VECSET neighbor 0.9 0.1\r\n").find("OK"), std::string::npos);
-  ASSERT_NE(Dispatch("SIM query 5 using=vectors\r\n").find("OK RESULTS 1"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM query 5 mode=vectors\r\n").find("OK RESULTS 1"), std::string::npos);
 
   ASSERT_NE(Dispatch("EVENT unrelated ADD event_a 10\r\n").find("OK"), std::string::npos);
   ASSERT_NE(Dispatch("EVENT unrelated ADD event_b 10\r\n").find("OK"), std::string::npos);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_NE(Dispatch("SIM query 5 using=vectors\r\n").find("OK RESULTS 1"), std::string::npos);
+  EXPECT_NE(Dispatch("SIM query 5 mode=vectors\r\n").find("OK RESULTS 1"), std::string::npos);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1);
 }
 
@@ -824,9 +877,9 @@ TEST_F(RequestDispatcherRetractTest, EvictingAStateInvalidatesCachedAnswersForTh
   for (const char* item : {"oldest", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9"}) {
     ASSERT_NE(Dispatch(std::string("EVENT c ADD ") + item + " 100\r\n").find("OK"), std::string::npos) << item;
   }
-  ASSERT_NE(Dispatch("SIM oldest 20 using=events\r\n").find("OK RESULTS 9"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM oldest 20 mode=events\r\n").find("OK RESULTS 9"), std::string::npos);
   const auto hits_warm = cache_->GetStatistics().cache_hits;
-  ASSERT_NE(Dispatch("SIM oldest 20 using=events\r\n").find("OK RESULTS 9"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM oldest 20 mode=events\r\n").find("OK RESULTS 9"), std::string::npos);
   ASSERT_EQ(cache_->GetStatistics().cache_hits, hits_warm + 1);
 
   // A tenth item in the full context drops "oldest" and retracts everything it contributed.
@@ -834,7 +887,7 @@ TEST_F(RequestDispatcherRetractTest, EvictingAStateInvalidatesCachedAnswersForTh
   ASSERT_EQ(event_store_->GetStatistics().states_evicted, 1U);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIM oldest 20 using=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("SIM oldest 20 mode=events\r\n"), "OK RESULTS 0\r\n");
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -846,9 +899,9 @@ TEST_F(RequestDispatcherRetractTest, EvictingAContextInvalidatesCachedAnswersFor
   ASSERT_NE(Dispatch("EVENT old ADD a 100\r\n").find("OK"), std::string::npos);
   ASSERT_NE(Dispatch("EVENT old ADD b 100\r\n").find("OK"), std::string::npos);
   ASSERT_NE(Dispatch("EVENT mid ADD x 100\r\n").find("OK"), std::string::npos);
-  ASSERT_NE(Dispatch("SIM a 10 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM a 10 mode=events\r\n").find("OK RESULTS 1"), std::string::npos);
   const auto hits_warm = cache_->GetStatistics().cache_hits;
-  ASSERT_NE(Dispatch("SIM a 10 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM a 10 mode=events\r\n").find("OK RESULTS 1"), std::string::npos);
   ASSERT_EQ(cache_->GetStatistics().cache_hits, hits_warm + 1);
 
   // A third context evicts the least recently written one, "old", and retracts its pair.
@@ -856,7 +909,7 @@ TEST_F(RequestDispatcherRetractTest, EvictingAContextInvalidatesCachedAnswersFor
   ASSERT_EQ(event_store_->GetStatistics().contexts_evicted, 1U);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIM a 10 using=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("SIM a 10 mode=events\r\n"), "OK RESULTS 0\r\n");
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -866,11 +919,11 @@ TEST_F(RequestDispatcherTest, EventsSimCacheSurvivesUnrelatedVectorMutation) {
   cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
   co_index_->SetScore("query", "neighbor", 1.0F);
 
-  ASSERT_NE(Dispatch("SIM query 5 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM query 5 mode=events\r\n").find("OK RESULTS 1"), std::string::npos);
   ASSERT_NE(Dispatch("VECSET unrelated 0 1\r\n").find("OK"), std::string::npos);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_NE(Dispatch("SIM query 5 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  EXPECT_NE(Dispatch("SIM query 5 mode=events\r\n").find("OK RESULTS 1"), std::string::npos);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1);
 }
 
@@ -895,11 +948,11 @@ TEST_F(RequestDispatcherTest, DatasetReplacementGenerationInvalidatesWarmCacheKe
   item_policy.enabled = true;
   cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
   co_index_->SetScore("query", "neighbor", 1.0F);
-  ASSERT_NE(Dispatch("SIM query 5 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  ASSERT_NE(Dispatch("SIM query 5 mode=events\r\n").find("OK RESULTS 1"), std::string::npos);
 
   ctx_->dataset_generation.fetch_add(1, std::memory_order_acq_rel);
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_NE(Dispatch("SIM query 5 using=events\r\n").find("OK RESULTS 1"), std::string::npos);
+  EXPECT_NE(Dispatch("SIM query 5 mode=events\r\n").find("OK RESULTS 1"), std::string::npos);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -937,7 +990,7 @@ TEST_F(RequestDispatcherTest, EventsFilterKeepsVectorlessMatchesAndReachesTopK) 
 
   // Ask for top_k=2 active items. Without over-fetch, filtering after a top-2
   // truncation could drop below 2; the over-fetch must still deliver both.
-  auto response = Dispatch("SIM query 2 using=events filter=status:active\r\n");
+  auto response = Dispatch("SIM query 2 mode=events filter=status:active\r\n");
   EXPECT_NE(response.find("OK RESULTS 2"), std::string::npos);
   EXPECT_NE(response.find("keep1"), std::string::npos);
   EXPECT_NE(response.find("keep2"), std::string::npos);
@@ -956,7 +1009,7 @@ TEST_F(RequestDispatcherTest, EventsFilterExpandsBeyondFixedOversamplingPrefix) 
   metadata_store_->Set("keep1", {{"status", std::string("active")}});
   metadata_store_->Set("keep2", {{"status", std::string("active")}});
 
-  auto response = Dispatch("SIM query 2 using=events filter=status:active\r\n");
+  auto response = Dispatch("SIM query 2 mode=events filter=status:active\r\n");
   EXPECT_NE(response.find("OK RESULTS 2"), std::string::npos);
   EXPECT_NE(response.find("keep1"), std::string::npos);
   EXPECT_NE(response.find("keep2"), std::string::npos);
@@ -969,7 +1022,7 @@ TEST_F(RequestDispatcherTest, EventsFilterExpandsBeyondFixedOversamplingPrefix) 
 TEST_F(RequestDispatcherTest, TopKAboveConfiguredMaxRejectedAtParseTime) {
   config_->similarity.max_top_k = 5;
 
-  auto response = Dispatch("SIM item1 9999 using=vectors\r\n");
+  auto response = Dispatch("SIM item1 9999 mode=vectors\r\n");
   EXPECT_NE(response.find("ERROR"), std::string::npos);
   EXPECT_NE(response.find("exceeds maximum allowed"), std::string::npos);
 }
@@ -984,13 +1037,13 @@ TEST_F(RequestDispatcherTest, DebugModeAppendsDebugBlockToSim) {
 
   ASSERT_NE(Dispatch("VECSET item1 1 0\r\n", conn_ctx).find("OK"), std::string::npos);
 
-  auto before = Dispatch("SIM item1 5 using=vectors\r\n", conn_ctx);
+  auto before = Dispatch("SIM item1 5 mode=vectors\r\n", conn_ctx);
   EXPECT_EQ(before.find("# DEBUG"), std::string::npos);
 
   ASSERT_EQ(Dispatch("DEBUG ON\r\n", conn_ctx), "OK DEBUG_ON\r\n");
   EXPECT_TRUE(conn_ctx.debug_mode);
 
-  auto after = Dispatch("SIM item1 5 using=vectors\r\n", conn_ctx);
+  auto after = Dispatch("SIM item1 5 mode=vectors\r\n", conn_ctx);
   EXPECT_NE(after.find("# DEBUG"), std::string::npos);
   EXPECT_NE(after.find("query_time_us:"), std::string::npos);
   EXPECT_NE(after.find("mode: vectors"), std::string::npos);
@@ -1018,13 +1071,13 @@ TEST_F(RequestDispatcherTest, MinScoreLeavesExploredRowsAlone) {
   SeedExploreScenario([this](const std::string& request) { return Dispatch(request); });
 
   // top_k 2 with ratio 0.5 reserves one slot: near1 stays, near2 is cut, cold is explored.
-  const auto kept = Dispatch("REC user 2 using=vectors min_score=0.9 explore=0.5:0\r\n");
+  const auto kept = Dispatch("REC user 2 mode=vectors min_score=0.9 explore=0.5:0\r\n");
   EXPECT_EQ(kept.rfind("OK RESULTS 1\r\nnear1 ", 0), 0U) << kept;
   EXPECT_EQ(kept.find("near2"), std::string::npos) << kept;
   EXPECT_NE(kept.find("\r\n# EXPLORE 1\r\ncold 0.7071\r\n"), std::string::npos) << kept;
 
   // A threshold above every score empties the main rows and still leaves the explored row.
-  const auto emptied = Dispatch("REC user 2 using=vectors min_score=0.999 explore=0.5:0\r\n");
+  const auto emptied = Dispatch("REC user 2 mode=vectors min_score=0.999 explore=0.5:0\r\n");
   EXPECT_EQ(emptied, "OK RESULTS 0\r\n# EXPLORE 1\r\ncold 0.7071\r\n");
 }
 
@@ -1034,7 +1087,7 @@ TEST_F(RequestDispatcherTest, ExploreBlockFollowsExplain) {
   SeedExploreScenario([this, &conn_ctx](const std::string& request) { return Dispatch(request, conn_ctx); });
   ASSERT_EQ(Dispatch("DEBUG ON\r\n", conn_ctx), "OK DEBUG_ON\r\n");
 
-  const auto response = Dispatch("REC user 2 using=vectors explain=on explore=0.5:0\r\n", conn_ctx);
+  const auto response = Dispatch("REC user 2 mode=vectors explain=on explore=0.5:0\r\n", conn_ctx);
   ASSERT_EQ(response.rfind("OK RESULTS 1\r\nnear1 ", 0), 0U) << response;
   const size_t explain = response.find("\r\n# EXPLAIN 1\r\nnear1 ");
   const size_t explore = response.find("\r\n# EXPLORE 1\r\ncold 0.7071\r\n");
@@ -1051,7 +1104,7 @@ TEST_F(RequestDispatcherTest, ExploreBlockFollowsExplain) {
   EXPECT_EQ(Dispatch("REC nobody 5 explore=0.5:0\r\n"), "OK RESULTS 0\r\n# EXPLORE 0\r\n");
   EXPECT_EQ(Dispatch("REC nobody 5 explain=on explore=0:0\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n# EXPLORE 0\r\n");
   EXPECT_EQ(Dispatch("REC nobody 5\r\n"), "OK RESULTS 0\r\n");
-  const auto without = Dispatch("REC user 2 using=vectors explain=on\r\n");
+  const auto without = Dispatch("REC user 2 mode=vectors explain=on\r\n");
   EXPECT_EQ(without.find("# EXPLORE"), std::string::npos) << without;
 }
 
@@ -1064,7 +1117,7 @@ TEST_F(RequestDispatcherTest, NormalizedSimMissesAfterAPopularityOnlyChange) {
   ASSERT_TRUE(co_index_->SetScore("query", "near2", 9.0).has_value());
   ASSERT_TRUE(co_index_->SetScore("query", "outside", 1.0).has_value());
 
-  const auto warm = Dispatch("SIM query 2 using=events events_norm=popularity\r\n");
+  const auto warm = Dispatch("SIM query 2 mode=events events_norm=popularity\r\n");
   ASSERT_EQ(warm.rfind("OK RESULTS 2\r\n", 0), 0U) << warm;
   ASSERT_EQ(warm.find("outside"), std::string::npos) << warm;
   ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
@@ -1077,7 +1130,7 @@ TEST_F(RequestDispatcherTest, NormalizedSimMissesAfterAPopularityOnlyChange) {
   ASSERT_GT(co_index_->GetPopularityGeneration(), popularity);
 
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIM query 2 using=events events_norm=popularity\r\n").rfind("OK RESULTS 2\r\n", 0), 0U);
+  EXPECT_EQ(Dispatch("SIM query 2 mode=events events_norm=popularity\r\n").rfind("OK RESULTS 2\r\n", 0), 0U);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
 }
 
@@ -1089,7 +1142,7 @@ TEST_F(RequestDispatcherTest, RawSimSurvivesAPopularityOnlyChange) {
   ASSERT_TRUE(co_index_->SetScore("query", "near2", 9.0).has_value());
   ASSERT_TRUE(co_index_->SetScore("query", "outside", 1.0).has_value());
 
-  for (const char* request : {"SIM query 2 using=events\r\n", "SIM query 2 using=events events_norm=none\r\n"}) {
+  for (const char* request : {"SIM query 2 mode=events\r\n", "SIM query 2 mode=events events_norm=none\r\n"}) {
     const auto warm = Dispatch(request);
     ASSERT_EQ(warm.rfind("OK RESULTS 2\r\n", 0), 0U) << request << warm;
     ASSERT_EQ(warm.find("outside"), std::string::npos) << request << warm;
@@ -1102,7 +1155,7 @@ TEST_F(RequestDispatcherTest, RawSimSurvivesAPopularityOnlyChange) {
   ASSERT_GT(co_index_->GetPopularityGeneration(), popularity);
 
   // The default and the explicit none are one query, so both hit the one entry.
-  for (const char* request : {"SIM query 2 using=events\r\n", "SIM query 2 using=events events_norm=none\r\n"}) {
+  for (const char* request : {"SIM query 2 mode=events\r\n", "SIM query 2 mode=events events_norm=none\r\n"}) {
     const auto hits_before = cache_->GetStatistics().cache_hits;
     EXPECT_EQ(Dispatch(request).rfind("OK RESULTS 2\r\n", 0), 0U) << request;
     EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1) << request;
@@ -1122,7 +1175,7 @@ TEST_F(RequestDispatcherTest, SnapshotReadOnlyRefusesOnlyStoreWrites) {
   }
   // Diagnostic, admin and runtime commands reach their handlers.
   for (const char* other : {"INFO", "DUMP STATUS", "CACHE STATS", "GET cache.enabled", "SET logging.level info",
-                            "SIM item 1 using=vectors"}) {
+                            "SIM item 1 mode=vectors"}) {
     EXPECT_EQ(Dispatch(std::string(other) + "\r\n").find("READONLY"), std::string::npos) << other;
   }
 }
@@ -1183,7 +1236,7 @@ TEST_F(RequestDispatcherTest, GateWaitIsNotCountedAsQueryCost) {
     nvecd::cache::SimilarityCache cache(1024 * 1024, min_cost_ms, 0);
     ctx_->cache.store(&cache, std::memory_order_release);
     std::unique_lock gate(write_serialization_gate_);
-    auto query = std::async(std::launch::async, [this] { return Dispatch("SIM item 5 using=vectors\r\n"); });
+    auto query = std::async(std::launch::async, [this] { return Dispatch("SIM item 5 mode=vectors\r\n"); });
     while (cache.GetStatistics().total_queries == 0 &&
            query.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
       std::this_thread::yield();
@@ -1210,7 +1263,7 @@ TEST_F(RequestDispatcherTest, SearchTheCacheWouldNotStoreTakesNoWriteGate) {
   for (auto* cache : {&below_threshold, &policy_off}) {
     ctx_->cache.store(cache, std::memory_order_release);
     std::unique_lock gate(write_serialization_gate_);
-    auto query = std::async(std::launch::async, [this] { return Dispatch("SIM item 5 using=vectors\r\n"); });
+    auto query = std::async(std::launch::async, [this] { return Dispatch("SIM item 5 mode=vectors\r\n"); });
     const auto status = query.wait_for(std::chrono::seconds(5));
     gate.unlock();
     ASSERT_EQ(status, std::future_status::ready) << "search waited on the write gate";
@@ -1465,7 +1518,7 @@ TEST_F(RequestDispatcherTest, ItemdelOfUnknownIdKeepsCacheAndGenerations) {
   item_policy.enabled = true;
   cache_->SetSearchTypePolicy(nvecd::cache::SearchType::kItemSearch, item_policy);
   co_index_->SetScore("query", "neighbor", 1.0F);
-  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n").rfind("OK RESULTS 1", 0), 0U);
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n").rfind("OK RESULTS 1", 0), 0U);
   ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
   const auto vector_before = ctx_->vector_generation.load();
   const auto metadata_before = ctx_->metadata_generation.load();
@@ -1479,7 +1532,7 @@ TEST_F(RequestDispatcherTest, ItemdelOfUnknownIdKeepsCacheAndGenerations) {
   EXPECT_EQ(ctx_->metadata_generation.load(), metadata_before);
   EXPECT_EQ(co_index_->GetGeneration(), cooccurrence_before);
   const auto hits_before = cache_->GetStatistics().cache_hits;
-  EXPECT_EQ(Dispatch("SIM query 5 using=events\r\n").rfind("OK RESULTS 1", 0), 0U);
+  EXPECT_EQ(Dispatch("SIM query 5 mode=events\r\n").rfind("OK RESULTS 1", 0), 0U);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before + 1);
 }
 
@@ -1489,7 +1542,7 @@ TEST_F(RequestDispatcherTest, WritesToADeletedItemAreRefused) {
 
   EXPECT_EQ(Dispatch("VECSET item 1 0\r\n"), "ERROR GONE Item is deleted: item\r\n");
   EXPECT_EQ(Dispatch("METASET item state:active\r\n"), "ERROR GONE Item is deleted: item\r\n");
-  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "ERROR NOTFOUND Vector not found: item\r\n");
+  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "OK VECDEL\r\n");
   EXPECT_EQ(Dispatch("EVENT c ADD item 10\r\n"), "OK EVENT\r\n");
   EXPECT_EQ(Dispatch("EVENT c SET item 20\r\n"), "OK EVENT\r\n");
   EXPECT_EQ(Dispatch("EVENT c DEL item\r\n"), "OK EVENT\r\n");
@@ -1626,7 +1679,7 @@ TEST_F(RequestDispatcherTest, CtxdelRetractsEverythingTheContextContributed) {
   ASSERT_EQ(Dispatch("EVENT u2 ADD a 3\r\n"), "OK EVENT\r\n");
   ASSERT_EQ(Dispatch("EVENT u2 ADD b 4\r\n"), "OK EVENT\r\n");
   ASSERT_FLOAT_EQ(co_index_->GetScore("a", "b"), 212.0F);
-  ASSERT_EQ(Dispatch("SIM a 5 using=events\r\n"), "OK RESULTS 1\r\nb 212.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM a 5 mode=events\r\n"), "OK RESULTS 1\r\nb 212.0000\r\n");
 
   EXPECT_EQ(Dispatch("CTXDEL u1\r\n"), "OK CTXDEL\r\n");
 
@@ -1635,9 +1688,9 @@ TEST_F(RequestDispatcherTest, CtxdelRetractsEverythingTheContextContributed) {
   EXPECT_EQ(event_store_->GetStates("u2").size(), 2U);
   EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 12.0F);
   // The cached SIM row for "a" is dropped with the retraction.
-  EXPECT_EQ(Dispatch("SIM a 5 using=events\r\n"), "OK RESULTS 1\r\nb 12.0000\r\n");
+  EXPECT_EQ(Dispatch("SIM a 5 mode=events\r\n"), "OK RESULTS 1\r\nb 12.0000\r\n");
   EXPECT_EQ(Dispatch("TOP 2\r\n"), "OK RESULTS 2\r\nb 4.0000\r\na 3.0000\r\n");
-  EXPECT_EQ(Dispatch("REC u1 5 using=events\r\n"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(Dispatch("REC u1 5 mode=events\r\n"), "OK RESULTS 0\r\n");
 
   // The id is free again: a later event starts a fresh context.
   EXPECT_EQ(Dispatch("EVENT u1 ADD a 1\r\n"), "OK EVENT\r\n");
@@ -1831,7 +1884,7 @@ TEST_F(RequestDispatcherTest, RecReturnsRowsInSimFormat) {
   ASSERT_EQ(decayed_rows->results[0].item_id, "x_b");
   ASSERT_EQ(undecayed_rows->results[0].item_id, "x_a");  // tie broken by id: decay must change the order
 
-  EXPECT_EQ(Dispatch("REC u 5 using=events\r\n"), "OK RESULTS 2\r\nx_b 8.0000\r\nx_a 2.0000\r\n");
+  EXPECT_EQ(Dispatch("REC u 5 mode=events\r\n"), "OK RESULTS 2\r\nx_b 8.0000\r\nx_a 2.0000\r\n");
 }
 
 TEST_F(RequestDispatcherTest, RecOfUnknownContextIsEmpty) {
@@ -1858,14 +1911,14 @@ TEST_F(RequestDispatcherTest, ExcludeBypassesCache) {
   ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
   ASSERT_TRUE(co_index_->SetScore("query", "n2", 2.0F).has_value());
 
-  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
   ASSERT_EQ(cache_->GetStatistics().current_entries, 1U);
-  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 2\r\nn1 4.0000\r\nn2 2.0000\r\n");
   const auto hits_before = cache_->GetStatistics().cache_hits;
   ASSERT_GT(hits_before, 0U);
 
   for (int run = 0; run < 2; ++run) {
-    EXPECT_EQ(Dispatch("SIM query 5 using=events exclude=n1\r\n"), "OK RESULTS 1\r\nn2 2.0000\r\n");
+    EXPECT_EQ(Dispatch("SIM query 5 mode=events exclude=n1\r\n"), "OK RESULTS 1\r\nn2 2.0000\r\n");
   }
   EXPECT_EQ(cache_->GetStatistics().cache_hits, hits_before);
   EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
@@ -1875,46 +1928,45 @@ TEST_F(RequestDispatcherTest, ExplainBlockFollowsResults) {
   ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
   ASSERT_TRUE(co_index_->SetScore("query", "n2", 2.0F).has_value());
 
-  const auto lines = SplitResponseLines(Dispatch("SIM query 5 using=events explain=on\r\n"));
+  const auto lines = SplitResponseLines(Dispatch("SIM query 5 mode=events explain=on\r\n"));
   ASSERT_EQ(lines.size(), 6U);
   EXPECT_EQ(lines[0], "OK RESULTS 2");
   EXPECT_EQ(lines[1], "n1 4.0000");
   EXPECT_EQ(lines[2], "n2 2.0000");
   EXPECT_EQ(lines[3], "# EXPLAIN 2");
-  EXPECT_EQ(lines[4], "n1 event_score=4.0000 event_norm=4.0000 event_weight=1.0000 vector_weight=0.0000");
-  EXPECT_EQ(lines[5], "n2 event_score=2.0000 event_norm=2.0000 event_weight=1.0000 vector_weight=0.0000");
+  EXPECT_EQ(lines[4], "n1 event_score=4.0000 event_score_normalized=4.0000 event_weight=1.0000 vector_weight=0.0000");
+  EXPECT_EQ(lines[5], "n2 event_score=2.0000 event_score_normalized=2.0000 event_weight=1.0000 vector_weight=0.0000");
 
   // A context search names the seeds behind each row.
   ASSERT_EQ(Dispatch("EVENT u ADD seed_a 5\r\n"), "OK EVENT\r\n");
   ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
-  const auto rec_lines = SplitResponseLines(Dispatch("REC u 5 using=events explain=on\r\n"));
+  const auto rec_lines = SplitResponseLines(Dispatch("REC u 5 mode=events explain=on\r\n"));
   ASSERT_EQ(rec_lines.size(), 4U);
   EXPECT_EQ(rec_lines[1], "x_a 10.0000");
   EXPECT_EQ(rec_lines[2], "# EXPLAIN 1");
   EXPECT_EQ(rec_lines[3],
-            "x_a event_score=10.0000 event_norm=10.0000 event_weight=1.0000 vector_weight=0.0000 seeds=seed_a");
+            "x_a event_score=10.0000 event_score_normalized=10.0000 event_weight=1.0000 vector_weight=0.0000 "
+            "seeds=seed_a");
 }
 
 TEST_F(RequestDispatcherTest, ExplainBlockIsEmittedForZeroRows) {
   EXPECT_EQ(Dispatch("REC nobody 5 explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n");
 
-  // An error response carries no block.
-  const std::string error = Dispatch("SIM ghost 5 using=vectors explain=on\r\n");
-  EXPECT_EQ(error.rfind("ERROR", 0), 0U) << error;
-  EXPECT_EQ(error.find("# EXPLAIN"), std::string::npos);
+  // An unknown id is an empty result with an empty block.
+  EXPECT_EQ(Dispatch("SIM ghost 5 mode=vectors explain=on\r\n"), "OK RESULTS 0\r\n# EXPLAIN 0\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ExplainBypassesCache) {
   ASSERT_TRUE(co_index_->SetScore("query", "n1", 4.0F).has_value());
 
   for (int run = 0; run < 2; ++run) {
-    EXPECT_NE(Dispatch("SIM query 5 using=events explain=on\r\n").find("# EXPLAIN 1"), std::string::npos);
+    EXPECT_NE(Dispatch("SIM query 5 mode=events explain=on\r\n").find("# EXPLAIN 1"), std::string::npos);
   }
   EXPECT_EQ(cache_->GetStatistics().current_entries, 0U);
   EXPECT_EQ(cache_->GetStatistics().cache_hits, 0U);
 
   // The same query without explain is cached, so the bypass above is the option's doing.
-  ASSERT_EQ(Dispatch("SIM query 5 using=events\r\n"), "OK RESULTS 1\r\nn1 4.0000\r\n");
+  ASSERT_EQ(Dispatch("SIM query 5 mode=events\r\n"), "OK RESULTS 1\r\nn1 4.0000\r\n");
   EXPECT_EQ(cache_->GetStatistics().current_entries, 1U);
 }
 
@@ -1927,7 +1979,7 @@ TEST_F(RequestDispatcherTest, DiversifiedEntryIsInvalidatedByMetaset) {
   ASSERT_EQ(Dispatch("METASET a2 brand:x\r\n"), "OK METASET\r\n");
   ASSERT_EQ(Dispatch("METASET b1 brand:y\r\n"), "OK METASET\r\n");
 
-  const std::string request = "SIM query 5 using=vectors diversify=brand:1\r\n";
+  const std::string request = "SIM query 5 mode=vectors diversify=brand:1\r\n";
   const std::string warm = Dispatch(request);
   ASSERT_EQ(SplitResponseLines(warm).size(), 3U) << warm;  // a1 and b1: one row per brand
   ASSERT_EQ(Dispatch(request), warm);
@@ -1946,7 +1998,7 @@ TEST_F(RequestDispatcherTest, RecAndTopAreNeverCached) {
   ASSERT_TRUE(co_index_->SetScore("seed_a", "x_a", 10.0F).has_value());
 
   for (int run = 0; run < 2; ++run) {
-    EXPECT_EQ(Dispatch("REC u 5 using=events\r\n"), "OK RESULTS 1\r\nx_a 10.0000\r\n");
+    EXPECT_EQ(Dispatch("REC u 5 mode=events\r\n"), "OK RESULTS 1\r\nx_a 10.0000\r\n");
     EXPECT_NE(Dispatch("TOP 3\r\n").find("OK RESULTS"), std::string::npos);
   }
   EXPECT_EQ(cache_->GetStatistics().current_entries, 0U);
@@ -1959,7 +2011,7 @@ TEST_F(RequestDispatcherTest, DebugBlockFollowsExplainBlock) {
   conn_ctx.authenticated = true;
   ASSERT_EQ(Dispatch("DEBUG ON\r\n", conn_ctx), "OK DEBUG_ON\r\n");
 
-  const std::string response = Dispatch("SIM query 5 using=events explain=on\r\n", conn_ctx);
+  const std::string response = Dispatch("SIM query 5 mode=events explain=on\r\n", conn_ctx);
   const size_t results_at = response.find("OK RESULTS 1");
   const size_t explain_at = response.find("# EXPLAIN 1");
   const size_t debug_at = response.find("# DEBUG");

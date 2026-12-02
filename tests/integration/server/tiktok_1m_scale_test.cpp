@@ -392,7 +392,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_ScalingProfile) {
           size_t cat = rng() % kNumCategories;
           size_t vid_idx = rng() % (scale / kNumCategories);
           std::string probe = VideoId(cat, vid_idx);
-          double lat = MeasureMs([&]() { query_client.SendCommand("SIM " + probe + " 10 using=" + mode); });
+          double lat = MeasureMs([&]() { query_client.SendCommand("SIM " + probe + " 10 mode=" + mode); });
           latencies.push_back(lat);
         }
         std::sort(latencies.begin(), latencies.end());
@@ -524,7 +524,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_TikTokLive1MWith500Viewers) {
             total_sim_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string sim_resp;
             double lat =
-                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 using=fusion"); });
+                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 mode=fusion"); });
             local_latencies.push_back(lat);
 
             if (ContainsOK(sim_resp)) {
@@ -619,7 +619,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_TikTokBurst1M) {
 
             normal_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string resp;
-            double lat = MeasureMs([&]() { resp = client.SendCommand("SIM " + vid + " 10 using=fusion"); });
+            double lat = MeasureMs([&]() { resp = client.SendCommand("SIM " + vid + " 10 mode=fusion"); });
             local_lat.push_back(lat);
 
             if (ContainsOK(resp)) {
@@ -677,7 +677,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_TikTokBurst1M) {
 
           burst_sim_attempts.fetch_add(1, std::memory_order_relaxed);
           std::string sim_resp;
-          double lat = MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + viral_video + " 10 using=fusion"); });
+          double lat = MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + viral_video + " 10 mode=fusion"); });
 
           {
             std::lock_guard<std::mutex> lock(burst_mu);
@@ -899,7 +899,7 @@ TEST_F(TikTok1MScaleTest, DISABLED_TikTokLive10MWith500Viewers) {
             total_sim_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string sim_resp;
             double lat =
-                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 using=fusion"); });
+                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 mode=fusion"); });
             local_latencies.push_back(lat);
 
             if (ContainsOK(sim_resp)) {
@@ -1184,7 +1184,7 @@ TEST_F(TikTok1MScaleIvfTest, DISABLED_IvfScalingProfile) {
         size_t cat = rng() % kNumCategories;
         size_t vid_idx = rng() % (scale / kNumCategories);
         std::string probe = VideoId(cat, vid_idx);
-        double lat = MeasureMs([&]() { query_client.SendCommand("SIM " + probe + " 10 using=" + mode); });
+        double lat = MeasureMs([&]() { query_client.SendCommand("SIM " + probe + " 10 mode=" + mode); });
         latencies.push_back(lat);
       }
       std::sort(latencies.begin(), latencies.end());
@@ -1286,7 +1286,7 @@ TEST_F(TikTok1MScaleIvfTest, DISABLED_IvfTikTokLive10MWith500Viewers) {
 
             total_sim_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string resp;
-            double lat = MeasureMs([&]() { resp = client.SendCommand("SIM " + current + " 10 using=fusion"); });
+            double lat = MeasureMs([&]() { resp = client.SendCommand("SIM " + current + " 10 mode=fusion"); });
             local_latencies.push_back(lat);
 
             if (ContainsOK(resp)) {

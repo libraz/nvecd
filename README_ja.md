@@ -26,7 +26,7 @@
 ./build/bin/nvecd-cli -p 11017 EVENT bob   ADD widget 100
 ./build/bin/nvecd-cli -p 11017 EVENT bob   ADD flange 95
 
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=events
 # (2 results)
 # 1) flange (score: 9500)
 # 2) gasket (score: 8000)
@@ -35,7 +35,7 @@
 ./build/bin/nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
 ./build/bin/nvecd-cli -p 11017 VECSET gasket 0.15 0.18 0.32 0.41
 
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion
 # (2 results)
 # 1) gasket (score: 0.5972)
 # 2) flange (score: 0.4)
@@ -48,7 +48,7 @@
 
 共起スコアは、対になったアイテムのスコアの積をコンテキストごとに求め、合計した値です。`flange` が 9500 なのは、あるコンテキストで `widget` の 100 と並んで 95 で記録されたからです。`[0, 1]` に収まる類似度ではなく、素の合計値です。統合検索は両側をそれぞれ正規化してから混ぜます。3 つ目のクエリが 1 つ目の答えを並べ替えているのはそのためで、ベクトルを得た `gasket` が、ベクトルを持たない `flange` を追い抜いています。
 
-共起は最初のイベントから機能します。埋め込みモデルも学習の工程も要りません。ベクトルは任意で、あとから足せます。両方が揃っているときは `using=fusion` が統合し、その配分を固定値ではなくアイテムごとのデータ量に追随させられます。新しいアイテムは主にベクトルで、十分に観測されたアイテムは主に行動で順位づけられます。
+共起は最初のイベントから機能します。埋め込みモデルも学習の工程も要りません。ベクトルは任意で、あとから足せます。両方が揃っているときは `mode=fusion` が統合し、その配分を固定値ではなくアイテムごとのデータ量に追随させられます。新しいアイテムは主にベクトルで、十分に観測されたアイテムは主に行動で順位づけられます。
 
 イベントには時刻が伴い、減衰します。古い結びつきは放っておいても薄れます。結果はアイテムのメタデータで絞り込め、メタデータの値ごとに件数の上限を設けられ、スコアの下限で切り落とせます。`REC` はユーザーの最近のイベントから推薦し、`TOP` は人気でアイテムを並べ、`CTXGET` はコンテキストが保持する状態を読み、`CTXDEL` はコンテキストを忘れてその寄与を取り消し、`ITEMDEL` はアイテムをすべてのストアから完全に消します。
 

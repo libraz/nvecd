@@ -156,8 +156,7 @@ TEST(SnapshotRecoveryBase, DumpLoadIsRefusedWhileABackgroundSaveIsWriting) {
     ASSERT_EQ(::kill(child, SIGSTOP), 0);
     const std::string refused = client.SendCommand("DUMP LOAD rollback.nvec");
     ASSERT_EQ(::kill(child, SIGCONT), 0);
-    EXPECT_EQ(refused.rfind("ERROR", 0), 0U) << refused;
-    EXPECT_NE(refused.find("background save"), std::string::npos) << refused;
+    EXPECT_EQ(refused, "ERROR SNAPSHOT_BUSY Another snapshot is already in progress\r\n");
 
     ASSERT_NE(WaitForForkSave(client).find("status: completed"), std::string::npos);
     ASSERT_TRUE(IsOk(client.SendCommand("DUMP LOAD rollback.nvec")));

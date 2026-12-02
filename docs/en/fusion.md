@@ -3,7 +3,7 @@
 Fusion search combines the two signals nvecd maintains — co-occurrence from
 events and similarity from embeddings — into one ranked list. This page covers
 the three query modes, the two ways the score lists are made comparable
-(min-max with `fusion=linear` and reciprocal rank with `fusion=rrf`), the blend
+(min-max with `fusion_method=linear` and reciprocal rank with `fusion_method=rrf`), the blend
 formula and its weights, adaptive weighting, and what a caller gets when one
 side has nothing to contribute.
 
@@ -11,29 +11,29 @@ side has nothing to contribute.
 
 ## The three modes
 
-`SIM` selects a mode with `using=`:
+`SIM` selects a mode with `mode=`:
 
 ```bash
-SIM item42 10 using=events
-SIM item42 10 using=vectors
-SIM item42 10 using=fusion
+SIM item42 10 mode=events
+SIM item42 10 mode=vectors
+SIM item42 10 mode=fusion
 ```
 
-`using=events` ranks by co-occurrence score alone. It works for any
+`mode=events` ranks by co-occurrence score alone. It works for any
 item that has appeared in an event, whether or not it has a vector, and an item
 with no co-occurrence neighbours gives an empty result rather than an error, so
 a deployment without vectors uses it on every request. See
 [events-and-co-occurrence.md](./events-and-co-occurrence.md).
 
-`using=vectors` ranks by the configured distance metric alone. It requires the
-queried item to have a vector, and fails with a not-found error if it does not.
+`mode=vectors` ranks by the configured distance metric alone. It requires the
+queried item to have a vector, and gives an empty result if it does not.
 See [vector-search.md](./vector-search.md).
 
-`using=fusion` runs both and merges them. It is the default: a `SIM` with no
-`using=` is a fusion query.
+`mode=fusion` runs both and merges them. It is the default: a `SIM` with no
+`mode=` is a fusion query.
 
 Fusion applies to `SIM` and `REC`, both of which default to it and accept
-`adaptive=`. `SIMV` has no `using=` or `adaptive=` option — the parser rejects
+`adaptive=`. `SIMV` has no `mode=` or `adaptive=` option — the parser rejects
 both — because `SIMV` ranks against a raw query vector and there is no item ID
 from which to look up co-occurrence neighbours.
 
@@ -45,7 +45,7 @@ without bound as contexts accumulate. A cosine similarity sits between −1 and 
 Adding those directly would make the co-occurrence term dominate by several
 orders of magnitude, and the vector weight would have no observable effect.
 
-With `fusion=linear`, the default, each list is therefore min-max normalized
+With `fusion_method=linear`, the default, each list is therefore min-max normalized
 to 0–1 within itself before the merge:
 
 ```text
@@ -108,7 +108,7 @@ The merged list is sorted descending and truncated to `top_k`.
 
 ### A worked example
 
-`SIM item42 3 using=fusion` with the default weights. Co-occurrence returns:
+`SIM item42 3 mode=fusion` with the default weights. Co-occurrence returns:
 
 | Item | Raw score | Normalized |
 |---|---|---|
@@ -142,13 +142,13 @@ candidate and normalized to 0.
 
 ## Rank-based fusion
 
-`fusion=rrf` replaces the min-max step with a value that depends only on each
-candidate's position in its own list. `SIM` and `REC` accept it; `fusion=linear`
+`fusion_method=rrf` replaces the min-max step with a value that depends only on each
+candidate's position in its own list. `SIM` and `REC` accept it; `fusion_method=linear`
 selects the default explicitly.
 
 ```bash
-SIM item42 10 using=fusion fusion=rrf
-REC u_alice 10 using=fusion fusion=rrf
+SIM item42 10 mode=fusion fusion_method=rrf
+REC u_alice 10 mode=fusion fusion_method=rrf
 ```
 
 When both sources return candidates, each candidate in a list gets
@@ -165,7 +165,7 @@ fused = vector_weight * rr_vector + event_weight * rr_event
 ```
 
 A candidate missing from one list takes 0 from that side, as in the linear
-blend. The weights are resolved exactly as for `fusion=linear`, from
+blend. The weights are resolved exactly as for `fusion_method=linear`, from
 `fusion_alpha` and `fusion_beta` or from adaptive fusion, and rescaled to sum
 to 1. Only the per-list value changes; the merge, the sort (score descending,
 ties by ascending ID) and the `explain=on` breakdown are shared.
@@ -238,15 +238,15 @@ whose scores are dominated by a few outliers, such as raw co-occurrence sums on 
 catalogue with a handful of very popular items. A larger `top_k`, cut down by
 the caller, softens the window-edge step.
 
-`fusion=` is accepted and has no effect in `using=events` and `using=vectors`,
+`fusion_method=` is accepted and has no effect in `mode=events` and `mode=vectors`,
 where nothing is fused, as `adaptive=` is. `SIMV` and `TOP` reject it.
 
 The fused scores of the two methods are both within 0–1 but are distributed
 differently, so a `min_score` cutoff tuned under one needs to be chosen again
 under the other. With `explain=on`, `event_score` and `vector_score` are the
-values that entered the merge, `event_norm` and `vector_norm` are the `rr`
-values, and the score is still `event_weight × event_norm + vector_weight ×
-vector_norm`. The rank can be recovered as `61 / rr − 60`; at four decimal
+values that entered the merge, `event_score_normalized` and `vector_score_normalized` are the `rr`
+values, and the score is still `event_weight × event_score_normalized + vector_weight ×
+vector_score_normalized`. The rank can be recovered as `61 / rr − 60`; at four decimal
 places that is exact down to about the 700th row.
 
 ## Adaptive fusion
@@ -286,8 +286,8 @@ It is turned on globally with `similarity.adaptive_fusion`, and per query with
 `adaptive=`:
 
 ```bash
-SIM item42 10 using=fusion adaptive=on
-SIM item42 10 using=fusion adaptive=off
+SIM item42 10 mode=fusion adaptive=on
+SIM item42 10 mode=fusion adaptive=off
 ```
 
 The per-query value wins in both directions — `adaptive=off` disables it under a
@@ -303,30 +303,26 @@ back empty — not one item missing from one list. Fusion handles that by droppi
 the empty side out of the blend entirely and giving the surviving side a weight
 of 1, rather than letting it contribute its configured fraction of the score.
 
-This holds under both `fusion=linear` and `fusion=rrf`: a lone source is never
+This holds under both `fusion_method=linear` and `fusion_method=rrf`: a lone source is never
 rescaled.
 
 That keeps the score scale identical to the corresponding single-source query, so
 a `min_score` cutoff means the same thing whether a query fell back to one source
 or used both. Without it, a fusion result standing on the vector side alone would
 top out at 0.6 with the default weights, and a cutoff tuned against
-`using=vectors` would silently reject everything.
+`mode=vectors` would silently reject everything.
 
-Without `diversify=`, the answer is then identical to the `using=<that source>`
+Without `diversify=`, the answer is then identical to the `mode=<that source>`
 answer. With `diversify=`, the scores of the IDs both answers contain agree, but
 the rows can differ: fusion applies the cap within the rows it fetched, while a
 single-source query widens its fetch until the cap leaves enough rows. On `REC`,
-a `using=fusion` query whose seeds have no vectors falls back to events by the
+a `mode=fusion` query whose seeds have no vectors falls back to events by the
 same rule.
 
-Failures are distinguished from emptiness. The co-occurrence side returns a list,
-possibly empty, and never fails. If the vector side fails and co-occurrence has no
-candidates, the query returns the vector side's error — for an ID that exists in
-neither store that is the not-found error, rather than an empty result that would
-hide a typo in the ID. If the vector side fails while co-occurrence has candidates,
-the query proceeds on those and the failure is logged — with the deliberate
-exception of a missing vector, which is the expected cold-start case and would
-otherwise produce a warning on every such query.
+The co-occurrence side returns a list, possibly empty, and never fails. A
+missing vector is the expected cold-start case: the query proceeds on the
+co-occurrence candidates alone, and an ID that exists in neither store gets an
+empty result rather than an error.
 
 An item that genuinely has no candidates on either side returns an empty result:
 

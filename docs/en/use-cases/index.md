@@ -5,7 +5,7 @@ Four guides, each built around one thing nvecd does. Every command in them was r
 | Guide | What it teaches |
 |---|---|
 | [Recommendations](./recommendations.md) | A recommender built from interaction events alone, with no vectors and no embedding model. |
-| [E-commerce](./e-commerce.md) | Engagement-weighted events, product embeddings, `using=fusion` with adaptive weighting, and metadata filters. |
+| [E-commerce](./e-commerce.md) | Engagement-weighted events, product embeddings, `mode=fusion` with adaptive weighting, and metadata filters. |
 | [Real-time feed](./real-time-feed.md) | A high-rate engagement stream with a short half-life, negative signals, and the settings that bound memory. |
 | [Semantic search](./semantic-search.md) | `SIMV` retrieval from a query vector over a document corpus, the ANN index choice, and recall at corpus scale. |
 

@@ -51,11 +51,11 @@ TEST_F(CacheE2ETest, CacheMissHitCycle) {
   PopulateBasicData(client);
 
   // First query is a miss and stores the result.
-  auto resp1 = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp1 = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp1));
 
   // The identical second query must be served from cache.
-  auto resp2 = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp2 = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp2));
 
   // Check cache stats
@@ -78,13 +78,13 @@ TEST_F(CacheE2ETest, CacheStatsAccumulation) {
   PopulateBasicData(client);
 
   // Issue 3 different SIM queries
-  auto resp1 = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp1 = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp1));
 
-  auto resp2 = client.SendCommand("SIM item2 10 using=vectors");
+  auto resp2 = client.SendCommand("SIM item2 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp2));
 
-  auto resp3 = client.SendCommand("SIM item3 10 using=vectors");
+  auto resp3 = client.SendCommand("SIM item3 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp3));
 
   // Check stats
@@ -105,7 +105,7 @@ TEST_F(CacheE2ETest, CacheClearResetsEntries) {
   PopulateBasicData(client);
 
   // Attempt to populate cache via SIM query
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Check cache entries before clear
@@ -145,10 +145,10 @@ TEST_F(CacheE2ETest, CacheDisablePreventsHits) {
   EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "false");
 
   // Issue same query twice while cache is disabled
-  auto resp1 = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp1 = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp1));
 
-  auto resp2 = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp2 = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp2));
 
   // cache_hits should be 0 since cache was disabled
@@ -182,7 +182,7 @@ TEST_F(CacheE2ETest, CacheEnableDisableToggle) {
   EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "false");
 
   // Query while disabled must not populate the cache.
-  resp = client.SendCommand("SIM item1 10 using=vectors");
+  resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Re-enable cache
@@ -194,10 +194,10 @@ TEST_F(CacheE2ETest, CacheEnableDisableToggle) {
   EXPECT_EQ(ParseResponseField(stats, "cache_enabled"), "true");
 
   // Query after re-enable is a miss, then the second is a hit.
-  resp = client.SendCommand("SIM item1 10 using=vectors");
+  resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
-  resp = client.SendCommand("SIM item1 10 using=vectors");
+  resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   stats = client.SendCommand("CACHE STATS");
@@ -214,7 +214,7 @@ TEST_F(CacheE2ETest, CacheAfterDumpLoad) {
   PopulateBasicData(client);
 
   // Issue a SIM query to populate the cache before restarting.
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Save snapshot
@@ -261,14 +261,14 @@ TEST_F(CacheE2ETest, CacheTTLExpiration) {
   EXPECT_TRUE(set_resp.find("OK") != std::string::npos);
 
   // Query to populate cache.
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Wait for TTL to expire
   std::this_thread::sleep_for(std::chrono::seconds(2));
 
   // Query again: the prior entry must expire and cause a miss.
-  resp = client.SendCommand("SIM item1 10 using=vectors");
+  resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Check TTL expirations in stats
@@ -286,8 +286,8 @@ TEST_F(CacheE2ETest, CacheAfterEventMutation) {
   TcpClient client("127.0.0.1", port_);
   PopulateBasicData(client);
 
-  // Query with using=vectors to populate cache.
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  // Query with mode=vectors to populate cache.
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Mutate event data (this affects events, not vectors)
@@ -295,7 +295,7 @@ TEST_F(CacheE2ETest, CacheAfterEventMutation) {
   EXPECT_TRUE(ContainsOK(event_resp));
 
   // Query again with same parameters
-  resp = client.SendCommand("SIM item1 10 using=vectors");
+  resp = client.SendCommand("SIM item1 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 
   // Co-occurrence generation is part of every SIM key, including vectors

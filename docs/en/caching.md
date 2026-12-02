@@ -58,11 +58,11 @@ matter of checking whether any component differs:
 - A different `top_k` is a different key. Asking for 10 results does not serve a
   cached request for 20, and asking for 5 does not reuse the first 5 of a cached
   20.
-- A different `using=` mode is a different key, and so is a different
-  `events_norm=` or `fusion=` value. A value is part of the key even in a mode
-  where it has no effect: `using=events fusion=rrf` and `using=events` return
+- A different `mode=` value is a different key, and so is a different
+  `events_norm=` or `fusion_method=` value. A value is part of the key even in a mode
+  where it has no effect: `mode=events fusion_method=rrf` and `mode=events` return
   the same list under two keys, as `adaptive=` does. Omitting either option
-  and stating its default (`events_norm=none`, `fusion=linear`) give the same
+  and stating its default (`events_norm=none`, `fusion_method=linear`) give the same
   key: the key always carries both fields, filled with the default when the
   query does not name one.
 - The filter expression enters the key **verbatim**, as the caller wrote it.

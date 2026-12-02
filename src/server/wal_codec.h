@@ -110,14 +110,12 @@ utils::Expected<MaintenanceRecord, utils::Error> DecodeMaintenance(const std::ve
  * @brief Whether a replay failure is an intended recovery gap, not corruption
  *
  * With `wal.include_vectors: false` the server deliberately omits VECSET
- * payloads from the log, so a later VECDEL or METASET record can legitimately
- * refer to a vector that neither the snapshot nor the WAL can restore. Replay
- * must skip those records and continue; stopping on them makes a server that
- * was configured this way unable to start again, with no recovery other than
- * deleting the WAL by hand.
+ * payloads from the log, so a later VECDEL record can refer to a vector that
+ * neither the snapshot nor the WAL can restore. VECDEL succeeds for an id the
+ * store does not hold, so such a record replays as a no-op, not as a gap.
  *
- * The second gap is a record that input validation added since it was logged
- * now rejects: a VECSET whose id or components the store refuses
+ * The gap is a record that input validation added since it was logged now
+ * rejects: a VECSET whose id or components the store refuses
  * (kInvalidArgument), or a legacy text METASET whose pairs the METASET grammar
  * refuses. Applying either would store what no current surface accepts.
  *

@@ -46,7 +46,7 @@ vectors:
 
 # Similarity search configuration
 similarity:
-  # Default number of results to return in similarity searches [1-10000]
+  # Number of results the HTTP search routes return when the body omits top_k; the TCP commands require top_k [1-10000]
   default_top_k: 100
   # Maximum number of results allowed in similarity searches [1-10000]
   max_top_k: 1000

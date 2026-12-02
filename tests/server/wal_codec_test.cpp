@@ -384,13 +384,13 @@ TEST(WalCheckpointTest, RejectsMalformedUnboundAndUnsafeFrames) {
   fs::remove_all(test_dir);
 }
 
-TEST(WalCodecTest, OnlyOmittableVectorSubjectsCountAsAnIntendedReplayGap) {
-  // `include_vectors: false` omits VECSET payloads, so only VECDEL can name a
-  // vector nothing will ever restore; metadata belongs to the item and applies.
-  EXPECT_TRUE(IsIntendedReplayGap(WalOpType::kVecDel, utils::ErrorCode::kVectorNotFound));
+TEST(WalCodecTest, NoMissingVectorSubjectCountsAsAnIntendedReplayGap) {
+  // A VECDEL whose subject is absent is a no-op at replay, so a missing vector
+  // is never a gap; metadata belongs to the item and applies.
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecDel, utils::ErrorCode::kVectorNotFound));
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaSet, utils::ErrorCode::kVectorNotFound));
 
-  // Everything else stays fail-closed even for the same error.
+  // Every other operation stays fail-closed for the same error.
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecSet, utils::ErrorCode::kVectorNotFound));
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventAdd, utils::ErrorCode::kVectorNotFound));
   EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventDel, utils::ErrorCode::kVectorNotFound));

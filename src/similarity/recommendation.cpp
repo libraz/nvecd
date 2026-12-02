@@ -217,9 +217,6 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     auto results = SearchSingleSource(top_k, rec_options, options.explain, ScoreSource::kVectors, [&](int fetch_k) {
       return SearchByQuery(vector_query, fetch_k, vector_options);
     });
-    if (!results && results.error().code() == utils::ErrorCode::kVectorNotFound) {
-      return SearchResults{};
-    }
     if (results) {
       ApplyExploration(*results, query, rec_options, seeds, explore_vector, top_k, ctx);
     }
@@ -233,7 +230,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     auto rows = SearchByQuery(vector_query, fusion_fetch_count, vector_options);
     if (rows) {
       vector_rows = std::move(*rows);
-    } else if (rows.error().code() != utils::ErrorCode::kVectorNotFound) {
+    } else {
       if (event_rows.empty()) {
         return utils::MakeUnexpected(rows.error());
       }
@@ -300,14 +297,12 @@ void SimilarityEngine::ApplyExploration(SearchResults& results, const ContextQue
   while (true) {
     auto candidates = SearchByQuery(*query_vector, fetch_k, explore_options);
     if (!candidates) {
-      if (candidates.error().code() != utils::ErrorCode::kVectorNotFound) {
-        utils::StructuredLog()
-            .Event("explore_source_failed")
-            .Field("context_id", ctx)
-            .Field("source", "vectors")
-            .Field("error", candidates.error().message())
-            .Warn();
-      }
+      utils::StructuredLog()
+          .Event("explore_source_failed")
+          .Field("context_id", ctx)
+          .Field("source", "vectors")
+          .Field("error", candidates.error().message())
+          .Warn();
       explored.clear();
       break;
     }

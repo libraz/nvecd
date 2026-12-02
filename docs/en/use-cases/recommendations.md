@@ -81,7 +81,7 @@ EVENT
 Now ask what goes with `widget`:
 
 ```bash
-nvecd-cli -p 11017 SIM widget 10 using=events
+nvecd-cli -p 11017 SIM widget 10 mode=events
 ```
 
 ```text
@@ -102,17 +102,17 @@ flange 9500.0000
 gasket 8000.0000
 ```
 
-Scores in `using=events` are the raw sums of the products. They are unbounded, they grow as more contexts hold the same pair, and they are comparable only within one result set — `9500` says nothing on its own.
+Scores in `mode=events` are the raw sums of the products. They are unbounded, they grow as more contexts hold the same pair, and they are comparable only within one result set — `9500` says nothing on its own.
 
 A raw sum also favours items that many contexts hold. `events_norm=popularity` divides each edge by `sqrt(max(P_i, 1) × max(P_j, 1))`, where `P` is the item's popularity, the sum of the scores contexts hold for it:
 
 ```bash
-nvecd-cli -p 11017 SIM widget 10 using=events events_norm=popularity
+nvecd-cli -p 11017 SIM widget 10 mode=events events_norm=popularity
 ```
 
 In this session `widget` has popularity 200, `flange` 190 and `gasket` 160, so `flange` scores `9500 / sqrt(200 × 190) ≈ 48.73` and `gasket` scores `8000 / sqrt(200 × 160) ≈ 44.72`. The order is unchanged here. On a catalogue with best-sellers it changes: an item bought with everything stops outranking one bought specifically with `widget`. [Events and co-occurrence](../events-and-co-occurrence.md#popularity-normalization) describes the value and its scale.
 
-Omitting `using=` selects fusion, which is the default mode. With no vectors in the store, fusion falls back to the event signal alone. A lone source is taken at weight one and is not normalised, so the answer is the events-mode answer, raw sums included:
+Omitting `mode=` selects fusion, which is the default mode. With no vectors in the store, fusion falls back to the event signal alone. A lone source is taken at weight one and is not normalised, so the answer is the events-mode answer, raw sums included:
 
 ```bash
 nvecd-cli -p 11017 SIM widget 10
@@ -127,7 +127,7 @@ nvecd-cli -p 11017 SIM widget 10
 Min-max normalisation applies only when both sides return candidates, so adding vectors to the store changes the scale of this query from raw sums to `[0, 1]`. A cutoff tuned against these numbers stops meaning anything at that point; an events-mode query with a raw cutoff stays predictable either way:
 
 ```bash
-nvecd-cli -p 11017 SIM widget 10 using=events min_score=9000
+nvecd-cli -p 11017 SIM widget 10 mode=events min_score=9000
 ```
 
 ## Ageing associations out
@@ -143,14 +143,14 @@ Pruning drops what has already decayed into irrelevance. `events.min_support` re
 An item nobody has interacted with has no neighbours, and a query for it returns an empty result rather than an error:
 
 ```bash
-nvecd-cli -p 11017 SIM sprocket 10 using=events
+nvecd-cli -p 11017 SIM sprocket 10 mode=events
 ```
 
 ```text
 (0 results)
 ```
 
-That empty answer is specific to `using=events`. The default fusion mode reports `Query vector not found` for an item that has neither a vector nor a co-occurrence neighbour, and HTTP answers `404` there, so a deployment without vectors sends `using=events` (HTTP: `"mode": "events"`) on every `SIM` and `REC`.
+The same holds in every mode: an item that has neither a vector nor a co-occurrence neighbour, or that nvecd has never seen, gets an empty result, and HTTP answers `200` with `"count":0`. A deployment without vectors can send `mode=events` (HTTP: `"mode": "events"`) on every `SIM` and `REC` to skip the vector store.
 
 There is no fallback: no amount of tuning makes an unobserved item recommendable from events. That is the cold-start limit, and it is the reason to add vectors.
 
@@ -171,7 +171,7 @@ METASET
 `SIM` answers "what goes with this item". `REC` answers "what goes with what this user has been doing", using the items the context holds as the query:
 
 ```bash
-nvecd-cli -p 11017 REC alice 5 using=events
+nvecd-cli -p 11017 REC alice 5 mode=events
 ```
 
 The items the context holds, including those removed with `DEL`, are excluded from the answer by default, so the user is not recommended what they just viewed. A context with no usable history answers with no results rather than an error; `TOP` is the fallback for that case, ranking items by the scores contexts currently hold for them:
@@ -186,8 +186,8 @@ A removed listing goes away with `ITEMDEL`, which purges it from every context a
 
 ## When vectors start to pay
 
-Add vectors once the cold-start limit above becomes a real cost: a catalogue with continuous new listings that cannot wait for interaction data. A vector makes an item recommendable on its content from the moment it is stored, and `using=fusion` blends the two signals per query, by min-max value or, with `fusion=rrf`, by rank. A vector also puts a new item in reach of a `REC` exploration slot before anyone has interacted with it. The [e-commerce guide](./e-commerce.md) covers that, including weighting that follows how much event data each item has.
+Add vectors once the cold-start limit above becomes a real cost: a catalogue with continuous new listings that cannot wait for interaction data. A vector makes an item recommendable on its content from the moment it is stored, and `mode=fusion` blends the two signals per query, by min-max value or, with `fusion_method=rrf`, by rank. A vector also puts a new item in reach of a `REC` exploration slot before anyone has interacted with it. The [e-commerce guide](./e-commerce.md) covers that, including weighting that follows how much event data each item has.
 
-Adding vectors does not change anything written above. Events keep working exactly as they did, and `using=events` keeps answering from them alone.
+Adding vectors does not change anything written above. Events keep working exactly as they did, and `mode=events` keeps answering from them alone.
 
 The scoring rules, decay and pruning are described in full in [Events and co-occurrence](../events-and-co-occurrence.md).

@@ -208,8 +208,18 @@ TEST_F(ApplyReplicatedTest, AppendFailureLatchesAndWritesNothing) {
   EXPECT_TRUE(ctx_->durability_failed.load());
 }
 
-TEST_F(ApplyReplicatedTest, IntendedGapIsSkippedAndCounted) {
+TEST_F(ApplyReplicatedTest, VecdelOfAnAbsentVectorAppliesWithoutASkip) {
   auto result = dispatcher_->ApplyReplicated(Next(Vecdel("never_logged")));
+
+  ASSERT_TRUE(result.has_value()) << result.error().error.message();
+  EXPECT_EQ(wal_.CurrentSequence(), 1U);
+  EXPECT_EQ(stats_.replication_records_skipped.load(), 0U);
+  EXPECT_FALSE(ctx_->durability_failed.load());
+}
+
+TEST_F(ApplyReplicatedTest, IntendedGapIsSkippedAndCounted) {
+  // An id the store now rejects was logged before that validation.
+  auto result = dispatcher_->ApplyReplicated(Next(Vecset("a\r\nb", {1.0F, 0.0F})));
 
   ASSERT_TRUE(result.has_value()) << result.error().error.message();
   EXPECT_EQ(wal_.CurrentSequence(), 1U);

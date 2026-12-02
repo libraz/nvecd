@@ -98,15 +98,15 @@ struct ContextState {
  *
  * These map directly to search command options:
  * @code
- *   SIM  <id>   <top_k> [using=<mode>] [filter=<expr>] [min_score=<f>] [adaptive=on|off]
+ *   SIM  <id>   <top_k> [mode=<mode>] [filter=<expr>] [min_score=<f>] [adaptive=on|off]
  *       [exclude=<id>|...] [diversify=<field>:<n>] [explain=on]
- *       [events_norm=none|popularity] [fusion=linear|rrf]
+ *       [events_norm=none|popularity] [fusion_method=linear|rrf]
  *   SIMV <top_k> [filter=<expr>] [min_score=<f>] [exclude=<id>|...]
  *        [diversify=<field>:<n>] <f1> <f2> ...
- *   REC  <ctx> <top_k> [using=<mode>] [adaptive=on|off] [filter=<expr>]
- *        [min_score=<f>] [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|...]
+ *   REC  <ctx> <top_k> [mode=<mode>] [adaptive=on|off] [filter=<expr>]
+ *        [min_score=<f>] [max_seeds=<n>] [exclude_seen=on|off] [exclude=<id>|...]
  *        [diversify=<field>:<n>] [explain=on] [events_norm=none|popularity]
- *        [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
+ *        [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
  *   TOP  <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * @endcode
  * Empty/unset fields are omitted from the command, preserving server defaults.
@@ -122,7 +122,7 @@ struct SearchOptions {
   std::string diversify;             ///< Field cap in "<field>:<n>" form
   bool explain = false;              ///< Request raw score explanation lines
   std::string events_norm;           ///< Event score normalization: "none" or "popularity" (SIM/REC)
-  std::string fusion;                ///< Fusion method: "linear" or "rrf" (SIM/REC)
+  std::string fusion;                ///< Fusion method (fusion_method=): "linear" or "rrf" (SIM/REC)
 };
 
 /**
@@ -130,7 +130,7 @@ struct SearchOptions {
  */
 struct RecOptions {
   SearchOptions search;              ///< Search filters and result controls
-  std::optional<uint32_t> seeds;     ///< Maximum number of context seeds
+  std::optional<uint32_t> seeds;     ///< Maximum number of context seeds (max_seeds=)
   std::optional<bool> exclude_seen;  ///< Exclude items already seen in the context
   std::string explore;               ///< Exploration slots in "<ratio>:<max_popularity>" form
 };

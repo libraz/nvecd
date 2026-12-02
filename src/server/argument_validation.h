@@ -25,7 +25,7 @@
 
 namespace nvecd::server {
 
-/// Search modes accepted by SIM (using=) and the HTTP /sim mode field.
+/// Search modes accepted by SIM and REC (mode=) and the HTTP mode field.
 inline constexpr std::string_view kSearchModeEvents = "events";
 inline constexpr std::string_view kSearchModeVectors = "vectors";
 inline constexpr std::string_view kSearchModeFusion = "fusion";
@@ -33,22 +33,19 @@ inline constexpr std::string_view kSearchModeFusion = "fusion";
 /// Mode TOP reports in DEBUG and the HTTP /top response; a label, not a SIM mode.
 inline constexpr std::string_view kSearchModePopularity = "popularity";
 
-/// Mode SIMV reports in DEBUG; a label, not a SIM mode.
-inline constexpr std::string_view kSearchModeVector = "vector";
-
 /// Values accepted by events_norm= (TCP) and the HTTP events_norm field.
 inline constexpr std::string_view kEventsNormNone = "none";
 inline constexpr std::string_view kEventsNormPopularity = "popularity";
 
-/// Values accepted by fusion= (TCP) and the HTTP fusion field.
+/// Values accepted by fusion_method= (TCP) and the HTTP fusion_method field.
 inline constexpr std::string_view kFusionLinear = "linear";
 inline constexpr std::string_view kFusionRrf = "rrf";
 
 /// Characters that would be read as filter syntax, so no filter-addressable field or key may contain them.
 inline constexpr std::string_view kFilterSyntaxCharacters = ",:=<>!";
 
-/// True for the exact case-sensitive spellings accepted by using= (TCP) and mode (HTTP).
-bool IsValidSearchMode(std::string_view mode);
+/// Parse a search mode (events, vectors or fusion, exact lowercase); TCP mode= and the HTTP mode field share the text.
+utils::Expected<std::string, utils::Error> ParseSearchMode(std::string_view text);
 
 /**
  * @brief Check the item id of SIM, METASET or VECDEL

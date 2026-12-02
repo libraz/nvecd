@@ -51,16 +51,16 @@ struct Command {
   // that received them. A legacy METASET WAL record decodes to filter_expr
   // instead and is converted during replay.
   std::optional<vectors::Metadata> metadata;
-  float min_score = 0.0F;  // Minimum score threshold
+  std::optional<float> min_score;  // min_score=: rows below it are dropped; no cut when absent
 
   // SIM/SIMV/REC/TOP search options
   std::vector<std::string> exclude_ids;        // exclude= IDs, deduplicated in first-occurrence order
   std::optional<vectors::FieldCap> diversify;  // diversify=<field>:<n>
   bool explain = false;                        // explain=on (SIM, REC)
-  std::optional<int> seeds;                    // seeds=<n> (REC)
+  std::optional<int> seeds;                    // max_seeds=<n> (REC)
   bool exclude_seen = true;                    // exclude_seen=on|off (REC)
   std::string events_norm{kEventsNormNone};    // events_norm=none|popularity (SIM, REC)
-  std::string fusion{kFusionLinear};           // fusion=linear|rrf (SIM, REC)
+  std::string fusion{kFusionLinear};           // fusion_method=linear|rrf (SIM, REC)
   std::optional<ExploreOption> explore;        // explore=<ratio>:<max_popularity> (REC)
 
   // VECSET/SIMV fields
@@ -96,14 +96,14 @@ struct Command {
  * - ITEMDEL <id>
  * - CTXDEL <ctx>
  * - CTXGET <ctx>
- * - SIM <id> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+ * - SIM <id> <top_k> [mode=<mode>] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
  *   [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off] [events_norm=none|popularity]
- *   [fusion=linear|rrf]
+ *   [fusion_method=linear|rrf]
  * - SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|...] [diversify=<field>:<n>]
  *   <f1> <f2> ... <fN>
- * - REC <ctx> <top_k> [using=mode] [adaptive=on|off] [filter=<expr>] [min_score=<float>] [seeds=<n>]
+ * - REC <ctx> <top_k> [mode=<mode>] [adaptive=on|off] [filter=<expr>] [min_score=<float>] [max_seeds=<n>]
  *   [exclude_seen=on|off] [exclude=<id>|...] [diversify=<field>:<n>] [explain=on|off]
- *   [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
+ *   [events_norm=none|popularity] [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
  * - TOP <top_k> [filter=<expr>] [exclude=<id>|...] [diversify=<field>:<n>]
  * - INFO
  * - CONFIG HELP|SHOW|VERIFY [path]

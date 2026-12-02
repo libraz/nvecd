@@ -143,9 +143,9 @@ utils::Expected<int, utils::Error> CheckSeeds(int64_t value, std::string_view sp
 }  // namespace
 
 utils::Error InvalidSeeds(std::string_view spelling) {
-  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid seeds value: " + std::string(spelling) +
-                                                                         " (must be between 1 and " +
-                                                                         std::to_string(utils::kMaxRecSeeds) + ")");
+  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                          "Invalid max_seeds value: " + std::string(spelling) + " (must be between 1 and " +
+                              std::to_string(utils::kMaxRecSeeds) + ")");
 }
 
 utils::Expected<void, utils::Error> ValidateContextId(const std::string& ctx) {
@@ -264,8 +264,13 @@ utils::Error UnsupportedSearchOption(std::string_view command, std::string_view 
                           "Invalid " + std::string(command) + " option: " + std::string(spelling));
 }
 
-bool IsValidSearchMode(std::string_view mode) {
-  return mode == kSearchModeEvents || mode == kSearchModeVectors || mode == kSearchModeFusion;
+utils::Expected<std::string, utils::Error> ParseSearchMode(std::string_view text) {
+  if (text == kSearchModeEvents || text == kSearchModeVectors || text == kSearchModeFusion) {
+    return std::string(text);
+  }
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                       "Invalid mode value: " + std::string(text) + " (must be events, vectors or fusion)"));
 }
 
 std::optional<events::EventType> ParseEventType(std::string_view text) {
@@ -385,7 +390,7 @@ utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view te
   }
   return utils::MakeUnexpected(
       utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                       "Invalid fusion value: " + std::string(text) + " (must be linear or rrf)"));
+                       "Invalid fusion_method value: " + std::string(text) + " (must be linear or rrf)"));
 }
 
 utils::Expected<ExploreOption, utils::Error> ParseExplore(std::string_view text) {

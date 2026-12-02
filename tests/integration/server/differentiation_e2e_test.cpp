@@ -94,7 +94,7 @@ TEST_F(DifferentiationE2ETest, TemporalCooccurrence_E2E) {
   EXPECT_TRUE(ContainsOK(client.SendCommand("VECSET new_d 0.0 0.0 1.0")));
 
   // Query events-based similarity for new_c
-  auto resp = client.SendCommand("SIM new_c 10 using=events");
+  auto resp = client.SendCommand("SIM new_c 10 mode=events");
   auto results = ParseSimResults(resp);
 
   // new_d should have higher co-occurrence with new_c (recent timestamps)
@@ -130,7 +130,7 @@ TEST_F(DifferentiationE2ETest, NegativeSignals_E2E) {
   EXPECT_TRUE(ContainsOK(client.SendCommand("VECSET item_z 0.0 0.0 1.0")));
 
   // Check initial co-occurrence
-  auto resp_before = client.SendCommand("SIM item_y 10 using=events");
+  auto resp_before = client.SendCommand("SIM item_y 10 mode=events");
   auto results_before = ParseSimResults(resp_before);
 
   float score_x_before = 0.0F;
@@ -146,7 +146,7 @@ TEST_F(DifferentiationE2ETest, NegativeSignals_E2E) {
 
   // After DEL with negative signal, item_x's co-occurrence with item_y should
   // be reduced
-  auto resp_after = client.SendCommand("SIM item_y 10 using=events");
+  auto resp_after = client.SendCommand("SIM item_y 10 mode=events");
   auto results_after = ParseSimResults(resp_after);
 
   // item_x's score should be reduced after DEL with negative signal
@@ -205,11 +205,11 @@ TEST_F(DifferentiationE2ETest, AdaptivePerQuery_E2E) {
   EXPECT_TRUE(ContainsOK(client.SendCommand("VECSET item3 0.0 1.0 0.0")));
 
   // Query with adaptive=on
-  auto resp_on = client.SendCommand("SIM item1 10 using=fusion adaptive=on");
+  auto resp_on = client.SendCommand("SIM item1 10 mode=fusion adaptive=on");
   EXPECT_TRUE(ContainsOK(resp_on));
 
   // Query with adaptive=off (uses static weights)
-  auto resp_off = client.SendCommand("SIM item1 10 using=fusion adaptive=off");
+  auto resp_off = client.SendCommand("SIM item1 10 mode=fusion adaptive=off");
   EXPECT_TRUE(ContainsOK(resp_off));
 
   // Both should succeed
@@ -242,7 +242,7 @@ TEST_F(DifferentiationE2ETest, AllFeaturesCombined_E2E) {
   EXPECT_TRUE(ContainsOK(client.SendCommand("EVENT u1 DEL a")));
 
   // Fusion query with adaptive
-  auto resp = client.SendCommand("SIM c 10 using=fusion adaptive=on");
+  auto resp = client.SendCommand("SIM c 10 mode=fusion adaptive=on");
   EXPECT_TRUE(ContainsOK(resp));
 
   auto results = ParseSimResults(resp);
@@ -250,10 +250,10 @@ TEST_F(DifferentiationE2ETest, AllFeaturesCombined_E2E) {
   EXPECT_FALSE(results.empty());
 
   // Events-only query should also work
-  auto resp_events = client.SendCommand("SIM c 10 using=events");
+  auto resp_events = client.SendCommand("SIM c 10 mode=events");
   EXPECT_TRUE(ContainsOK(resp_events));
 
   // Vectors-only query should also work
-  auto resp_vectors = client.SendCommand("SIM c 10 using=vectors");
+  auto resp_vectors = client.SendCommand("SIM c 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp_vectors));
 }

@@ -238,7 +238,7 @@ TEST(NvecdClientFramingTest, DebugSimilarityWaitsForExplicitDebugBlockShape) {
   const std::string response =
       "OK RESULTS 1\r\nitem 0.9000\r\n# DEBUG 4\r\nmode: vectors\r\nquery_time_us: 4\r\n"
       "candidates: 1\r\nresults: 1\r\n";
-  const auto frame = transport::FrameForCommand("SIM item 1 using=vectors", true);
+  const auto frame = transport::FrameForCommand("SIM item 1 mode=vectors", true);
   EXPECT_FALSE(transport::CompleteResponseLength(response.substr(0, response.size() - 1), frame).has_value());
   EXPECT_EQ(*transport::CompleteResponseLength(response, frame), response.size());
 }
@@ -924,7 +924,7 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 1U);
   EXPECT_EQ(commands[0],
-            "REC reader 3 using=events adaptive=off filter=category:books min_score=0.125 seeds=4 "
+            "REC reader 3 mode=events adaptive=off filter=category:books min_score=0.125 max_seeds=4 "
             "exclude_seen=off exclude=seen|private diversify=category:2 explain=on\r\n");
   client.Disconnect();
 }
@@ -1049,7 +1049,7 @@ TEST(NvecdClientSimProtocolTest, SearchOptionsSerializeExcludeDiversifyExplain) 
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 1U);
   EXPECT_EQ(commands[0],
-            "SIM item 4 using=fusion filter=category:books min_score=0.25 adaptive=off "
+            "SIM item 4 mode=fusion filter=category:books min_score=0.25 adaptive=off "
             "exclude=seen|private diversify=category:2 explain=on\r\n");
   client.Disconnect();
 }
@@ -1060,7 +1060,7 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
       "OK RESULTS 1\r\nitem 0.5\r\n# EXPLORE 0\r\n",
       "ERROR ARG Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)\r\n",
       "ERROR SYNTAX Invalid SIMV option: events_norm=popularity\r\n",
-      "ERROR SYNTAX Invalid TOP option: fusion=rrf\r\n",
+      "ERROR SYNTAX Invalid TOP option: fusion_method=rrf\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
@@ -1120,13 +1120,14 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
   ASSERT_FALSE(newline_result);
   EXPECT_EQ(newline_result.error().code(), ErrorCode::kClientInvalidArgument);
 
-  EXPECT_EQ(server.Commands(), (std::vector<std::string>{
-                                   "SIM item 4 using=fusion events_norm=popularity fusion=rrf\r\n",
-                                   "REC reader 3 using=fusion seeds=2 explore=0:0 events_norm=none fusion=linear\r\n",
-                                   "REC reader 3 explore=nan:1\r\n",
-                                   "SIMV 2 events_norm=popularity 1\r\n",
-                                   "TOP 5 fusion=rrf\r\n",
-                               }));
+  EXPECT_EQ(server.Commands(),
+            (std::vector<std::string>{
+                "SIM item 4 mode=fusion events_norm=popularity fusion_method=rrf\r\n",
+                "REC reader 3 mode=fusion max_seeds=2 explore=0:0 events_norm=none fusion_method=linear\r\n",
+                "REC reader 3 explore=nan:1\r\n",
+                "SIMV 2 events_norm=popularity 1\r\n",
+                "TOP 5 fusion_method=rrf\r\n",
+            }));
   client.Disconnect();
 }
 
@@ -1169,7 +1170,7 @@ TEST(NvecdClientFramingTest, ParsesExplainBlock) {
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 2U);
   EXPECT_EQ(commands[0], "DEBUG ON\r\n");
-  EXPECT_EQ(commands[1], "SIM reader 2 using=fusion explain=on\r\n");
+  EXPECT_EQ(commands[1], "SIM reader 2 mode=fusion explain=on\r\n");
   client.Disconnect();
 }
 
@@ -1242,7 +1243,7 @@ TEST(NvecdClientFramingTest, ReadsTheExploreBlock) {
   EXPECT_EQ(top->results[0].id, "popular");
   EXPECT_TRUE(top->explored.empty());
   EXPECT_EQ(server.Commands(), (std::vector<std::string>{
-                                   "REC reader 3 using=fusion explore=0.5:3 explain=on\r\n",
+                                   "REC reader 3 mode=fusion explore=0.5:3 explain=on\r\n",
                                    "TOP 1\r\n",
                                }));
   client.Disconnect();
@@ -1267,12 +1268,12 @@ TEST(NvecdClientSimProtocolTest, ExplainOffDoesNotWaitForABlock) {
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 2U);
   EXPECT_EQ(commands[0], "SIM item 1 explain=on explain=off\r\n");
-  EXPECT_EQ(commands[1], "SIM explain=on 1 using=vectors\r\n");
+  EXPECT_EQ(commands[1], "SIM explain=on 1 mode=vectors\r\n");
   client.Disconnect();
 }
 
 TEST(NvecdClientFramingTest, RecAndTopAreFramedAsSearches) {
-  EXPECT_TRUE(transport::FrameForCommand("REC reader 2 using=events explain=on", false).similarity_search);
+  EXPECT_TRUE(transport::FrameForCommand("REC reader 2 mode=events explain=on", false).similarity_search);
   EXPECT_TRUE(transport::FrameForCommand("TOP 4", false).similarity_search);
 
   nvecd::testing::CannedResponseServer server({
@@ -1308,8 +1309,8 @@ TEST(NvecdClientFramingTest, RecAndTopAreFramedAsSearches) {
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 4U);
   EXPECT_EQ(commands[0], "DEBUG ON\r\n");
-  EXPECT_EQ(commands[1], "REC reader 2 using=events explain=on\r\n");
-  EXPECT_EQ(commands[2], "REC reader 2 using=events explain=on\r\n");
+  EXPECT_EQ(commands[1], "REC reader 2 mode=events explain=on\r\n");
+  EXPECT_EQ(commands[2], "REC reader 2 mode=events explain=on\r\n");
   EXPECT_EQ(commands[3], "TOP 4\r\n");
   client.Disconnect();
 }
@@ -1619,7 +1620,7 @@ TEST_F(NvecdClientTest, VecdelRemovesVector) {
   ASSERT_TRUE(client.Connect());
   ASSERT_TRUE(client.Vecset("delete_me", {1.0F, 0.0F, 0.0F}));
   EXPECT_TRUE(client.Vecdel("delete_me"));
-  EXPECT_FALSE(client.Vecdel("delete_me"));
+  EXPECT_TRUE(client.Vecdel("delete_me"));
 }
 
 //
@@ -1654,7 +1655,7 @@ TEST_F(NvecdClientTest, SimSuccess) {
   }
 }
 
-TEST_F(NvecdClientTest, SimNonExistentId) {
+TEST_F(NvecdClientTest, SimUnknownIdIsEmpty) {
   ClientConfig config;
   config.host = "127.0.0.1";
   config.port = port_;
@@ -1663,7 +1664,8 @@ TEST_F(NvecdClientTest, SimNonExistentId) {
   ASSERT_TRUE(client.Connect());
 
   auto result = client.Sim("nonexistent", 10, "vectors");  // NOLINT
-  EXPECT_FALSE(result);                                    // Should fail for non-existent ID
+  ASSERT_TRUE(result) << result.error().message();
+  EXPECT_TRUE(result->results.empty());
 }
 
 //

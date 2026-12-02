@@ -44,7 +44,7 @@ Each one answers `EVENT`. The score is an integer weight in the range 0 to 100; 
 ## Search on co-occurrence
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=events
 ```
 
 ```text
@@ -58,7 +58,7 @@ Each one answers `EVENT`. The score is an integer weight in the range 0 to 100; 
 An item that has never appeared in an event has no entry in the index at all:
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM bolt 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM bolt 10 mode=events
 ```
 
 ```text
@@ -91,7 +91,7 @@ Each answers `VECSET`. The first vector stored fixes the dimension for the whole
 ## Search on vectors
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=vectors
 ```
 
 ```text
@@ -106,7 +106,7 @@ The metric is `vectors.distance_metric`, cosine by default, so the score is a co
 ## Blend the two
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion
 ```
 
 ```text
@@ -123,7 +123,7 @@ The normalization is relative, and with only two co-occurrence candidates it has
 An item with no events at all shows the other half of the behaviour:
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM bolt 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM bolt 10 mode=fusion
 ```
 
 ```text
@@ -133,12 +133,12 @@ An item with no events at all shows the other half of the behaviour:
 3) flange (score: 0.2901)
 ```
 
-`bolt` has no co-occurrence neighbours, so the event source contributes no candidates and the vector source is taken alone at weight one. With nothing to weigh it against, it is not normalized either: the scores are the plain cosine similarities `using=vectors` would return, so a `min_score=` cuts the same items in both modes.
+`bolt` has no co-occurrence neighbours, so the event source contributes no candidates and the vector source is taken alone at weight one. With nothing to weigh it against, it is not normalized either: the scores are the plain cosine similarities `mode=vectors` would return, so a `min_score=` cuts the same items in both modes.
 
 Adding `adaptive=on` makes the weight follow the query item's own data density instead of the fixed 0.6 / 0.4:
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion adaptive=on
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion adaptive=on
 ```
 
 ```text
@@ -181,7 +181,7 @@ Metadata is attached per item. The item needs no vector, so an item known only f
 `filter=` drops any candidate whose metadata does not match. It accepts `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)`, and several conditions separated by commas are combined with AND:
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors filter=category:tools
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=vectors filter=category:tools
 ```
 
 ```text
@@ -193,7 +193,7 @@ Metadata is attached per item. The item needs no vector, so an item known only f
 `min_score=` cuts the tail instead, after scoring:
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors min_score=0.5
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=vectors min_score=0.5
 ```
 
 ```text
@@ -202,7 +202,7 @@ Metadata is attached per item. The item needs no vector, so an item known only f
 2) gasket (score: 0.9954)
 ```
 
-A threshold means different things in different modes: it is a cosine similarity in `using=vectors`, a normalized blend in `using=fusion` (or the lone side's own scale when only one side has candidates), and a raw co-occurrence sum in `using=events`.
+A threshold means different things in different modes: it is a cosine similarity in `mode=vectors`, a normalized blend in `mode=fusion` (or the lone side's own scale when only one side has candidates), and a raw co-occurrence sum in `mode=events`.
 
 ## Look at the server state
 
@@ -309,6 +309,6 @@ file_size: 1065
 END
 ```
 
-Restarting the server with the same configuration loads it — the log reports `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp`, and `SIM widget 10 using=events` answers as it did before the restart. Automatic snapshots (`snapshot.interval_sec`), the write-ahead log and what a restart replays are covered in [Persistence](./persistence.md).
+Restarting the server with the same configuration loads it — the log reports `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp`, and `SIM widget 10 mode=events` answers as it did before the restart. Automatic snapshots (`snapshot.interval_sec`), the write-ahead log and what a restart replays are covered in [Persistence](./persistence.md).
 
 The same commands are available over HTTP when `api.http.enable` is on ([HTTP API](./http-api.md)), and from C and C++ through the client library ([Client library](./client-library.md)).

@@ -149,40 +149,40 @@ utils::Expected<void, utils::Error> ParseFilterOption(std::string_view value, Co
 
 /// Search options a command may carry; a command's allow-set is a bitwise or of these.
 enum SearchOptionBit : unsigned {
-  kOptUsing = 1U << 0,
+  kOptMode = 1U << 0,
   kOptAdaptive = 1U << 1,
   kOptFilter = 1U << 2,
   kOptMinScore = 1U << 3,
-  kOptSeeds = 1U << 4,
+  kOptMaxSeeds = 1U << 4,
   kOptExcludeSeen = 1U << 5,
   kOptExclude = 1U << 6,
   kOptDiversify = 1U << 7,
   kOptExplain = 1U << 8,
   kOptEventsNorm = 1U << 9,
-  kOptFusion = 1U << 10,
+  kOptFusionMethod = 1U << 10,
   kOptExplore = 1U << 11,
 };
 
-constexpr unsigned kSimOptions = kOptUsing | kOptAdaptive | kOptFilter | kOptMinScore | kOptExclude | kOptDiversify |
-                                 kOptExplain | kOptEventsNorm | kOptFusion;
+constexpr unsigned kSimOptions = kOptMode | kOptAdaptive | kOptFilter | kOptMinScore | kOptExclude | kOptDiversify |
+                                 kOptExplain | kOptEventsNorm | kOptFusionMethod;
 constexpr unsigned kSimvOptions = kOptFilter | kOptMinScore | kOptExclude | kOptDiversify;
-constexpr unsigned kRecOptions = kSimOptions | kOptSeeds | kOptExcludeSeen | kOptExplore;
+constexpr unsigned kRecOptions = kSimOptions | kOptMaxSeeds | kOptExcludeSeen | kOptExplore;
 constexpr unsigned kTopOptions = kOptFilter | kOptExclude | kOptDiversify;
 
 /// Option bit for a name, 0 when the name is not a search option.
 unsigned SearchOptionOf(std::string_view name) {
   static constexpr std::array<std::pair<std::string_view, unsigned>, 12> kOptions = {{
-      {"using", kOptUsing},
+      {"mode", kOptMode},
       {"adaptive", kOptAdaptive},
       {"filter", kOptFilter},
       {"min_score", kOptMinScore},
-      {"seeds", kOptSeeds},
+      {"max_seeds", kOptMaxSeeds},
       {"exclude_seen", kOptExcludeSeen},
       {"exclude", kOptExclude},
       {"diversify", kOptDiversify},
       {"explain", kOptExplain},
       {"events_norm", kOptEventsNorm},
-      {"fusion", kOptFusion},
+      {"fusion_method", kOptFusionMethod},
       {"explore", kOptExplore},
   }};
   for (const auto& [option_name, bit] : kOptions) {
@@ -220,14 +220,14 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
     const std::string_view value = std::string_view(token).substr(name.size() + 1);
 
     switch (bit) {
-      case kOptUsing:
-        cmd.mode = std::string(value);
-        if (!IsValidSearchMode(cmd.mode)) {
-          return utils::MakeUnexpected(
-              utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                               "Invalid using value: " + cmd.mode + " (must be events, vectors, or fusion)"));
+      case kOptMode: {
+        auto mode = ParseSearchMode(value);
+        if (!mode) {
+          return utils::MakeUnexpected(mode.error());
         }
+        cmd.mode = std::move(*mode);
         break;
+      }
       case kOptAdaptive:
       case kOptExcludeSeen:
       case kOptExplain: {
@@ -261,7 +261,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         cmd.min_score = *score;
         break;
       }
-      case kOptSeeds: {
+      case kOptMaxSeeds: {
         auto seeds = ParseSeeds(value);
         if (!seeds) {
           return utils::MakeUnexpected(seeds.error());
@@ -293,7 +293,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         cmd.events_norm = std::move(*norm);
         break;
       }
-      case kOptFusion: {
+      case kOptFusionMethod: {
         auto fusion = ParseFusionMethod(value);
         if (!fusion) {
           return utils::MakeUnexpected(fusion.error());
@@ -589,7 +589,7 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     cmd.metadata = std::move(*metadata);
 
   } else if (cmd_name == "SIM") {
-    // SIM <id> <top_k> [using=mode]
+    // SIM <id> <top_k> [mode=<mode>]
     if (tokens.size() < 3) {
       return utils::MakeUnexpected(
           utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "SIM requires at least 2 arguments: <id> <top_k>"));

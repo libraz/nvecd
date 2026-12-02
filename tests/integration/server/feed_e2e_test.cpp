@@ -617,7 +617,7 @@ std::string BuildRecCommand(const MatrixRow& row, const std::optional<std::strin
   std::ostringstream command;
   command << "REC " << kFeedContext << " " << kTopK;
   if (std::string_view(row.using_mode) != "omitted") {
-    command << " using=" << row.using_mode;
+    command << " mode=" << row.using_mode;
   }
   if (std::string_view(row.adaptive) != "omitted") {
     command << " adaptive=" << row.adaptive;
@@ -638,9 +638,9 @@ std::string BuildRecCommand(const MatrixRow& row, const std::optional<std::strin
     command << " exclude=" << kOutsideCandidateId;
   }
   if (std::string_view(row.seeds) == "1") {
-    command << " seeds=1";
+    command << " max_seeds=1";
   } else if (std::string_view(row.seeds) == "over_buffer") {
-    command << " seeds=" << context_buffer_size + 1;
+    command << " max_seeds=" << context_buffer_size + 1;
   }
   if (std::string_view(row.diversify) == "cap_1") {
     command << " diversify=group:1";
@@ -849,12 +849,12 @@ RankingRequest RequestForRow(const RankingRow& row) {
 
 std::string TcpCommand(const RankingRequest& request) {
   std::ostringstream command;
-  command << (request.rec ? "REC " : "SIM ") << request.target << " " << kTopK << " using=" << request.using_mode;
+  command << (request.rec ? "REC " : "SIM ") << request.target << " " << kTopK << " mode=" << request.using_mode;
   if (!request.events_norm.empty()) {
     command << " events_norm=" << request.events_norm;
   }
   if (!request.fusion.empty()) {
-    command << " fusion=" << request.fusion;
+    command << " fusion_method=" << request.fusion;
   }
   if (!request.adaptive.empty()) {
     command << " adaptive=" << request.adaptive;
@@ -883,7 +883,7 @@ nlohmann::json HttpBody(const RankingRequest& request) {
     body["events_norm"] = request.events_norm;
   }
   if (!request.fusion.empty()) {
-    body["fusion"] = request.fusion;
+    body["fusion_method"] = request.fusion;
   }
   if (!request.adaptive.empty()) {
     body["adaptive"] = request.adaptive == "on";
@@ -1000,9 +1000,9 @@ std::string ExplainLine(const std::string& id, const nlohmann::json& explain) {
     }
   };
   optional_component("event_score", breakdown.event_score);
-  optional_component("event_norm", breakdown.event_norm);
+  optional_component("event_score_normalized", breakdown.event_norm);
   optional_component("vector_score", breakdown.vector_score);
-  optional_component("vector_norm", breakdown.vector_norm);
+  optional_component("vector_score_normalized", breakdown.vector_norm);
   breakdown.event_weight = static_cast<float>(explain.at("event_weight").get<double>());
   breakdown.vector_weight = static_cast<float>(explain.at("vector_weight").get<double>());
   std::string line = id;
@@ -1090,9 +1090,9 @@ void ExpectExplainReconstructsScores(const WireAnswer& answer) {
       }
     }
     const double event_weight = components["event_weight"];
-    const double event_norm = components["event_norm"];
+    const double event_norm = components["event_score_normalized"];
     const double vector_weight = components["vector_weight"];
-    const double vector_norm = components["vector_norm"];
+    const double vector_norm = components["vector_score_normalized"];
     const double tolerance = kReconstructionTolerance + half_unit * (1.0 + event_weight + std::abs(event_norm) +
                                                                      vector_weight + std::abs(vector_norm));
     EXPECT_NEAR(std::stod(answer.results[index].score), event_weight * event_norm + vector_weight * vector_norm,
@@ -1142,7 +1142,7 @@ TEST_F(FeedE2E, UnpublishedItemNeverAppears) {
     ASSERT_TRUE(SendExpected(client, command, expected));
   }
 
-  const std::vector<std::string> unfiltered_queries = {"SIM query_item 10 using=fusion", "REC feed_ctx 10", "TOP 10"};
+  const std::vector<std::string> unfiltered_queries = {"SIM query_item 10 mode=fusion", "REC feed_ctx 10", "TOP 10"};
   for (const auto& query : unfiltered_queries) {
     const std::string response = client.SendCommand(query);
     ASSERT_TRUE(ContainsOK(response)) << query << ": " << response;
@@ -1151,7 +1151,7 @@ TEST_F(FeedE2E, UnpublishedItemNeverAppears) {
     EXPECT_TRUE(ContainsId(results, "hidden_vectorless")) << query;
   }
 
-  const std::vector<std::string> queries = {"SIM query_item 10 using=fusion filter=published=true",
+  const std::vector<std::string> queries = {"SIM query_item 10 mode=fusion filter=published=true",
                                             "SIMV 10 filter=published=true 1.0 0.0 0.0",
                                             "REC feed_ctx 10 filter=published=true", "TOP 10 filter=published=true"};
   for (const auto& query : queries) {
@@ -1275,7 +1275,7 @@ TEST_F(FeedE2E, ItemdelHidesItemFromEveryQuery) {
     ASSERT_TRUE(SendExpected(client, command, expected));
   }
 
-  const std::vector<std::string> queries = {"SIM del_seed 10 using=events", "SIMV 10 1.0 0.0 0.0", "REC del_feed 10",
+  const std::vector<std::string> queries = {"SIM del_seed 10 mode=events", "SIMV 10 1.0 0.0 0.0", "REC del_feed 10",
                                             "TOP 10"};
   std::vector<std::string> after_delete;
   for (size_t index = 0; index < queries.size(); ++index) {
@@ -1414,10 +1414,11 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
     SCOPED_TRACE(TcpCommand(request));
     const WireAnswer answer = ask(request, surface);
 
-    // Only SIM by vectors fails, when its query item has no vector; REC answers that case with no rows.
-    const bool expect_error = sim && request.using_mode == "vectors" && state == "no_seed_vector";
-    if (expect_error) {
-      EXPECT_EQ(answer.error, "NOTFOUND Query vector not found: " + request.target);
+    // SIM by vectors on an item without a vector answers with no rows, as REC does.
+    const bool expect_empty = sim && request.using_mode == "vectors" && state == "no_seed_vector";
+    if (expect_empty) {
+      ASSERT_TRUE(answer.error.empty()) << answer.error;
+      EXPECT_TRUE(answer.results.empty()) << Describe(answer);
     } else {
       ASSERT_TRUE(answer.error.empty()) << answer.error;
       EXPECT_LE(answer.results.size(), static_cast<size_t>(kTopK));
@@ -1457,16 +1458,12 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
       const WireAnswer& sim_answer = sim ? plain_answer : counterpart_answer;
       const WireAnswer& rec_answer = sim ? counterpart_answer : plain_answer;
       ASSERT_TRUE(rec_answer.error.empty()) << rec_answer.error;
-      if (sim_answer.error.empty()) {
-        EXPECT_TRUE(sim_answer.results == rec_answer.results)
-            << "SIM: " << Describe(sim_answer) << "\nREC: " << Describe(rec_answer);
-      } else {
-        EXPECT_EQ(sim_answer.error, "NOTFOUND Query vector not found: " + RankingSeedId(state, 0));
-        EXPECT_TRUE(rec_answer.results.empty()) << Describe(rec_answer);
-      }
+      ASSERT_TRUE(sim_answer.error.empty()) << sim_answer.error;
+      EXPECT_TRUE(sim_answer.results == rec_answer.results)
+          << "SIM: " << Describe(sim_answer) << "\nREC: " << Describe(rec_answer);
     }
 
-    if (expect_error) {
+    if (expect_empty) {
       continue;
     }
 

@@ -4,19 +4,19 @@ This page is a tuning guide: which settings change what, what each one costs, an
 
 ## Choosing the search mode
 
-`SIM` and `REC` take `using=` to select which signal answers the query; `SIMV` always searches vectors. The three modes have different costs because they read different structures.
+`SIM` and `REC` take `mode=` to select which signal answers the query; `SIMV` always searches vectors. The three modes have different costs because they read different structures.
 
 | Mode | Reads | Cost |
 |---|---|---|
-| `using=vectors` | The vector store only | A distance scan, or an ANN index lookup |
-| `using=events` | The co-occurrence index only | A lookup on the queried item's neighbour set |
-| `using=fusion` | Both, blended | The sum of the two, plus the blend |
+| `mode=vectors` | The vector store only | A distance scan, or an ANN index lookup |
+| `mode=events` | The co-occurrence index only | A lookup on the queried item's neighbour set |
+| `mode=fusion` | Both, blended | The sum of the two, plus the blend |
 
 Co-occurrence search is bounded by how many neighbours the queried item has accumulated, not by corpus size, so it stays cheap as the corpus grows. Vector search scales with the number of vectors scanned. Fusion search costs what both cost.
 
 Pick the cheapest mode that answers the question. Content similarity needs only vectors; "items that appear alongside this one" needs only events. Reach for fusion when a result has to reflect both, and when the extra latency is worth it — see [Fusion](./fusion.md) for what the blend does.
 
-`SIMV` takes a query vector rather than an item id, and accepts no `using=` option at all: with no item to look the neighbours of up, it is always vector search.
+`SIMV` takes a query vector rather than an item id, and accepts no `mode=` option at all: with no item to look the neighbours of up, it is always vector search.
 
 ## Sizing the event structures
 
@@ -228,7 +228,7 @@ Work through the settings in the order they affect cost.
 1. Check the startup log for the SIMD selection. `Scalar` where AVX2 or NEON was expected costs more than any configuration change will recover.
 2. Turn on debug output with `DEBUG ON` and re-run the query in the same session — the setting is per-connection, so a separate one-shot invocation does not inherit it. Each `SIM` and `SIMV` response then carries an appended block giving the mode that answered, the query time in microseconds, the result count before `min_score=` was applied (`candidates`) and the count after it (`results`). Candidates far above results means `min_score=` is discarding most of what the search returned, so a smaller `top_k` would answer the same question for less work.
 3. Read `CACHE STATS`. A hit rate near zero with `total_queries` climbing usually means `min_query_cost_ms` is above the query's actual cost, so nothing is being stored.
-4. Check whether the mode is doing more work than the question needs — a fusion query where `using=vectors` would answer pays for both signals.
+4. Check whether the mode is doing more work than the question needs — a fusion query where `mode=vectors` would answer pays for both signals.
 5. Check the corpus size against the index type. A `flat` index scans everything; if the corpus has outgrown the latency budget, that is a structural answer, not a tuning one.
 
 For memory rather than latency, read `nvecd_memory_bytes` first to see which side is growing, then bound that side: `max_memory_mb` for the cache, `max_neighbors_per_item` and `max_contexts` for events, and dimension or corpus size for vectors.

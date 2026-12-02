@@ -153,8 +153,8 @@
       "properties": {
         "default_top_k": {
           "type": "integer",
-          "description": "Default number of results to return in similarity searches",
-          "description_ja": "類似検索が返す既定の結果件数",
+          "description": "Number of results the HTTP search routes return when the body omits top_k; the TCP commands require top_k",
+          "description_ja": "本文が top_k を省いたときに HTTP の検索ルートが返す結果件数。TCP のコマンドでは top_k が必須",
           "default": 100,
           "minimum": 1,
           "maximum": 10000

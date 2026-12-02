@@ -45,7 +45,7 @@ TEST_F(ConcurrentE2ETest, ConcurrentReads) {
     threads.emplace_back([this, &success_count]() {
       TcpClient client("127.0.0.1", port_);
       for (int j = 0; j < 50; ++j) {
-        std::string response = client.SendCommand("SIM item1 10 using=vectors");
+        std::string response = client.SendCommand("SIM item1 10 mode=vectors");
         if (ContainsOK(response)) {
           success_count.fetch_add(1, std::memory_order_relaxed);
         }
@@ -108,7 +108,7 @@ TEST_F(ConcurrentE2ETest, MixedReadWrite) {
     threads.emplace_back([this, &reader_valid_count]() {
       TcpClient client("127.0.0.1", port_);
       for (int j = 0; j < 50; ++j) {
-        std::string response = client.SendCommand("SIM item1 10 using=vectors");
+        std::string response = client.SendCommand("SIM item1 10 mode=vectors");
         if (!response.empty()) {
           reader_valid_count.fetch_add(1, std::memory_order_relaxed);
         }
@@ -208,7 +208,7 @@ TEST_F(ConcurrentE2ETest, CacheUnderConcurrentAccess) {
     threads.emplace_back([this, &sim_success]() {
       TcpClient client("127.0.0.1", port_);
       for (int j = 0; j < 50; ++j) {
-        std::string response = client.SendCommand("SIM item1 10 using=vectors");
+        std::string response = client.SendCommand("SIM item1 10 mode=vectors");
         if (ContainsOK(response)) {
           sim_success.fetch_add(1, std::memory_order_relaxed);
         }
@@ -294,7 +294,7 @@ TEST_F(ConcurrentE2ETest, DISABLED_LargeScale10KVectors) {
   auto start = std::chrono::high_resolution_clock::now();
 
   for (int i = 0; i < kQueryCount; ++i) {
-    std::string response = client.SendCommand("SIM large_item_0 10 using=vectors");
+    std::string response = client.SendCommand("SIM large_item_0 10 mode=vectors");
     if (ContainsOK(response)) {
       query_successes.fetch_add(1, std::memory_order_relaxed);
     }
@@ -330,7 +330,7 @@ TEST_F(ConcurrentE2ETest, DISABLED_HighConcurrency50Threads) {
           std::string response;
           int op = j % 3;
           if (op == 0) {
-            response = client.SendCommand("SIM item1 10 using=vectors");
+            response = client.SendCommand("SIM item1 10 mode=vectors");
           } else if (op == 1) {
             std::string item = "hc_item_" + std::to_string(i) + "_" + std::to_string(j);
             response = client.SendCommand("EVENT hc_ctx_" + std::to_string(i) + " ADD " + item + " 100");

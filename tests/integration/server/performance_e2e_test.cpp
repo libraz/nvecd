@@ -209,7 +209,7 @@ TEST_F(PerformanceE2ETest, DISABLED_SimQueryLatencyByScale) {
 
     for (int q = 0; q < kQueries; ++q) {
       std::string id = "v_" + std::to_string(q % scale);
-      double lat = MeasureMs([&]() { client.SendCommand("SIM " + id + " 10 using=vectors"); });
+      double lat = MeasureMs([&]() { client.SendCommand("SIM " + id + " 10 mode=vectors"); });
       latencies.push_back(lat);
     }
 
@@ -218,7 +218,7 @@ TEST_F(PerformanceE2ETest, DISABLED_SimQueryLatencyByScale) {
   }
 
   // Verify search still works at max scale
-  auto resp = client.SendCommand("SIM v_0 10 using=vectors");
+  auto resp = client.SendCommand("SIM v_0 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp));
 }
 
@@ -254,7 +254,7 @@ TEST_F(PerformanceE2ETest, DISABLED_SimvQueryLatency) {
 // ============================================================================
 
 TEST_F(PerformanceE2ETest, DISABLED_SearchScalability) {
-  PrintHeader("Search Scalability (SIM using=vectors)");
+  PrintHeader("Search Scalability (SIM mode=vectors)");
   TcpClient client("127.0.0.1", port_);
 
   std::vector<int> scales = {1000, 5000, 10000, 50000};
@@ -268,12 +268,12 @@ TEST_F(PerformanceE2ETest, DISABLED_SearchScalability) {
     loaded = scale;
 
     // Warm up
-    client.SendCommand("SIM v_0 10 using=vectors");
+    client.SendCommand("SIM v_0 10 mode=vectors");
 
     // Measure
     double total_ms = MeasureMs([&]() {
       for (int q = 0; q < kQueries; ++q) {
-        client.SendCommand("SIM v_0 10 using=vectors");
+        client.SendCommand("SIM v_0 10 mode=vectors");
       }
     });
 
@@ -329,7 +329,7 @@ TEST_F(PerformanceE2ETest, DISABLED_ConcurrentQueryThroughput) {
         threads.emplace_back([this, &total_success]() {
           TcpClient client("127.0.0.1", port_);
           for (int q = 0; q < kQueriesPerThread; ++q) {
-            auto resp = client.SendCommand("SIM v_0 10 using=vectors");
+            auto resp = client.SendCommand("SIM v_0 10 mode=vectors");
             if (ContainsOK(resp)) {
               total_success.fetch_add(1, std::memory_order_relaxed);
             }
@@ -389,7 +389,7 @@ TEST_F(PerformanceE2ETest, DISABLED_MixedWorkloadThroughput) {
 
             if (is_read) {
               std::string id = "v_" + std::to_string(op % kVectors);
-              resp = client.SendCommand("SIM " + id + " 10 using=vectors");
+              resp = client.SendCommand("SIM " + id + " 10 mode=vectors");
             } else {
               int idx = write_idx.fetch_add(1, std::memory_order_relaxed);
               std::string id = "w_" + std::to_string(idx);
@@ -514,7 +514,7 @@ TEST_F(PerformanceE2ETest, DISABLED_TopKImpactOnLatency) {
     latencies.reserve(kQueries);
 
     for (int q = 0; q < kQueries; ++q) {
-      double lat = MeasureMs([&]() { client.SendCommand("SIM v_0 " + std::to_string(k) + " using=vectors"); });
+      double lat = MeasureMs([&]() { client.SendCommand("SIM v_0 " + std::to_string(k) + " mode=vectors"); });
       latencies.push_back(lat);
     }
 
@@ -543,10 +543,10 @@ TEST_F(PerformanceE2ETest, DISABLED_FusionVsSingleModeLatency) {
 
     for (int q = 0; q < kQueries; ++q) {
       std::string id = "v_" + std::to_string(q % kVectors);
-      double lat = MeasureMs([&]() { client.SendCommand("SIM " + id + " 10 using=" + mode); });
+      double lat = MeasureMs([&]() { client.SendCommand("SIM " + id + " 10 mode=" + mode); });
       latencies.push_back(lat);
     }
 
-    PrintLatency("using=" + mode, latencies);
+    PrintLatency("mode=" + mode, latencies);
   }
 }

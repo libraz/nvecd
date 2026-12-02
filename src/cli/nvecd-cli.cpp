@@ -285,7 +285,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return Complete(text, {token_count == 1 ? "<item_id>" : "<key:value[,key:value...]>"});
   }
 
-  // SIM <id> <top_k> [using=<mode>] [options] | REC <ctx> <top_k> [using=<mode>] [options]
+  // SIM <id> <top_k> [mode=<mode>] [options] | REC <ctx> <top_k> [mode=<mode>] [options]
   if (command == "SIM" || command == "REC") {
     if (token_count == 1) {
       return Complete(text, {command == "SIM" ? "<item_id>" : "<ctx>"});
@@ -293,7 +293,8 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     if (token_count == 2) {
       return Complete(text, {"<top_k>"});
     }
-    return Complete(text, {"using=vectors", "using=events", "using=fusion", "events_norm=popularity", "fusion=rrf"});
+    return Complete(text,
+                    {"mode=vectors", "mode=events", "mode=fusion", "events_norm=popularity", "fusion_method=rrf"});
   }
 
   // TOP <top_k>
@@ -716,11 +717,12 @@ class NvecdClient {
     std::cout << "  CTXDEL <ctx>                      - Delete a context and retract its contribution" << '\n';
     std::cout << "  CTXGET <ctx>                      - Show a context's item states" << '\n';
     std::cout << "  METASET <id> <key:value[,..]>      - Register or update item metadata" << '\n';
-    std::cout << "  SIM <id> <top_k> [using=<mode>]   - Search similar items by ID" << '\n';
-    std::cout << "      [events_norm=none|popularity] [fusion=linear|rrf]" << '\n';
+    std::cout << "  SIM <id> <top_k> [mode=<mode>]    - Search similar items by ID" << '\n';
+    std::cout << "      [events_norm=none|popularity] [fusion_method=linear|rrf]" << '\n';
     std::cout << "  SIMV <top_k> <f1> <f2> ... <fN>   - Search similar items by vector" << '\n';
-    std::cout << "  REC <ctx> <top_k> [using=<mode>]  - Recommend items for a context" << '\n';
-    std::cout << "      [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]" << '\n';
+    std::cout << "  REC <ctx> <top_k> [mode=<mode>]   - Recommend items for a context" << '\n';
+    std::cout << "      [max_seeds=<n>] [events_norm=none|popularity] [fusion_method=linear|rrf]" << '\n';
+    std::cout << "      [explore=<ratio>:<max_popularity>]" << '\n';
     std::cout << "  TOP <top_k>                       - Search popular items" << '\n';
     std::cout << "  INFO                               - Show server statistics" << '\n';
     std::cout << "  CONFIG SHOW [path]                 - Show current configuration" << '\n';
@@ -743,17 +745,17 @@ class NvecdClient {
     std::cout << "  DEBUG ON                           - Enable debug mode" << '\n';
     std::cout << "  DEBUG OFF                          - Disable debug mode" << '\n';
     std::cout << '\n';
-    std::cout << "Search modes (for SIM command):" << '\n';
-    std::cout << "  using=vectors  - Content-based similarity" << '\n';
-    std::cout << "  using=events   - Behavior-based similarity (co-occurrence)" << '\n';
-    std::cout << "  using=fusion   - Hybrid: vectors + events" << '\n';
+    std::cout << "Search modes (mode= for SIM and REC):" << '\n';
+    std::cout << "  mode=vectors  - Content-based similarity" << '\n';
+    std::cout << "  mode=events   - Behavior-based similarity (co-occurrence)" << '\n';
+    std::cout << "  mode=fusion   - Hybrid: vectors + events" << '\n';
     std::cout << '\n';
     std::cout << "Examples:" << '\n';
     std::cout << "  EVENT user_alice ADD product123 100          # Track purchase" << '\n';
     std::cout << "  VECSET product123 0.1 0.2 0.3 0.4            # Register 4-dim vector" << '\n';
     std::cout << "  METASET product123 category:electronics      # Register metadata" << '\n';
-    std::cout << "  SIM product123 10 using=vectors              # Top-10 content similar" << '\n';
-    std::cout << "  SIM product123 10 using=fusion               # Top-10 hybrid" << '\n';
+    std::cout << "  SIM product123 10 mode=vectors               # Top-10 content similar" << '\n';
+    std::cout << "  SIM product123 10 mode=fusion                # Top-10 hybrid" << '\n';
     std::cout << "  SIMV 10 0.5 0.3 0.2 0.1                      # Search by query vector" << '\n';
     std::cout << '\n';
     std::cout << "Other commands:" << '\n';

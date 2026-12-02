@@ -88,7 +88,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options similarity -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `default_top_k` | int | 100 | 類似検索が返す既定の結果件数 (1-10000) |
+| `default_top_k` | int | 100 | 本文が top_k を省いたときに HTTP の検索ルートが返す結果件数。TCP のコマンドでは top_k が必須 (1-10000) |
 | `max_top_k` | int | 1000 | 類似検索で許可する結果件数の上限 (1-10000) |
 | `fusion_alpha` | float | 0.6 | fusion モードにおけるベクトル類似度成分の重み (0.0-1.0) |
 | `fusion_beta` | float | 0.4 | fusion モードにおける共起成分の重み (0.0-1.0) |

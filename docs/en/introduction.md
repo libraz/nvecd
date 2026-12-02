@@ -14,7 +14,7 @@ The two signals describe the same item IDs but are maintained separately. An ite
 
 ## Holding both in one process
 
-"Items acted on together" and "items whose embeddings are close" are different questions. Answering both usually means running a vector database alongside an association store built in the application, then reconciling two ranked lists at request time. nvecd keeps both indexes in one process, so the merge happens where both score lists already are: `SIM <item> <k> using=fusion` returns one ranking, computed from one query, over one dataset.
+"Items acted on together" and "items whose embeddings are close" are different questions. Answering both usually means running a vector database alongside an association store built in the application, then reconciling two ranked lists at request time. nvecd keeps both indexes in one process, so the merge happens where both score lists already are: `SIM <item> <k> mode=fusion` returns one ranking, computed from one query, over one dataset.
 
 That also means one place to persist, one place to restore and one write path. Events, vectors and metadata go into the same snapshot and, with `wal.enabled`, the same write-ahead log, so a restart brings back both signals at the same point in time; `wal.include_vectors: false` leaves vectors to the snapshot alone. See [Persistence](./persistence.md).
 
@@ -26,7 +26,7 @@ Vector search answers questions about content. It is available as soon as an ite
 
 ## The cold-start asymmetry
 
-The two signals do not become useful at the same time. Co-occurrence for an item nobody has touched is empty — `SIM` in `using=events` mode returns zero results for it, because the item has no entry in the co-occurrence index at all. Vector similarity for that same item is fully available the moment its embedding is stored.
+The two signals do not become useful at the same time. Co-occurrence for an item nobody has touched is empty — `SIM` with `mode=events` returns zero results for it, because the item has no entry in the co-occurrence index at all. Vector similarity for that same item is fully available the moment its embedding is stored.
 
 Fusion is what makes the transition between the two continuous rather than a switch the application has to throw. When one source has no candidates, its weight is dropped and the surviving source is renormalized to one, so a brand-new item is ranked purely on its vector without its score being scaled down for the missing signal. With `adaptive=on` (or `similarity.adaptive_fusion` in the configuration), the weight follows each item's own data density: the vector weight starts near `adaptive_max_alpha` for an item with few co-occurrence neighbours and falls towards `adaptive_min_alpha` as the neighbour count approaches `adaptive_maturity_threshold`. An item moves from content-ranked to behaviour-ranked as evidence accumulates, without a cutover. See [Fusion](./fusion.md).
 
@@ -38,7 +38,7 @@ Against a general-purpose vector database and against an embedded ANN library:
 |---|---|---|---|
 | Vector search | flat, HNSW or IVF, cosine / dot / L2 | yes | yes |
 | Co-occurrence from an event stream | built into the engine | application's problem | out of scope |
-| Blending both signals in one query | `using=fusion`, optionally adaptive | application merges two result sets | out of scope |
+| Blending both signals in one query | `mode=fusion`, optionally adaptive | application merges two result sets | out of scope |
 | Ageing of associations | scheduled decay, plus per-pair temporal half-life | not applicable | not applicable |
 | Down-weighting on a removal | `EVENT … DEL` with negative signals | not applicable | not applicable |
 | Metadata filtering | comparison and set operators on stored metadata | yes | varies |

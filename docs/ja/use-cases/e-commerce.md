@@ -1,6 +1,6 @@
 # EC サイト
 
-2 つの手がかりから同時に答える商品レコメンドです。カタログが語る商品の中身と、買い物客がその商品に対して行ったことの両方を使います。このガイドでは、関与度で重みづけしたイベント、商品の埋め込みの保存、アイテムごとのデータ量に追随する配分での `using=fusion`、そして実際のカタログが結果に必要とするメタデータフィルタを扱います。
+2 つの手がかりから同時に答える商品レコメンドです。カタログが語る商品の中身と、買い物客がその商品に対して行ったことの両方を使います。このガイドでは、関与度で重みづけしたイベント、商品の埋め込みの保存、アイテムごとのデータ量に追随する配分での `mode=fusion`、そして実際のカタログが結果に必要とするメタデータフィルタを扱います。
 
 共起の仕組みは[レコメンドのガイド](./recommendations.md)を前提にします。
 
@@ -50,7 +50,7 @@ nvecd-cli -p 11017 METASET lamp category:lighting,in_stock:true
 
 ## 統合検索
 
-`using=fusion` は 2 つの検索を走らせて統合します。それぞれの結果セットの中で最小最大正規化により `[0, 1]` に収めてから、`alpha × ベクトルのスコア + beta × イベントのスコア` として混ぜます。`alpha` と `beta` は、`similarity.fusion_alpha` と `similarity.fusion_beta` を合計が 1 になるよう比率を保って調整した値です。片側にしか候補がないときは、その側だけを正規化せず重み 1 で使います。
+`mode=fusion` は 2 つの検索を走らせて統合します。それぞれの結果セットの中で最小最大正規化により `[0, 1]` に収めてから、`alpha × ベクトルのスコア + beta × イベントのスコア` として混ぜます。`alpha` と `beta` は、`similarity.fusion_alpha` と `similarity.fusion_beta` を合計が 1 になるよう比率を保って調整した値です。片側にしか候補がないときは、その側だけを正規化せず重み 1 で使います。
 
 和集合をとる点が重要です。ベクトル検索はイベントの隣接ではなくストア全体を対象に走るので、一度も一緒に買われていない内容の近い商品も浮上できますし、ベクトルを持たないが一緒に買われた商品も同じように浮上できます。
 
@@ -114,7 +114,7 @@ nvecd-cli -p 11017 EVENT bob   ADD desk 60
 まず手がかりごとに見ます。行動から見ると次のとおりです。
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=events
+nvecd-cli -p 11017 SIM lamp 5 mode=events
 ```
 
 ```text
@@ -126,7 +126,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=events
 内容から見ると次のとおりです。
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=vectors
+nvecd-cli -p 11017 SIM lamp 5 mode=vectors
 ```
 
 ```text
@@ -139,7 +139,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=vectors
 行動は `shade` を知りませんが、内容は 2 位に置きます。適応的な統合を有効にした統合検索では次のようになります。
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=fusion
+nvecd-cli -p 11017 SIM lamp 5 mode=fusion
 ```
 
 ```text
@@ -152,7 +152,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=fusion
 `lamp` の共起隣接は 2 件で、成熟のしきい値は 50 なので、比は `0.04` になり `alpha` は `0.872` に落ち着きます。同じ検索を固定の重みで走らせると、その効果がわかります。
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=fusion adaptive=off
+nvecd-cli -p 11017 SIM lamp 5 mode=fusion adaptive=off
 ```
 
 ```text
@@ -167,7 +167,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=fusion adaptive=off
 新しい商品そのものを起点にする検索も、ベクトルを持った時点から動きます。
 
 ```bash
-nvecd-cli -p 11017 SIM shade 5 using=fusion
+nvecd-cli -p 11017 SIM shade 5 mode=fusion
 ```
 
 ```text
@@ -177,14 +177,14 @@ nvecd-cli -p 11017 SIM shade 5 using=fusion
 3) desk (score: 0.4486)
 ```
 
-`shade` にはイベントが 1 件もありません。片側にしか候補がないときは、その側だけが重み 1 で使われ、尺度もそのまま残ります。上の値は最小最大正規化した値ではなく、`using=vectors` が返すコサイン類似度そのものです。そのため残ったほうの手がかりが、欠けたほうの重みの分だけ縮むことも、`[0, 1]` に引き伸ばされることもありません。
+`shade` にはイベントが 1 件もありません。片側にしか候補がないときは、その側だけが重み 1 で使われ、尺度もそのまま残ります。上の値は最小最大正規化した値ではなく、`mode=vectors` が返すコサイン類似度そのものです。そのため残ったほうの手がかりが、欠けたほうの重みの分だけ縮むことも、`[0, 1]` に引き伸ばされることもありません。
 
 ## カタログの絞り込み
 
 在庫切れの商品を挙げたり、カテゴリの境界を越えたりするレコメンドは、店舗側から見れば不具合です。`filter=` はアイテムのメタデータで結果を縛ります。
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=fusion filter=category=lighting,in_stock=true
+nvecd-cli -p 11017 SIM lamp 5 mode=fusion filter=category=lighting,in_stock=true
 ```
 
 ```text

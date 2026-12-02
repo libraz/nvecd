@@ -241,7 +241,7 @@ TEST_F(AdversarialE2ETest, NegativeTopK) {
   TcpClient client("127.0.0.1", port_);
   PopulateBasicData(client);
 
-  auto resp = client.SendCommand("SIM item1 -5 using=cosine");
+  auto resp = client.SendCommand("SIM item1 -5 mode=cosine");
   EXPECT_TRUE(ContainsError(resp)) << "Negative top-K should return error, got: " + resp;
 
   // Server must remain functional
@@ -277,7 +277,7 @@ TEST_F(AdversarialE2ETest, ExtremelyLargeTopK) {
   TcpClient client("127.0.0.1", port_);
   PopulateBasicData(client);
 
-  auto resp = client.SendCommand("SIM item1 999999999 using=vectors");
+  auto resp = client.SendCommand("SIM item1 999999999 mode=vectors");
   // A top_k above similarity.max_top_k (100) is rejected, not capped.
   EXPECT_EQ(resp, "ERROR ARG top_k 999999999 exceeds maximum allowed: 100\r\n");
 
@@ -303,7 +303,7 @@ TEST_F(AdversarialE2ETest, VecsetOverwriteUpdatesSimilarity) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item3 0.0 0.0 1.0")));
 
   // Before overwrite: item2 should be most similar to item1
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp));
   auto results_before = ParseSimResults(resp);
   ASSERT_GE(results_before.size(), 2u);
@@ -313,7 +313,7 @@ TEST_F(AdversarialE2ETest, VecsetOverwriteUpdatesSimilarity) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item2 0.0 0.0 1.0")));
 
   // After overwrite: item2 and item3 are both [0,0,1], orthogonal to item1
-  resp = client.SendCommand("SIM item1 10 using=vectors");
+  resp = client.SendCommand("SIM item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp));
   auto results_after = ParseSimResults(resp);
 
@@ -362,7 +362,7 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
   // Step b: Query similarity. The co-occurrence engine may return 0 results
   // if the index has not been built yet or if the implementation requires
   // additional conditions. We verify the server responds correctly.
-  auto resp = client.SendCommand("SIM item1 10 using=events");
+  auto resp = client.SendCommand("SIM item1 10 mode=events");
   ASSERT_TRUE(ContainsOK(resp));
 
   // Step c: Delete item2 from all contexts
@@ -374,7 +374,7 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
 
   // Step d: DEL takes item2's score to 0 in every context, which retracts its
   // pairs. item3 keeps 100 * 80 from each of its two contexts.
-  resp = client.SendCommand("SIM item1 10 using=events");
+  resp = client.SendCommand("SIM item1 10 mode=events");
   EXPECT_EQ(resp, "OK RESULTS 1\r\nitem3 16000.0000\r\n");
 
   // Step e: Re-add item2 in fewer contexts (weaker co-occurrence)
@@ -385,7 +385,7 @@ TEST_F(AdversarialE2ETest, EventAddDeleteAddCycle) {
 
   // Step f: the re-added item2 counts only what was added after the DEL:
   // 100 * 50 in each of three contexts.
-  resp = client.SendCommand("SIM item1 10 using=events");
+  resp = client.SendCommand("SIM item1 10 mode=events");
   EXPECT_EQ(resp, "OK RESULTS 2\r\nitem3 16000.0000\r\nitem2 15000.0000\r\n");
 }
 
@@ -424,11 +424,11 @@ TEST_F(AdversarialE2ETest, DeleteAllItemsThenSearch) {
   }
 
   // DEL takes every score to 0, which retracts every pair the ADDs contributed.
-  auto resp = client.SendCommand("SIM del_item1 10 using=events");
+  auto resp = client.SendCommand("SIM del_item1 10 mode=events");
   EXPECT_EQ(resp, "OK RESULTS 0\r\n");
 
   // Every vector is zero, so all candidates tie at similarity 0 in id order.
-  resp = client.SendCommand("SIM del_item1 10 using=vectors");
+  resp = client.SendCommand("SIM del_item1 10 mode=vectors");
   EXPECT_EQ(resp,
             "OK RESULTS 4\r\n"
             "del_item2 0.0000\r\n"
@@ -480,7 +480,7 @@ TEST_F(AdversarialE2ETest, ConcurrentWriteAndQuery) {
   std::thread reader([this, &read_ok, &read_err, &writer_done]() {
     TcpClient client("127.0.0.1", port_);
     while (!writer_done.load(std::memory_order_acquire)) {
-      auto resp = client.SendCommand("SIM seed1 10 using=vectors");
+      auto resp = client.SendCommand("SIM seed1 10 mode=vectors");
       if (ContainsOK(resp)) {
         read_ok.fetch_add(1, std::memory_order_relaxed);
       } else if (!resp.empty()) {
@@ -489,7 +489,7 @@ TEST_F(AdversarialE2ETest, ConcurrentWriteAndQuery) {
     }
     // A few more reads after writer finishes
     for (int i = 0; i < 5; ++i) {
-      auto resp = client.SendCommand("SIM seed1 10 using=vectors");
+      auto resp = client.SendCommand("SIM seed1 10 mode=vectors");
       if (ContainsOK(resp)) {
         read_ok.fetch_add(1, std::memory_order_relaxed);
       }
@@ -532,11 +532,11 @@ TEST_F(AdversarialE2ETest, CacheInvalidatedOnVecsetMutation) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET ci_item2 0.9 0.1 0.0")));
 
   // First query (cache miss)
-  auto resp1 = client.SendCommand("SIM ci_item1 10 using=vectors");
+  auto resp1 = client.SendCommand("SIM ci_item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp1));
 
   // Second identical query (cache hit if wired in)
-  auto resp2 = client.SendCommand("SIM ci_item1 10 using=vectors");
+  auto resp2 = client.SendCommand("SIM ci_item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp2));
 
   // Record cache stats before mutation
@@ -548,7 +548,7 @@ TEST_F(AdversarialE2ETest, CacheInvalidatedOnVecsetMutation) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET ci_item2 0.0 0.0 1.0")));
 
   // Query again after mutation
-  auto resp3 = client.SendCommand("SIM ci_item1 10 using=vectors");
+  auto resp3 = client.SendCommand("SIM ci_item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp3));
 
   // Check cache stats after mutation
@@ -582,11 +582,11 @@ TEST_F(AdversarialE2ETest, CacheInvalidatedOnEventMutation) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx_ci ADD ev_item3 80")));
 
   // First query (cache miss)
-  auto resp1 = client.SendCommand("SIM ev_item1 10 using=events");
+  auto resp1 = client.SendCommand("SIM ev_item1 10 mode=events");
   ASSERT_TRUE(ContainsOK(resp1));
 
   // Second identical query (potential cache hit)
-  auto resp2 = client.SendCommand("SIM ev_item1 10 using=events");
+  auto resp2 = client.SendCommand("SIM ev_item1 10 mode=events");
   ASSERT_TRUE(ContainsOK(resp2));
 
   // Record cache stats before mutation
@@ -600,7 +600,7 @@ TEST_F(AdversarialE2ETest, CacheInvalidatedOnEventMutation) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx_ci ADD ev_item4 95")));
 
   // Query again after mutation
-  auto resp3 = client.SendCommand("SIM ev_item1 10 using=events");
+  auto resp3 = client.SendCommand("SIM ev_item1 10 mode=events");
   ASSERT_TRUE(ContainsOK(resp3));
 
   // Verify the server returned valid results reflecting the mutation
@@ -635,11 +635,11 @@ TEST_F(AdversarialE2ETest, CacheClearResetsEverything) {
   PopulateBasicData(client);
 
   // Run several different queries to populate cache
-  client.SendCommand("SIM item1 10 using=vectors");
-  client.SendCommand("SIM item2 10 using=vectors");
-  client.SendCommand("SIM item3 10 using=vectors");
-  client.SendCommand("SIM item1 10 using=events");
-  client.SendCommand("SIM item2 10 using=events");
+  client.SendCommand("SIM item1 10 mode=vectors");
+  client.SendCommand("SIM item2 10 mode=vectors");
+  client.SendCommand("SIM item3 10 mode=vectors");
+  client.SendCommand("SIM item1 10 mode=events");
+  client.SendCommand("SIM item2 10 mode=events");
 
   // Check cache stats - entries may be > 0 if cache is integrated
   auto stats_before = client.SendCommand("CACHE STATS");
@@ -659,8 +659,8 @@ TEST_F(AdversarialE2ETest, CacheClearResetsEverything) {
   const int hits_at_clear = std::stoi(ParseResponseField(stats_after, "cache_hits"));
 
   // Run same queries again: they must all be misses, so hits stay at the clear point
-  const std::vector<std::string> queries = {"SIM item1 10 using=vectors", "SIM item2 10 using=vectors",
-                                            "SIM item3 10 using=vectors"};
+  const std::vector<std::string> queries = {"SIM item1 10 mode=vectors", "SIM item2 10 mode=vectors",
+                                            "SIM item3 10 mode=vectors"};
   for (const auto& query : queries) {
     ASSERT_TRUE(ContainsOK(client.SendCommand(query)));
   }

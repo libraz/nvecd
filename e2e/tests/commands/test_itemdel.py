@@ -42,23 +42,15 @@ class TestItemdel:
             assert doomed not in result_ids(nvecd.sim(neighbour, 100, mode=mode)), mode
         assert doomed not in result_ids(nvecd.simv([1.0, 0.0, 0.0], 100))
         assert doomed not in result_ids(nvecd.top(100, filter_expr=f"suite:{scene['tag']}"))
-        assert nvecd.sim(doomed, 10, mode="events") == "OK RESULTS 0"
-        assert_error(
-            nvecd.sim(doomed, 10, mode="vectors"),
-            "NOTFOUND",
-            f"Query vector not found: {doomed}",
-        )
+        for mode in ("events", "vectors", "fusion"):
+            assert nvecd.sim(doomed, 10, mode=mode) == "OK RESULTS 0", mode
 
     def test_registration_writes_are_refused(self, nvecd, scene):
         doomed = scene["doomed"]
         assert nvecd.itemdel(doomed) == "OK ITEMDEL"
         assert_error(nvecd.vecset(doomed, [1.0, 0.0, 0.0]), "GONE", f"Item is deleted: {doomed}")
         assert_error(nvecd.metaset(doomed, {"suite": "back"}), "GONE", f"Item is deleted: {doomed}")
-        assert_error(
-            nvecd.tcp_command(f"VECDEL {doomed}"),
-            "NOTFOUND",
-            f"Vector not found: {doomed}",
-        )
+        assert nvecd.tcp_command(f"VECDEL {doomed}") == "OK VECDEL"
 
     def test_late_events_are_dropped_and_counted(self, nvecd, scene):
         doomed = scene["doomed"]

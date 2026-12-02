@@ -53,8 +53,8 @@ utils::Expected<std::string, utils::Error> RequiredString(const nlohmann::json& 
 /// Read an optional top_k, validated by the same check TCP SIM/SIMV use.
 utils::Expected<int, utils::Error> TopKField(const nlohmann::json& body, int default_top_k, uint32_t max_top_k);
 
-/// Read an optional min_score, narrowed by the same check TCP float tokens use.
-utils::Expected<float, utils::Error> MinScoreField(const nlohmann::json& body);
+/// Read an optional min_score, narrowed by the same check TCP float tokens use; absent means no cut.
+utils::Expected<std::optional<float>, utils::Error> MinScoreField(const nlohmann::json& body);
 
 /// Read an optional filter expression into the command.
 utils::Expected<void, utils::Error> FilterField(const nlohmann::json& body, Command& command);
@@ -65,10 +65,10 @@ utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const nlohmann::
 /// Read an optional mode into the command, defaulting to fusion.
 utils::Expected<void, utils::Error> ModeField(const nlohmann::json& body, Command& command);
 
-/// Read an optional seeds count; a number that is not an integer is reported as TCP reports the spelling.
+/// Read an optional max_seeds count; a number that is not an integer is reported as TCP reports the spelling.
 utils::Expected<void, utils::Error> SeedsField(const nlohmann::json& body, Command& command);
 
-/// Read the optional events_norm and fusion strings (SIM, REC), validated by the checks TCP uses.
+/// Read the optional events_norm and fusion_method strings (SIM, REC), validated by the checks TCP uses.
 utils::Expected<void, utils::Error> RankingFields(const nlohmann::json& body, Command& command);
 
 /// Read the optional explore object ({"ratio", "max_popularity"}) of REC, validated by the check TCP explore= uses.

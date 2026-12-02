@@ -344,8 +344,9 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "VectorStore not initialized"));
   }
 
+  // Deleting an absent vector changes nothing, so it is logged, replicated and invalidated nowhere.
   if (!ctx.vector_store->GetCompactIndex(cmd.id).has_value()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
+    return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
   }
   auto wal_result = AppendToWal(ctx, cmd, origin);
   if (!wal_result) {
@@ -353,7 +354,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
   }
   if (!RemoveVector(ctx, cmd.id)) {
     ctx.LatchDurabilityFailure();
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kInternalError, "Vector delete diverged after WAL acceptance"));
   }
 
   InvalidateItems(ctx, {cmd.id});
@@ -618,14 +620,14 @@ bool DependsOnMetadata(const Command& cmd) {
   return !cmd.filter_expr.empty() || cmd.diversify.has_value();
 }
 
-/// Copy engine or cached rows into the outcome, dropping rows below min_score together
+/// Copy engine or cached rows into the outcome, dropping rows below a set min_score together
 /// with their breakdowns so the two stay aligned.
-void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& searched, float min_score) {
+void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& searched, std::optional<float> min_score) {
   const bool explained = searched.breakdown.size() == searched.results.size();
   outcome.results.reserve(searched.results.size());
   for (size_t i = 0; i < searched.results.size(); ++i) {
     const auto& row = searched.results[i];
-    if (row.score < min_score) {
+    if (min_score.has_value() && row.score < *min_score) {
       continue;
     }
     outcome.results.emplace_back(row.item_id, row.score);
@@ -1099,7 +1101,7 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
   if (conn_ctx.debug_mode) {
     std::string mode = cmd.mode;
     if (cmd.type == CommandType::kSimv) {
-      mode = std::string(kSearchModeVector);
+      mode = std::string(kSearchModeVectors);
     } else if (cmd.type == CommandType::kTop) {
       mode = std::string(kSearchModePopularity);
     }
@@ -1203,8 +1205,7 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
 
   if (!applied) {
     if (IsIntendedReplayGap(record.op, applied.error().code())) {
-      // This record's subject cannot be restored, or validation added since
-      // it was logged rejects it. Skipping keeps recovery moving; aborting
+      // Validation added since this record was logged rejects it. Skipping keeps recovery moving; aborting
       // would make the server permanently unstartable. Every skip is reported
       // so the gap is visible rather than silent, and the running total is
       // reported by INFO so the size of the gap survives log rotation.

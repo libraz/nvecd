@@ -91,7 +91,7 @@ TEST_F(MetricsE2ETest, CommandCountersExact) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item_1 0.9 0.1 0.0 0.0")));
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item_2 0.0 1.0 0.0 0.0")));
   for (int i = 0; i < 4; ++i) {
-    ASSERT_TRUE(ContainsOK(client.SendCommand("SIM item_0 10 using=events")));
+    ASSERT_TRUE(ContainsOK(client.SendCommand("SIM item_0 10 mode=events")));
   }
   // SIMV shares the sim_commands counter.
   ASSERT_TRUE(ContainsOK(client.SendCommand("SIMV 10 1.0 0.0 0.0 0.0")));
@@ -118,10 +118,10 @@ TEST_F(MetricsE2ETest, FailedCommandCounter) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET dim_anchor 1.0 0.0 0.0 0.0")));
   const uint64_t baseline_failed = Counter(client.SendCommand("INFO"), "failed_commands");
 
-  // Two dimension mismatches and a SIM on an ID with no vector: three failures.
+  // Two dimension mismatches and a SIM with top_k over the maximum: three failures.
   EXPECT_EQ(client.SendCommand("VECSET item_x 1.0 2.0").rfind("ERROR", 0), 0U);
   EXPECT_EQ(client.SendCommand("VECSET item_y 1.0 2.0 3.0 4.0 5.0").rfind("ERROR", 0), 0U);
-  EXPECT_EQ(client.SendCommand("SIM nonexistent_item 10 using=vectors").rfind("ERROR", 0), 0U);
+  EXPECT_EQ(client.SendCommand("SIM nonexistent_item 999999999 mode=vectors").rfind("ERROR", 0), 0U);
 
   EXPECT_EQ(Counter(client.SendCommand("INFO"), "failed_commands"), baseline_failed + 3);
 }
@@ -271,7 +271,7 @@ TEST_F(MetricsE2ETest, MetricsConcurrentAccuracy) {
         } else if (cmd_type == 1) {
           resp = client.SendCommand("VECSET titem_" + std::to_string(t) + "_" + std::to_string(i) + " 1.0 0.0 0.0 0.0");
         } else {
-          resp = client.SendCommand("SIM base_0 5 using=events");
+          resp = client.SendCommand("SIM base_0 5 mode=events");
         }
         if (!resp.empty()) {
           answered[cmd_type].fetch_add(1, std::memory_order_relaxed);
@@ -360,8 +360,8 @@ TEST_F(MetricsE2ETest, CacheStatsFollowOperations) {
   const uint64_t hits = Counter(before, "cache_hits");
   const uint64_t misses = Counter(before, "cache_misses");
 
-  ASSERT_TRUE(ContainsOK(client.SendCommand("SIM cache_a 10 using=vectors")));  // miss, stored
-  ASSERT_TRUE(ContainsOK(client.SendCommand("SIM cache_a 10 using=vectors")));  // hit
+  ASSERT_TRUE(ContainsOK(client.SendCommand("SIM cache_a 10 mode=vectors")));  // miss, stored
+  ASSERT_TRUE(ContainsOK(client.SendCommand("SIM cache_a 10 mode=vectors")));  // hit
 
   const std::string after = client.SendCommand("CACHE STATS");
   ASSERT_TRUE(ContainsOK(after));

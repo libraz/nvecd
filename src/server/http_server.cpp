@@ -1541,7 +1541,7 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
 
   auto body = ReadBody(req,
                        {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain",
-                        "events_norm", "fusion"},
+                        "events_norm", "fusion_method"},
                        "SIM");
   if (!body) {
     SendFailure(res, body.error());
@@ -1678,6 +1678,7 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
   response["status"] = "ok";
   response["count"] = outcome->results.size();
   response["dimension"] = command.vector.size();
+  response["mode"] = kSearchModeVectors;
   response["results"] = SearchResultsJson(outcome->results, {});
   SendJson(res, kHttpOk, response);
 }
@@ -1689,8 +1690,8 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
   }
 
   auto body = ReadBody(req,
-                       {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen", "exclude",
-                        "diversify", "explain", "events_norm", "fusion", "explore"},
+                       {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "max_seeds", "exclude_seen",
+                        "exclude", "diversify", "explain", "events_norm", "fusion_method", "explore"},
                        "REC");
   if (!body) {
     SendFailure(res, body.error());

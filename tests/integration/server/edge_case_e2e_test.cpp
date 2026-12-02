@@ -58,7 +58,7 @@ TEST_F(EdgeCaseE2ETest, UnicodeIds) {
   auto resp = client.SendCommand("VECSET \xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88 1.0 0.0 0.0");
   EXPECT_TRUE(ContainsOK(resp)) << "VECSET with Unicode ID should succeed, got: " + resp;
 
-  resp = client.SendCommand("SIM \xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88 10 using=vectors");
+  resp = client.SendCommand("SIM \xe3\x83\x86\xe3\x82\xb9\xe3\x83\x88 10 mode=vectors");
   EXPECT_TRUE(ContainsOK(resp)) << "SIM with Unicode ID should succeed, got: " + resp;
 }
 
@@ -223,8 +223,8 @@ TEST_F(EdgeCaseE2ETest, StatCountersVerification) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item_2 0.0 1.0 0.0")));
 
   // Send 2 SIM commands
-  client.SendCommand("SIM item_0 10 using=events");
-  client.SendCommand("SIM item_0 10 using=vectors");
+  client.SendCommand("SIM item_0 10 mode=events");
+  client.SendCommand("SIM item_0 10 mode=vectors");
 
   // INFO counts itself on entry.
   auto resp = client.SendCommand("INFO");
@@ -258,7 +258,7 @@ TEST_F(EdgeCaseE2ETest, MultipleContextsIsolation) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx_isolated ADD another_isolated 80")));
 
   // Search for items similar to item_A using events
-  auto resp = client.SendCommand("SIM item_A 100 using=events");
+  auto resp = client.SendCommand("SIM item_A 100 mode=events");
   ASSERT_TRUE(ContainsOK(resp)) << "SIM should succeed, got: " + resp;
 
   auto results = ParseSimResults(resp);

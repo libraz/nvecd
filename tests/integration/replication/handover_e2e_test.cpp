@@ -395,7 +395,7 @@ class HandoverE2ETest : public ReplicationFixture {
     }
     for (uint64_t n = 0; !stop_.load(); ++n) {
       const std::string command = n % 2 == 0
-                                      ? "SIM seed" + std::to_string((thread + n) % kSeedCount) + " 5 using=vectors"
+                                      ? "SIM seed" + std::to_string((thread + n) % kSeedCount) + " 5 mode=vectors"
                                       : std::string("REC seedctx 5");
       const std::string reply = client->SendCommand(command);
       if (reply.rfind("OK RESULTS", 0) == 0) {

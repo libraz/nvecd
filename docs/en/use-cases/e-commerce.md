@@ -1,6 +1,6 @@
 # E-commerce
 
-A product recommender that answers from two signals at once: what the catalogue says a product is, and what shoppers did with it. This guide covers engagement-weighted events, storing product embeddings, `using=fusion` with weighting that follows each item's data density, and the metadata filter a real catalogue needs on its results.
+A product recommender that answers from two signals at once: what the catalogue says a product is, and what shoppers did with it. This guide covers engagement-weighted events, storing product embeddings, `mode=fusion` with weighting that follows each item's data density, and the metadata filter a real catalogue needs on its results.
 
 It assumes the co-occurrence model from the [recommendations guide](./recommendations.md).
 
@@ -50,7 +50,7 @@ nvecd-cli -p 11017 METASET lamp category:lighting,in_stock:true
 
 ## Fusion
 
-`using=fusion` runs both searches and merges them. Each side is min-max normalised to `[0, 1]` within its own result set, then combined as `alpha × vector_score + beta × event_score`, where `alpha` and `beta` are `similarity.fusion_alpha` and `similarity.fusion_beta` rescaled to sum to 1. When only one side returns candidates, that side is used alone, unnormalised and at weight 1.
+`mode=fusion` runs both searches and merges them. Each side is min-max normalised to `[0, 1]` within its own result set, then combined as `alpha × vector_score + beta × event_score`, where `alpha` and `beta` are `similarity.fusion_alpha` and `similarity.fusion_beta` rescaled to sum to 1. When only one side returns candidates, that side is used alone, unnormalised and at weight 1.
 
 The union matters: the vector search runs over the whole store rather than over the event neighbours, so a content-similar product that has never been co-purchased can still surface, and a co-purchased product with no vector can too.
 
@@ -114,7 +114,7 @@ nvecd-cli -p 11017 EVENT bob   ADD desk 60
 Each signal on its own. Behaviour:
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=events
+nvecd-cli -p 11017 SIM lamp 5 mode=events
 ```
 
 ```text
@@ -126,7 +126,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=events
 Content:
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=vectors
+nvecd-cli -p 11017 SIM lamp 5 mode=vectors
 ```
 
 ```text
@@ -139,7 +139,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=vectors
 Behaviour knows nothing about `shade`; content ranks it second. Fusion, with adaptive weighting on:
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=fusion
+nvecd-cli -p 11017 SIM lamp 5 mode=fusion
 ```
 
 ```text
@@ -152,7 +152,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=fusion
 `lamp` has two co-occurrence neighbours against a maturity threshold of 50, so the ratio is `0.04` and `alpha` lands at `0.872`. The same query with the fixed weights shows what that bought:
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=fusion adaptive=off
+nvecd-cli -p 11017 SIM lamp 5 mode=fusion adaptive=off
 ```
 
 ```text
@@ -167,7 +167,7 @@ nvecd-cli -p 11017 SIM lamp 5 using=fusion adaptive=off
 Querying the new product itself works from the first moment it has a vector:
 
 ```bash
-nvecd-cli -p 11017 SIM shade 5 using=fusion
+nvecd-cli -p 11017 SIM shade 5 mode=fusion
 ```
 
 ```text
@@ -177,14 +177,14 @@ nvecd-cli -p 11017 SIM shade 5 using=fusion
 3) desk (score: 0.4486)
 ```
 
-`shade` has no events at all. When only one side has candidates, that side is taken alone at weight one and keeps its own scale: these are the cosine similarities `using=vectors` returns, not min-max normalised values, so the surviving signal is neither shrunk by the weight of the missing one nor stretched to `[0, 1]`.
+`shade` has no events at all. When only one side has candidates, that side is taken alone at weight one and keeps its own scale: these are the cosine similarities `mode=vectors` returns, not min-max normalised values, so the surviving signal is neither shrunk by the weight of the missing one nor stretched to `[0, 1]`.
 
 ## Filtering the catalogue
 
 A recommendation that names an out-of-stock product or crosses a category boundary is a bug in the storefront. `filter=` constrains the result against item metadata:
 
 ```bash
-nvecd-cli -p 11017 SIM lamp 5 using=fusion filter=category=lighting,in_stock=true
+nvecd-cli -p 11017 SIM lamp 5 mode=fusion filter=category=lighting,in_stock=true
 ```
 
 ```text

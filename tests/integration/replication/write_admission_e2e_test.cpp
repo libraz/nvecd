@@ -103,7 +103,7 @@ const AdmissionCase kCases[] = {
 
 constexpr const char* kSeedVector = "VECSET seed 1.0 0.0 0.0";
 constexpr const char* kWriteCommand = "VECSET probe 0.0 1.0 0.0";
-constexpr const char* kReadCommand = "SIM seed 5 using=vectors";
+constexpr const char* kReadCommand = "SIM seed 5 mode=vectors";
 constexpr const char* kAdminCommand = "INFO";
 
 class WriteAdmissionE2ETest : public ReplicationFixture, public ::testing::WithParamInterface<AdmissionCase> {

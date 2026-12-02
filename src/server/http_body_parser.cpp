@@ -159,15 +159,19 @@ utils::Expected<int, utils::Error> TopKField(const json& body, int default_top_k
   return ValidateTopK(*value, max_top_k);
 }
 
-utils::Expected<float, utils::Error> MinScoreField(const json& body) {
+utils::Expected<std::optional<float>, utils::Error> MinScoreField(const json& body) {
   const auto it = body.find("min_score");
   if (it == body.end()) {
-    return 0.0F;
+    return std::optional<float>();
   }
   if (!JsonNumberIsFinite(*it)) {
     return utils::MakeUnexpected(FieldError("Field 'min_score' must be a finite number"));
   }
-  return NarrowToFiniteFloat(it->get<double>(), "Field 'min_score'");
+  auto narrowed = NarrowToFiniteFloat(it->get<double>(), "Field 'min_score'");
+  if (!narrowed) {
+    return utils::MakeUnexpected(narrowed.error());
+  }
+  return std::optional<float>(*narrowed);
 }
 
 utils::Expected<void, utils::Error> FilterField(const json& body, Command& command) {
@@ -203,10 +207,15 @@ utils::Expected<void, utils::Error> ModeField(const json& body, Command& command
   if (!mode) {
     return utils::MakeUnexpected(mode.error());
   }
-  command.mode = mode->value_or(std::string(kSearchModeFusion));
-  if (!IsValidSearchMode(command.mode)) {
-    return utils::MakeUnexpected(FieldError("Invalid mode. Must be one of: events, vectors, fusion"));
+  if (!mode->has_value()) {
+    command.mode = std::string(kSearchModeFusion);
+    return {};
   }
+  auto parsed = ParseSearchMode(**mode);
+  if (!parsed) {
+    return utils::MakeUnexpected(parsed.error());
+  }
+  command.mode = std::move(*parsed);
   return {};
 }
 
@@ -273,12 +282,12 @@ utils::Expected<void, utils::Error> DiversifyField(const json& body, Command& co
 }  // namespace
 
 utils::Expected<void, utils::Error> SeedsField(const json& body, Command& command) {
-  const auto it = body.find("seeds");
+  const auto it = body.find("max_seeds");
   if (it == body.end()) {
     return {};
   }
   if (!it->is_number()) {
-    return utils::MakeUnexpected(FieldError("Field 'seeds' must be an integer"));
+    return utils::MakeUnexpected(FieldError("Field 'max_seeds' must be an integer"));
   }
   const auto value = JsonInteger(*it);
   if (!value) {
@@ -304,7 +313,7 @@ utils::Expected<void, utils::Error> RankingFields(const json& body, Command& com
     }
     command.events_norm = std::move(*parsed);
   }
-  auto fusion = OptionalString(body, "fusion");
+  auto fusion = OptionalString(body, "fusion_method");
   if (!fusion) {
     return utils::MakeUnexpected(fusion.error());
   }

@@ -88,7 +88,7 @@ Search behaviour, fusion weights and the ANN index. See [vector-search.md](./vec
 <!-- BEGIN GENERATED: options similarity -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `default_top_k` | int | 100 | Default number of results to return in similarity searches (1-10000) |
+| `default_top_k` | int | 100 | Number of results the HTTP search routes return when the body omits top_k; the TCP commands require top_k (1-10000) |
 | `max_top_k` | int | 1000 | Maximum number of results allowed in similarity searches (1-10000) |
 | `fusion_alpha` | float | 0.6 | Weight for the vector-similarity component in fusion mode (0.0-1.0) |
 | `fusion_beta` | float | 0.4 | Weight for the co-occurrence component in fusion mode (0.0-1.0) |

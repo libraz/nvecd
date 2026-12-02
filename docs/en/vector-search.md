@@ -19,8 +19,8 @@ VECDEL item42
 ```
 
 `VECSET` returns `OK VECSET`, `VECDEL` returns `OK VECDEL`. Re-sending `VECSET`
-for an existing ID overwrites the row in place. `VECDEL` on an unknown ID is an
-error.
+for an existing ID overwrites the row in place. `VECDEL` is idempotent: on an
+unknown ID it also returns `OK VECDEL` and writes nothing to the WAL.
 
 Components must be finite, and both the components and the resulting L2 norm are
 checked before anything is stored. A vector may hold at most 4096 components.
@@ -230,7 +230,7 @@ no grouping.
 `|`. Several conditions combine with commas:
 
 ```bash
-SIM item42 10 using=vectors filter=category=shoes,price<10000,rating>=4
+SIM item42 10 mode=vectors filter=category=shoes,price<10000,rating>=4
 ```
 
 An item whose metadata lacks the field fails every operator except `!=` and
@@ -261,13 +261,13 @@ candidates than requested, so it can come back short, and a `diversify=` cap can
 remove further rows.
 
 `min_score` runs **after** top-k selection. It is a cutoff on the returned rows,
-not a search parameter, so it can only shrink the response. The default of
-`0.0` already excludes rows with a negative score, so under `cosine` or `dot`
-a query returns fewer than `top_k` rows when the corpus holds too few
-non-negative matches:
+not a search parameter, so it can only shrink the response. Without it no row is cut, so under `cosine` or `dot` rows with a negative
+score are returned. `min_score=0` keeps rows scoring 0 or more, so a query
+returns fewer than `top_k` rows when the corpus holds too few non-negative
+matches:
 
 ```bash
-SIM item42 10 using=vectors min_score=0.8
+SIM item42 10 mode=vectors min_score=0.8
 ```
 
 asks for the 10 best matches and then drops those scoring below 0.8. If only
@@ -293,7 +293,7 @@ Options come before the components; the first token without an `=` starts the
 vector. The query must have the same dimension as the store, and its components
 and norm must be finite. Under cosine a zero-norm query is rejected.
 
-`SIMV` has no `using=` option — it takes no mode, and fusion is not available to
+`SIMV` has no `mode=` option — it takes no mode, and fusion is not available to
 it, because there is no item ID from which to look up co-occurrence neighbours.
 See [fusion.md](./fusion.md).
 

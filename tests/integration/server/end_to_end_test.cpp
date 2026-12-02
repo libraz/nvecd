@@ -134,7 +134,7 @@ TEST_F(EndToEndTest, Sim_EventBased) {
   client.SendCommand("EVENT ctx1 ADD item2 90");
   client.SendCommand("EVENT ctx1 ADD item3 80");
   // Search
-  auto results = ParseSimResults(client.SendCommand("SIM item1 10 using=events"));
+  auto results = ParseSimResults(client.SendCommand("SIM item1 10 mode=events"));
   // item1 pairs with item2 at 100*90 and with item3 at 100*80.
   ASSERT_EQ(results.size(), 2U);
   EXPECT_EQ(results[0].first, "item2");
@@ -146,7 +146,7 @@ TEST_F(EndToEndTest, Sim_VectorBased) {
   client.SendCommand("VECSET vec1 1.0 0.0 0.0");
   client.SendCommand("VECSET vec2 0.9 0.1 0.0");
   client.SendCommand("VECSET vec3 0.0 1.0 0.0");
-  auto results = ParseSimResults(client.SendCommand("SIM vec1 10 using=vectors"));
+  auto results = ParseSimResults(client.SendCommand("SIM vec1 10 mode=vectors"));
   ASSERT_FALSE(results.empty());
   EXPECT_EQ(results[0].first, "vec2");
   for (const auto& [id, score] : results) {
@@ -160,22 +160,16 @@ TEST_F(EndToEndTest, Sim_Fusion) {
   client.SendCommand("EVENT ctx1 ADD item2 90");
   client.SendCommand("VECSET item1 1.0 0.0 0.0");
   client.SendCommand("VECSET item2 0.9 0.1 0.0");
-  auto results = ParseSimResults(client.SendCommand("SIM item1 10 using=fusion"));
+  auto results = ParseSimResults(client.SendCommand("SIM item1 10 mode=fusion"));
   ASSERT_EQ(results.size(), 1U);
   EXPECT_EQ(results[0].first, "item2");
 }
 
-TEST_F(EndToEndTest, Sim_NotFound_EventsIsEmpty) {
+TEST_F(EndToEndTest, Sim_UnknownId_IsEmptyInEveryMode) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=events"), "OK RESULTS 0\r\n");
-}
-
-TEST_F(EndToEndTest, Sim_NotFound_VectorsAndFusionAreErrors) {
-  TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=vectors"),
-            "ERROR NOTFOUND Query vector not found: nonexistent\r\n");
-  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=fusion"),
-            "ERROR NOTFOUND Query vector not found: nonexistent\r\n");
+  for (const char* mode : {"events", "vectors", "fusion"}) {
+    EXPECT_EQ(client.SendCommand(std::string("SIM nonexistent 10 mode=") + mode), "OK RESULTS 0\r\n") << mode;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -313,13 +307,13 @@ TEST_F(EndToEndTest, FullPipeline) {
   EXPECT_EQ(client.SendCommand("VECSET item3 0.0 1.0 0.0"), "OK VECSET\r\n");
 
   // 3. SIM search (events)
-  auto results = ParseSimResults(client.SendCommand("SIM item1 10 using=events"));
+  auto results = ParseSimResults(client.SendCommand("SIM item1 10 mode=events"));
   ASSERT_EQ(results.size(), 2U);
   EXPECT_EQ(results[0].first, "item2");
   EXPECT_EQ(results[1].first, "item3");
 
   // 4. SIM search (vectors) - item2 should be most similar to item1
-  results = ParseSimResults(client.SendCommand("SIM item1 10 using=vectors"));
+  results = ParseSimResults(client.SendCommand("SIM item1 10 mode=vectors"));
   ASSERT_FALSE(results.empty());
   EXPECT_EQ(results[0].first, "item2");
 

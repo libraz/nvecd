@@ -188,15 +188,15 @@ struct SimResponse {
 
 `SearchOptions` の未設定フィールドはコマンドから省かれ、サーバーの既定値がそのまま効きます。`filter` は [protocol.md](./protocol.md) に記載した文法を使います。
 
-`Sim` は `mode` が空でなければ `using=<mode>` を、`options.adaptive` が設定されていれば `adaptive=on|off` を送ります。`Simv` はモードを送りません。ワイヤ上のコマンドにモードがなく、実行できるのはベクトル検索だけだからです。`adaptive=on|off` は設定されていれば送り、サーバーが `kClientServerError` で拒否します。`mode` は空文字列か `"vectors"` でなければならず、`"events"` や `"fusion"` などそれ以外の値は、何も送信せずに `kClientInvalidArgument` で拒否されます。`SimResponse::mode` は常に `"vectors"` です。
+`Sim` は `mode` が空でなければ `mode=<mode>` を、`options.adaptive` が設定されていれば `adaptive=on|off` を送ります。`Simv` はモードを送りません。ワイヤ上のコマンドにモードがなく、実行できるのはベクトル検索だけだからです。`adaptive=on|off` は設定されていれば送り、サーバーが `kClientServerError` で拒否します。`mode` は空文字列か `"vectors"` でなければならず、`"events"` や `"fusion"` などそれ以外の値は、何も送信せずに `kClientInvalidArgument` で拒否されます。`SimResponse::mode` は常に `"vectors"` です。
 
 空のクエリベクトルはクライアント側で `kClientInvalidArgument` として拒否されます。
 
 `exclude` は `|` でつないだ 1 つの `exclude=` の並びとして、`diversify` は `diversify=` のトークンとしてそのまま送ります。`explain` を立てると、応答の `# EXPLAIN` の行が受け取ったままの形で `SimResponse::explain` に入ります。結果ごとに 1 行で、順序は結果と同じです。クライアントはこの行を解析しません。`Simv` と `Top` も `explain` をそのまま送り、サーバーが `kClientServerError` で拒否します。
 
-`events_norm` と `fusion` は、空でなければ値をそのまま `events_norm=`・`fusion=` のトークンとして送ります。クライアントは値が許される値かどうかを確かめません。`Simv` と `Top` もこの 2 つを送り、サーバーが `kClientServerError` で拒否します。値の意味は [統合検索](./fusion.md) と [イベントと共起](./events-and-co-occurrence.md) に書いてあります。空白や制御文字を含む値は、`filter` や `diversify` と同じく、何も送信せずに `kClientInvalidArgument` で拒否されます。
+`events_norm` と `fusion` は、空でなければ値をそのまま `events_norm=`・`fusion_method=` のトークンとして送ります。クライアントは値が許される値かどうかを確かめません。`Simv` と `Top` もこの 2 つを送り、サーバーが `kClientServerError` で拒否します。値の意味は [統合検索](./fusion.md) と [イベントと共起](./events-and-co-occurrence.md) に書いてあります。空白や制御文字を含む値は、`filter` や `diversify` と同じく、何も送信せずに `kClientInvalidArgument` で拒否されます。
 
-`Rec` はコンテキスト `ctx` に対して `REC` を送ります。`mode` が空でなければ `using=<mode>` を付け、`seeds=` と `exclude_seen=on|off` は対応するフィールドが設定されているときだけ付けます。`explore` が空でなければ `explore=` のトークンとしてそのまま送り、応答の `# EXPLORE` の行は受け取った順に `SimResponse::explored` に入ります。`results` に入るのは主結果の行だけです。`explore` を送らなかったとき、およびサーバーが探索するアイテムを見つけなかったとき、`explored` は空です。履歴のないコンテキストはエラーではなく、空の `results` になります。`Top` は `TOP` を送り、その `SimResponse::mode` は常に `"popularity"` です。`TOP` は `min_score` も `adaptive` も取りません。クライアントは設定されていれば送り、サーバーが `kClientServerError` を返すので、この 2 つは設定しないでください。
+`Rec` はコンテキスト `ctx` に対して `REC` を送ります。`mode` が空でなければ `mode=<mode>` を付け、`max_seeds=` と `exclude_seen=on|off` は対応するフィールドが設定されているときだけ付けます。`explore` が空でなければ `explore=` のトークンとしてそのまま送り、応答の `# EXPLORE` の行は受け取った順に `SimResponse::explored` に入ります。`results` に入るのは主結果の行だけです。`explore` を送らなかったとき、およびサーバーが探索するアイテムを見つけなかったとき、`explored` は空です。履歴のないコンテキストはエラーではなく、空の `results` になります。`Top` は `TOP` を送り、その `SimResponse::mode` は常に `"popularity"` です。`TOP` は `min_score` も `adaptive` も取りません。クライアントは設定されていれば送り、サーバーが `kClientServerError` を返すので、この 2 つは設定しないでください。
 
 ### 管理
 

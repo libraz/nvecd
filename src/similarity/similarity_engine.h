@@ -452,7 +452,7 @@ class SimilarityEngine {
    *
    * Must be called with no VectorStore snapshot held. For a by-ID query
    * (@p query.excluded_id set) the flat path re-resolves the query row by ID in
-   * the snapshot it scans and fails with kVectorNotFound if it is gone.
+   * the snapshot it scans and returns no rows if it is gone.
    *
    * @param query Query vector
    * @param top_k Result count, at most max_top_k

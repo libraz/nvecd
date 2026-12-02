@@ -53,7 +53,7 @@ TEST_F(SimilarityE2ETest, VectorSimilarityOrdering) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item2 0.9 0.1 0.0")));
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item3 0.0 0.0 1.0")));
 
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp));
 
   auto results = ParseSimResults(resp);
@@ -90,7 +90,7 @@ TEST_F(SimilarityE2ETest, EventCoOccurrenceOrdering) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx2 ADD A 100")));
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx2 ADD B 90")));
 
-  auto resp = client.SendCommand("SIM A 10 using=events");
+  auto resp = client.SendCommand("SIM A 10 mode=events");
   ASSERT_TRUE(ContainsOK(resp));
 
   auto results = ParseSimResults(resp);
@@ -123,7 +123,7 @@ TEST_F(SimilarityE2ETest, FusionCombinesBothSignals) {
   TcpClient client("127.0.0.1", port_);
   PopulateBasicData(client);
 
-  auto resp = client.SendCommand("SIM item1 10 using=fusion");
+  auto resp = client.SendCommand("SIM item1 10 mode=fusion");
   ASSERT_TRUE(ContainsOK(resp));
 
   int count = GetResultCount(resp);
@@ -166,7 +166,7 @@ TEST_F(SimilarityE2ETest, TopKLimitRespected) {
     ASSERT_TRUE(ContainsOK(client.SendCommand(cmd)));
   }
 
-  auto resp = client.SendCommand("SIM item_0 5 using=vectors");
+  auto resp = client.SendCommand("SIM item_0 5 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp));
 
   int count = GetResultCount(resp);
@@ -182,7 +182,7 @@ TEST_F(SimilarityE2ETest, TopKZero) {
 
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item1 1.0 0.0 0.0")));
 
-  auto resp = client.SendCommand("SIM item1 0 using=vectors");
+  auto resp = client.SendCommand("SIM item1 0 mode=vectors");
 
   // Should return 0 results or an error
   if (ContainsOK(resp)) {
@@ -200,14 +200,8 @@ TEST_F(SimilarityE2ETest, TopKZero) {
 TEST_F(SimilarityE2ETest, SimNonExistentId) {
   TcpClient client("127.0.0.1", port_);
 
-  auto resp = client.SendCommand("SIM nonexistent 10 using=events");
-
-  // Should return OK with 0 results or an error
-  if (ContainsOK(resp)) {
-    int count = GetResultCount(resp);
-    EXPECT_EQ(count, 0) << "SIM on non-existent ID should return 0 results";
-  } else {
-    EXPECT_TRUE(ContainsError(resp)) << "SIM on non-existent ID should return an error if not OK";
+  for (const char* mode : {"events", "vectors", "fusion"}) {
+    EXPECT_EQ(client.SendCommand(std::string("SIM nonexistent 10 mode=") + mode), "OK RESULTS 0\r\n") << mode;
   }
 }
 
@@ -235,7 +229,7 @@ TEST_F(SimilarityE2ETest, SimVectorsOnlyEventsMode) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx1 ADD item1 100")));
   ASSERT_TRUE(ContainsOK(client.SendCommand("EVENT ctx1 ADD item2 90")));
 
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
 
   // Should handle gracefully: OK with 0 results or error
   if (ContainsOK(resp)) {
@@ -256,7 +250,7 @@ TEST_F(SimilarityE2ETest, SimEventsOnlyVectorsMode) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item1 1.0 0.0 0.0")));
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item2 0.9 0.1 0.0")));
 
-  auto resp = client.SendCommand("SIM item1 10 using=events");
+  auto resp = client.SendCommand("SIM item1 10 mode=events");
 
   // Should handle gracefully: OK with 0 results or error
   if (ContainsOK(resp)) {
@@ -281,7 +275,7 @@ TEST_F(SimilarityE2ETest, VectorOverwrite) {
   // item2 is close to the new item1 [0,1,0]
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET item2 0.0 0.9 0.1")));
 
-  auto resp = client.SendCommand("SIM item1 10 using=vectors");
+  auto resp = client.SendCommand("SIM item1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp));
 
   auto results = ParseSimResults(resp);
@@ -306,7 +300,7 @@ TEST_F(SimilarityE2ETest, EventSetViaTCP) {
   EXPECT_TRUE(ContainsOK(resp)) << "EVENT SET should return OK";
 
   // SET replaces item2's score, so the pair is 100 * 100 and nothing of the 50 remains.
-  resp = client.SendCommand("SIM item1 10 using=events");
+  resp = client.SendCommand("SIM item1 10 mode=events");
   EXPECT_EQ(resp, "OK RESULTS 1\r\nitem2 10000.0000\r\n");
 }
 
@@ -324,7 +318,7 @@ TEST_F(SimilarityE2ETest, EventDelViaTCP) {
   EXPECT_TRUE(ContainsOK(resp)) << "EVENT DEL should return OK";
 
   // DEL takes item2's score to 0, which retracts the pair.
-  EXPECT_EQ(client.SendCommand("SIM item1 10 using=events"), "OK RESULTS 0\r\n");
+  EXPECT_EQ(client.SendCommand("SIM item1 10 mode=events"), "OK RESULTS 0\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -334,7 +328,7 @@ TEST_F(SimilarityE2ETest, EventDelViaTCP) {
 TEST_F(SimilarityE2ETest, EmptyStoreSearch) {
   TcpClient client("127.0.0.1", port_);
 
-  auto resp = client.SendCommand("SIM nonexistent 10 using=events");
+  auto resp = client.SendCommand("SIM nonexistent 10 mode=events");
 
   EXPECT_EQ(resp, "OK RESULTS 0\r\n");
 }
@@ -360,7 +354,7 @@ TEST_F(SimilarityE2ETest, SingleItemStore) {
 
   ASSERT_TRUE(ContainsOK(client.SendCommand("VECSET only1 1.0 0.0 0.0")));
 
-  auto resp = client.SendCommand("SIM only1 10 using=vectors");
+  auto resp = client.SendCommand("SIM only1 10 mode=vectors");
   ASSERT_TRUE(ContainsOK(resp));
 
   int count = GetResultCount(resp);
@@ -696,7 +690,7 @@ TEST_F(SimilarityE2ETest, SimOptionMatrix) {
                                                 excluded, matrix_case.diversify);
     std::string command = "SIM seed " + std::to_string(kMatrixTopK);
     if (matrix_case.using_mode != "omitted") {
-      command += " using=" + std::string(matrix_case.using_mode);
+      command += " mode=" + std::string(matrix_case.using_mode);
     }
     command += MatrixFilterOption(matrix_case.filter);
     if (matrix_case.exclude == "outside_candidates") {

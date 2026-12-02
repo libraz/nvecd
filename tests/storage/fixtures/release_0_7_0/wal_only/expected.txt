@@ -12,30 +12,30 @@ END
 > CTXGET ctx_c
 CTXGET 0
 END
-> SIM item1 10 using=events
+> SIM item1 10 mode=events
 (1 results)
 1) item2 (score: 5400)
-> SIM item1 10 using=vectors
+> SIM item1 10 mode=vectors
 (2 results)
 1) item2 (score: 0.7958)
 2) item3 (score: 0.3741)
-> SIM item2 10 using=events
+> SIM item2 10 mode=events
 (1 results)
 1) item1 (score: 5400)
-> SIM item2 10 using=vectors
+> SIM item2 10 mode=vectors
 (2 results)
 1) item1 (score: 0.7958)
 2) item3 (score: 0.7422)
-> SIM item3 10 using=events
+> SIM item3 10 mode=events
 (0 results)
-> SIM item3 10 using=vectors
+> SIM item3 10 mode=vectors
 (2 results)
 1) item2 (score: 0.7422)
 2) item1 (score: 0.3741)
-> SIM item4 10 using=events
+> SIM item4 10 mode=events
 (0 results)
-> SIM item4 10 using=vectors
-(error) NOTFOUND Query vector not found: item4
+> SIM item4 10 mode=vectors
+(0 results)
 > TOP 10
 (2 results)
 1) item1 (score: 130)

@@ -42,7 +42,7 @@ utils::Expected<std::string, utils::Error> HandleDebugOff(ConnectionContext& ctx
  * enabled. Uses CRLF line endings to stay consistent with the rest of the
  * protocol framing.
  *
- * @param mode Search mode label (e.g. "events", "vectors", "fusion", "vector")
+ * @param mode Search mode label (e.g. "events", "vectors", "fusion", "popularity")
  * @param query_time_ms Total query execution time in milliseconds
  * @param candidate_count Number of candidates produced before min_score filtering
  * @param result_count Number of results actually returned to the client

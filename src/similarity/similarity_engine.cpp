@@ -48,11 +48,6 @@ constexpr int kRrfRankConstant = 60;
 /// Rows prefetched ahead of the flat scan cursor.
 constexpr size_t kPrefetchAhead = 4;
 
-utils::Unexpected<utils::Error> QueryNotFound(const std::string& item_id) {
-  return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kVectorNotFound, "Query vector not found: " + item_id));
-}
-
 }  // namespace
 
 SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOccurrenceIndex* co_index,
@@ -296,15 +291,15 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdVectors
     return utils::MakeUnexpected(valid.error());
   }
 
+  // An ID with no vector has nothing to be similar to: an empty result, as in events mode.
   auto snap = vector_store_->GetCompactSnapshot();
   if (snap.Empty()) {
-    // Empty store: check if the query ID exists (it won't in an empty store)
-    return QueryNotFound(item_id);
+    return SearchResults{};
   }
 
   auto query_it = snap.id_to_idx->find(item_id);
   if (query_it == snap.id_to_idx->end()) {
-    return QueryNotFound(item_id);
+    return SearchResults{};
   }
   size_t query_idx = query_it->second;
   const float* query_ptr = snap.matrix + query_idx * snap.dim;
@@ -358,17 +353,13 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   const bool has_event_candidates = !event_results.empty();
   const bool has_vector_candidates = vector_results && !vector_results->results.empty();
 
-  // A typo / missing query ID has no candidates in the co-occurrence index and
-  // fails the vector lookup. Report that typed not-found error rather than
-  // silently returning an empty fusion response unlike vectors mode.
+  // An unknown ID is an empty vector result, so a failure here is a genuine one.
   if (!has_event_candidates && !has_vector_candidates && !vector_results) {
     return utils::MakeUnexpected(vector_results.error());
   }
 
-  // A vectorless item is an expected cold-start case: event-only fusion is a
-  // supported query mode, so logging it once per query would create a WARN
-  // storm under normal traffic. Preserve warnings for genuine vector failures.
-  if (!vector_results && vector_results.error().code() != utils::ErrorCode::kVectorNotFound) {
+  // A vectorless item is an empty vector result, not a failure, so only genuine failures warn.
+  if (!vector_results) {
     utils::StructuredLog()
         .Event("fusion_source_failed")
         .Field("item_id", item_id)
@@ -642,12 +633,13 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
   if (query.excluded_id != nullptr) {
     // The caller's snapshot was released before publication, so re-resolve the
     // query by ID inside the snapshot being scanned.
+    // Deleted after the caller resolved it: an absent ID, so an empty result.
     if (snap.Empty()) {
-      return QueryNotFound(*query.excluded_id);
+      return std::vector<SimilarityResult>{};
     }
     const auto query_it = snap.id_to_idx->find(*query.excluded_id);
     if (query_it == snap.id_to_idx->end()) {
-      return QueryNotFound(*query.excluded_id);
+      return std::vector<SimilarityResult>{};
     }
     excluded_idx = query_it->second;
     query_ptr = snap.matrix + excluded_idx * snap.dim;

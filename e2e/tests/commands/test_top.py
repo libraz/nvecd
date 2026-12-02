@@ -100,7 +100,7 @@ class TestTop:
         [
             ("explain=on", "explain option is not supported"),
             ("min_score=0.5", "Invalid TOP option: min_score=0.5"),
-            ("using=events", "Invalid TOP option: using=events"),
+            ("mode=events", "Invalid TOP option: mode=events"),
             ("adaptive=on", "Invalid TOP option: adaptive=on"),
         ],
     )

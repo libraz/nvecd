@@ -302,10 +302,6 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
   // answer. Whoever adds one has to state whether its subject can be absent by
   // configuration, or rejected by validation that postdates the record.
   switch (op) {
-    case WalOpType::kVecDel:
-      // A vector that `include_vectors: false` is allowed to have left out of
-      // the log. The record is unreplayable by design, not corrupt.
-      return code == utils::ErrorCode::kVectorNotFound;
     case WalOpType::kMetaSet:
       // A legacy text record whose pairs the METASET grammar now rejects (a
       // comparison or in(...) value).
@@ -323,6 +319,8 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
     case WalOpType::kItemDel:
     // CTXDEL succeeds for a context the store does not hold.
     case WalOpType::kCtxDel:
+    // VECDEL succeeds for a vector the store does not hold, which `include_vectors: false` can leave out.
+    case WalOpType::kVecDel:
       // Nothing the vector configuration can omit is involved in these.
       return false;
   }

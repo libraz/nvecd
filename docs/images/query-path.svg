@@ -45,7 +45,7 @@
   <rect class="bg" x="0" y="0" width="960" height="900" rx="12"/>
 
   <rect class="chip" x="260" y="44" width="440" height="56" rx="6"/>
-  <text class="mono" x="276" y="68">SIM item42 10 using=fusion filter=genre:jazz min_score=0.2</text>
+  <text class="mono" x="276" y="68">SIM item42 10 mode=fusion filter=genre:jazz min_score=0.2</text>
   <text class="s" x="276" y="86">top_k = 10 · the filter expression is parsed into a MetadataFilter</text>
 
   <path class="lnn" d="M 480 100 V 118" marker-end="url(#c)"/>

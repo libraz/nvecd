@@ -78,7 +78,7 @@ doc_billing 0.2613
 
 `SIMV` scores are raw metric values. Nothing normalises them, so under `cosine` they land in `[-1, 1]` and mean the same thing in every query the corpus ever serves. That is what makes an absolute threshold usable here, where the same threshold on a fusion query would not be — fusion rescales each result set to its own range.
 
-`top_k` alone returns up to `top_k` documents, however irrelevant; the default `min_score` of `0.0` drops only the rows whose score is negative. A search box wants an empty result for a query that matches nothing, which is what `min_score` gives:
+`top_k` alone returns up to `top_k` documents, however irrelevant; without `min_score` nothing is cut, and `min_score=0` drops only the rows whose score is negative. A search box wants an empty result for a query that matches nothing, which is what `min_score` gives:
 
 ```bash
 nvecd-cli -p 11017 SIMV 3 min_score=0.8 0.90 0.25 0.12 0.05
@@ -121,19 +121,19 @@ The recall each of these delivers on a given corpus is measurable rather than gu
 
 ## Fusion is not available for `SIMV`
 
-`SIMV` accepts four options, `filter`, `min_score`, `exclude` and `diversify`. `using=` is not among them:
+`SIMV` accepts four options, `filter`, `min_score`, `exclude` and `diversify`. `mode=` is not among them:
 
 ```bash
-nvecd-cli -p 11017 SIMV 3 using=fusion 0.90 0.25 0.12 0.05
+nvecd-cli -p 11017 SIMV 3 mode=fusion 0.90 0.25 0.12 0.05
 ```
 
 ```text
-(error) SYNTAX Invalid SIMV option: using=fusion
+(error) SYNTAX Invalid SIMV option: mode=fusion
 ```
 
-The HTTP `/simv` endpoint has no `mode` field either. The reason is structural: fusion blends an item's vector neighbours with its co-occurrence neighbours, and co-occurrence is keyed on an item identifier. A query vector has no identifier and therefore no co-occurrence neighbours, so there is no second signal to blend.
+The HTTP `/simv` request has no `mode` field either; its response always reports `"mode":"vectors"`. The reason is structural: fusion blends an item's vector neighbours with its co-occurrence neighbours, and co-occurrence is keyed on an item identifier. A query vector has no identifier and therefore no co-occurrence neighbours, so there is no second signal to blend.
 
-An application that wants both can run `SIMV` to find the documents, then `SIM <id> <k> using=fusion` on a result to expand it with behaviour. That is two round trips and two rankings, not one blended query.
+An application that wants both can run `SIMV` to find the documents, then `SIM <id> <k> mode=fusion` on a result to expand it with behaviour. That is two round trips and two rankings, not one blended query.
 
 ## A worked integration
 

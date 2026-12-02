@@ -133,7 +133,7 @@ class ResyncE2ETest : public ReplicationFixture {
 
   /// The replica holds its load session: reads are refused and it is not ready.
   void ExpectUnreadable(size_t replica) {
-    EXPECT_EQ(Send(replica, "SIM base0 5 using=vectors"), kLoadingRefusal);
+    EXPECT_EQ(Send(replica, "SIM base0 5 mode=vectors"), kLoadingRefusal);
     EXPECT_EQ(Send(replica, "CTXGET ctx"), kLoadingRefusal);
     const HttpReply ready = HttpGet(replica, "/health/ready");
     EXPECT_EQ(ready.status, 503) << ready.body;
@@ -148,7 +148,7 @@ class ResyncE2ETest : public ReplicationFixture {
         [&] {
           bool all_ok = true;
           for (const std::string& id : {std::string("base0"), last}) {
-            const std::string reply = Send(replica, "SIM " + id + " 5 using=vectors");
+            const std::string reply = Send(replica, "SIM " + id + " 5 mode=vectors");
             if (reply != kLoadingRefusal && !StartsWith(reply, "OK RESULTS")) {
               partial.push_back(id + ": " + reply);
             }
@@ -263,16 +263,16 @@ TEST_F(ResyncE2ETest, FullSyncCutAfterSnapshotEndServesOnlyTheSnapshotImageUntil
   // Partitioned across the restart: the replica serves the snapshot image and none of the records after it.
   ASSERT_TRUE(RestartNode(replica));
   EXPECT_EQ(HttpGet(replica, "/health/ready").status, 200);
-  EXPECT_TRUE(StartsWith(Send(replica, "SIM base0 5 using=vectors"), "OK RESULTS"));
+  EXPECT_TRUE(StartsWith(Send(replica, "SIM base0 5 mode=vectors"), "OK RESULTS"));
   EXPECT_TRUE(
-      StartsWith(Send(replica, "SIM base" + std::to_string(kWideVectorCount - 1) + " 5 using=vectors"), "OK RESULTS"));
-  EXPECT_EQ(Send(replica, "SIM post0 5 using=vectors"), "ERROR NOTFOUND Query vector not found: post0\r\n");
+      StartsWith(Send(replica, "SIM base" + std::to_string(kWideVectorCount - 1) + " 5 mode=vectors"), "OK RESULTS"));
+  EXPECT_EQ(Send(replica, "SIM post0 5 mode=vectors"), "OK RESULTS 0\r\n");
   EXPECT_EQ(StatusNumber(replica, "replication_full_syncs"), 0U);
 
   proxy_.SetUpstream(kLoopback, Node(0).replication_port);
   ASSERT_TRUE(WaitForLinkState(replica, "streaming"));
   ASSERT_TRUE(WaitForCaughtUp(replica, 0));
-  EXPECT_TRUE(StartsWith(Send(replica, "SIM post4 5 using=vectors"), "OK RESULTS"));
+  EXPECT_TRUE(StartsWith(Send(replica, "SIM post4 5 mode=vectors"), "OK RESULTS"));
   // The records resumed the installed image; no second full sync was needed.
   EXPECT_EQ(StatusNumber(replica, "replication_full_syncs"), 0U);
   EXPECT_TRUE(NodesEquivalent(0, replica));
@@ -291,7 +291,7 @@ TEST_F(ResyncE2ETest, ReplicaStartedWithSyncPendingRefusesReadsUntilSynced) {
   }
   ASSERT_TRUE(StartNode(1, NodeStart::kStandby));
   EXPECT_EQ(StatusField(1, "role"), "replica");
-  EXPECT_EQ(Send(1, "SIM before0 5 using=vectors"), kLoadingRefusal);
+  EXPECT_EQ(Send(1, "SIM before0 5 mode=vectors"), kLoadingRefusal);
   const HttpReply not_ready = HttpGet(1, "/health/ready");
   EXPECT_EQ(not_ready.status, 503) << not_ready.body;
 
@@ -397,7 +397,7 @@ TEST_F(ResyncE2ETest, ReplicaIsPromotedAfterPrimaryLossAndAcceptsWrites) {
   ASSERT_TRUE(WaitForCaughtUp(1, 0));
 
   LosePrimaryAndPromoteReplica();
-  EXPECT_EQ(Send(1, "SIM before0 5 using=vectors").rfind("OK RESULTS", 0), 0U);
+  EXPECT_EQ(Send(1, "SIM before0 5 mode=vectors").rfind("OK RESULTS", 0), 0U);
   EXPECT_EQ(Promote(1), "ERROR CONFLICT already primary\r\n");
 }
 

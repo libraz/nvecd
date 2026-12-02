@@ -61,9 +61,9 @@ fs::path MakeRoot(const std::string& name) {
   return root;
 }
 
-/// Score of @p neighbor in a "SIM <id> <k> using=events" reply, or -1.
+/// Score of @p neighbor in a "SIM <id> <k> mode=events" reply, or -1.
 double EventScore(TcpClient& client, const std::string& id, const std::string& neighbor) {
-  const std::string reply = client.SendCommand("SIM " + id + " 10 using=events");
+  const std::string reply = client.SendCommand("SIM " + id + " 10 mode=events");
   const auto pos = reply.find("\n" + neighbor + " ");
   if (pos == std::string::npos) {
     return -1.0;
@@ -219,7 +219,7 @@ TEST(DecayMaintenanceRecovery, WalOnZeroAlphaClearIsReplayedAndLaterWritesSurviv
   {
     TcpClient client("127.0.0.1", restarted.GetPort());
     EXPECT_LT(EventScore(client, "item_a", "item_b"), 0.0);
-    const std::string reply = client.SendCommand("SIM after_clear 1 using=vectors");
+    const std::string reply = client.SendCommand("SIM after_clear 1 mode=vectors");
     EXPECT_EQ(reply.rfind("OK", 0), 0U) << reply;
   }
   restarted.Stop();

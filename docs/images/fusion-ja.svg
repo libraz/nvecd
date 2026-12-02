@@ -44,7 +44,7 @@
   <rect class="bg" x="0" y="0" width="900" height="816" rx="12"/>
 
   <rect class="chip" x="300" y="24" width="300" height="32" rx="6"/>
-  <text class="mono" x="450" y="44" text-anchor="middle">SIM item42 3 using=fusion</text>
+  <text class="mono" x="450" y="44" text-anchor="middle">SIM item42 3 mode=fusion</text>
 
   <path class="lnn" d="M 450 56 V 68"/>
   <path class="rule" d="M 243 68 H 657"/>

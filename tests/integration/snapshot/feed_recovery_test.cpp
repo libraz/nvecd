@@ -593,10 +593,10 @@ TEST(FeedRecovery, RankingOptionsAnswerTheSameAfterRestart) {
   fs::create_directories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
   const std::vector<std::string> requests = {
-      "SIM s 5 using=events events_norm=popularity",
-      "SIM s 5 using=fusion events_norm=popularity fusion=rrf",
-      "REC c3 4 using=fusion events_norm=popularity fusion=rrf explore=0.5:0",
-      "REC c3 4 using=events events_norm=popularity explain=on explore=0.5:0",
+      "SIM s 5 mode=events events_norm=popularity",
+      "SIM s 5 mode=fusion events_norm=popularity fusion_method=rrf",
+      "REC c3 4 mode=fusion events_norm=popularity fusion_method=rrf explore=0.5:0",
+      "REC c3 4 mode=events events_norm=popularity explain=on explore=0.5:0",
   };
 
   {

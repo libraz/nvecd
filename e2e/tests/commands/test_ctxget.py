@@ -189,7 +189,7 @@ class TestQueryStringDelete:
         assert nvecd.vecset(item, [1.0, 0.0, 0.0]) == "OK VECSET"
         status, payload = nvecd_http.delete_by_query("/vecset", f"id={item}")
         assert (status, payload) == (200, {"status": "ok"})
-        assert_error(nvecd.tcp_command(f"VECDEL {item}"), "NOTFOUND", f"Vector not found: {item}")
+        assert nvecd.tcp_command(f"VECDEL {item}") == "OK VECDEL"
 
     def test_body_is_still_accepted_when_the_query_has_no_field(self, nvecd, nvecd_http, scene):
         status, payload = nvecd_http.request(

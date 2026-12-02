@@ -97,6 +97,7 @@ UNLISTED_ERROR_MESSAGES = (
     "Unknown command",
     "Unknown command type",
     "Variable not implemented: <>",
+    "Vector delete diverged after WAL acceptance",
     "VectorStore not initialized",
     "Write produced an unformattable outcome",
     # Values the parser rejects before the layer that would report them.
@@ -1047,7 +1048,7 @@ def check_required_text(source_root: Path) -> None:
         }
         ranking_text = {
             "events-and-co-occurrence.md": ("events_norm=popularity", "max(P, 1)"),
-            "fusion.md": ("fusion=rrf", "61 / (60 +"),
+            "fusion.md": ("fusion_method=rrf", "61 / (60 +"),
             "use-cases/real-time-feed.md": (
                 "explore=",
                 "max_popularity",

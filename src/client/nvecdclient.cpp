@@ -124,7 +124,7 @@ void AppendExtendedSearchOptions(std::ostringstream& cmd, const SearchOptions& o
     cmd << " events_norm=" << options.events_norm;
   }
   if (!options.fusion.empty()) {
-    cmd << " fusion=" << options.fusion;
+    cmd << " fusion_method=" << options.fusion;
   }
 }
 
@@ -665,7 +665,7 @@ class NvecdClient::Impl {
     std::ostringstream cmd = MakeCommandStream();
     cmd << "SIM " << id << " " << top_k;
     if (!mode.empty()) {
-      cmd << " using=" << mode;
+      cmd << " mode=" << mode;
     }
     AppendSearchOptions(cmd, options);
     AppendOnOff(cmd, "adaptive", options.adaptive);
@@ -721,12 +721,12 @@ class NvecdClient::Impl {
     std::ostringstream cmd = MakeCommandStream();
     cmd << "REC " << ctx << " " << top_k;
     if (!mode.empty()) {
-      cmd << " using=" << mode;
+      cmd << " mode=" << mode;
     }
     AppendOnOff(cmd, "adaptive", options.search.adaptive);
     AppendSearchOptions(cmd, options.search);
     if (options.seeds.has_value()) {
-      cmd << " seeds=" << *options.seeds;
+      cmd << " max_seeds=" << *options.seeds;
     }
     AppendOnOff(cmd, "exclude_seen", options.exclude_seen);
     if (!options.explore.empty()) {

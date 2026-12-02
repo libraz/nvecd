@@ -66,7 +66,7 @@ class ReplicationE2ETest : public ReplicationFixture {
   /// Raw events-only SIM scores of @p item's neighbours on @p index, keyed by id.
   std::map<std::string, double> EventScores(size_t index, const std::string& item) {
     std::map<std::string, double> scores;
-    for (const auto& [id, score] : ParseSimResults(Send(index, "SIM " + item + " 10 using=events"))) {
+    for (const auto& [id, score] : ParseSimResults(Send(index, "SIM " + item + " 10 mode=events"))) {
       scores[id] = score;
     }
     return scores;
@@ -163,7 +163,7 @@ TEST_F(ReplicationE2ETest, ReplicaMatchesPrimaryAfterMixedWriteWorkload) {
   RunMixedWorkload(0);
   ASSERT_TRUE(WaitForCaughtUp(1, 0));
 
-  EXPECT_EQ(Send(1, "SIM item1 10 using=vectors").rfind("OK RESULTS", 0), 0U);
+  EXPECT_EQ(Send(1, "SIM item1 10 mode=vectors").rfind("OK RESULTS", 0), 0U);
   EXPECT_TRUE(NodesEquivalent(0, 1));
 }
 
@@ -174,7 +174,7 @@ TEST_F(ReplicationE2ETest, NeverSyncedReplicaRefusesReadsAndIsNotReadyUntilItSyn
   ASSERT_TRUE(StartNode(replica));
   RunMixedWorkload(primary);
 
-  EXPECT_EQ(Send(replica, "SIM item1 10 using=vectors"), kLoadingRefusal);
+  EXPECT_EQ(Send(replica, "SIM item1 10 mode=vectors"), kLoadingRefusal);
   EXPECT_EQ(Send(replica, "CTXGET ctx1"), kLoadingRefusal);
   const HttpReply not_ready = HttpGet(replica, "/health/ready");
   EXPECT_EQ(not_ready.status, 503) << not_ready.body;
@@ -185,7 +185,7 @@ TEST_F(ReplicationE2ETest, NeverSyncedReplicaRefusesReadsAndIsNotReadyUntilItSyn
 
   const HttpReply ready = HttpGet(replica, "/health/ready");
   EXPECT_EQ(ready.status, 200) << ready.body;
-  EXPECT_EQ(Send(replica, "SIM item1 10 using=vectors").rfind("OK RESULTS", 0), 0U);
+  EXPECT_EQ(Send(replica, "SIM item1 10 mode=vectors").rfind("OK RESULTS", 0), 0U);
   EXPECT_TRUE(NodesEquivalent(primary, replica));
 }
 
@@ -234,7 +234,7 @@ TEST_F(ReplicationE2ETest, NormalizedScoresMatchOnTheReplica) {
   }
   ASSERT_TRUE(WaitForCaughtUp(1, 0));
 
-  const std::string request = "SIM s 10 using=events events_norm=popularity";
+  const std::string request = "SIM s 10 mode=events events_norm=popularity";
   // niche 2 / sqrt(3 * 2) leads hub 3 / sqrt(3 * 8), the reverse of the raw order.
   const std::string primary_reply = Send(0, request);
   ASSERT_EQ(primary_reply, "OK RESULTS 2\r\nniche 0.8165\r\nhub 0.6124\r\n");

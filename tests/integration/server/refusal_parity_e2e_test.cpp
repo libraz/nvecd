@@ -24,7 +24,7 @@ namespace {
 constexpr const char* kPassword = "s3cret";
 constexpr const char* kChallenge = "Bearer realm=\"nvecd\"";
 constexpr const char* kSeedVector = "VECSET seed 1.0 0.0 0.0";
-constexpr const char* kTcpRead = "SIM seed 5 using=vectors";
+constexpr const char* kTcpRead = "SIM seed 5 mode=vectors";
 constexpr const char* kTcpWrite = "VECSET probe 0.0 1.0 0.0";
 constexpr const char* kTcpDumpLoad = "DUMP LOAD missing.nvec";
 constexpr const char* kHttpReadBody = R"({"id":"seed","top_k":5,"mode":"vectors"})";

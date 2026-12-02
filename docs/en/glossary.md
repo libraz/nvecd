@@ -12,7 +12,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **co-occurrence** — The association between two items that were acted on in the same context. Each context that holds both items contributes the product of their two scores, and the contributions add up into one symmetric score per pair. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**co-occurrence search** — `SIM <item> <k> using=events`. Returns the query item's highest-scoring co-occurrence neighbours, with their raw summed scores, or with popularity-normalized scores under `events_norm=popularity`. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**co-occurrence search** — `SIM <item> <k> mode=events`. Returns the query item's highest-scoring co-occurrence neighbours, with their raw summed scores, or with popularity-normalized scores under `events_norm=popularity`. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **context** — The grouping key of an `EVENT` command: a session, a user, a basket, or anything else that makes two interactions belong together. Items in the same context co-occur. A context is forgotten with `CTXDEL` and read with `CTXGET`. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
@@ -34,7 +34,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **flat index** — The default `similarity.index_type`. No index structure exists; a query scans the stored vectors directly, which is exact unless sampling engages. See [Vector search](./vector-search.md).
 
-**fusion search** — `SIM <item> <k> using=fusion`, the default mode. Both searches run, their candidate sets are unioned, each source's scores are normalized separately, and the two are combined with the blend weight. See [Fusion](./fusion.md).
+**fusion search** — `SIM <item> <k> mode=fusion`, the default mode. Both searches run, their candidate sets are unioned, each source's scores are normalized separately, and the two are combined with the blend weight. See [Fusion](./fusion.md).
 
 **HNSW** — A graph-based ANN index, selected with `index_type: hnsw` and tuned by `hnsw_m`, `hnsw_ef_construction` and `hnsw_ef_search`. See [Vector search](./vector-search.md).
 
@@ -46,11 +46,11 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **metadata filter** — The `filter=` option on `SIM`, `SIMV`, `REC` and `TOP`. Conditions are `key<op>value` with `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` or `nin(a|b|c)`; several conditions separated by commas must all match. Values are typed as bool, integer, float or string by their form. See [TCP protocol](./protocol.md).
 
-**min score** — The `min_score=` option. Results scoring below it are dropped after scoring. The scale it refers to differs per mode: a similarity in `using=vectors`, a normalized blend in `using=fusion`, a raw co-occurrence sum in `using=events`, or a popularity-normalized value with `events_norm=popularity`. See [TCP protocol](./protocol.md).
+**min score** — The `min_score=` option. Results scoring below it are dropped after scoring; when it is omitted nothing is dropped, negative scores included. The scale it refers to differs per mode: a similarity in `mode=vectors`, a normalized blend in `mode=fusion`, a raw co-occurrence sum in `mode=events`, or a popularity-normalized value with `events_norm=popularity`. See [TCP protocol](./protocol.md).
 
 **negative signal** — With `events.negative_signals` enabled, a `DEL` event subtracts from the removed item's co-occurrence scores against the other items in the context, by each of their scores times `events.negative_weight`, in addition to taking the item's own contribution back. A pair driven to zero or below stops appearing in results. Disabled by default, in which case a `DEL` only takes its own contribution back. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
-**normalization (scores)** — The min–max rescaling a fusion search applies to each source's candidate list before blending under `fusion=linear`, the default, which puts an unbounded co-occurrence sum and a bounded similarity on the same range. It is relative to the candidates at hand: the weakest candidate of a source contributes zero from that source. A single candidate, or a list whose scores are all within 1e-4 of each other, is clamped into [0, 1] instead. See [Fusion](./fusion.md).
+**normalization (scores)** — The min–max rescaling a fusion search applies to each source's candidate list before blending under `fusion_method=linear`, the default, which puts an unbounded co-occurrence sum and a bounded similarity on the same range. It is relative to the candidates at hand: the weakest candidate of a source contributes zero from that source. A single candidate, or a list whose scores are all within 1e-4 of each other, is clamped into [0, 1] instead. See [Fusion](./fusion.md).
 
 **normalization (vectors)** — Scaling a vector to unit length. The server stores vectors exactly as sent and does not normalize them; the cosine metric divides by norms recorded at write time instead. A client that wants unit vectors sends unit vectors. See [Vector search](./vector-search.md).
 
@@ -60,7 +60,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **recovery** — What a server does at startup: load the newest valid snapshot, and, with the WAL enabled, replay the log records after the snapshot's checkpoint before accepting writes. See [Persistence](./persistence.md).
 
-**RRF (reciprocal rank fusion)** — `fusion=rrf` on `SIM` and `REC`. A fusion search that replaces each candidate's min–max value with `61 / (60 + r)`, where `r` is its competition rank in its own list, so only order and not score magnitude enters the blend. The top of each list maps to 1. See [Fusion](./fusion.md#rank-based-fusion).
+**RRF (reciprocal rank fusion)** — `fusion_method=rrf` on `SIM` and `REC`. A fusion search that replaces each candidate's min–max value with `61 / (60 + r)`, where `r` is its competition rank in its own list, so only order and not score magnitude enters the blend. The top of each list maps to 1. See [Fusion](./fusion.md#rank-based-fusion).
 
 **sampling** — Approximate scanning controlled by `similarity.sample_size`: once the live vectors exceed twice that value, an unfiltered flat scan scores a random sample rather than every vector; a flat scan with `filter=` covers every row. Setting it to 0 makes the flat path exact; a ready `hnsw` or `ivf` index stays approximate. See [Vector search](./vector-search.md).
 
@@ -76,6 +76,6 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **top-k** — The number of results a search is asked for, the second argument of `SIM` and the first of `SIMV`. It must be positive and no larger than `similarity.max_top_k`, which is checked when the command is parsed. See [TCP protocol](./protocol.md).
 
-**vector search** — `SIM <item> <k> using=vectors`, or `SIMV <k> <floats>` for a query vector that need not belong to a stored item. Ranks by the configured distance metric and ignores events entirely. See [Vector search](./vector-search.md).
+**vector search** — `SIM <item> <k> mode=vectors`, or `SIMV <k> <floats>` for a query vector that need not belong to a stored item. Ranks by the configured distance metric and ignores events entirely. See [Vector search](./vector-search.md).
 
 **WAL** — The write-ahead log. Every accepted write is appended to it before it is applied, so a restart can replay whatever a snapshot does not already contain; with `wal.include_vectors: false` a `VECSET` is logged without its vector. Disabled by default (`wal.enabled`). See [Persistence](./persistence.md).

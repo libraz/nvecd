@@ -135,15 +135,15 @@ class SnapshotIntegrationTest : public ::testing::Test {
    */
   void VerifyTestData(TcpClient& client) {
     // Co-occurrence: vec1 pairs with vec2 at 100*90 and with vec3 at 100*80.
-    EXPECT_EQ(SimIds(client.SendCommand("SIM vec1 10 using=events")), (std::vector<std::string>{"vec2", "vec3"}));
+    EXPECT_EQ(SimIds(client.SendCommand("SIM vec1 10 mode=events")), (std::vector<std::string>{"vec2", "vec3"}));
 
     // The three vectors are parallel, so both others are returned.
-    auto vector_ids = SimIds(client.SendCommand("SIM vec2 10 using=vectors"));
+    auto vector_ids = SimIds(client.SendCommand("SIM vec2 10 mode=vectors"));
     std::sort(vector_ids.begin(), vector_ids.end());
     EXPECT_EQ(vector_ids, (std::vector<std::string>{"vec1", "vec3"}));
 
     // Metadata survived: only vec2 is active.
-    EXPECT_EQ(SimIds(client.SendCommand("SIM vec1 10 using=vectors filter=status:active")),
+    EXPECT_EQ(SimIds(client.SendCommand("SIM vec1 10 mode=vectors filter=status:active")),
               (std::vector<std::string>{"vec2"}));
 
     // INFO reports the seeded counts

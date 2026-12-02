@@ -9,7 +9,7 @@ TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`�
 行単位で扱えるクライアントであれば何でも使えます。`nc` の場合は次のようになります。
 
 ```bash
-$ printf 'VECSET item1 0.1 0.2 0.3 0.4\nSIM item1 5 using=vectors\n' | nc 127.0.0.1 11017
+$ printf 'VECSET item1 0.1 0.2 0.3 0.4\nSIM item1 5 mode=vectors\n' | nc 127.0.0.1 11017
 OK VECSET
 OK RESULTS 1
 item2 0.9940
@@ -165,14 +165,14 @@ TCP の形はメタデータを運びません。メタデータには `METASET`
 VECDEL <id>
 ```
 
-ベクトルとその ANN エントリを削除します。アイテムのメタデータは残ります。メタデータはベクトルではなくアイテムに属するため、同じ ID を後で `VECSET` し直すとメタデータはそのまま残っています。すべてを消すコマンドは `ITEMDEL` です。ベクトルを持たない ID は黙って成功するのではなくエラーになります。
+ベクトルとその ANN エントリを削除します。アイテムのメタデータは残ります。メタデータはベクトルではなくアイテムに属するため、同じ ID を後で `VECSET` し直すとメタデータはそのまま残っています。すべてを消すコマンドは `ITEMDEL` です。`VECDEL` は冪等です。ベクトルを持たない ID にも `OK VECDEL` を返し、WAL には何も書きません。
 
 ```text
 > VECDEL item2
 OK VECDEL
 
 > VECDEL nope
-ERROR NOTFOUND Vector not found: nope
+OK VECDEL
 ```
 
 ### `METASET`
@@ -222,8 +222,8 @@ OK ITEMDEL
 |---|---|
 | `EVENT` | `OK EVENT`。イベントは捨てられ、`deleted_item_events_dropped` に数えられます |
 | `VECSET`、`METASET` | `ERROR GONE Item is deleted: <id>` |
-| `VECDEL` | `ERROR NOTFOUND Vector not found: <id>` |
-| `SIM <id>` | イベント検索では空の結果、ベクトル検索と統合検索では `Query vector not found` |
+| `VECDEL` | `OK VECDEL`、変化なし |
+| `SIM <id>`、その ID を起点にする `REC` | どのモードでも空の結果 |
 | `ITEMDEL` | `OK ITEMDEL`。変化なし |
 
 登録系の書き込みをはっきり失敗させるのは、削除済みアイテムを送り直す定期同期ジョブはそのジョブの不具合だからです。書き込みを拒否すれば、アイテムが気付かれずに復活することはありません。イベントを黙って捨てるのは、削除を知りようのないクライアントから遅れて届くものだからです。
@@ -278,37 +278,37 @@ END
 ### `SIM`
 
 ```text
-SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+SIM <id> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
                  [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
-                 [events_norm=none|popularity] [fusion=linear|rrf]
+                 [events_norm=none|popularity] [fusion_method=linear|rrf]
 ```
 
 `<id>` に似たアイテムを検索します。`top_k` は正の整数で、`similarity.max_top_k` を超えてはなりません。オプションは `top_k` の後ろであれば任意の順に書けます。認識できないトークンは無視されるのではなく拒否されます。
 
 | オプション | 値 | 既定値 |
 |---|---|---|
-| `using=` | `events`、`vectors`、`fusion` | `fusion` |
+| `mode=` | `events`、`vectors`、`fusion` | `fusion` |
 | `adaptive=` | `on`、`off` | サーバーの `similarity.adaptive_fusion` |
 | `filter=` | フィルタ式（後述） | フィルタなし |
-| `min_score=` | 有限の浮動小数点数 | `0.0` |
+| `min_score=` | 有限の浮動小数点数 | 足切りなし |
 | `exclude=` | `\|` で区切ったアイテム ID | 除外なし |
 | `diversify=` | `<field>:<n>` | 上限なし |
 | `explain=` | `on`、`off` | `off` |
 | `events_norm=` | `none`、`popularity` | `none` |
-| `fusion=` | `linear`、`rrf` | `linear` |
+| `fusion_method=` | `linear`、`rrf` | `linear` |
 
 同じオプションを複数回書いた場合は最後のものが有効です。
 
-`adaptive=` は統合検索にのみ適用されます。`min_score=` は検索後に適用されるため、結果集合を広げるのではなく削ります。既定値の `0.0` はスコアが負の行を除外します。
+`adaptive=` は統合検索にのみ適用されます。`min_score=` は検索後に適用されるため、結果集合を広げるのではなく削ります。指定しなければどの行も削らないので、スコアが負の行も返ります。`min_score=0` ならスコアが 0 以上の行を残します。
 
-`events_norm=popularity` は、候補を順位付けする前に各共起スコアを、それが結ぶ 2 つのアイテムの人気度で割ります。何とでも共起するアイテムが、量だけで特定の近傍より上に来ることはなくなります。式は [イベントと共起](./events-and-co-occurrence.md) にあります。このオプションが変えるのは `events` モードと `fusion` のイベント側で、`using=vectors` では効果がありません。`fusion=rrf` は、[統合検索](./fusion.md) で説明するとおり 2 つのリストを正規化スコアではなく順位で混ぜ、`using=fusion` だけを変えます。要求のモードで効果のない値も受け付けます。`SIMV` と `TOP` はどちらのオプションも `Invalid SIMV option: <t>`、`Invalid TOP option: <t>` として拒否し、`SIM` は `explore=` を `Invalid SIM option: <t>` として拒否します。
+`events_norm=popularity` は、候補を順位付けする前に各共起スコアを、それが結ぶ 2 つのアイテムの人気度で割ります。何とでも共起するアイテムが、量だけで特定の近傍より上に来ることはなくなります。式は [イベントと共起](./events-and-co-occurrence.md) にあります。このオプションが変えるのは `events` モードと `fusion` のイベント側で、`mode=vectors` では効果がありません。`fusion_method=rrf` は、[統合検索](./fusion.md) で説明するとおり 2 つのリストを正規化スコアではなく順位で混ぜ、`mode=fusion` だけを変えます。要求のモードで効果のない値も受け付けます。`SIMV` と `TOP` はどちらのオプションも `Invalid SIMV option: <t>`、`Invalid TOP option: <t>` として拒否し、`SIM` は `explore=` を `Invalid SIM option: <t>` として拒否します。
 
 ```text
-> SIM item1 5 using=vectors
+> SIM item1 5 mode=vectors
 OK RESULTS 1
 item2 0.9940
 
-> SIM item1 5 using=fusion adaptive=on min_score=0.5
+> SIM item1 5 mode=fusion adaptive=on min_score=0.5
 OK RESULTS 1
 item2 0.9947
 ```
@@ -327,14 +327,14 @@ ERROR SYNTAX candidate_limit option is not supported
 ERROR SYNTAX Invalid SIM option: bogus=1
 ```
 
-ベクトルを持たない ID は `using=vectors` の検索の起点になれません。`using=fusion` で同じように失敗するのは、その ID に `filter=` と `exclude=` を通る共起の候補もない場合だけで、候補があれば統合検索はその候補だけで順位を付けます。
+ベクトルも共起の隣接も持たない ID は、nvecd が一度も見ていない ID や削除済みの ID も含めて、エラーではなく、どのモードでも `OK RESULTS 0` を返します。
 
 ```text
 > SIM nosuch 5
-ERROR NOTFOUND Query vector not found: nosuch
+OK RESULTS 0
 ```
 
-`using=events` はベクトルストアを参照しません。そのため、共起の隣接を持たない ID は、nvecd が一度も見ていない ID も含めて、エラーではなく `OK RESULTS 0` を返します。ベクトルを持たない配備では、すべての `SIM` と `REC` に `using=events` を付けます。既定の `fusion` モードは、共起の候補がある場合にしか、ベクトルのない ID に答えません。HTTP のルートでは同じ選択を `mode` で指定し、TCP が `Query vector not found` を返す場面では `404` を返します。
+`mode=vectors` の検索にはその ID のベクトルが必要です。`mode=fusion` は、ID にベクトルがなければ共起の候補だけで順位を付けます。`mode=events` はベクトルストアを参照しません。HTTP のルートでは同じ選択を `mode` で指定し、空の `results` 配列を付けた `200` を返します。
 
 3 つのモードについては [vector-search.md](./vector-search.md) と [fusion.md](./fusion.md) で説明します。
 
@@ -344,7 +344,7 @@ ERROR NOTFOUND Query vector not found: nosuch
 SIMV <top_k> [filter=<expr>] [min_score=<float>] [exclude=<id>|<id>...] [diversify=<field>:<n>] <f1> <f2> ... <fN>
 ```
 
-既存の ID ではなくクエリベクトルで検索します。すべてのオプショントークンはベクトルより前に置きます。パーサーは `=` を含まない最初のトークンでオプションの解釈をやめ、それ以降を浮動小数点数として読みます。`SIMV` は `using=` も `adaptive=` も受け付けず、常にベクトル検索を行います。
+既存の ID ではなくクエリベクトルで検索します。すべてのオプショントークンはベクトルより前に置きます。パーサーは `=` を含まない最初のトークンでオプションの解釈をやめ、それ以降を浮動小数点数として読みます。`SIMV` は `mode=` も `adaptive=` も受け付けず、常にベクトル検索を行います。
 
 ```text
 > SIMV 3 0.1 0.2 0.3 0.4
@@ -374,16 +374,16 @@ ERROR SYNTAX explain option is not supported
 ### `REC`
 
 ```text
-REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
-                  [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
-                  [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
+REC <ctx> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
+                  [max_seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+                  [events_norm=none|popularity] [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
 ```
 
-コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じで、要求に `explore=` があれば `# EXPLORE` ブロックが加わります。`using=`、`adaptive=`、`filter=`、`min_score=`、`events_norm=`、`fusion=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次のとおりです。
+コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じで、要求に `explore=` があれば `# EXPLORE` ブロックが加わります。`mode=`、`adaptive=`、`filter=`、`min_score=`、`events_norm=`、`fusion_method=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次のとおりです。
 
 | オプション | 値 | 既定値 |
 |---|---|---|
-| `seeds=` | 1〜10000 の整数 | すべてのシード |
+| `max_seeds=` | 1〜10000 の整数 | すべてのシード |
 | `exclude_seen=` | `on`、`off` | `on` |
 | `explore=` | `<ratio>:<max_popularity>` | 探索行なし |
 
@@ -391,7 +391,7 @@ REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>
 
 - 現在のスコアが正のアイテムがシードになります。`DEL` が残すスコア 0 のアイテムはシードになりません。
 - 重みは、そのアイテムのスコアです。スコアは、コンテキストの状態のうち最も新しいタイムスタンプ（スコア 0 の状態も含む）を基準に `events.temporal_half_life_sec` で減衰させ、減衰の係数は `events.seed_recency_floor` を下回りません。この半減期は `events.temporal_cooccurrence` の設定に関係なく適用されます。
-- シードはタイムスタンプの新しい順に並び、同じタイムスタンプなら、より最近変更された状態が先です。`seeds=<n>` は先頭の `n` 個を残します。順序はイベントの `timestamp=` で決まるので、過去の時刻を付けた一括取り込みが、最近の行動をシードから押し出すことはありません。
+- シードはタイムスタンプの新しい順に並び、同じタイムスタンプなら、より最近変更された状態が先です。`max_seeds=<n>` は先頭の `n` 個を残します。順序はイベントの `timestamp=` で決まるので、過去の時刻を付けた一括取り込みが、最近の行動をシードから押し出すことはありません。
 - 残した重みは、合計が 1 になるよう正規化されます。
 
 すべてのイベントに同じタイムスタンプを付けた一括取り込みでは、取り込まれた状態はどれも同じ新しさを持ちます。その後に最初のイベントが届くと、経過した時間ぶんがまとめて割り引かれたうえで、重みが比べられます。取り込みのタイムスタンプをどれだけ過去に置くかが、取り込みと実際の行動の重みの比を決めます。
@@ -421,11 +421,11 @@ OK EVENT
 > EVENT carol ADD gasket 100 timestamp=1767225600
 OK EVENT
 
-> REC carol 10 using=events
+> REC carol 10 mode=events
 OK RESULTS 1
 flange 4750.0000
 
-> REC carol 10 using=events exclude_seen=off
+> REC carol 10 mode=events exclude_seen=off
 OK RESULTS 3
 gasket 5000.0000
 widget 5000.0000
@@ -434,7 +434,7 @@ flange 4750.0000
 
 carol の 2 つのアイテムは同じタイムスタンプで重み 100 なので、どちらも重み 0.5 のシードです。`flange` は dave のコンテキストで `widget` と 100 × 95 = 9500 で共起し、スコアは 0.5 × 9500 = 4750 です。2 つのシードどうしは carol のコンテキストで 100 × 100 = 10000 で共起するので、`exclude_seen=off` ではそれぞれが相手の近傍として 0.5 × 10000 = 5000 で返ります。
 
-未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `OK RESULTS 0` を返します。ベクトルを持つシードがない状態での `using=vectors` も空の結果です。同じ状況で `Query vector not found` を返す `SIM` とはここが違います。既定の `using=fusion` では、ベクトルを持たないシードについてはイベント側だけで答えます。空の答えを受け取ったアプリケーションは `TOP` に切り替えられます。
+未知のコンテキスト、シードのないコンテキスト、候補のない検索は、いずれもエラーではなく `OK RESULTS 0` を返します。ベクトルを持つシードがない状態での `mode=vectors` も空の結果です。既定の `mode=fusion` では、ベクトルを持たないシードについてはイベント側だけで答えます。空の答えを受け取ったアプリケーションは `TOP` に切り替えられます。
 
 コンテキストにアイテムが 1 つだけあり、`exclude_seen` が `on` で、そのアイテムでの `SIM` が成功する場合、`REC` は 3 つのモードすべてで、同じオプションを付けた `SIM <item>` とまったく同じ結果を返します。`exclude_seen=off` では、そのアイテム自身がベクトルの近傍として返ることがあります。
 
@@ -455,7 +455,7 @@ gasket 180.0000
 
 人気は共起グラフと一緒に減衰します。減衰のたびにすべてのスコアに `events.decay_alpha` を掛け、スコアが `1e-6` 以下になったアイテムは外れます。`events.decay_interval_sec: 0` ではスコアは古びません。刈り込みは人気に影響しません。どのコンテキストでも正のスコアを持たないアイテム（ベクトルしか持たないアイテムなど）は現れません。浮動小数点の範囲を超えるスコアは浮動小数点の最大値として報告し、並び順は元の値で決めます。
 
-`TOP` は `min_score=`、`using=`、`adaptive=` を取らず、これらには `Invalid TOP option: <token>` を返します。`explain=` は `explain option is not supported` で拒否します。結果はキャッシュされません。
+`TOP` は `min_score=`、`mode=`、`adaptive=` を取らず、これらには `Invalid TOP option: <token>` を返します。`explain=` は `explain option is not supported` で拒否します。結果はキャッシュされません。
 
 ### `exclude=`
 
@@ -479,8 +479,8 @@ OK RESULTS 2
 item7 1.0000
 item3 0.0000
 # EXPLAIN 2
-item7 event_score=10000.0000 event_norm=1.0000 vector_score=0.9940 vector_norm=1.0000 event_weight=0.4000 vector_weight=0.6000
-item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0.6000
+item7 event_score=10000.0000 event_score_normalized=1.0000 vector_score=0.9940 vector_score_normalized=1.0000 event_weight=0.4000 vector_weight=0.6000
+item3 vector_score=0.6667 vector_score_normalized=0.0000 event_weight=0.4000 vector_weight=0.6000
 ```
 
 このブロックは `explain=on` を付けた要求が成功したときに必ず付きます。結果が 0 件なら `# EXPLAIN 0` になり、`ERROR` には付きません。応答はブロックの有無を知らせないため、受け取る側は `# DEBUG` と同じく自分の要求からブロックの有無を判断します。`explore=` を付けた `REC` では `# EXPLAIN` の後ろに `# EXPLORE` ブロックが続き、`DEBUG ON` の接続では最後に `# DEBUG` が付きます。
@@ -488,7 +488,7 @@ item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0
 ブロックは結果の行ごとに 1 行で、順序も同じです。
 
 - その行についてソースが候補を出さなかった成分は省きます。
-- `event_norm` と `vector_norm` は混合に使った値です。単一ソースの結果では生のスコアと同じです。
+- `event_score_normalized` と `vector_score_normalized` は混合に使った値です。単一ソースの結果では生のスコアと同じです。
 - 重みは適応的な重み付けを反映した実効値です。
 - `REC` では `seeds=` がイベントスコアに寄与したシードを、寄与の大きい順（同点なら ID の昇順）に並べます。イベント側の寄与がない行には付きません。
 - シードはフィルタに合わなくても並びます。フィルタが適用されるのは候補で、シードではないためです。
@@ -503,7 +503,7 @@ item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0
 探索行は専用のブロックで返ります。
 
 ```text
-> REC carol 4 using=events explore=0.5:0
+> REC carol 4 mode=events explore=0.5:0
 OK RESULTS 1
 flange 4750.0000
 # EXPLORE 2
@@ -512,7 +512,7 @@ cold2 0.5800
 ```
 
 - `OK RESULTS <n>` が数えるのは主結果の行だけです。`# EXPLORE <e>` は探索行の数で、各行は結果行と同じ `<id> <score>` の形です。
-- 探索行のスコアはコンテキストのクエリベクトルとの類似度で、`using=vectors` の行と同じ尺度です。行はこのスコアの高い順に並び、同点は ID の昇順です。
+- 探索行のスコアはコンテキストのクエリベクトルとの類似度で、`mode=vectors` の行と同じ尺度です。行はこのスコアの高い順に並び、同点は ID の昇順です。
 - このブロックは `explore=` を付けた `REC` が成功したときに必ず付き、埋まった枠がなければ `# EXPLORE 0` になります。未知のコンテキストやシードのないコンテキストは `OK RESULTS 0` の後に `# EXPLORE 0` を返します。オプションのない要求にはブロックが付かず、`ERROR` にも付きません。
 - 応答はブロックの有無を知らせません。`# EXPLAIN` と同じく、受け取る側は自分の要求からブロックの有無を判断します。
 - ブロックの順序は、結果行、`# EXPLAIN`（`explain=on` のとき）、`# EXPLORE`、`# DEBUG`（`DEBUG ON` の接続）です。`# EXPLAIN` は主結果の行だけを対象とし、探索行には内訳が付きません。
@@ -539,11 +539,11 @@ cold2 0.5800
 `in(...)` と `nin(...)` は `=` または `:` の後ろの値として書き、要素を `|` で区切ります。空の要素があると式全体が無効になります。`nin(...)` は各要素に対する `!=` の連言です。条件は `,` で連言として結合され、条件どうしの選言もグループ化もありません。集合を表現する手段が `in(...)` です。
 
 ```text
-> SIM item1 5 using=vectors filter=active:true,price>10
+> SIM item1 5 mode=vectors filter=active:true,price>10
 OK RESULTS 1
 item2 0.9940
 
-> SIM item1 5 using=vectors filter=bogus
+> SIM item1 5 mode=vectors filter=bogus
 ERROR SYNTAX Invalid filter condition: 'bogus'
 ```
 
@@ -878,7 +878,7 @@ OK DEBUG_ON
 有効な間は、すべての `SIM`、`SIMV`、`REC`、`TOP` の応答が結果の後ろに追加のブロックを運びます。
 
 ```text
-> SIM item1 3 using=vectors
+> SIM item1 3 mode=vectors
 OK RESULTS 0
 # DEBUG 4
 mode: vectors
@@ -887,7 +887,7 @@ candidates: 0
 results: 0
 ```
 
-`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vector`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。`explore=` を付けた `REC` では、どちらも探索枠を取った後に残る主結果の行を数え、`# EXPLORE` の行は数えません。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
+`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vectors`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。`explore=` を付けた `REC` では、どちらも探索枠を取った後に残る主結果の行を数え、`# EXPLORE` の行は数えません。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
 
 ### 実行時変数
 
@@ -1017,7 +1017,6 @@ cache.ttl_seconds=600 (mutable)
 | `Query vector norm must be finite and non-zero` | `SIMV` のクエリベクトルのノルムが使えない |
 | `Query vector dimension mismatch: expected <n>, got <m>` | `SIMV` の次元 |
 | `VECDEL requires 1 argument: <id>` | `VECDEL` の引数個数 |
-| `Vector not found: <id>` | 未知の ID への `VECDEL` |
 | `ITEMDEL requires 1 argument: <id>` | `ITEMDEL` の引数個数 |
 | `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` の引数個数 |
 | `CTXGET requires 1 argument: <ctx>` | `CTXGET` の引数個数 |
@@ -1033,16 +1032,16 @@ cache.ttl_seconds=600 (mutable)
 | `SIMV requires at least one vector float` | トークンがすべてオプションだった `SIMV` |
 | `top_k must be positive, got <n>` | `top_k` が正でない |
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` が `similarity.max_top_k` 超過（値の大きさを問わない） |
-| `Invalid using value: <v> (must be events, vectors, or fusion)` | モードが未知 |
+| `Invalid mode value: <v> (must be events, vectors or fusion)` | モードが未知 |
 | `Invalid <name> value: <v> (must be on or off)` | `adaptive=`、`exclude_seen=`、`explain=` の値が `on` でも `off` でもない |
-| `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`using=`・`adaptive=`、`REC` 以外の `seeds=`・`exclude_seen=`・`explore=`、`SIMV` と `TOP` の `events_norm=`・`fusion=`） |
+| `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`mode=`・`adaptive=`、`REC` 以外の `max_seeds=`・`exclude_seen=`・`explore=`、`SIMV` と `TOP` の `events_norm=`・`fusion_method=`） |
 | `exclude contains an empty ID` | `a\|\|b` のように空の要素を含む `exclude=` のリスト |
 | `exclude accepts at most 10000 IDs, got <n>` | 10000 件を超える `exclude=` のリスト（重複を畳む前の件数で数える） |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` に `:` がない、フィールドが空、フィールドに `,`・`:`・`=`・`<`・`>`・`!` を含む、または上限が整数でない |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` の上限が 1 未満、または `similarity.max_top_k` 超過 |
-| `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` が 1 から 10000 の整数でない |
+| `Invalid max_seeds value: <v> (must be between 1 and 10000)` | `max_seeds=` が 1 から 10000 の整数でない |
 | `Invalid events_norm value: <v> (must be none or popularity)` | `events_norm=` の値が `none` でも `popularity` でもない |
-| `Invalid fusion value: <v> (must be linear or rrf)` | `fusion=` の値が `linear` でも `rrf` でもない |
+| `Invalid fusion_method value: <v> (must be linear or rrf)` | `fusion_method=` の値が `linear` でも `rrf` でもない |
 | `Invalid explore value: <v> (expected <ratio>:<max_popularity>)` | `explore=` が 1 つの `:` で区切った 2 つの有限な 10 進数でない |
 | `explore ratio <v> is out of range (0 to 1)` | `explore=` の ratio が 0 未満、または 1 超過 |
 | `explore max_popularity <v> is out of range (0 or greater)` | `explore=` の max_popularity が 0 未満 |
@@ -1050,7 +1049,6 @@ cache.ttl_seconds=600 (mutable)
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `SIMV` または `TOP` の `explain=` |
 | `Invalid filter condition: '<pair>'` | `filter=` の条件が不正 |
-| `Query vector not found: <id>` | ベクトルのない ID への `SIM` |
 | `INFO takes no arguments` | 後ろにトークンが続く `INFO` |
 | `CONFIG requires subcommand: HELP\|SHOW\|VERIFY` | `CONFIG` の引数個数 |
 | `Unknown CONFIG subcommand: <S>` | `CONFIG` のサブコマンドが未知 |
@@ -1198,12 +1196,12 @@ $ NVECD_PASSWORD=s3cret nvecd-cli --password-env NVECD_PASSWORD VECSET item1 0.1
 VECSET
 ```
 
-readline が利用できる環境でビルドした場合、対話モードには履歴と、コマンド名・サブコマンド・`using=` の値・`events_norm=popularity`・`fusion=rrf` に対する文脈依存のタブ補完が付きます。
+readline が利用できる環境でビルドした場合、対話モードには履歴と、コマンド名・サブコマンド・`mode=` の値・`events_norm=popularity`・`fusion_method=rrf` に対する文脈依存のタブ補完が付きます。
 
 検索の応答は件数と番号付きの行で表示されます。`# EXPLAIN` と `# DEBUG` のブロックは 1 行ずつそのまま表示され、`# EXPLORE` の行は結果と同じように番号付きで表示されます。
 
 ```bash
-$ nvecd-cli -p 11017 REC carol 4 using=events explore=0.5:0
+$ nvecd-cli -p 11017 REC carol 4 mode=events explore=0.5:0
 (1 results)
 1) flange (score: 4750)
 # EXPLORE 2

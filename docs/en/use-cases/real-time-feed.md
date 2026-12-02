@@ -101,7 +101,7 @@ Alice watches two clips back to back:
 NOW=$(date +%s)
 nvecd-cli -p 11017 EVENT u_alice ADD clip_sunset 90 timestamp=$NOW
 nvecd-cli -p 11017 EVENT u_alice ADD clip_reef   95 timestamp=$NOW
-nvecd-cli -p 11017 SIM clip_sunset 5 using=events
+nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 ```
 
 ```text
@@ -116,7 +116,7 @@ Bob watched `clip_sunset` an hour ago and `clip_forest` just now:
 ```bash
 nvecd-cli -p 11017 EVENT u_bob ADD clip_sunset 90 timestamp=$((NOW - 3600))
 nvecd-cli -p 11017 EVENT u_bob ADD clip_forest 95 timestamp=$NOW
-nvecd-cli -p 11017 SIM clip_sunset 5 using=events
+nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 ```
 
 ```text
@@ -131,7 +131,7 @@ Alice then dismisses `clip_reef`:
 
 ```bash
 nvecd-cli -p 11017 EVENT u_alice DEL clip_reef
-nvecd-cli -p 11017 SIM clip_sunset 5 using=events
+nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 ```
 
 ```text
@@ -151,7 +151,7 @@ nvecd-cli -p 11017 REC u_alice 20 events_norm=popularity
 
 Normalized values are on a different scale from raw sums, so a `min_score` tuned on raw sums has to be chosen again. The formula, its floor and its interaction with decay and `max_neighbors_per_item` are described in [Events and co-occurrence](../events-and-co-occurrence.md#popularity-normalization).
 
-In `using=fusion`, `fusion=rrf` blends the two sources by rank rather than by min-max value, so a co-occurrence list headed by one very large sum no longer pushes the rest of that list towards zero. It also makes candidates returned by only one source rank lower; [Fusion](../fusion.md#rank-based-fusion) describes when that matters. The three ranking options are independent and can be combined.
+In `mode=fusion`, `fusion_method=rrf` blends the two sources by rank rather than by min-max value, so a co-occurrence list headed by one very large sum no longer pushes the rest of that list towards zero. It also makes candidates returned by only one source rank lower; [Fusion](../fusion.md#rank-based-fusion) describes when that matters. The three ranking options are independent and can be combined.
 
 ## Exploration slots
 
@@ -179,9 +179,9 @@ Setting `max_popularity` too high fills the slots with ordinary items that merel
 
 ### How the slots are filled
 
-The main result is computed first, exactly as without the option, including `explain=on` breakdowns. The slot candidates come from a vector search with the context's query vector, the weighted mean of the seeds' vectors that `using=vectors` uses, whatever `using=` the request names. That search applies the request's `filter=`, and excludes the request's `exclude=` list, every selected seed, the context's items when `exclude_seen` is on, and every row of the main result. Of the candidates it returns, those with a popularity of at most `max_popularity` are taken in order of similarity. When too few qualify and the store holds more vectors, the search is repeated four times wider, up to `similarity.max_top_k`.
+The main result is computed first, exactly as without the option, including `explain=on` breakdowns. The slot candidates come from a vector search with the context's query vector, the weighted mean of the seeds' vectors that `mode=vectors` uses, whatever `mode=` the request names. That search applies the request's `filter=`, and excludes the request's `exclude=` list, every selected seed, the context's items when `exclude_seen` is on, and every row of the main result. Of the candidates it returns, those with a popularity of at most `max_popularity` are taken in order of similarity. When too few qualify and the store holds more vectors, the search is repeated four times wider, up to `similarity.max_top_k`.
 
-With `e` slots filled, the response holds the first `top_k − e` rows of the main result, with their `explain=on` breakdowns, and the `e` exploration rows in a separate block, ordered by similarity to the query vector with ties by ascending ID. An exploration row's score is that similarity, on the scale of a `using=vectors` row, and it carries no breakdown. Over TCP the block follows the result lines and any explain block as `# EXPLORE <e>`, present even when `e` is 0; over HTTP it is the `explored` array. [Protocol](../protocol.md) and [HTTP API](../http-api.md) give the exact form.
+With `e` slots filled, the response holds the first `top_k − e` rows of the main result, with their `explain=on` breakdowns, and the `e` exploration rows in a separate block, ordered by similarity to the query vector with ties by ascending ID. An exploration row's score is that similarity, on the scale of a `mode=vectors` row, and it carries no breakdown. Over TCP the block follows the result lines and any explain block as `# EXPLORE <e>`, present even when `e` is 0; over HTTP it is the `explored` array. [Protocol](../protocol.md) and [HTTP API](../http-api.md) give the exact form.
 
 What follows from this order:
 
@@ -202,7 +202,7 @@ What follows from this order:
 | `exclude=`, `exclude_seen` | Apply; a seed is excluded even with `exclude_seen=off` |
 | `diversify=` | The cap counts the `top_k` rows of the answer without `explore=` together with the exploration rows. Rows cut from the main result do not return their share of the cap, so fewer exploration rows may fill |
 | `min_score` | Does not apply; the two blocks are on different scales |
-| `using=`, `events_norm=`, `fusion=`, `adaptive=`, `seeds=` | Decide the main result only. The query vector comes from the seeds' vectors in every mode |
+| `mode=`, `events_norm=`, `fusion_method=`, `adaptive=`, `max_seeds=` | Decide the main result only. The query vector comes from the seeds' vectors in every mode |
 | `explain=on` | Applies to the main result only |
 | `DEBUG` | `candidates` and `results` count the main result only, after the cut |
 

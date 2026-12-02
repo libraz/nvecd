@@ -296,7 +296,7 @@ TEST_F(TikTokScenarioE2ETest, DISABLED_TikTokLive500Viewers) {
             total_sim_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string sim_resp;
             double lat =
-                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 using=fusion"); });
+                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 mode=fusion"); });
             local_latencies.push_back(lat);
 
             if (ContainsOK(sim_resp)) {
@@ -402,7 +402,7 @@ TEST_F(TikTokScenarioE2ETest, DISABLED_TikTokLiveWithCreators) {
             total_sim_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string sim_resp;
             double lat =
-                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 using=fusion"); });
+                MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + current_video + " 10 mode=fusion"); });
             local_latencies.push_back(lat);
 
             if (ContainsOK(sim_resp)) {
@@ -476,7 +476,7 @@ TEST_F(TikTokScenarioE2ETest, DISABLED_TikTokLiveWithCreators) {
 
   // Verify new content is searchable.
   TcpClient verify("127.0.0.1", port_);
-  auto resp = verify.SendCommand("SIM new_c0_0 5 using=vectors");
+  auto resp = verify.SendCommand("SIM new_c0_0 5 mode=vectors");
   std::cout << "  Post-test SIM on new content: " << (ContainsOK(resp) ? "OK" : "FAIL") << "\n";
 
   EXPECT_GT(sim_rate, 85.0) << "SIM success rate too low under mixed load";
@@ -547,7 +547,7 @@ TEST_F(TikTokScenarioE2ETest, DISABLED_TikTokRecommendationQuality) {
   for (size_t cat = 0; cat < kNumCategories; ++cat) {
     // Query SIM for a representative video in each category.
     std::string probe_id = VideoId(cat, 0);
-    auto resp = query.SendCommand("SIM " + probe_id + " 10 using=fusion");
+    auto resp = query.SendCommand("SIM " + probe_id + " 10 mode=fusion");
     if (!ContainsOK(resp)) {
       continue;
     }
@@ -632,7 +632,7 @@ TEST_F(TikTokScenarioE2ETest, DISABLED_TikTokBurstTraffic) {
 
             normal_attempts.fetch_add(1, std::memory_order_relaxed);
             std::string resp;
-            double lat = MeasureMs([&]() { resp = client.SendCommand("SIM " + vid + " 10 using=fusion"); });
+            double lat = MeasureMs([&]() { resp = client.SendCommand("SIM " + vid + " 10 mode=fusion"); });
             local_lat.push_back(lat);
 
             if (ContainsOK(resp)) {
@@ -690,7 +690,7 @@ TEST_F(TikTokScenarioE2ETest, DISABLED_TikTokBurstTraffic) {
           // Everyone requests recommendations.
           burst_sim_attempts.fetch_add(1, std::memory_order_relaxed);
           std::string sim_resp;
-          double lat = MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + viral_video + " 10 using=fusion"); });
+          double lat = MeasureMs([&]() { sim_resp = client.SendCommand("SIM " + viral_video + " 10 mode=fusion"); });
 
           {
             std::lock_guard<std::mutex> lock(burst_mu);

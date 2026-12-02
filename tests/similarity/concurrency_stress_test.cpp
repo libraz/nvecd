@@ -206,14 +206,11 @@ void RunStress(const std::string& index_type, bool exercise_dispatcher_path, int
         // SearchByIdVectors (query by existing ID; may not exist transiently)
         std::string id = "item" + std::to_string(id_dist(rng));
         auto by_id = engine.SearchByIdVectors(id, 10, {});
-        // Either found-with-results or a clean not-found error.
-        if (by_id.has_value()) {
-          for (const auto& result : by_id->results) {
-            EXPECT_TRUE(IsKnownId(result.item_id)) << result.item_id;
-            EXPECT_NE(result.item_id, id);
-          }
-        } else {
-          EXPECT_EQ(by_id.error().code(), utils::ErrorCode::kVectorNotFound) << by_id.error().message();
+        // An absent ID answers with no rows.
+        ASSERT_TRUE(by_id.has_value()) << by_id.error().message();
+        for (const auto& result : by_id->results) {
+          EXPECT_TRUE(IsKnownId(result.item_id)) << result.item_id;
+          EXPECT_NE(result.item_id, id);
         }
 
         read_ops.fetch_add(1, std::memory_order_relaxed);

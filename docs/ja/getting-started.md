@@ -44,7 +44,7 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 ## 共起で検索する
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=events
 ```
 
 ```text
@@ -58,7 +58,7 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 一度もイベントに現れていないアイテムは、索引に項目自体がありません。
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM bolt 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM bolt 10 mode=events
 ```
 
 ```text
@@ -91,7 +91,7 @@ gasket 8000.0000\r\n
 ## ベクトルで検索する
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=vectors
 ```
 
 ```text
@@ -106,7 +106,7 @@ gasket 8000.0000\r\n
 ## 2 つを統合する
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion
 ```
 
 ```text
@@ -123,7 +123,7 @@ gasket 8000.0000\r\n
 イベントをまったく持たないアイテムでは、もう一方の挙動が見えます。
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM bolt 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM bolt 10 mode=fusion
 ```
 
 ```text
@@ -133,12 +133,12 @@ gasket 8000.0000\r\n
 3) flange (score: 0.2901)
 ```
 
-`bolt` には共起の隣接がないため、イベント側は候補を出さず、ベクトル側だけが重み 1 で使われます。比べる相手がないので正規化もされず、スコアは `using=vectors` が返すのと同じコサイン類似度そのものです。そのため `min_score=` はどちらのモードでも同じアイテムを切ります。
+`bolt` には共起の隣接がないため、イベント側は候補を出さず、ベクトル側だけが重み 1 で使われます。比べる相手がないので正規化もされず、スコアは `mode=vectors` が返すのと同じコサイン類似度そのものです。そのため `min_score=` はどちらのモードでも同じアイテムを切ります。
 
 `adaptive=on` を付けると、配分は固定の 0.6 / 0.4 ではなくクエリアイテム自身のデータ密度に従います。
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion adaptive=on
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion adaptive=on
 ```
 
 ```text
@@ -181,7 +181,7 @@ gasket 8000.0000\r\n
 `filter=` はメタデータが一致しない候補を落とします。使える演算子は `=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)` で、カンマで区切った複数の条件は AND で結ばれます。
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors filter=category:tools
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=vectors filter=category:tools
 ```
 
 ```text
@@ -193,7 +193,7 @@ gasket 8000.0000\r\n
 `min_score=` のほうは、スコアを付けたあとで下位を切り落とします。
 
 ```bash
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=vectors min_score=0.5
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=vectors min_score=0.5
 ```
 
 ```text
@@ -202,7 +202,7 @@ gasket 8000.0000\r\n
 2) gasket (score: 0.9954)
 ```
 
-閾値が指す尺度はモードごとに違います。`using=vectors` ではコサイン類似度、`using=fusion` では正規化した統合値（片側にしか候補がないときはその側の尺度そのまま）、`using=events` では生の共起の累積和です。
+閾値が指す尺度はモードごとに違います。`mode=vectors` ではコサイン類似度、`mode=fusion` では正規化した統合値（片側にしか候補がないときはその側の尺度そのまま）、`mode=events` では生の共起の累積和です。
 
 ## サーバーの状態を見る
 
@@ -309,6 +309,6 @@ file_size: 1065
 END
 ```
 
-同じ設定でサーバーを起動し直すと、これが読み込まれます。ログに `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp` が出て、`SIM widget 10 using=events` は再起動前と同じ答えを返します。自動スナップショット（`snapshot.interval_sec`）、先行書き込みログ、再起動時に何が再生されるかは [永続化](./persistence.md) で扱います。
+同じ設定でサーバーを起動し直すと、これが読み込まれます。ログに `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp` が出て、`SIM widget 10 mode=events` は再起動前と同じ答えを返します。自動スナップショット（`snapshot.interval_sec`）、先行書き込みログ、再起動時に何が再生されるかは [永続化](./persistence.md) で扱います。
 
 同じコマンドは `api.http.enable` を有効にすれば HTTP でも使えます（[HTTP API](./http-api.md)）。C と C++ からはクライアントライブラリを使います（[クライアントライブラリ](./client-library.md)）。

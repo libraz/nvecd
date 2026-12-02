@@ -209,7 +209,7 @@ The weighting is computed per pair from the two timestamps alone, and the floor 
 `1e-6` keeps a widely separated pair from vanishing into exactly zero. The default
 half-life is 86400 seconds.
 
-`SIM ... using=events` returns the neighbours of the queried item sorted by this
+`SIM ... mode=events` returns the neighbours of the queried item sorted by this
 score, descending, with non-positive scores excluded. An item the index does not
 know is not an error in this mode: the answer is an empty result.
 
@@ -222,8 +222,8 @@ context it appears in. `events_norm=popularity` divides each edge by the
 popularity of both of its items:
 
 ```bash
-SIM item42 10 using=events events_norm=popularity
-REC u_alice 10 using=events events_norm=popularity
+SIM item42 10 mode=events events_norm=popularity
+REC u_alice 10 mode=events events_norm=popularity
 ```
 
 ```text
@@ -239,8 +239,8 @@ with ties broken by ascending item ID, and the `top_k` boundary is drawn on the
 same float.
 
 `events_norm=none`, the default, returns the raw sums. The option is accepted on
-`SIM` and `REC` and has no effect in `using=vectors`, as `adaptive=` is. `SIMV`
-and `TOP` reject it. In `using=fusion` it changes the event list before the
+`SIM` and `REC` and has no effect in `mode=vectors`, as `adaptive=` is. `SIMV`
+and `TOP` reject it. In `mode=fusion` it changes the event list before the
 fusion step, so it applies under both fusion methods.
 
 A hub `H` that appears in 50 contexts and shares 3 of them with `item42`, against

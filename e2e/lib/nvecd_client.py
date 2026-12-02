@@ -156,7 +156,7 @@ def _search_options(
     if events_norm is not None:
         parts.append(f"events_norm={events_norm}")
     if fusion is not None:
-        parts.append(f"fusion={fusion}")
+        parts.append(f"fusion_method={fusion}")
     return "".join(f" {part}" for part in parts)
 
 
@@ -337,7 +337,7 @@ class NvecdClient:
         fusion: str | None = None,
     ) -> str | None:
         options = _search_options(filter_expr, exclude, diversify, explain, events_norm, fusion)
-        return self.tcp_command(f"SIM {item} {top_k} using={mode}{options}")
+        return self.tcp_command(f"SIM {item} {top_k} mode={mode}{options}")
 
     def simv(
         self,
@@ -367,11 +367,11 @@ class NvecdClient:
         explore: tuple[float, float] | None = None,
     ) -> str | None:
         """REC; ``explore`` is ``(ratio, max_popularity)``, sent as ``explore=<ratio>:<max>``."""
-        command = f"REC {ctx} {top_k} using={mode}" + _search_options(
+        command = f"REC {ctx} {top_k} mode={mode}" + _search_options(
             filter_expr, exclude, diversify, explain, events_norm, fusion
         )
         if seeds is not None:
-            command += f" seeds={seeds}"
+            command += f" max_seeds={seeds}"
         if exclude_seen is not None:
             command += f" exclude_seen={_on_off(exclude_seen)}"
         if explore is not None:

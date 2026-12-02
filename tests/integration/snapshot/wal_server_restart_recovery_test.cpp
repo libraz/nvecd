@@ -27,6 +27,7 @@
 #include "events/event_store.h"
 #include "server/nvecd_server.h"
 #include "storage/snapshot_format_v1.h"
+#include "storage/wal.h"
 #include "vectors/vector_store.h"
 
 namespace fs = std::filesystem;
@@ -80,7 +81,7 @@ class TcpClient {
 };
 
 /**
- * @brief Parse the score of @p neighbor_id from a "SIM ... using=events" reply.
+ * @brief Parse the score of @p neighbor_id from a "SIM ... mode=events" reply.
  *
  * The reply is "OK RESULTS N\r\n<id> <score>\r\n...". Returns -1.0 if the
  * neighbor is absent.
@@ -166,11 +167,10 @@ TEST(WalServerRestartRecovery, SnapshotPlusWalTailRecoveredOnRestart) {
       ASSERT_EQ(client.SendCommand("VECSET item_b 0 1").find("OK"), 0U);
       ASSERT_EQ(client.SendCommand("METASET item_a status:active").find("OK"), 0U);
 
-      pre_snapshot_score = ParseEventScore(client.SendCommand("SIM item_a 10 using=events"), "item_b");
+      pre_snapshot_score = ParseEventScore(client.SendCommand("SIM item_a 10 mode=events"), "item_b");
       ASSERT_GT(pre_snapshot_score, 0.0F);
 
-      // The last record at or below the checkpoint is not idempotent: replaying
-      // it again would find nothing to delete and count a skipped record.
+      // item_d is gone at the checkpoint and must stay gone after recovery.
       ASSERT_EQ(client.SendCommand("VECSET item_d 1 1").find("OK"), 0U);
       ASSERT_EQ(client.SendCommand("VECDEL item_d").find("OK"), 0U);
 
@@ -181,7 +181,7 @@ TEST(WalServerRestartRecovery, SnapshotPlusWalTailRecoveredOnRestart) {
       ASSERT_EQ(client.SendCommand("EVENT ctx2 ADD item_a 70").find("OK"), 0U);
       ASSERT_EQ(client.SendCommand("EVENT ctx2 ADD item_c 60").find("OK"), 0U);
       ASSERT_EQ(client.SendCommand("VECSET item_c 0 1").find("OK"), 0U);
-      post_snapshot_score = ParseEventScore(client.SendCommand("SIM item_a 10 using=events"), "item_c");
+      post_snapshot_score = ParseEventScore(client.SendCommand("SIM item_a 10 mode=events"), "item_c");
       ASSERT_GT(post_snapshot_score, 0.0F);
     }
 
@@ -217,26 +217,26 @@ TEST(WalServerRestartRecovery, SnapshotPlusWalTailRecoveredOnRestart) {
       // returns the query id itself, so metadata recovery is verified by querying a
       // different item and applying the recovered status:active filter, which keeps
       // only item_a.
-      EXPECT_NE(client.SendCommand("SIM item_b 10 using=vectors").find("OK"), std::string::npos);
-      std::string filtered = client.SendCommand("SIM item_b 10 using=vectors filter=status:active");
+      EXPECT_NE(client.SendCommand("SIM item_b 10 mode=vectors").find("OK"), std::string::npos);
+      std::string filtered = client.SendCommand("SIM item_b 10 mode=vectors filter=status:active");
       EXPECT_NE(filtered.find("OK"), std::string::npos);
       EXPECT_NE(filtered.find("item_a"), std::string::npos);
 
       // Post-snapshot state recovered from the WAL tail.
-      std::string sim_c = client.SendCommand("SIM item_c 10 using=vectors");
+      std::string sim_c = client.SendCommand("SIM item_c 10 mode=vectors");
       EXPECT_NE(sim_c.find("OK"), std::string::npos);
-      EXPECT_FLOAT_EQ(ParseEventScore(client.SendCommand("SIM item_a 10 using=events"), "item_c"), post_snapshot_score);
+      EXPECT_FLOAT_EQ(ParseEventScore(client.SendCommand("SIM item_a 10 mode=events"), "item_c"), post_snapshot_score);
 
       // CRITICAL: the pre-snapshot co-occurrence score is single-counted. The
       // snapshot contributed it once; replay started at checkpoint + 1, so the
       // pre-snapshot events were not re-applied.
-      float recovered_score = ParseEventScore(client.SendCommand("SIM item_a 10 using=events"), "item_b");
+      float recovered_score = ParseEventScore(client.SendCommand("SIM item_a 10 mode=events"), "item_b");
       EXPECT_FLOAT_EQ(recovered_score, pre_snapshot_score);
 
       // Every record at or below the checkpoint was applied zero times.
       const std::string info = client.SendCommand("INFO");
       EXPECT_NE(info.find("wal_replay_records_skipped: 0"), std::string::npos) << info;
-      EXPECT_EQ(client.SendCommand("SIM item_d 10 using=vectors").find("OK"), std::string::npos);
+      EXPECT_EQ(client.SendCommand("SIM item_d 10 mode=vectors"), "OK RESULTS 0\r\n");
     }
 
     server.Stop();
@@ -299,6 +299,37 @@ TEST(WalServerRestartRecovery, WritesAfterIdleRestartAndSnapshotSurviveTheNextRe
   EXPECT_NE(recovered[0].find("before"), std::string::npos) << recovered[0];
   EXPECT_NE(recovered[0].find("after"), std::string::npos) << recovered[0];
   EXPECT_NE(recovered[1].find("vector_count: 2"), std::string::npos) << recovered[1];
+
+  fs::remove_all(root);
+}
+
+TEST(WalServerRestartRecovery, LoggedVecdelOfAbsentVectorRecoversWithoutAGapReport) {
+  const auto root = MakeRoot("nvecd_wal_absent_vecdel");
+  auto config = MakeConfig((root / "snapshots").string(), (root / "wal").string());
+  config.wal.include_vectors = false;
+
+  // The vector body never reaches the log, only the delete of it does.
+  auto first = RunLifetime(config, {"VECSET gone 1 0", "VECDEL gone"});
+  ASSERT_EQ(first.size(), 2U);
+  ASSERT_EQ(first[0], "OK VECSET\r\n");
+  ASSERT_EQ(first[1], "OK VECDEL\r\n");
+
+  {
+    storage::WriteAheadLog wal;
+    storage::WriteAheadLog::Config wal_config;
+    wal_config.directory = (root / "wal").string();
+    ASSERT_TRUE(wal.Open(wal_config).has_value());
+    // The lifetime's maintenance record and the VECDEL; the VECSET is not logged.
+    ASSERT_EQ(wal.CurrentSequence(), 2U);
+    wal.Close();
+  }
+
+  auto recovered = RunLifetime(config, {"INFO", "SIMV 10 1 0", "VECDEL gone"});
+  ASSERT_EQ(recovered.size(), 3U) << "restart over a VECDEL of an absent vector failed";
+  EXPECT_NE(recovered[0].find("wal_replay_records_skipped: 0"), std::string::npos) << recovered[0];
+  EXPECT_NE(recovered[0].find("vector_count: 0"), std::string::npos) << recovered[0];
+  EXPECT_EQ(recovered[1], "OK RESULTS 0\r\n");
+  EXPECT_EQ(recovered[2], "OK VECDEL\r\n");
 
   fs::remove_all(root);
 }

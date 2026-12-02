@@ -416,7 +416,8 @@ TEST_F(HttpServerTest, VecdelKeepsMetadata) {
 
   auto missing = client_->Delete("/vecset", R"({"id":"delete_me"})", "application/json");
   ASSERT_TRUE(missing);
-  EXPECT_EQ(missing->status, 404);
+  EXPECT_EQ(missing->status, 200);
+  EXPECT_EQ(json::parse(missing->body)["status"], "ok");
 }
 
 TEST_F(HttpServerTest, WritesToADeletedItemReturn410) {
@@ -489,6 +490,7 @@ TEST_F(HttpServerTest, Simv) {
 
   auto body = json::parse(res->body);
   EXPECT_EQ(body["status"], "ok");
+  EXPECT_EQ(body["mode"], "vectors");
   EXPECT_TRUE(body.contains("results"));
   EXPECT_GT(body["count"], 0);
   EXPECT_EQ(body["dimension"], 4);
@@ -578,7 +580,7 @@ TEST_F(HttpServerTest, SimvWithMetadataFilterAndMinScore) {
   EXPECT_EQ(body["results"][0]["id"], "draft_item");
 }
 
-TEST_F(HttpServerTest, SimNotFound) {
+TEST_F(HttpServerTest, SimUnknownIdIsEmpty) {
   json req_body;
   req_body["id"] = "nonexistent";
   req_body["top_k"] = 5;
@@ -586,7 +588,10 @@ TEST_F(HttpServerTest, SimNotFound) {
 
   auto res = client_->Post("/sim", req_body.dump(), "application/json");
   ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 404);
+  ASSERT_EQ(res->status, 200) << res->body;
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body["count"], 0);
+  EXPECT_TRUE(body["results"].empty());
 }
 
 TEST_F(HttpServerTest, SimAndSimvRejectWrongOptionalFieldTypesWithBadRequest) {
@@ -1292,7 +1297,7 @@ TEST_F(HttpServerTest, TcpAndHttpResolveTheSameQueryToOneCacheEntry) {
   server::RequestDispatcher dispatcher(handler_ctx_);
   server::ConnectionContext conn;
 
-  ASSERT_EQ(dispatcher.Dispatch("SIM self 3 using=vectors\r\n", conn).rfind("OK RESULTS", 0), 0U);
+  ASSERT_EQ(dispatcher.Dispatch("SIM self 3 mode=vectors\r\n", conn).rfind("OK RESULTS", 0), 0U);
   const auto sim_hits = cache_->GetStatistics().cache_hits;
   json sim = {{"id", "self"}, {"top_k", 3}, {"mode", "vectors"}};
   auto sim_res = client_->Post("/sim", sim.dump(), "application/json");
@@ -1799,7 +1804,7 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
   EXPECT_EQ(rec_body["status"], "ok");
   EXPECT_EQ(rec_body["mode"], "events");
   EXPECT_EQ(rec_body["count"], rec_body["results"].size());
-  const auto tcp_rec = TcpRows(dispatcher.Dispatch("REC u 5 using=events\r\n", conn));
+  const auto tcp_rec = TcpRows(dispatcher.Dispatch("REC u 5 mode=events\r\n", conn));
   ASSERT_TRUE(tcp_rec.has_value());
   ASSERT_FALSE(tcp_rec->empty());
   ExpectSameRows(tcp_rec, HttpRows(rec_body), "REC");
@@ -1808,7 +1813,7 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
       client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"events","exclude":["x_a"]})", "application/json");
   ASSERT_TRUE(rec_excl);
   ASSERT_EQ(rec_excl->status, 200) << rec_excl->body;
-  ExpectSameRows(TcpRows(dispatcher.Dispatch("REC u 5 using=events exclude=x_a\r\n", conn)),
+  ExpectSameRows(TcpRows(dispatcher.Dispatch("REC u 5 mode=events exclude=x_a\r\n", conn)),
                  HttpRows(json::parse(rec_excl->body)), "REC exclude");
 
   auto top = client_->Post("/top", R"({"top_k":3})", "application/json");
@@ -1842,7 +1847,7 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
   ASSERT_TRUE(after);
   ASSERT_EQ(after->status, 200);
   const auto http_after = HttpRows(json::parse(after->body));
-  ExpectSameRows(TcpRows(dispatcher.Dispatch("REC u 5 using=events\r\n", conn)), http_after, "REC after ITEMDEL");
+  ExpectSameRows(TcpRows(dispatcher.Dispatch("REC u 5 mode=events\r\n", conn)), http_after, "REC after ITEMDEL");
   for (const auto& row : http_after) {
     EXPECT_NE(row.id, "x_a");
   }
@@ -1873,18 +1878,18 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
        "/sim",
        {{"id", "item"}, {"top_k", 5}, {"events_norm", "Popularity"}},
        "Invalid events_norm value: Popularity (must be none or popularity)"},
-      {"SIM item 5 fusion=RRF",
+      {"SIM item 5 fusion_method=RRF",
        "/sim",
-       {{"id", "item"}, {"top_k", 5}, {"fusion", "RRF"}},
-       "Invalid fusion value: RRF (must be linear or rrf)"},
+       {{"id", "item"}, {"top_k", 5}, {"fusion_method", "RRF"}},
+       "Invalid fusion_method value: RRF (must be linear or rrf)"},
       {"REC u 5 events_norm=",
        "/rec",
        {{"ctx", "u"}, {"top_k", 5}, {"events_norm", ""}},
        "Invalid events_norm value:  (must be none or popularity)"},
-      {"REC u 5 fusion=on",
+      {"REC u 5 fusion_method=on",
        "/rec",
-       {{"ctx", "u"}, {"top_k", 5}, {"fusion", "on"}},
-       "Invalid fusion value: on (must be linear or rrf)"},
+       {{"ctx", "u"}, {"top_k", 5}, {"fusion_method", "on"}},
+       "Invalid fusion_method value: on (must be linear or rrf)"},
       {"REC u 5 explore=1.5:5",
        "/rec",
        {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 1.5}, {"max_popularity", 5}}}},
@@ -1905,10 +1910,10 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
        "/rec",
        {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 0.1}, {"max_popularity", 1e39}}}},
        "explore max_popularity exceeds the finite float range"},
-      {"REC u 5 fusion=RRF explore=0.1:5",
+      {"REC u 5 fusion_method=RRF explore=0.1:5",
        "/rec",
-       {{"ctx", "u"}, {"top_k", 5}, {"fusion", "RRF"}, {"explore", explore_ok}},
-       "Invalid fusion value: RRF (must be linear or rrf)"},
+       {{"ctx", "u"}, {"top_k", 5}, {"fusion_method", "RRF"}, {"explore", explore_ok}},
+       "Invalid fusion_method value: RRF (must be linear or rrf)"},
   };
   for (const auto& c : cases) {
     EXPECT_EQ(dispatcher.Dispatch(c.tcp + "\r\n", conn), "ERROR ARG " + c.message + "\r\n") << c.tcp;
@@ -1920,13 +1925,16 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
   }
 
   // The accepting side of the same options answers on both surfaces.
-  EXPECT_EQ(dispatcher.Dispatch("REC u 5 events_norm=popularity fusion=rrf explore=0.1:5\r\n", conn),
+  EXPECT_EQ(dispatcher.Dispatch("REC u 5 events_norm=popularity fusion_method=rrf explore=0.1:5\r\n", conn),
             "OK RESULTS 0\r\n# EXPLORE 0\r\n");
-  auto ok = client_->Post(
-      "/rec",
-      json({{"ctx", "u"}, {"top_k", 5}, {"events_norm", "popularity"}, {"fusion", "rrf"}, {"explore", explore_ok}})
-          .dump(),
-      "application/json");
+  auto ok = client_->Post("/rec",
+                          json({{"ctx", "u"},
+                                {"top_k", 5},
+                                {"events_norm", "popularity"},
+                                {"fusion_method", "rrf"},
+                                {"explore", explore_ok}})
+                              .dump(),
+                          "application/json");
   ASSERT_TRUE(ok);
   EXPECT_EQ(ok->status, 200) << ok->body;
 }
@@ -2009,8 +2017,8 @@ TEST_F(HttpServerTest, TcpAndHttpResolveTheSameRankingQueryToOneCacheEntry) {
     // The context an edge-changing EVENT joins.
     ASSERT_EQ(dispatcher.Dispatch("EVENT " + prefix + "e ADD " + prefix + "y 10\r\n", conn), "OK EVENT\r\n");
 
-    const std::string tcp =
-        "SIM " + query + " 2 using=" + row.mode + " events_norm=" + row.events_norm + " fusion=" + row.fusion + "\r\n";
+    const std::string tcp = "SIM " + query + " 2 mode=" + row.mode + " events_norm=" + row.events_norm +
+                            " fusion_method=" + row.fusion + "\r\n";
     const auto entries_before = cache_->GetStatistics().current_entries;
     const auto warm = TcpRows(dispatcher.Dispatch(tcp, conn));
     ASSERT_TRUE(warm.has_value()) << row.name;
@@ -2037,8 +2045,11 @@ TEST_F(HttpServerTest, TcpAndHttpResolveTheSameRankingQueryToOneCacheEntry) {
 
     const auto hits_before = cache_->GetStatistics().cache_hits;
     if (row.other_surface) {
-      const json body = {
-          {"id", query}, {"top_k", 2}, {"mode", row.mode}, {"events_norm", row.events_norm}, {"fusion", row.fusion}};
+      const json body = {{"id", query},
+                         {"top_k", 2},
+                         {"mode", row.mode},
+                         {"events_norm", row.events_norm},
+                         {"fusion_method", row.fusion}};
       auto res = client_->Post("/sim", body.dump(), "application/json");
       ASSERT_TRUE(res) << row.name;
       ASSERT_EQ(res->status, 200) << row.name << " " << res->body;
@@ -2090,27 +2101,28 @@ TEST_F(HttpServerTest, ExploreFieldRules) {
   expect_400("/rec", rec_with("explore", R"({"ratio":0,"max_popularity":1e39})"),
              "explore max_popularity exceeds the finite float range");
 
-  // events_norm and fusion take strings only; a string outside the set gets the value message.
+  // events_norm and fusion_method take strings only; a string outside the set gets the value message.
   for (const char* value : {"null", "0", "true", R"(["popularity"])"}) {
     expect_400("/rec", rec_with("events_norm", value), "Field 'events_norm' must be a string");
     expect_400("/sim", std::string(R"({"id":"item","events_norm":)") + value + "}",
                "Field 'events_norm' must be a string");
   }
   for (const char* value : {"null", "1", "false", R"(["rrf"])"}) {
-    expect_400("/rec", rec_with("fusion", value), "Field 'fusion' must be a string");
-    expect_400("/sim", std::string(R"({"id":"item","fusion":)") + value + "}", "Field 'fusion' must be a string");
+    expect_400("/rec", rec_with("fusion_method", value), "Field 'fusion_method' must be a string");
+    expect_400("/sim", std::string(R"({"id":"item","fusion_method":)") + value + "}",
+               "Field 'fusion_method' must be a string");
   }
   expect_400("/sim", R"({"id":"item","events_norm":"p"})", "Invalid events_norm value: p (must be none or popularity)");
-  expect_400("/sim", R"({"id":"item","fusion":""})", "Invalid fusion value:  (must be linear or rrf)");
+  expect_400("/sim", R"({"id":"item","fusion_method":""})", "Invalid fusion_method value:  (must be linear or rrf)");
 
   // Routes that do not take the fields refuse them by name.
   expect_400("/sim", R"({"id":"item","explore":{"ratio":0.1,"max_popularity":5}})", "Invalid SIM option: explore");
   expect_400("/simv", R"({"vector":[1,0,0,0],"events_norm":"popularity"})", "Invalid SIMV option: events_norm");
-  expect_400("/simv", R"({"vector":[1,0,0,0],"fusion":"rrf"})", "Invalid SIMV option: fusion");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"fusion_method":"rrf"})", "Invalid SIMV option: fusion_method");
   expect_400("/simv", R"({"vector":[1,0,0,0],"explore":{"ratio":0.1,"max_popularity":5}})",
              "Invalid SIMV option: explore");
   expect_400("/top", R"({"top_k":3,"events_norm":"popularity"})", "Invalid TOP option: events_norm");
-  expect_400("/top", R"({"top_k":3,"fusion":"rrf"})", "Invalid TOP option: fusion");
+  expect_400("/top", R"({"top_k":3,"fusion_method":"rrf"})", "Invalid TOP option: fusion_method");
   expect_400("/top", R"({"top_k":3,"explore":{"ratio":0.1,"max_popularity":5}})", "Invalid TOP option: explore");
 
   // Accepted values: 0 and -0 reserve no slot, and the answer carries "explored" exactly when asked.
@@ -2740,11 +2752,11 @@ TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
   };
   const uint32_t max_top_k = config_->similarity.max_top_k;
 
-  expect_400("/rec", with(rec, "seeds", 0), server::ValidateSeeds(0).error().message());
+  expect_400("/rec", with(rec, "max_seeds", 0), server::ValidateSeeds(0).error().message());
   const int too_many_seeds = utils::kMaxRecSeeds + 1;
-  expect_400("/rec", with(rec, "seeds", too_many_seeds), server::ValidateSeeds(too_many_seeds).error().message());
-  expect_400("/rec", with(rec, "seeds", 1.5), server::ParseSeeds("1.5").error().message());
-  expect_400("/rec", with(rec, "seeds", "x"), "Field 'seeds' must be an integer");
+  expect_400("/rec", with(rec, "max_seeds", too_many_seeds), server::ValidateSeeds(too_many_seeds).error().message());
+  expect_400("/rec", with(rec, "max_seeds", 1.5), server::ParseSeeds("1.5").error().message());
+  expect_400("/rec", with(rec, "max_seeds", "x"), "Field 'max_seeds' must be an integer");
 
   expect_400("/rec", with(rec, "exclude", json::array({""})), server::ValidateExcludeIds({""}).error().message());
   std::vector<std::string> many;
@@ -2783,12 +2795,15 @@ TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
   expect_400("/top", json{{"top_k", 3}, {"min_score", 0.5}}, "Invalid TOP option: min_score");
   expect_400("/top", json{{"top_k", 3}, {"mode", "events"}}, "Invalid TOP option: mode");
   expect_400("/top", json{{"top_k", 3}, {"adaptive", true}}, "Invalid TOP option: adaptive");
-  expect_400("/top", json{{"top_k", 3}, {"seeds", 2}}, "Invalid TOP option: seeds");
+  expect_400("/top", json{{"top_k", 3}, {"max_seeds", 2}}, "Invalid TOP option: max_seeds");
   expect_400("/top", json{{"top_k", 3}, {"explain", true}}, "explain option is not supported");
   expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"explain", true}}, "explain option is not supported");
   expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"exclude_seen", true}},
              "Invalid SIMV option: exclude_seen");
-  expect_400("/sim", json{{"id", "item"}, {"seeds", 2}}, "Invalid SIM option: seeds");
+  expect_400("/sim", json{{"id", "item"}, {"max_seeds", 2}}, "Invalid SIM option: max_seeds");
+  expect_400("/sim", json{{"id", "item"}, {"fusion", "rrf"}}, "Invalid SIM option: fusion");
+  expect_400("/rec", with(rec, "seeds", 2), "Invalid REC option: seeds");
+  expect_400("/rec", with(rec, "fusion", "rrf"), "Invalid REC option: fusion");
   expect_400("/sim", json{{"id", "item"}, {"explain", "yes"}}, "Field 'explain' must be a boolean");
 }
 
@@ -2840,7 +2855,7 @@ TEST_F(HttpServerTest, MidpointScoresRenderTheSameDigitsOnTcpAndHttp) {
   ASSERT_TRUE(co_index_->SetScore("query", "n2", 0.03125F).has_value());
   server::RequestDispatcher dispatcher(handler_ctx_);
   server::ConnectionContext conn;
-  const std::string tcp = dispatcher.Dispatch("SIM query 2 using=events\r\n", conn);
+  const std::string tcp = dispatcher.Dispatch("SIM query 2 mode=events\r\n", conn);
   EXPECT_NE(tcp.find("\r\nn1 0.1562\r\n"), std::string::npos) << tcp;
   EXPECT_NE(tcp.find("\r\nn2 0.0312\r\n"), std::string::npos) << tcp;
 
@@ -2870,11 +2885,11 @@ TEST_F(HttpServerTest, ExplainObjectOmitsAbsentComponents) {
   EXPECT_TRUE(HasNoNull(sim_body)) << sim->body;
   const auto& sim_explain = sim_body["results"][0]["explain"];
   EXPECT_TRUE(sim_explain.contains("event_score"));
-  EXPECT_TRUE(sim_explain.contains("event_norm"));
+  EXPECT_TRUE(sim_explain.contains("event_score_normalized"));
   EXPECT_TRUE(sim_explain.contains("event_weight"));
   EXPECT_TRUE(sim_explain.contains("vector_weight"));
   EXPECT_FALSE(sim_explain.contains("vector_score"));
-  EXPECT_FALSE(sim_explain.contains("vector_norm"));
+  EXPECT_FALSE(sim_explain.contains("vector_score_normalized"));
   EXPECT_FALSE(sim_explain.contains("seeds"));
 
   auto rec = client_->Post("/rec", R"({"ctx":"u","top_k":5,"mode":"events","explain":true})", "application/json");

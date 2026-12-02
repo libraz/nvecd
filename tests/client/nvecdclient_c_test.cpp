@@ -196,7 +196,7 @@ TEST_F(NvecdClientCTest, VecdelCommand) {
   float vector[] = {0.1F, 0.2F, 0.3F};  // NOLINT
   ASSERT_EQ(nvecdclient_vecset(client, "delete_me", vector, 3), 0);
   EXPECT_EQ(nvecdclient_vecdel(client, "delete_me"), 0) << nvecdclient_get_last_error(client);
-  EXPECT_EQ(nvecdclient_vecdel(client, "delete_me"), -1);
+  EXPECT_EQ(nvecdclient_vecdel(client, "delete_me"), 0) << nvecdclient_get_last_error(client);
 
   nvecdclient_destroy(client);
 }
@@ -814,12 +814,13 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   EXPECT_FLOAT_EQ(top_response->results[0].score, 12.5F);
   EXPECT_EQ(top_response->explain, nullptr);
 
-  EXPECT_EQ(server.Commands(), (std::vector<std::string>{
-                                   "ITEMDEL obsolete-item\r\n",
-                                   "REC reader 3 using=events adaptive=off filter=category:books min_score=0.125 "
-                                   "seeds=3 exclude_seen=off exclude=seen|blocked diversify=category:2 explain=on\r\n",
-                                   "TOP 1 filter=active:true exclude=hidden diversify=topic:1\r\n",
-                               }));
+  EXPECT_EQ(server.Commands(),
+            (std::vector<std::string>{
+                "ITEMDEL obsolete-item\r\n",
+                "REC reader 3 mode=events adaptive=off filter=category:books min_score=0.125 "
+                "max_seeds=3 exclude_seen=off exclude=seen|blocked diversify=category:2 explain=on\r\n",
+                "TOP 1 filter=active:true exclude=hidden diversify=topic:1\r\n",
+            }));
 }
 
 TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
@@ -883,9 +884,9 @@ TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
 
   EXPECT_EQ(server.Commands(),
             (std::vector<std::string>{
-                "REC reader 3 using=fusion seeds=2 explore=0.5:3 events_norm=popularity fusion=rrf\r\n",
-                "REC nobody 3 using=fusion seeds=2 explore=0.5:3 events_norm=popularity fusion=rrf\r\n",
-                "REC reader 3 using=fusion\r\n",
+                "REC reader 3 mode=fusion max_seeds=2 explore=0.5:3 events_norm=popularity fusion_method=rrf\r\n",
+                "REC nobody 3 mode=fusion max_seeds=2 explore=0.5:3 events_norm=popularity fusion_method=rrf\r\n",
+                "REC reader 3 mode=fusion\r\n",
             }));
 }
 

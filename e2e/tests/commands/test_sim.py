@@ -35,14 +35,10 @@ class TestSim:
         assert "sim_a" not in ids
         assert ids.index("sim_b") < ids.index("sim_c")
 
-    def test_sim_events_unknown_id_is_empty(self, nvecd):
-        resp = nvecd.sim("nonexistent_item_xyz", 10, mode="events")
-        assert resp == "OK RESULTS 0"
-
-    @pytest.mark.parametrize("mode", ["vectors", "fusion"])
-    def test_sim_unknown_id_is_an_error(self, nvecd, mode):
+    @pytest.mark.parametrize("mode", ["events", "vectors", "fusion"])
+    def test_sim_unknown_id_is_empty(self, nvecd, mode):
         resp = nvecd.sim("nonexistent_item_xyz", 10, mode=mode)
-        assert_error(resp, "NOTFOUND", "Query vector not found: nonexistent_item_xyz")
+        assert resp == "OK RESULTS 0"
 
     def test_sim_exclude_drops_named_ids(self, nvecd):
         assert result_ids(nvecd.sim("sim_a", 10, mode="events", exclude=["sim_b"])) == ["sim_c"]
@@ -56,9 +52,9 @@ class TestSim:
 
     def test_sim_explain_off_and_last_value_wins(self, nvecd):
         assert "# EXPLAIN" not in nvecd.tcp_command(
-            "SIM sim_a 10 using=events explain=on explain=off"
+            "SIM sim_a 10 mode=events explain=on explain=off"
         )
-        assert "# EXPLAIN" in nvecd.tcp_command("SIM sim_a 10 using=events explain=off explain=on")
+        assert "# EXPLAIN" in nvecd.tcp_command("SIM sim_a 10 mode=events explain=off explain=on")
 
     def test_sim_rejects_a_bad_explain_value(self, nvecd):
         assert_error(
@@ -103,7 +99,11 @@ class TestSim:
                 "Popularity",
                 "Invalid events_norm value: Popularity (must be none or popularity)",
             ),
-            ("fusion", "RRF", "Invalid fusion value: RRF (must be linear or rrf)"),
+            (
+                "fusion_method",
+                "RRF",
+                "Invalid fusion_method value: RRF (must be linear or rrf)",
+            ),
         ):
             assert_error(nvecd.tcp_command(f"SIM sim_a 10 {field}={value}"), "ARG", message)
             status, payload = nvecd_http.sim("sim_a", 10, **{field: value})

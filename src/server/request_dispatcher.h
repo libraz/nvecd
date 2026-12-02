@@ -223,11 +223,9 @@ class RequestDispatcher {
    * continuing past it would substitute silent state divergence for a visible
    * startup failure.
    *
-   * The exceptions are the records IsIntendedReplayGap() classifies: one whose
-   * subject this configuration cannot restore (a kVectorNotFound on a replayed
-   * VECDEL or METASET, which a log written under `wal.include_vectors: false`
-   * necessarily produces), and one that validation added after it was logged
-   * now rejects. Skipping only those keeps such a server startable. Every skip
+   * The exceptions are the records IsIntendedReplayGap() classifies: one that
+   * validation added after it was logged now rejects. Skipping only those keeps
+   * such a server startable. Every skip
    * is logged with a running total, which INFO also reports.
    *
    * @param record WAL record produced by WriteAheadLog::Replay

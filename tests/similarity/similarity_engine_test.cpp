@@ -260,10 +260,10 @@ TEST_F(SimilarityEngineTest, SearchByIdEvents_InvalidTopK) {
 // Vectors-based Search Tests
 // ============================================================================
 
-TEST_F(SimilarityEngineTest, SearchByIdVectors_NotFound) {
+TEST_F(SimilarityEngineTest, SearchByIdVectors_UnknownIdIsEmpty) {
   auto results = engine_->SearchByIdVectors("nonexistent", 10);
-  ASSERT_FALSE(results.has_value());
-  EXPECT_EQ(results.error().code(), utils::ErrorCode::kVectorNotFound);
+  ASSERT_TRUE(results.has_value()) << results.error().message();
+  EXPECT_TRUE(results->results.empty());
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdVectors_WithVectors) {
@@ -308,8 +308,8 @@ TEST_F(SimilarityEngineTest, SearchByIdVectors_SortedByScore) {
 
 TEST_F(SimilarityEngineTest, SearchByIdFusion_BothEmpty) {
   auto results = engine_->SearchByIdFusion("item1", 10);
-  ASSERT_FALSE(results.has_value());
-  EXPECT_EQ(results.error().code(), utils::ErrorCode::kVectorNotFound);
+  ASSERT_TRUE(results.has_value()) << results.error().message();
+  EXPECT_TRUE(results->results.empty());
 }
 
 TEST_F(SimilarityEngineTest, SearchByIdFusion_OnlyEvents) {

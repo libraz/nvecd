@@ -26,7 +26,7 @@ An in-memory search engine that keeps two signals about the same items: the vect
 ./build/bin/nvecd-cli -p 11017 EVENT bob   ADD widget 100
 ./build/bin/nvecd-cli -p 11017 EVENT bob   ADD flange 95
 
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=events
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=events
 # (2 results)
 # 1) flange (score: 9500)
 # 2) gasket (score: 8000)
@@ -35,7 +35,7 @@ An in-memory search engine that keeps two signals about the same items: the vect
 ./build/bin/nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
 ./build/bin/nvecd-cli -p 11017 VECSET gasket 0.15 0.18 0.32 0.41
 
-./build/bin/nvecd-cli -p 11017 SIM widget 10 using=fusion
+./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion
 # (2 results)
 # 1) gasket (score: 0.5972)
 # 2) flange (score: 0.4)
@@ -48,7 +48,7 @@ An in-memory search engine that keeps two signals about the same items: the vect
 
 A co-occurrence score is the sum, over contexts, of the product of the paired item scores — `flange` scores 9500 because one context held it alongside `widget` at 95 and 100. It is a raw sum, not a similarity in `[0, 1]`. Fusion normalizes each side before blending, which is why the third query reorders the first one's answer: `gasket` gains a vector and overtakes the vectorless `flange`.
 
-Co-occurrence works from the first event, with no embedding model and no training step. Vectors are optional and can be added later. When both are present, `using=fusion` blends them, and the blend can follow each item's data density instead of a fixed weight, so a new item is ranked mostly by its vector and a well-observed one mostly by its behaviour.
+Co-occurrence works from the first event, with no embedding model and no training step. Vectors are optional and can be added later. When both are present, `mode=fusion` blends them, and the blend can follow each item's data density instead of a fixed weight, so a new item is ranked mostly by its vector and a well-observed one mostly by its behaviour.
 
 Events carry a timestamp and decay, so associations age out on their own. Results can be narrowed by item metadata, capped per metadata value, and cut off below a score. `REC` recommends from a user's recent events, `TOP` ranks items by popularity, `CTXGET` reads what a context holds, `CTXDEL` forgets a context and takes its contribution back out, and `ITEMDEL` removes an item from every store for good.
 
