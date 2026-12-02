@@ -184,6 +184,25 @@ class RawClient {
     return reply;
   }
 
+  /// Send @p data, then read until the peer closes; empty plus timed_out when the receive timeout passes first.
+  std::string SendAndReceiveUntilClose(const std::string& data, bool& timed_out) {
+    timed_out = false;
+    if (send(fd_, data.data(), data.size(), 0) != static_cast<ssize_t>(data.size())) {
+      return {};
+    }
+    std::string reply;
+    std::array<char, 4096> buffer{};
+    while (true) {
+      const ssize_t received = recv(fd_, buffer.data(), buffer.size(), 0);
+      if (received > 0) {
+        reply.append(buffer.data(), static_cast<size_t>(received));
+        continue;
+      }
+      timed_out = received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+      return reply;
+    }
+  }
+
   /// True when the next receive reports EOF or a reset, not data and not a timeout.
   bool SeesClose() {
     char byte = 0;
@@ -362,6 +381,40 @@ TEST_F(ReplicationSupportTest, ProxyCountersAreConsistent) {
   EXPECT_TRUE(WaitUntil([&] { return proxy.ActiveConnections() == 1U; }, kCounterWaitDeadline,
                         "one active connection after a client closes"));
   EXPECT_EQ(proxy.TotalAccepted(), 3U);
+}
+
+TEST_F(ReplicationSupportTest, ProxyDropAfterUpstreamBytesCutsAtTheOffsetThenPartitionsUntilSetUpstream) {
+  EchoUpstream upstream(0);
+  ASSERT_TRUE(upstream.Start());
+  SwitchingProxy proxy;
+  ASSERT_TRUE(proxy.Start());
+  proxy.SetUpstream(kLoopback, upstream.port());
+  proxy.DropAfterUpstreamBytes(10);
+  EXPECT_FALSE(proxy.DropTripped());
+
+  RawClient cut(proxy.port());
+  ASSERT_EQ(cut.RoundTrip("abcdef"), "abcdef");
+  bool timed_out = false;
+  EXPECT_EQ(cut.SendAndReceiveUntilClose("ghijklmn", timed_out), "ghij");
+  EXPECT_FALSE(timed_out);
+  EXPECT_TRUE(proxy.DropTripped());
+  ASSERT_EQ(proxy.UpstreamBytesPerConnection().size(), 1U);
+  EXPECT_EQ(proxy.UpstreamBytesPerConnection()[0], 10U);
+
+  // Partitioned: a new client is closed on accept.
+  {
+    RawClient refused(proxy.port());
+    EXPECT_TRUE(refused.SeesClose());
+  }
+
+  // SetUpstream ends the partition; the cut was one-shot, so the new connection is not cut.
+  proxy.SetUpstream(kLoopback, upstream.port());
+  RawClient after(proxy.port());
+  const std::string large(kLargePayloadBytes, 'y');
+  EXPECT_EQ(after.RoundTrip(large), large);
+  const auto bytes = proxy.UpstreamBytesPerConnection();
+  ASSERT_EQ(bytes.size(), 2U);
+  EXPECT_EQ(bytes[1], kLargePayloadBytes);
 }
 
 // ---- State equivalence ------------------------------------------------------

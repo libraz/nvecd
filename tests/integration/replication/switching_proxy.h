@@ -7,6 +7,8 @@
  * was opened with until either side closes, as behind an L4 load balancer
  * after a VIP move. DropAll() instead closes every live connection at once,
  * as a VIP move that resets established flows does. Both behaviours exist.
+ * DropAfterUpstreamBytes() cuts one connection at an exact byte offset of the
+ * upstream's stream and partitions the proxy until the next SetUpstream().
  */
 
 #pragma once
@@ -28,6 +30,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace nvecd::test {
 
@@ -97,6 +100,37 @@ class SwitchingProxy {
     upstream_port_ = port;
   }
 
+  /**
+   * @brief Arm a one-shot cut at byte @p bytes of an upstream's stream
+   *
+   * Applies to connections accepted from now on. The first of them whose
+   * upstream sends more than @p bytes has exactly @p bytes forwarded to its
+   * client; then both legs close and new clients are closed on accept, as
+   * with no upstream, until SetUpstream() is called. The cut disarms itself.
+   */
+  void DropAfterUpstreamBytes(uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    drop_after_bytes_ = bytes;
+    drop_tripped_ = false;
+  }
+
+  /// Whether an armed cut has closed a connection.
+  bool DropTripped() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return drop_tripped_;
+  }
+
+  /// Bytes each connection has forwarded from its upstream so far, in accept order since Start().
+  std::vector<uint64_t> UpstreamBytesPerConnection() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<uint64_t> bytes;
+    bytes.reserve(upstream_bytes_.size());
+    for (const auto& counter : upstream_bytes_) {
+      bytes.push_back(counter->load());
+    }
+    return bytes;
+  }
+
   /// Close every live client connection and its upstream leg, and wait for their pumps to exit.
   void DropAll() {
     std::list<std::unique_ptr<Connection>> dropped;
@@ -132,6 +166,8 @@ class SwitchingProxy {
   struct Connection {
     int client_fd = -1;
     int upstream_fd = -1;
+    uint64_t drop_after_bytes = 0;  ///< 0 = no cut armed for this connection
+    std::shared_ptr<std::atomic<uint64_t>> upstream_bytes;
     std::thread pump;
     std::atomic<bool> done{false};
   };
@@ -201,7 +237,7 @@ class SwitchingProxy {
   }
 
   /// Forward bytes both ways until either side closes or errors, then shut both legs.
-  static void Pump(Connection* conn) {
+  void Pump(Connection* conn) {
     std::array<char, kPumpBufferBytes> buffer{};
     std::array<pollfd, 2> fds{pollfd{conn->client_fd, POLLIN, 0}, pollfd{conn->upstream_fd, POLLIN, 0}};
     bool open = true;
@@ -220,11 +256,37 @@ class SwitchingProxy {
         if (received < 0 && errno == EINTR) {
           continue;
         }
-        open = received > 0 && SendAll(fds[1 - side].fd, buffer.data(), static_cast<size_t>(received));
+        if (received <= 0) {
+          open = false;
+          break;
+        }
+        size_t forward = static_cast<size_t>(received);
+        bool cut = false;
+        if (fds[side].fd == conn->upstream_fd) {
+          const uint64_t sent_before = conn->upstream_bytes->load();
+          if (conn->drop_after_bytes != 0 && sent_before + forward > conn->drop_after_bytes && ClaimCut()) {
+            forward = static_cast<size_t>(conn->drop_after_bytes - sent_before);
+            cut = true;
+          }
+          conn->upstream_bytes->store(sent_before + forward);
+        }
+        open = SendAll(fds[1 - side].fd, buffer.data(), forward) && !cut;
       }
     }
     ShutdownBoth(*conn);
     conn->done.store(true);
+  }
+
+  /// Take the armed cut for the calling connection and partition the proxy; false when another took it.
+  bool ClaimCut() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (drop_after_bytes_ == 0) {
+      return false;
+    }
+    drop_after_bytes_ = 0;
+    drop_tripped_ = true;
+    upstream_port_ = 0;
+    return true;
   }
 
   void AcceptLoop() {
@@ -256,10 +318,12 @@ class SwitchingProxy {
   void Admit(int client_fd) {
     std::string host;
     uint16_t port = 0;
+    uint64_t drop_after_bytes = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       host = upstream_host_;
       port = upstream_port_;
+      drop_after_bytes = drop_after_bytes_;
     }
     const int upstream_fd = port == 0 ? -1 : ConnectUpstream(host, port);
     if (upstream_fd < 0) {
@@ -269,10 +333,13 @@ class SwitchingProxy {
     auto conn = std::make_unique<Connection>();
     conn->client_fd = client_fd;
     conn->upstream_fd = upstream_fd;
+    conn->drop_after_bytes = drop_after_bytes;
+    conn->upstream_bytes = std::make_shared<std::atomic<uint64_t>>(0);
     Connection* raw = conn.get();
     std::lock_guard<std::mutex> lock(mutex_);
+    upstream_bytes_.push_back(conn->upstream_bytes);
     connections_.push_back(std::move(conn));
-    raw->pump = std::thread([raw] { Pump(raw); });
+    raw->pump = std::thread([this, raw] { Pump(raw); });
   }
 
   void ReapFinished() {
@@ -308,10 +375,13 @@ class SwitchingProxy {
   std::thread accept_thread_;
   std::atomic<uint64_t> total_accepted_{0};
 
-  mutable std::mutex mutex_;  ///< Guards the upstream and the connection list
+  mutable std::mutex mutex_;  ///< Guards the upstream, the armed cut and the connection lists
   std::string upstream_host_ = "127.0.0.1";
   uint16_t upstream_port_ = 0;
+  uint64_t drop_after_bytes_ = 0;
+  bool drop_tripped_ = false;
   std::list<std::unique_ptr<Connection>> connections_;
+  std::vector<std::shared_ptr<std::atomic<uint64_t>>> upstream_bytes_;  ///< Per connection, accept order
 };
 
 }  // namespace nvecd::test
