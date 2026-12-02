@@ -22,7 +22,9 @@
 #include "events/event_store.h"
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_handler.h"
+#include "server/handlers/replication_handler.h"
 #include "server/http_server.h"
+#include "server/replication/control.h"
 #include "server/server_types.h"
 #include "storage/snapshot_fork.h"
 #include "vectors/vector_store.h"
@@ -122,6 +124,132 @@ class HttpInfoParityTest : public ::testing::Test {
       }
     }
     return {};
+  }
+
+  /// "key: value" lines of the INFO section headed @p header; a "replicaN:..." line is keyed "replicaN".
+  static std::map<std::string, std::string> InfoSection(const std::string& info, const std::string& header) {
+    std::map<std::string, std::string> fields;
+    std::istringstream lines(info);
+    std::string line;
+    bool inside = false;
+    while (std::getline(lines, line)) {
+      if (line.rfind("# ", 0) == 0) {
+        inside = line == header;
+        continue;
+      }
+      if (!inside) {
+        continue;
+      }
+      auto sep = line.find(": ");
+      size_t value_at = sep + 2;
+      if (sep == std::string::npos) {
+        sep = line.find(':');
+        value_at = sep + 1;
+      }
+      if (sep != std::string::npos) {
+        fields[line.substr(0, sep)] = line.substr(value_at);
+      }
+    }
+    return fields;
+  }
+
+  /// Unlabelled "name value" samples of a /metrics body.
+  static std::map<std::string, std::string> MetricSamples(const std::string& body) {
+    std::map<std::string, std::string> samples;
+    std::istringstream lines(body);
+    std::string line;
+    while (std::getline(lines, line)) {
+      const auto sep = line.find(' ');
+      if (line.empty() || line[0] == '#' || sep == std::string::npos || line.find('{') < sep) {
+        continue;
+      }
+      samples[line.substr(0, sep)] = line.substr(sep + 1);
+    }
+    return samples;
+  }
+
+  /// A JSON scalar as INFO prints it.
+  static std::string AsInfoText(const json& value) {
+    return value.is_string() ? value.get<std::string>() : value.dump();
+  }
+
+  /// Read TCP INFO, /info and /metrics and require the Replication and Memory figures to agree key by key.
+  /// Returns INFO's Replication fields for state-specific assertions.
+  std::map<std::string, std::string> ExpectReplicationParity() {
+    auto tcp = server::handlers::HandleInfo(handler_ctx_);
+    EXPECT_TRUE(tcp.has_value());
+    auto info = client_->Get("/info");
+    auto metrics = client_->Get("/metrics");
+    EXPECT_TRUE(info);
+    EXPECT_TRUE(metrics);
+    if (!tcp || !info || !metrics) {
+      return {};
+    }
+    const auto replication = InfoSection(*tcp, "# Replication");
+    const auto memory = InfoSection(*tcp, "# Memory");
+    const auto body = json::parse(info->body);
+    const auto samples = MetricSamples(metrics->body);
+
+    // TCP INFO and /info: the same keys with the same values, replicas included.
+    const auto& http_replication = body["replication"];
+    std::map<std::string, std::string> http_fields;
+    for (const auto& [key, value] : http_replication.items()) {
+      if (key != "replicas") {
+        http_fields[key] = AsInfoText(value);
+      }
+    }
+    for (size_t i = 0; i < http_replication["replicas"].size(); ++i) {
+      const auto& replica = http_replication["replicas"][i];
+      http_fields["replica" + std::to_string(i)] =
+          "addr=" + AsInfoText(replica["addr"]) + ",state=" + AsInfoText(replica["state"]) +
+          ",acked_sequence=" + AsInfoText(replica["acked_sequence"]) +
+          ",lag_records=" + AsInfoText(replica["lag_records"]) + ",lag_ms=" + AsInfoText(replica["lag_ms"]);
+    }
+    EXPECT_EQ(http_fields, replication);
+
+    // TCP INFO and /metrics: every replication series derives from an INFO field.
+    const auto field = [&](const std::string& key) {
+      const auto found = replication.find(key);
+      EXPECT_NE(found, replication.end()) << key;
+      return found == replication.end() ? std::string() : found->second;
+    };
+    const std::map<std::string, std::string> expected_series = {
+        {"nvecd_replication_role", field("role") == "replica" ? "0" : "1"},
+        {"nvecd_wal_sequence", field("wal_sequence")},
+        {"nvecd_wal_durable_sequence", field("wal_durable_sequence")},
+        {"nvecd_replication_applied_sequence", field("replication_applied_sequence")},
+        {"nvecd_replication_lag_records", field("replication_lag_records")},
+        {"nvecd_replication_lag_ms", field("replication_lag_ms")},
+        {"nvecd_replication_replicas", field("replication_replicas")},
+        {"nvecd_replication_link_up", field("replication_link_state") == "streaming" ? "1" : "0"},
+        {"nvecd_replication_config_mismatch", field("replication_config_mismatch")},
+        {"nvecd_replication_records_skipped_total", field("replication_records_skipped")},
+        {"nvecd_replication_full_syncs_total", field("replication_full_syncs")},
+        {"nvecd_replication_handover_unresolved", field("replication_handover_state") == "unresolved" ? "1" : "0"},
+    };
+    for (const auto& [name, value] : expected_series) {
+      const auto sample = samples.find(name);
+      EXPECT_NE(sample, samples.end()) << name;
+      if (sample != samples.end()) {
+        EXPECT_EQ(sample->second, value) << name;
+      }
+    }
+
+    // Memory limit and ANN figures: the same value on all three surfaces.
+    for (const std::string key : {"ann_index_bytes", "ann_stash_bytes", "memory_limit_bytes", "memory_limited"}) {
+      SCOPED_TRACE(key);
+      const auto tcp_value = memory.find(key);
+      const auto sample = samples.find("nvecd_" + key);
+      EXPECT_NE(tcp_value, memory.end());
+      EXPECT_TRUE(body["memory"].contains(key));
+      EXPECT_NE(sample, samples.end());
+      if (tcp_value == memory.end() || !body["memory"].contains(key) || sample == samples.end()) {
+        continue;
+      }
+      EXPECT_EQ(AsInfoText(body["memory"][key]), tcp_value->second);
+      EXPECT_EQ(sample->second, tcp_value->second);
+    }
+    return replication;
   }
 
   std::unique_ptr<config::Config> config_;
@@ -414,6 +542,63 @@ TEST_F(HttpInfoParityTest, DumpStatusFailedUsesTheTcpFieldsAndSpelling) {
     keys.insert(key);
   }
   EXPECT_EQ(keys, (std::set<std::string>{"status", "filepath", "start_time", "end_time", "error"}));
+}
+
+/// Control that answers GetStatus with a preset status and accepts nothing else.
+class StatusControl : public server::replication::Control {
+ public:
+  server::replication::ReplicationStatus GetStatus() const override { return status; }
+  server::replication::ControlResult Follow(const std::string& /*host*/, uint16_t /*port*/, bool /*discard*/) override {
+    return {};
+  }
+  server::replication::ControlResult Promote(bool /*force*/) override { return {}; }
+  server::replication::ControlResult Handover(const std::string& /*host*/, uint16_t /*port*/,
+                                              uint32_t /*timeout_ms*/) override {
+    return {};
+  }
+  utils::Expected<void, utils::Error> OnDatasetReplaced() override { return {}; }
+
+  server::replication::ReplicationStatus status;
+};
+
+TEST_F(HttpInfoParityTest, ReplicationAndMemoryFiguresAgreeOnAnUnconfiguredNode) {
+  stats_.replication_records_skipped.store(2);
+  const auto fields = ExpectReplicationParity();
+  EXPECT_EQ(fields.at("role"), "primary");
+  EXPECT_EQ(fields.at("replication_history_id"), "");
+  EXPECT_EQ(fields.at("replication_link_state"), "none");
+  EXPECT_EQ(fields.at("replication_handover_state"), "none");
+  EXPECT_EQ(fields.at("replication_replicas"), "0");
+  EXPECT_EQ(fields.at("replication_records_skipped"), "2");
+}
+
+TEST_F(HttpInfoParityTest, ReplicationAndMemoryFiguresAgreeOnAConfiguredNode) {
+  StatusControl control;
+  auto& status = control.status;
+  status.role = "replica";
+  status.replication_history_id = "00112233445566778899aabbccddeeff";
+  status.wal_sequence = 42;
+  status.wal_durable_sequence = 40;
+  status.replication_source = "db1:7000";
+  status.replication_link_state = "streaming";
+  status.replication_applied_sequence = 41;
+  status.replication_lag_records = 3;
+  status.replication_lag_ms = 17;
+  status.replication_replicas = 1;
+  status.replication_config_mismatch = 1;
+  status.replication_records_skipped = 5;
+  status.replication_full_syncs = 2;
+  status.replication_handover_state = "unresolved";
+  status.replication_last_handover_result = "timeout";
+  status.replicas.push_back({"10.0.0.2:7001", "streaming", 40, 2, 9});
+  handler_ctx_.replication = &control;
+  config_->memory.limit_mb = 128;
+  handler_ctx_.memory_limited.store(true);
+
+  const auto fields = ExpectReplicationParity();
+  handler_ctx_.replication = nullptr;
+  EXPECT_EQ(fields.at("role"), "replica");
+  EXPECT_EQ(fields.at("replica0"), "addr=10.0.0.2:7001,state=streaming,acked_sequence=40,lag_records=2,lag_ms=9");
 }
 
 }  // namespace

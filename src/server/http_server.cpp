@@ -976,6 +976,10 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
     memory_obj["used_memory_events"] = utils::FormatBytes(event_memory);
     memory_obj["used_memory_vectors"] = utils::FormatBytes(vector_memory);
     memory_obj["used_memory_co_occurrence"] = utils::FormatBytes(co_memory);
+    memory_obj["ann_index_bytes"] = memory_figures.ann_index_bytes;
+    memory_obj["ann_stash_bytes"] = memory_figures.ann_stash_bytes;
+    memory_obj["memory_limit_bytes"] = memory_figures.memory_limit_bytes;
+    memory_obj["memory_limited"] = memory_figures.memory_limited ? 1 : 0;
 
     // System memory information
     auto sys_info = utils::GetSystemMemoryInfo();
@@ -1069,6 +1073,11 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
       cache_obj["enabled"] = false;
     }
     response["cache"] = cache_obj;
+
+    // Same keys and values as the TCP INFO Replication section and GET /replication/status.
+    response["replication"] = handlers::ReplicationStatusJson(handler_context_ != nullptr
+                                                                  ? handlers::GatherReplicationStatus(*handler_context_)
+                                                                  : replication::ReplicationStatus{});
 
     SendJson(res, kHttpOk, response);
 
@@ -2262,6 +2271,77 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
     metrics << "nvecd_snapshot_last_duration_seconds "
             << utils::FormatShortestDouble(static_cast<double>(maintenance.snapshot_last_duration_ms) / 1000.0)
             << "\n\n";
+
+    // Memory limit and ANN footprint, as INFO's Memory section reports them.
+    const auto memory_figures =
+        handler_context_ != nullptr ? handlers::GatherMemoryFigures(*handler_context_) : handlers::MemoryFigures{};
+    metrics << "# HELP nvecd_memory_limit_bytes Runtime memory limit in bytes (0 = none)\n";
+    metrics << "# TYPE nvecd_memory_limit_bytes gauge\n";
+    metrics << "nvecd_memory_limit_bytes " << memory_figures.memory_limit_bytes << "\n\n";
+
+    metrics << "# HELP nvecd_memory_limited Growing writes are refused at the memory limit (1 = yes)\n";
+    metrics << "# TYPE nvecd_memory_limited gauge\n";
+    metrics << "nvecd_memory_limited " << (memory_figures.memory_limited ? 1 : 0) << "\n\n";
+
+    metrics << "# HELP nvecd_ann_index_bytes Memory held by the ANN index structure\n";
+    metrics << "# TYPE nvecd_ann_index_bytes gauge\n";
+    metrics << "nvecd_ann_index_bytes " << memory_figures.ann_index_bytes << "\n\n";
+
+    metrics << "# HELP nvecd_ann_stash_bytes Memory held by ANN rows kept for replaced vectors\n";
+    metrics << "# TYPE nvecd_ann_stash_bytes gauge\n";
+    metrics << "nvecd_ann_stash_bytes " << memory_figures.ann_stash_bytes << "\n\n";
+
+    // Replication, from the same status as INFO's Replication section.
+    const auto replication = handler_context_ != nullptr ? handlers::GatherReplicationStatus(*handler_context_)
+                                                         : replication::ReplicationStatus{};
+    metrics << "# HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)\n";
+    metrics << "# TYPE nvecd_replication_role gauge\n";
+    metrics << "nvecd_replication_role " << (replication.role == "replica" ? 0 : 1) << "\n\n";
+
+    metrics << "# HELP nvecd_wal_sequence Last sequence written to the WAL\n";
+    metrics << "# TYPE nvecd_wal_sequence gauge\n";
+    metrics << "nvecd_wal_sequence " << replication.wal_sequence << "\n\n";
+
+    metrics << "# HELP nvecd_wal_durable_sequence Last WAL sequence known to be on disk\n";
+    metrics << "# TYPE nvecd_wal_durable_sequence gauge\n";
+    metrics << "nvecd_wal_durable_sequence " << replication.wal_durable_sequence << "\n\n";
+
+    metrics << "# HELP nvecd_replication_applied_sequence Last primary sequence this replica applied\n";
+    metrics << "# TYPE nvecd_replication_applied_sequence gauge\n";
+    metrics << "nvecd_replication_applied_sequence " << replication.replication_applied_sequence << "\n\n";
+
+    metrics << "# HELP nvecd_replication_lag_records Records this replica is behind the primary\n";
+    metrics << "# TYPE nvecd_replication_lag_records gauge\n";
+    metrics << "nvecd_replication_lag_records " << replication.replication_lag_records << "\n\n";
+
+    metrics << "# HELP nvecd_replication_lag_ms Milliseconds since this replica was last caught up\n";
+    metrics << "# TYPE nvecd_replication_lag_ms gauge\n";
+    metrics << "nvecd_replication_lag_ms " << replication.replication_lag_ms << "\n\n";
+
+    metrics << "# HELP nvecd_replication_replicas Replicas connected to this primary\n";
+    metrics << "# TYPE nvecd_replication_replicas gauge\n";
+    metrics << "nvecd_replication_replicas " << replication.replication_replicas << "\n\n";
+
+    metrics << "# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)\n";
+    metrics << "# TYPE nvecd_replication_link_up gauge\n";
+    metrics << "nvecd_replication_link_up " << (replication.replication_link_state == "streaming" ? 1 : 0) << "\n\n";
+
+    metrics << "# HELP nvecd_replication_config_mismatch A replica reports a different events configuration\n";
+    metrics << "# TYPE nvecd_replication_config_mismatch gauge\n";
+    metrics << "nvecd_replication_config_mismatch " << replication.replication_config_mismatch << "\n\n";
+
+    metrics << "# HELP nvecd_replication_records_skipped_total Replicated records skipped as already applied\n";
+    metrics << "# TYPE nvecd_replication_records_skipped_total counter\n";
+    metrics << "nvecd_replication_records_skipped_total " << replication.replication_records_skipped << "\n\n";
+
+    metrics << "# HELP nvecd_replication_full_syncs_total Full syncs loaded or served since start\n";
+    metrics << "# TYPE nvecd_replication_full_syncs_total counter\n";
+    metrics << "nvecd_replication_full_syncs_total " << replication.replication_full_syncs << "\n\n";
+
+    metrics << "# HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)\n";
+    metrics << "# TYPE nvecd_replication_handover_unresolved gauge\n";
+    metrics << "nvecd_replication_handover_unresolved "
+            << (replication.replication_handover_state == "unresolved" ? 1 : 0) << "\n\n";
 
     // Cache metrics
     const auto* metrics_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;

@@ -372,3 +372,28 @@ TEST_F(MetricsE2ETest, CacheStatsFollowOperations) {
   ASSERT_TRUE(ContainsOK(client.SendCommand("CACHE CLEAR")));
   EXPECT_EQ(Counter(client.SendCommand("CACHE STATS"), "cache_entries"), 0U);
 }
+
+// ---------------------------------------------------------------------------
+// Test 9: MemoryLimitAndReplicationFiguresOnAStandaloneServer
+// ---------------------------------------------------------------------------
+
+TEST_F(MetricsE2ETest, MemoryLimitAndReplicationFiguresOnAStandaloneServer) {
+  TcpClient client("127.0.0.1", port_);
+
+  const std::string info = client.SendCommand("INFO");
+  ASSERT_NE(info.find("OK INFO"), std::string::npos);
+  EXPECT_EQ(Counter(info, "memory_limit_bytes"), 0U);
+  EXPECT_EQ(Counter(info, "memory_limited"), 0U);
+  Counter(info, "ann_index_bytes");
+  Counter(info, "ann_stash_bytes");
+  EXPECT_NE(info.find("# Replication"), std::string::npos) << info;
+  EXPECT_EQ(ParseResponseField(info, "role"), "primary");
+  EXPECT_EQ(ParseResponseField(info, "replication_link_state"), "none");
+  EXPECT_EQ(ParseResponseField(info, "replication_handover_state"), "none");
+  EXPECT_EQ(Counter(info, "replication_replicas"), 0U);
+
+  ASSERT_EQ(client.SendCommand("SET memory.limit_mb 64").rfind("+OK", 0), 0U);
+  EXPECT_EQ(Counter(client.SendCommand("INFO"), "memory_limit_bytes"), 64ULL * 1024 * 1024);
+  ASSERT_EQ(client.SendCommand("SET memory.limit_mb 0").rfind("+OK", 0), 0U);
+  EXPECT_EQ(Counter(client.SendCommand("INFO"), "memory_limit_bytes"), 0U);
+}

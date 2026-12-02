@@ -184,6 +184,7 @@ PENDING_METRICS = (
     "nvecd_replication_link_up",
     "nvecd_replication_config_mismatch",
     "nvecd_replication_records_skipped_total",
+    "nvecd_replication_full_syncs_total",
     "nvecd_replication_handover_unresolved",
     "nvecd_memory_limit_bytes",
     "nvecd_memory_limited",

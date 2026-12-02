@@ -11,15 +11,33 @@
 
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
+#include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/handlers/replication_handler.h"
+#include "similarity/similarity_engine.h"
 #include "storage/snapshot_fork.h"
+#include "storage/wal.h"
 #include "utils/memory_utils.h"
 #include "utils/number_format.h"
 #include "vectors/vector_store.h"
 #include "version.h"
 
 namespace nvecd::server::handlers {
+
+namespace {
+constexpr uint64_t kBytesPerMegabyte = 1024ULL * 1024ULL;
+
+/// memory.limit_mb as SET last left it, in bytes.
+uint64_t MemoryLimitBytes(const HandlerContext& ctx) {
+  if (ctx.variable_manager != nullptr) {
+    if (auto value = ctx.variable_manager->GetVariable("memory.limit_mb")) {
+      return std::stoull(*value) * kBytesPerMegabyte;
+    }
+  }
+  return ctx.config != nullptr ? ctx.config->memory.limit_mb * kBytesPerMegabyte : 0;
+}
+}  // namespace
 
 uint64_t VectorMatrixBytes(const HandlerContext& ctx) {
   if (ctx.vector_store == nullptr) {
@@ -48,6 +66,12 @@ MemoryFigures GatherMemoryFigures(const HandlerContext& ctx) {
   if (ctx.co_index != nullptr) {
     figures.co_index_bytes = ctx.co_index->MemoryUsage();
   }
+  if (ctx.similarity_engine != nullptr) {
+    figures.ann_index_bytes = ctx.similarity_engine->AnnMemoryBytes();
+    figures.ann_stash_bytes = ctx.similarity_engine->AnnStashBytes();
+  }
+  figures.memory_limit_bytes = MemoryLimitBytes(ctx);
+  figures.memory_limited = ctx.memory_limited.load(std::memory_order_acquire);
   return figures;
 }
 
@@ -75,6 +99,22 @@ MaintenanceFigures GatherMaintenanceFigures(const HandlerContext& ctx) {
   figures.snapshot_last_size_bytes = ctx.snapshot_last_size_bytes.load(std::memory_order_relaxed);
   figures.snapshot_last_duration_ms = ctx.snapshot_last_duration_ms.load(std::memory_order_relaxed);
   return figures;
+}
+
+replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx) {
+  if (ctx.replication != nullptr) {
+    return ctx.replication->GetStatus();
+  }
+  replication::ReplicationStatus status;
+  status.role = "primary";
+  if (ctx.wal != nullptr) {
+    status.wal_sequence = ctx.wal->CurrentSequence();
+    status.wal_durable_sequence = ctx.wal->DurableSequence();
+  }
+  status.replication_link_state = "none";
+  status.replication_handover_state = "none";
+  status.replication_records_skipped = ctx.stats.replication_records_skipped.load(std::memory_order_relaxed);
+  return status;
 }
 
 void RecordCompletedSnapshot(const HandlerContext& ctx, const storage::SnapshotResult& result) {
@@ -129,6 +169,11 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
   oss << "used_memory_bytes: " << used_memory_bytes << "\n";
   oss << "used_memory_human: " << std::fixed << std::setprecision(2) << used_memory_mb << " MB\n";
   oss << "memory_health: " << utils::MemoryHealthStatusToString(utils::GetMemoryHealthStatus()) << "\n";
+  const auto memory = GatherMemoryFigures(ctx);
+  oss << "ann_index_bytes: " << memory.ann_index_bytes << "\n";
+  oss << "ann_stash_bytes: " << memory.ann_stash_bytes << "\n";
+  oss << "memory_limit_bytes: " << memory.memory_limit_bytes << "\n";
+  oss << "memory_limited: " << (memory.memory_limited ? 1 : 0) << "\n";
 
   // Cache section
   oss << "\n";
@@ -177,6 +222,8 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
   oss << "context_states_evicted: " << maintenance.context_states_evicted << "\n";
   oss << "snapshot_last_size_bytes: " << maintenance.snapshot_last_size_bytes << "\n";
   oss << "snapshot_last_duration_ms: " << maintenance.snapshot_last_duration_ms << "\n";
+  oss << "\n";
+  oss << FormatReplicationSection(GatherReplicationStatus(ctx));
   oss << "END\r\n";
 
   return oss.str();
