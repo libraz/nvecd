@@ -104,6 +104,7 @@ int main(int argc, char* argv[]) {
   // Parse command line arguments
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
   bool config_test_mode = false;
+  nvecd::server::ServerOptions server_options;
   const char* config_path = nullptr;
 
   // Handle help and version flags first
@@ -116,6 +117,8 @@ int main(int argc, char* argv[]) {
       std::cout << "Options:\n";
       std::cout << "  -c, --config <file>            Configuration file path\n";
       std::cout << "  -t, --config-test              Test configuration file and exit\n";
+      std::cout << "      --standby                  Start as a replica with no source, overwriting the\n";
+      std::cout << "                                 replication state (then REPLICATION FOLLOW ... DISCARD)\n";
       std::cout << "  -h, --help                     Show this help message\n";
       std::cout << "  -v, --version                  Show version information\n";
       std::cout << "\n";
@@ -134,6 +137,8 @@ int main(int argc, char* argv[]) {
     }
     if (arg == "-t" || arg == "--config-test") {
       config_test_mode = true;
+    } else if (arg == "--standby") {
+      server_options.standby = true;
     } else if (arg == "-c" || arg == "--config") {
       if (i + 1 >= argc) {
         std::cerr << "Error: " << arg << " requires a file path\n";
@@ -222,7 +227,7 @@ int main(int argc, char* argv[]) {
   }
 
   // Create and start server
-  nvecd::server::NvecdServer server(config);
+  nvecd::server::NvecdServer server(config, server_options);
 
   auto start_result = server.Start();
   if (!start_result) {
