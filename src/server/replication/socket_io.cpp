@@ -1,7 +1,9 @@
 #include "server/replication/socket_io.h"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include <algorithm>
 #include <array>
@@ -105,6 +107,21 @@ utils::Expected<void, utils::Error> SendAll(int fd, const std::vector<uint8_t>& 
     return utils::MakeUnexpected(LinkLost("send failed: " + ErrnoText(error)));
   }
   return {};
+}
+
+void ConfigureSocket(int fd, uint32_t timeout_ms) {
+  const int flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags >= 0 && (flags & O_NONBLOCK) != 0) {
+    (void)::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+  }
+#ifdef SO_NOSIGPIPE
+  const int enabled = 1;
+  (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+  timeval send_timeout{};
+  send_timeout.tv_sec = static_cast<time_t>(timeout_ms / 1000);
+  send_timeout.tv_usec = static_cast<suseconds_t>((timeout_ms % 1000) * 1000);
+  (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
 }
 
 }  // namespace nvecd::server::replication

@@ -55,4 +55,7 @@ utils::Expected<Frame, utils::Error> ReadFrame(int fd, std::chrono::steady_clock
  */
 utils::Expected<void, utils::Error> SendAll(int fd, const std::vector<uint8_t>& bytes);
 
+/// Clears O_NONBLOCK, sets SO_NOSIGPIPE where present, and sets SO_SNDTIMEO to @p timeout_ms.
+void ConfigureSocket(int fd, uint32_t timeout_ms);
+
 }  // namespace nvecd::server::replication

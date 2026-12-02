@@ -66,22 +66,6 @@ bool WaitReadable(int fd, Clock::time_point until) {
   }
 }
 
-/// Blocking descriptor with a send deadline; no SIGPIPE where the platform needs a socket option for that.
-void ConfigureSocket(int fd, uint32_t timeout_ms) {
-  const int flags = ::fcntl(fd, F_GETFL, 0);
-  if (flags >= 0 && (flags & O_NONBLOCK) != 0) {
-    (void)::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
-  }
-#ifdef SO_NOSIGPIPE
-  const int enabled = 1;
-  (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
-#endif
-  timeval send_timeout{};
-  send_timeout.tv_sec = static_cast<time_t>(timeout_ms / 1000);
-  send_timeout.tv_usec = static_cast<suseconds_t>((timeout_ms % 1000) * 1000);
-  (void)::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
-}
-
 uint64_t NowMicros() {
   return static_cast<uint64_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(Clock::now().time_since_epoch()).count());
