@@ -39,6 +39,17 @@ void AppendDiversify(std::ostringstream& oss, const std::optional<vectors::Field
   oss << ':' << diversify->limit;
 }
 
+/// Append the generation, filter and diversify suffix shared by SIM and SIMV keys.
+void AppendKeyTail(std::ostringstream& oss, uint64_t metadata_generation, uint64_t dataset_generation,
+                   const std::string& filter_expr, const std::optional<vectors::FieldCap>& diversify) {
+  oss << ":m" << metadata_generation << ":d" << dataset_generation;
+  if (!filter_expr.empty()) {
+    oss << ":f";
+    AppendField(oss, filter_expr);
+  }
+  AppendDiversify(oss, diversify);
+}
+
 }  // namespace
 
 CacheKey GenerateSimCacheKey(const SimCacheKeyParams& params) {
@@ -49,35 +60,20 @@ CacheKey GenerateSimCacheKey(const SimCacheKeyParams& params) {
   AppendField(oss, params.mode);
   oss << ":a" << AdaptiveCachePart(params.adaptive) << ":g" << params.cooccurrence_generation << ":v"
       << params.vector_generation;
-  oss << ":m" << params.metadata_generation << ":d" << params.dataset_generation;
-  if (!params.filter_expr.empty()) {
-    oss << ":f";
-    AppendField(oss, params.filter_expr);
-  }
-  AppendDiversify(oss, params.diversify);
+  AppendKeyTail(oss, params.metadata_generation, params.dataset_generation, params.filter_expr, params.diversify);
   return CacheKeyGenerator::Generate(oss.str());
 }
 
 CacheKey GenerateSimvCacheKey(const SimvCacheKeyParams& params) {
   std::ostringstream oss;
   oss << "SIMV:" << HashVector(params.vector) << ":" << params.top_k << ":v" << params.vector_generation;
-  oss << ":m" << params.metadata_generation << ":d" << params.dataset_generation;
-  if (!params.filter_expr.empty()) {
-    oss << ":f";
-    AppendField(oss, params.filter_expr);
-  }
-  AppendDiversify(oss, params.diversify);
+  AppendKeyTail(oss, params.metadata_generation, params.dataset_generation, params.filter_expr, params.diversify);
   return CacheKeyGenerator::Generate(oss.str());
 }
 
 std::string HashVector(const std::vector<float>& vector) {
   if (vector.empty()) {
     return std::string(MD5::kHexDigestSize, '0');  // Return zero hash for empty vector
-  }
-
-  // Guard against integer overflow
-  if (vector.size() > SIZE_MAX / sizeof(float)) {
-    return std::string(MD5::kHexDigestSize, '0');  // Return zero hash on overflow
   }
 
   // Hash raw bytes of vector using MD5

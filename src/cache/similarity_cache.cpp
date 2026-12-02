@@ -15,6 +15,16 @@
 
 namespace nvecd::cache {
 
+namespace {
+
+/// TTL applied to filtered searches by default, in seconds.
+constexpr int kDefaultFilteredSearchTtlSeconds = 60;
+
+/// Per-node list/hash bookkeeping charged to every container element.
+constexpr size_t kNodeOverheadBytes = 2 * sizeof(void*);
+
+}  // namespace
+
 SimilarityCache::SimilarityCache(size_t max_memory_bytes, double min_query_cost_ms, int ttl_seconds,
                                  bool compression_enabled, size_t eviction_batch_size)
     : max_memory_bytes_(max_memory_bytes),
@@ -25,7 +35,7 @@ SimilarityCache::SimilarityCache(size_t max_memory_bytes, double min_query_cost_
   // Default policies: item_search enabled, vector_search disabled, filtered_search enabled with 60s TTL
   policies_[static_cast<size_t>(SearchType::kItemSearch)] = {true, 0};
   policies_[static_cast<size_t>(SearchType::kVectorSearch)] = {false, 0};
-  policies_[static_cast<size_t>(SearchType::kFilteredSearch)] = {true, 60};
+  policies_[static_cast<size_t>(SearchType::kFilteredSearch)] = {true, kDefaultFilteredSearchTtlSeconds};
 }
 
 bool SimilarityCache::AdmitsCost(double query_cost_ms) const {
@@ -49,6 +59,30 @@ std::optional<int> SimilarityCache::ResolveEffectiveTtl(SearchType search_type) 
     effective_ttl = policy.ttl_seconds;
   }
   return effective_ttl;
+}
+
+bool SimilarityCache::IsExpired(const CachedEntry& entry, std::chrono::steady_clock::time_point now, int ttl_seconds) {
+  if (now >= entry.expires_at) {
+    return true;
+  }
+  if (ttl_seconds <= 0) {
+    return false;
+  }
+  const auto age_seconds = std::chrono::duration_cast<std::chrono::seconds>(now - entry.created_at).count();
+  return age_seconds >= ttl_seconds;
+}
+
+void SimilarityCache::CountMiss(std::atomic<uint64_t>& reason) {
+  stats_.cache_misses++;
+  reason++;
+}
+
+void SimilarityCache::EraseIfSameEntry(const CacheKey& key, std::chrono::steady_clock::time_point created_at) {
+  std::unique_lock write_lock(mutex_);
+  auto iter = cache_map_.find(key);
+  if (iter != cache_map_.end() && iter->second.first.created_at == created_at) {
+    EraseLocked(key);
+  }
 }
 
 void SimilarityCache::RecordMissLatency(std::chrono::high_resolution_clock::time_point start_time) {
@@ -85,8 +119,7 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
 
   auto iter = cache_map_.find(key);
   if (iter == cache_map_.end()) {
-    stats_.cache_misses++;
-    stats_.cache_misses_not_found++;
+    CountMiss(stats_.cache_misses_not_found);
 
     RecordMissLatency(start_time);
 
@@ -95,8 +128,7 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
 
   // Check invalidation flag
   if (iter->second.first.invalidated.load()) {
-    stats_.cache_misses++;
-    stats_.cache_misses_invalidated++;
+    CountMiss(stats_.cache_misses_invalidated);
 
     RecordMissLatency(start_time);
 
@@ -109,17 +141,9 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
   // TTL would expire it relative to its creation time. The latter covers a
   // global TTL that was set or lowered after the entry was inserted.
   {
-    const auto now = std::chrono::steady_clock::now();
-    const auto& checked_entry = iter->second.first;
-    bool expired = now >= checked_entry.expires_at;
-    if (!expired && effective_ttl_seconds > 0) {
-      auto age_seconds = std::chrono::duration_cast<std::chrono::seconds>(now - checked_entry.created_at).count();
-      expired = age_seconds >= effective_ttl_seconds;
-    }
-    if (expired) {
+    if (IsExpired(iter->second.first, std::chrono::steady_clock::now(), effective_ttl_seconds)) {
       // Entry has expired - treat as miss
-      stats_.cache_misses++;
-      stats_.cache_misses_not_found++;
+      CountMiss(stats_.cache_misses_not_found);
       stats_.ttl_expirations++;
 
       // Save created_at for verification after lock upgrade
@@ -127,13 +151,7 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
 
       // Release shared lock, acquire unique lock to erase expired entry
       lock.unlock();
-      {
-        std::unique_lock write_lock(mutex_);
-        auto recheck_iter = cache_map_.find(key);
-        if (recheck_iter != cache_map_.end() && recheck_iter->second.first.created_at == expired_created_at) {
-          EraseLocked(key);
-        }
-      }
+      EraseIfSameEntry(key, expired_created_at);
 
       RecordMissLatency(start_time);
 
@@ -149,19 +167,12 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
                        : ResultCompressor::DeserializeSimilarityResults(entry.compressed_data);
   if (!decompress_result.has_value()) {
     // Decompression failed, treat as miss
-    stats_.cache_misses++;
-    stats_.cache_misses_not_found++;
+    CountMiss(stats_.cache_misses_not_found);
     stats_.decompression_failures++;
 
     // Release shared lock, acquire unique lock to erase corrupted entry
     lock.unlock();
-    {
-      std::unique_lock write_lock(mutex_);
-      auto recheck_iter = cache_map_.find(key);
-      if (recheck_iter != cache_map_.end() && recheck_iter->second.first.created_at == entry_created_at) {
-        EraseLocked(key);
-      }
-    }
+    EraseIfSameEntry(key, entry_created_at);
 
     RecordMissLatency(start_time);
 
@@ -245,10 +256,8 @@ bool SimilarityCache::InsertWithTtl(const CacheKey& key, const std::vector<simil
   }
 
   // Evict entries if needed
-  if (total_memory_bytes_ + entry_memory > max_memory_bytes_) {
-    if (!EvictForSpace(entry_memory)) {
-      return false;
-    }
+  if (!EvictForSpace(entry_memory)) {
+    return false;
   }
 
   // Create cache entry
@@ -268,10 +277,9 @@ bool SimilarityCache::InsertWithTtl(const CacheKey& key, const std::vector<simil
   auto lru_it = lru_list_.begin();
 
   // Insert into cache map
-  cache_map_.emplace(key, std::make_pair(std::move(entry), lru_it));
+  const auto inserted = cache_map_.emplace(key, std::make_pair(std::move(entry), lru_it)).first;
   stats_.current_entries++;
 
-  auto inserted = cache_map_.find(key);
   account_.AddEntry(EntryFootprint(inserted->second.first));
   if (item_ids != nullptr) {
     RegisterResultItemsLocked(key, inserted->second.first, *item_ids);
@@ -392,7 +400,7 @@ bool SimilarityCache::EraseLocked(const CacheKey& key) {
 }
 
 size_t SimilarityCache::EntryFootprint(const CachedEntry& entry) {
-  size_t bytes = sizeof(CacheKey) + sizeof(EntrySlot) + 2 * sizeof(void*) + entry.compressed_data.capacity();
+  size_t bytes = sizeof(CacheKey) + sizeof(EntrySlot) + kNodeOverheadBytes + entry.compressed_data.capacity();
   bytes += entry.referenced_item_ids.capacity() * sizeof(std::string);
   for (const auto& item_id : entry.referenced_item_ids) {
     bytes += item_id.capacity() + 1;
@@ -402,15 +410,15 @@ size_t SimilarityCache::EntryFootprint(const CachedEntry& entry) {
 
 size_t SimilarityCache::ReverseFootprint(const std::string& item_id, const std::unordered_set<CacheKey>& keys) {
   size_t bytes =
-      sizeof(std::string) + sizeof(std::unordered_set<CacheKey>) + 2 * sizeof(void*) + item_id.capacity() + 1;
+      sizeof(std::string) + sizeof(std::unordered_set<CacheKey>) + kNodeOverheadBytes + item_id.capacity() + 1;
   bytes += keys.bucket_count() * sizeof(void*);
-  bytes += keys.size() * (sizeof(CacheKey) + 2 * sizeof(void*));
+  bytes += keys.size() * (sizeof(CacheKey) + kNodeOverheadBytes);
   return bytes;
 }
 
 size_t SimilarityCache::ContainerOverheadLocked() const {
   return cache_map_.bucket_count() * sizeof(void*) + item_to_cache_keys_.bucket_count() * sizeof(void*) +
-         lru_list_.size() * (sizeof(CacheKey) + 2 * sizeof(void*));
+         lru_list_.size() * (sizeof(CacheKey) + kNodeOverheadBytes);
 }
 
 size_t SimilarityCache::AccountedMemoryLocked() const {
@@ -451,12 +459,7 @@ size_t SimilarityCache::PurgeExpired() {
   std::vector<CacheKey> expired_keys;
   for (const auto& [key, entry_pair] : cache_map_) {
     const auto& entry = entry_pair.first;
-    bool expired = now >= entry.expires_at;
-    if (!expired && global_ttl > 0) {
-      auto age_seconds = std::chrono::duration_cast<std::chrono::seconds>(now - entry.created_at).count();
-      expired = age_seconds >= global_ttl;
-    }
-    if (expired || entry.invalidated.load()) {
+    if (IsExpired(entry, now, global_ttl) || entry.invalidated.load()) {
       expired_keys.push_back(key);
     }
   }
@@ -479,13 +482,6 @@ bool SimilarityCache::EvictForSpace(size_t required_bytes) {
          !lru_list_.empty()) {
     // Get least recently used key
     const CacheKey lru_key = lru_list_.back();
-
-    auto iter = cache_map_.find(lru_key);
-    if (iter == cache_map_.end()) {
-      // Inconsistency - remove from LRU list
-      lru_list_.pop_back();
-      continue;
-    }
 
     EraseLocked(lru_key);
     stats_.evictions++;

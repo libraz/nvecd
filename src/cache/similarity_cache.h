@@ -333,12 +333,12 @@ class SimilarityCache {
       snapshot.total_query_saved_time_ms = stats_.total_query_saved_time_ms;
     }
     // Per-type stats
-    snapshot.item_search_queries = stats_.per_type_queries[0].load();
-    snapshot.item_search_hits = stats_.per_type_hits[0].load();
-    snapshot.vector_search_queries = stats_.per_type_queries[1].load();
-    snapshot.vector_search_hits = stats_.per_type_hits[1].load();
-    snapshot.filtered_search_queries = stats_.per_type_queries[2].load();
-    snapshot.filtered_search_hits = stats_.per_type_hits[2].load();
+    snapshot.item_search_queries = stats_.per_type_queries[static_cast<size_t>(SearchType::kItemSearch)].load();
+    snapshot.item_search_hits = stats_.per_type_hits[static_cast<size_t>(SearchType::kItemSearch)].load();
+    snapshot.vector_search_queries = stats_.per_type_queries[static_cast<size_t>(SearchType::kVectorSearch)].load();
+    snapshot.vector_search_hits = stats_.per_type_hits[static_cast<size_t>(SearchType::kVectorSearch)].load();
+    snapshot.filtered_search_queries = stats_.per_type_queries[static_cast<size_t>(SearchType::kFilteredSearch)].load();
+    snapshot.filtered_search_hits = stats_.per_type_hits[static_cast<size_t>(SearchType::kFilteredSearch)].load();
     return snapshot;
   }
 
@@ -531,6 +531,16 @@ class SimilarityCache {
    * overrides the global one.
    */
   std::optional<int> ResolveEffectiveTtl(SearchType search_type) const;
+
+  /// True when the stored expiry has passed or, for a positive @p ttl_seconds, the entry's age has reached it.
+  [[nodiscard]] static bool IsExpired(const CachedEntry& entry, std::chrono::steady_clock::time_point now,
+                                      int ttl_seconds);
+
+  /// Count a cache miss and the specific @p reason counter.
+  void CountMiss(std::atomic<uint64_t>& reason);
+
+  /// Erase @p key if it still holds the entry created at @p created_at. Takes mutex_ exclusively; caller holds no lock.
+  void EraseIfSameEntry(const CacheKey& key, std::chrono::steady_clock::time_point created_at);
 
   /// Add the time elapsed since @p start_time to the miss-latency total.
   void RecordMissLatency(std::chrono::high_resolution_clock::time_point start_time);
