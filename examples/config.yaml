@@ -214,3 +214,30 @@ wal:
   sync_interval_ms: 100
   # Persist vector bodies in VECSET WAL records (metadata sent with a VECSET is logged either way); disable only when snapshots provide the required vector durability
   include_vectors: true
+
+# Primary/replica replication over a dedicated port
+replication:
+
+  # Replication listener that replicas connect to
+  listen:
+    # Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role
+    enable: false
+    # Replication bind address ("0.0.0.0" listens on every interface)
+    bind: "127.0.0.1"
+    # Replication port (0 = the OS picks a free port) [0-65535]
+    port: 11019
+  # Password a replica must present to this node as primary (empty = not checked)
+  password: ""
+  # Milliseconds without a frame after which either side drops the replication link; heartbeats and acknowledgements are sent every quarter of it [1000-600000]
+  timeout_ms: 10000
+  # WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enable is true; changeable at runtime [0-1048576]
+  wal_retain_mb: 1024
+  # WAL a single replica may hold back from truncation before the primary disconnects it, in MiB (0 = unlimited); changeable at runtime [0-1048576]
+  max_lag_mb: 4096
+  # Role taken when no replication state file exists yet; required when listen.enable is true [primary replica]
+  initial_role: "primary"
+
+# Memory guard
+memory:
+  # Resident set size in MiB at which writes that grow the data set are refused until it falls below 95% of the limit (0 = disabled); changeable at runtime [0-16777216]
+  limit_mb: 0

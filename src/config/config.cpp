@@ -17,9 +17,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <nlohmann/json-schema.hpp>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "config/config_schema_embedded.h"
@@ -549,6 +551,56 @@ WalConfig ParseWalConfig(const YAML::Node& node) {
 }
 
 /**
+ * @brief Parse replication configuration
+ */
+ReplicationConfig ParseReplicationConfig(const YAML::Node& node) {
+  ReplicationConfig config;
+  const ScalarReader read(node, "replication");
+
+  if (node["listen"]) {
+    const auto& listen_node = node["listen"];
+    const ScalarReader listen_read(listen_node, "replication.listen");
+    if (listen_node["enable"]) {
+      config.listen.enable = listen_read.As<bool>("enable");
+    }
+    if (listen_node["bind"]) {
+      config.listen.bind = listen_read.As<std::string>("bind");
+    }
+    if (listen_node["port"]) {
+      config.listen.port = listen_read.As<int>("port");
+    }
+  }
+  if (node["password"]) {
+    config.password = read.As<std::string>("password");
+  }
+  if (node["timeout_ms"]) {
+    config.timeout_ms = read.As<uint32_t>("timeout_ms");
+  }
+  if (node["wal_retain_mb"]) {
+    config.wal_retain_mb = read.As<uint64_t>("wal_retain_mb");
+  }
+  if (node["max_lag_mb"]) {
+    config.max_lag_mb = read.As<uint64_t>("max_lag_mb");
+  }
+  if (node["initial_role"]) {
+    config.initial_role = read.As<std::string>("initial_role");
+  }
+
+  return config;
+}
+
+/**
+ * @brief Parse memory guard configuration
+ */
+MemoryConfig ParseMemoryConfig(const YAML::Node& node) {
+  MemoryConfig config;
+  if (node["limit_mb"]) {
+    config.limit_mb = ScalarReader(node, "memory").As<uint64_t>("limit_mb");
+  }
+  return config;
+}
+
+/**
  * @brief Validate configuration against JSON Schema
  * Reference: ../mygram-db/src/config/config.cpp:ValidateConfigJson
  *
@@ -637,6 +689,21 @@ utils::Expected<Config, utils::Error> LoadConfig(const std::string& path) {
     }
     if (root["wal"]) {
       config.wal = ParseWalConfig(root["wal"]);
+    }
+
+    if (root["replication"]) {
+      config.replication = ParseReplicationConfig(root["replication"]);
+      // Only the file can tell an omitted role from the default one, and a
+      // node that joins replication must not silently start as primary.
+      if (config.replication.listen.enable && !root["replication"]["initial_role"]) {
+        return utils::MakeUnexpected(
+            utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                             "replication.initial_role must be set when replication.listen.enable is true"));
+      }
+    }
+
+    if (root["memory"]) {
+      config.memory = ParseMemoryConfig(root["memory"]);
     }
 
     // Validate configuration (semantic validation)
@@ -948,6 +1015,61 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   if (config.wal.enabled && config.wal.dir.empty()) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "wal.dir must not be empty when wal.enabled is true"));
+  }
+
+  // Validate replication configuration
+  const auto& replication = config.replication;
+  if (replication.listen.bind.empty()) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must not be empty"));
+  }
+  if (std::any_of(replication.listen.bind.begin(), replication.listen.bind.end(),
+                  [](char byte) { return static_cast<unsigned char>(byte) >= 0x80; })) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must be ASCII"));
+  }
+  if (replication.listen.port < 0 || replication.listen.port > kMaxPortNumber) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.port must be between 0 and 65535"));
+  }
+  // The handshake carries the password behind a 16-bit length.
+  if (replication.password.size() > std::numeric_limits<uint16_t>::max()) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.password exceeds 65535 bytes"));
+  }
+  if (replication.timeout_ms < defaults::kReplicationTimeoutMinMs ||
+      replication.timeout_ms > defaults::kReplicationTimeoutMaxMs) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                                                  "replication.timeout_ms must be between " +
+                                                      std::to_string(defaults::kReplicationTimeoutMinMs) + " and " +
+                                                      std::to_string(defaults::kReplicationTimeoutMaxMs)));
+  }
+  for (const auto& [value, name] : {std::pair{replication.wal_retain_mb, "replication.wal_retain_mb"},
+                                    std::pair{replication.max_lag_mb, "replication.max_lag_mb"}}) {
+    if (value > defaults::kReplicationMbMax) {
+      return utils::MakeUnexpected(utils::MakeError(
+          utils::ErrorCode::kConfigInvalidValue,
+          std::string(name) + " must be between 0 and " + std::to_string(defaults::kReplicationMbMax)));
+    }
+  }
+  if (replication.initial_role != "primary" && replication.initial_role != "replica") {
+    return utils::MakeUnexpected(utils::MakeError(
+        utils::ErrorCode::kConfigInvalidValue,
+        "replication.initial_role must be 'primary' or 'replica' (got: " + replication.initial_role + ")"));
+  }
+  // The stream ships WAL records as they are, so a replica can only rebuild
+  // what the log holds.
+  if (replication.listen.enable && !(config.wal.enabled && config.wal.include_vectors)) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                         "replication.listen.enable requires wal.enabled and wal.include_vectors to be true"));
+  }
+
+  // Validate memory guard configuration
+  if (config.memory.limit_mb > defaults::kMemoryLimitMbMax) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                         "memory.limit_mb must be between 0 and " + std::to_string(defaults::kMemoryLimitMbMax)));
   }
 
   return {};

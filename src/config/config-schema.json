@@ -742,6 +742,98 @@
           "default": true
         }
       }
+    },
+    "replication": {
+      "type": "object",
+      "description": "Primary/replica replication over a dedicated port",
+      "description_ja": "専用ポートで行うプライマリ／レプリカ間のレプリケーション",
+      "additionalProperties": false,
+      "properties": {
+        "listen": {
+          "type": "object",
+          "description": "Replication listener that replicas connect to",
+          "description_ja": "レプリカが接続してくるレプリケーションの待受",
+          "additionalProperties": false,
+          "properties": {
+            "enable": {
+              "type": "boolean",
+              "description": "Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role",
+              "description_ja": "レプリケーションの待受を開く。wal.enabled と wal.include_vectors が true で、initial_role を明示していることが必要",
+              "default": false
+            },
+            "bind": {
+              "type": "string",
+              "description": "Replication bind address (\"0.0.0.0\" listens on every interface)",
+              "description_ja": "レプリケーションのバインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
+              "default": "127.0.0.1"
+            },
+            "port": {
+              "type": "integer",
+              "description": "Replication port (0 = the OS picks a free port)",
+              "description_ja": "レプリケーションのポート（0 = OS が空いているポートを選ぶ）",
+              "default": 11019,
+              "minimum": 0,
+              "maximum": 65535
+            }
+          }
+        },
+        "password": {
+          "type": "string",
+          "description": "Password a replica must present to this node as primary (empty = not checked)",
+          "description_ja": "プライマリとしてのこのノードにレプリカが提示するパスワード（空 = 照合しない）",
+          "default": ""
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "description": "Milliseconds without a frame after which either side drops the replication link; heartbeats and acknowledgements are sent every quarter of it",
+          "description_ja": "フレームを受けないままこの時間（ミリ秒）が過ぎると、どちらの側もレプリケーション接続を切る。ハートビートと ACK はこの 4 分の 1 ごとに送る",
+          "default": 10000,
+          "minimum": 1000,
+          "maximum": 600000
+        },
+        "wal_retain_mb": {
+          "type": "integer",
+          "description": "WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enable is true; changeable at runtime",
+          "description_ja": "再接続したレプリカが全同期なしで追いつけるよう、スナップショットの checkpoint より前の WAL をディスクに残す量（MiB、0 = 残さない）。listen.enable が true のときだけ使う。実行時に変更できる",
+          "default": 1024,
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "max_lag_mb": {
+          "type": "integer",
+          "description": "WAL a single replica may hold back from truncation before the primary disconnects it, in MiB (0 = unlimited); changeable at runtime",
+          "description_ja": "1 台のレプリカが切り詰めを止めておける WAL の量（MiB、0 = 無制限）。超えるとプライマリがそのレプリカを切り離す。実行時に変更できる",
+          "default": 4096,
+          "minimum": 0,
+          "maximum": 1048576
+        },
+        "initial_role": {
+          "type": "string",
+          "description": "Role taken when no replication state file exists yet; required when listen.enable is true",
+          "description_ja": "レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enable が true のときは必須",
+          "default": "primary",
+          "enum": [
+            "primary",
+            "replica"
+          ]
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "description": "Memory guard",
+      "description_ja": "メモリガード",
+      "additionalProperties": false,
+      "properties": {
+        "limit_mb": {
+          "type": "integer",
+          "description": "Resident set size in MiB at which writes that grow the data set are refused until it falls below 95% of the limit (0 = disabled); changeable at runtime",
+          "description_ja": "この常駐メモリ量（MiB）に達すると、データを増やす書き込みを上限の 95% を下回るまで拒否する（0 = 無効）。実行時に変更できる",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 16777216
+        }
+      }
     }
   }
 }

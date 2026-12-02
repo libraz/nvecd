@@ -203,6 +203,26 @@ nlohmann::json ConfigToJson(const Config& config) {
       {"include_vectors", config.wal.include_vectors},
   };
 
+  // Replication configuration; password is masked before display.
+  json["replication"] = {
+      {"listen",
+       {
+           {"enable", config.replication.listen.enable},
+           {"bind", config.replication.listen.bind},
+           {"port", config.replication.listen.port},
+       }},
+      {"password", config.replication.password},
+      {"timeout_ms", config.replication.timeout_ms},
+      {"wal_retain_mb", config.replication.wal_retain_mb},
+      {"max_lag_mb", config.replication.max_lag_mb},
+      {"initial_role", config.replication.initial_role},
+  };
+
+  // Memory guard configuration
+  json["memory"] = {
+      {"limit_mb", config.memory.limit_mb},
+  };
+
   return json;
 }
 

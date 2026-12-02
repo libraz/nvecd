@@ -321,6 +321,42 @@ The write-ahead log. See [persistence.md](./persistence.md).
 
 `include_vectors` interacts directly with recovery. With it false, a `VECSET` writes no record — only metadata sent with it is logged, as the equivalent `METASET` — so a restart restores vectors only as far as the last snapshot; a `VECDEL` in the log for a vector the snapshot does not contain is skipped, counted, and reported by `INFO` as `wal_replay_records_skipped`, while a `METASET` replays whether or not the vector exists. Turning it off is a decision to make snapshots the durability boundary for vector data, and it keeps the server startable rather than failing recovery on the resulting gap.
 
+## `replication`
+
+Replication between one primary and its replicas.
+
+<!-- BEGIN GENERATED: options replication -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `password` | string | "" | Password a replica must present to this node as primary (empty = not checked) |
+| `timeout_ms` | int | 10000 | Milliseconds without a frame after which either side drops the replication link; heartbeats and acknowledgements are sent every quarter of it (1000-600000) |
+| `wal_retain_mb` | int | 1024 | WAL kept on disk past the snapshot checkpoint so a reconnecting replica can catch up without a full sync, in MiB (0 = keep none); used only while listen.enable is true; changeable at runtime (0-1048576) |
+| `max_lag_mb` | int | 4096 | WAL a single replica may hold back from truncation before the primary disconnects it, in MiB (0 = unlimited); changeable at runtime (0-1048576) |
+| `initial_role` | string | "primary" | Role taken when no replication state file exists yet; required when listen.enable is true (`primary` `replica`) |
+<!-- END GENERATED: options replication -->
+
+`initial_role` is read only while the node has no replication state yet; from then on the stored state decides the role. With `listen.enable` true, the load fails unless `initial_role` is written out and both `wal.enabled` and `wal.include_vectors` are true, because replicas rebuild their data from the write-ahead log. `password` is redacted to `***` by `CONFIG SHOW` and by the `replication.password` runtime variable. `wal_retain_mb` and `max_lag_mb` can be changed at runtime.
+
+### `replication.listen`
+
+<!-- BEGIN GENERATED: options replication.listen -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `enable` | bool | false | Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role |
+| `bind` | string | "127.0.0.1" | Replication bind address ("0.0.0.0" listens on every interface) |
+| `port` | int | 11019 | Replication port (0 = the OS picks a free port) (0-65535) |
+<!-- END GENERATED: options replication.listen -->
+
+## `memory`
+
+<!-- BEGIN GENERATED: options memory -->
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `limit_mb` | int | 0 | Resident set size in MiB at which writes that grow the data set are refused until it falls below 95% of the limit (0 = disabled); changeable at runtime (0-16777216) |
+<!-- END GENERATED: options memory -->
+
+While the resident set size is at or above `limit_mb`, `EVENT ADD`, `EVENT SET`, `VECSET` and `METASET` are refused and reads and deletions go through. Deleting data lowers the resident set only as far as the allocator returns memory to the system, so raising the limit is the dependable way out. `limit_mb` can be changed at runtime.
+
 ## A minimal configuration
 
 Enough to run and be reachable from the local host:
@@ -462,7 +498,7 @@ END
 
 ## Changing configuration at runtime
 
-Five variables can be changed on a running server:
+Eight variables can be changed on a running server:
 
 | Variable | Effect of a change |
 |---|---|
@@ -471,6 +507,9 @@ Five variables can be changed on a running server:
 | `cache.enabled` | enables or disables the query cache |
 | `cache.min_query_cost_ms` | changes which searches are worth caching |
 | `cache.ttl_seconds` | changes entry lifetime |
+| `replication.wal_retain_mb` | changes how much WAL is kept for reconnecting replicas |
+| `replication.max_lag_mb` | changes how far a replica may fall behind before it is disconnected |
+| `memory.limit_mb` | moves the memory limit; 0 disables it |
 
 Every other key on this page is readable through `GET` and `SHOW VARIABLES` but rejects a write with `Variable '<name>' is immutable (requires restart)`.
 

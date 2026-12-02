@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,7 @@ struct VariableInfo {
  * - cache.enabled (true/false)
  * - cache.min_query_cost_ms (>=0)
  * - cache.ttl_seconds (>=0)
+ * - memory.limit_mb, replication.wal_retain_mb, replication.max_lag_mb
  *
  * Immutable Variables (require restart):
  * - api.tcp.*, api.http.* (socket binding)
@@ -138,6 +140,18 @@ class RuntimeVariableManager {
    */
   void SetCacheController(cache::SimilarityCacheController* controller);
 
+  /// Receives the canonical name and value of every applied SET.
+  using ChangeListener = std::function<void(const std::string& name, const std::string& value)>;
+
+  /**
+   * @brief Register the listener told about every applied SET
+   *
+   * Lets components this library cannot depend on follow a runtime change.
+   * The listener runs after the new value is visible to GetVariable(), in the
+   * order the changes were applied, and must not call SetVariable().
+   */
+  void SetChangeListener(ChangeListener listener);
+
  private:
   RuntimeVariableManager() = default;
 
@@ -156,6 +170,9 @@ class RuntimeVariableManager {
 
   // Component reference. Registered once during server initialization.
   cache::SimilarityCacheController* cache_controller_ = nullptr;  // Non-owning pointer
+
+  // Guarded by set_mutex_, which also orders the notifications.
+  ChangeListener change_listener_;
 
   /**
    * @brief Apply logging.level change

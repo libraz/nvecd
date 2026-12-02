@@ -321,6 +321,42 @@ network:
 
 `include_vectors` は復旧に直接影響します。false にすると `VECSET` はレコードを書かず（一緒に送られたメタデータだけが同等の `METASET` として記録されます）、再起動後に復元されるベクトルは最後のスナップショットまでになります。スナップショットに含まれないベクトルを参照するログ中の `VECDEL` は読み飛ばされ、その回数が数えられ、`INFO` の `wal_replay_records_skipped` として報告されます。`METASET` はベクトルの有無にかかわらず再適用されます。これを切るのは、ベクトルデータの永続性の境界をスナップショットに置くという判断であり、結果として生じる欠落で復旧を失敗させるのではなくサーバーを起動可能に保ちます。
 
+## `replication`
+
+1 台のプライマリとそのレプリカの間のレプリケーションです。
+
+<!-- BEGIN GENERATED: options replication -->
+| オプション | 型 | 既定値 | 説明 |
+|--------|------|---------|-------------|
+| `password` | string | "" | プライマリとしてのこのノードにレプリカが提示するパスワード（空 = 照合しない） |
+| `timeout_ms` | int | 10000 | フレームを受けないままこの時間（ミリ秒）が過ぎると、どちらの側もレプリケーション接続を切る。ハートビートと ACK はこの 4 分の 1 ごとに送る (1000-600000) |
+| `wal_retain_mb` | int | 1024 | 再接続したレプリカが全同期なしで追いつけるよう、スナップショットの checkpoint より前の WAL をディスクに残す量（MiB、0 = 残さない）。listen.enable が true のときだけ使う。実行時に変更できる (0-1048576) |
+| `max_lag_mb` | int | 4096 | 1 台のレプリカが切り詰めを止めておける WAL の量（MiB、0 = 無制限）。超えるとプライマリがそのレプリカを切り離す。実行時に変更できる (0-1048576) |
+| `initial_role` | string | "primary" | レプリケーションの状態ファイルがまだ無いときに取る役割。listen.enable が true のときは必須 (`primary` `replica`) |
+<!-- END GENERATED: options replication -->
+
+`initial_role` を読むのは、ノードにレプリケーションの状態がまだ無い間だけです。それ以降は保存された状態が役割を決めます。`listen.enable` が true のとき、`initial_role` を明示し、`wal.enabled` と `wal.include_vectors` をどちらも true にしていなければ読み込みは失敗します。レプリカは先行書き込みログからデータを組み立て直すためです。`password` は `CONFIG SHOW` と実行時変数 `replication.password` で `***` に伏せられます。`wal_retain_mb` と `max_lag_mb` は実行時に変更できます。
+
+### `replication.listen`
+
+<!-- BEGIN GENERATED: options replication.listen -->
+| オプション | 型 | 既定値 | 説明 |
+|--------|------|---------|-------------|
+| `enable` | bool | false | レプリケーションの待受を開く。wal.enabled と wal.include_vectors が true で、initial_role を明示していることが必要 |
+| `bind` | string | "127.0.0.1" | レプリケーションのバインドアドレス（"0.0.0.0" は全インターフェースで待ち受ける） |
+| `port` | int | 11019 | レプリケーションのポート（0 = OS が空いているポートを選ぶ） (0-65535) |
+<!-- END GENERATED: options replication.listen -->
+
+## `memory`
+
+<!-- BEGIN GENERATED: options memory -->
+| オプション | 型 | 既定値 | 説明 |
+|--------|------|---------|-------------|
+| `limit_mb` | int | 0 | この常駐メモリ量（MiB）に達すると、データを増やす書き込みを上限の 95% を下回るまで拒否する（0 = 無効）。実行時に変更できる (0-16777216) |
+<!-- END GENERATED: options memory -->
+
+常駐メモリ量が `limit_mb` 以上の間、`EVENT ADD`、`EVENT SET`、`VECSET`、`METASET` は拒否され、読み取りと削除は通ります。データを削除しても常駐メモリ量が下がるのはアロケータがシステムへ返した分だけなので、確実に抜けるには上限を上げます。`limit_mb` は実行時に変更できます。
+
 ## 最小限の設定
 
 起動してローカルホストから到達できるだけの最小構成です。
@@ -462,7 +498,7 @@ HTTP の `GET /config` が返すのはずっと狭い要約で、バインドア
 
 ## 実行中に設定を変更する
 
-稼働中のサーバーで変更できる変数は 5 つです。
+稼働中のサーバーで変更できる変数は 8 つです。
 
 | 変数 | 変更の効果 |
 |---|---|
@@ -471,6 +507,9 @@ HTTP の `GET /config` が返すのはずっと狭い要約で、バインドア
 | `cache.enabled` | クエリキャッシュを有効・無効にする |
 | `cache.min_query_cost_ms` | どの検索をキャッシュする価値があるかを変える |
 | `cache.ttl_seconds` | エントリの寿命を変える |
+| `replication.wal_retain_mb` | 再接続するレプリカのために残す WAL の量を変える |
+| `replication.max_lag_mb` | レプリカが切り離されるまでに遅れてよい量を変える |
+| `memory.limit_mb` | メモリ上限を動かす。0 で無効になる |
 
 このページのその他のキーは `GET` と `SHOW VARIABLES` で読めますが、書き込みは `Variable '<name>' is immutable (requires restart)` で拒否されます。
 

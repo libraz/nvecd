@@ -67,6 +67,19 @@ constexpr int kReactorMaxTotalBufferedBytes = 256 * 1024 * 1024;  // 256MB
 // HTTP defaults
 constexpr int kHttpTimeoutSec = 5;
 
+// Replication defaults
+constexpr int kReplicationPort = 11019;
+constexpr uint32_t kReplicationTimeoutMs = 10000;
+constexpr uint32_t kReplicationTimeoutMinMs = 1000;
+constexpr uint32_t kReplicationTimeoutMaxMs = 600000;
+constexpr uint64_t kReplicationWalRetainMb = 1024;
+constexpr uint64_t kReplicationMaxLagMb = 4096;
+constexpr uint64_t kReplicationMbMax = 1048576;  ///< Upper bound of wal_retain_mb and max_lag_mb
+constexpr const char* kReplicationInitialRole = "primary";
+
+// Memory guard defaults
+constexpr uint64_t kMemoryLimitMbMax = 16777216;
+
 }  // namespace defaults
 
 /**
@@ -245,20 +258,45 @@ struct WalConfig {
 };
 
 /**
+ * @brief Replication configuration
+ */
+struct ReplicationConfig {
+  struct {
+    bool enable = false;  ///< Open the replication listener
+    std::string bind = "127.0.0.1";
+    int port = defaults::kReplicationPort;  ///< 0 = the OS picks a free port
+  } listen;
+  std::string password;                                          ///< Shared secret replicas present (empty = no check)
+  uint32_t timeout_ms = defaults::kReplicationTimeoutMs;         ///< Silence after which a link is dropped
+  uint64_t wal_retain_mb = defaults::kReplicationWalRetainMb;    ///< WAL kept past the checkpoint (0 = none)
+  uint64_t max_lag_mb = defaults::kReplicationMaxLagMb;          ///< WAL a replica may pin (0 = unlimited)
+  std::string initial_role = defaults::kReplicationInitialRole;  ///< Role when no replication state exists
+};
+
+/**
+ * @brief Memory guard configuration
+ */
+struct MemoryConfig {
+  uint64_t limit_mb = 0;  ///< RSS at which growing writes are refused (0 = disabled)
+};
+
+/**
  * @brief Root configuration
  */
 struct Config {
-  EventsConfig events;          ///< Event store configuration
-  VectorsConfig vectors;        ///< Vector store configuration
-  SimilarityConfig similarity;  ///< Similarity search configuration
-  SnapshotConfig snapshot;      ///< Snapshot configuration
-  PerformanceConfig perf;       ///< Performance configuration
-  ApiConfig api;                ///< API configuration
-  NetworkConfig network;        ///< Network security configuration
-  LoggingConfig logging;        ///< Logging configuration
-  CacheConfig cache;            ///< Cache configuration
-  SecurityConfig security;      ///< Security configuration
-  WalConfig wal;                ///< Write-Ahead Log configuration
+  EventsConfig events;            ///< Event store configuration
+  VectorsConfig vectors;          ///< Vector store configuration
+  SimilarityConfig similarity;    ///< Similarity search configuration
+  SnapshotConfig snapshot;        ///< Snapshot configuration
+  PerformanceConfig perf;         ///< Performance configuration
+  ApiConfig api;                  ///< API configuration
+  NetworkConfig network;          ///< Network security configuration
+  LoggingConfig logging;          ///< Logging configuration
+  CacheConfig cache;              ///< Cache configuration
+  SecurityConfig security;        ///< Security configuration
+  WalConfig wal;                  ///< Write-Ahead Log configuration
+  ReplicationConfig replication;  ///< Replication configuration
+  MemoryConfig memory;            ///< Memory guard configuration
 };
 
 /**

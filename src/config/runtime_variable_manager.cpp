@@ -15,6 +15,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string_view>
+#include <utility>
 
 #include "cache/similarity_cache_controller.h"
 #include "utils/log_level.h"
@@ -148,6 +149,15 @@ static const std::map<std::string, bool> kVariableMutability = {
     {"wal.sync_on_write", false},
     {"wal.sync_interval_ms", false},
     {"wal.include_vectors", false},
+    {"replication.listen.enable", false},
+    {"replication.listen.bind", false},
+    {"replication.listen.port", false},
+    {"replication.password", false},
+    {"replication.timeout_ms", false},
+    {"replication.wal_retain_mb", true},
+    {"replication.max_lag_mb", true},
+    {"replication.initial_role", false},
+    {"memory.limit_mb", true},
 };
 
 RuntimeVariableManager::RuntimeVariableManager(ConstructorTag) {}
@@ -166,6 +176,9 @@ void RuntimeVariableManager::InitializeRuntimeValues() {
   runtime_values_["cache.enabled"] = base_config_.cache.enabled ? "true" : "false";
   runtime_values_["cache.min_query_cost_ms"] = utils::FormatShortestDouble(base_config_.cache.min_query_cost_ms);
   runtime_values_["cache.ttl_seconds"] = std::to_string(base_config_.cache.ttl_seconds);
+  runtime_values_["replication.wal_retain_mb"] = std::to_string(base_config_.replication.wal_retain_mb);
+  runtime_values_["replication.max_lag_mb"] = std::to_string(base_config_.replication.max_lag_mb);
+  runtime_values_["memory.limit_mb"] = std::to_string(base_config_.memory.limit_mb);
 }
 
 Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& variable_name, const std::string& value) {
@@ -223,6 +236,20 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     }
     canonical_value = std::to_string(*ttl);
     result = ApplyCacheTtl(*ttl);
+  } else if (canonical_name == "replication.wal_retain_mb" || canonical_name == "replication.max_lag_mb" ||
+             canonical_name == "memory.limit_mb") {
+    // Taken up by the listener; the bounds are the schema's.
+    const uint64_t max =
+        canonical_name == "memory.limit_mb" ? defaults::kMemoryLimitMbMax : defaults::kReplicationMbMax;
+    auto megabytes = ParseInt(value);
+    if (!megabytes) {
+      return MakeUnexpected(megabytes.error());
+    }
+    if (*megabytes < 0 || static_cast<uint64_t>(*megabytes) > max) {
+      return MakeUnexpected(
+          MakeError(ErrorCode::kInvalidArgument, canonical_name + " must be between 0 and " + std::to_string(max)));
+    }
+    canonical_value = std::to_string(*megabytes);
   } else {
     return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Variable not implemented: " + variable_name));
   }
@@ -246,6 +273,12 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
       base_config_.cache.min_query_cost_ms = std::stod(canonical_value);
     } else if (canonical_name == "cache.ttl_seconds") {
       base_config_.cache.ttl_seconds = std::stoi(canonical_value);
+    } else if (canonical_name == "replication.wal_retain_mb") {
+      base_config_.replication.wal_retain_mb = std::stoull(canonical_value);
+    } else if (canonical_name == "replication.max_lag_mb") {
+      base_config_.replication.max_lag_mb = std::stoull(canonical_value);
+    } else if (canonical_name == "memory.limit_mb") {
+      base_config_.memory.limit_mb = std::stoull(canonical_value);
     }
   }
 
@@ -255,6 +288,10 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
       .Field("variable", canonical_name)
       .Field("value", canonical_value)
       .Info();
+
+  if (change_listener_) {
+    change_listener_(canonical_name, canonical_value);
+  }
 
   return {};
 }
@@ -301,6 +338,11 @@ bool RuntimeVariableManager::IsMutable(const std::string& variable_name) {
 
 void RuntimeVariableManager::SetCacheController(cache::SimilarityCacheController* controller) {
   cache_controller_ = controller;
+}
+
+void RuntimeVariableManager::SetChangeListener(ChangeListener listener) {
+  std::scoped_lock set_lock(set_mutex_);
+  change_listener_ = std::move(listener);
 }
 
 // ========== Apply functions ==========
@@ -598,6 +640,18 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
     return std::to_string(base_config_.wal.sync_interval_ms);
   if (variable_name == "wal.include_vectors")
     return base_config_.wal.include_vectors ? "true" : "false";
+  if (variable_name == "replication.listen.enable")
+    return base_config_.replication.listen.enable ? "true" : "false";
+  if (variable_name == "replication.listen.bind")
+    return base_config_.replication.listen.bind;
+  if (variable_name == "replication.listen.port")
+    return std::to_string(base_config_.replication.listen.port);
+  if (variable_name == "replication.password")
+    return base_config_.replication.password.empty() ? "" : "***";
+  if (variable_name == "replication.timeout_ms")
+    return std::to_string(base_config_.replication.timeout_ms);
+  if (variable_name == "replication.initial_role")
+    return base_config_.replication.initial_role;
 
   return std::nullopt;  // No resolver for this name
 }
