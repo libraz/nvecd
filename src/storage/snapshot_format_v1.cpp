@@ -193,30 +193,73 @@ bool ReadRawBytes(std::istream& input_stream, void* data, size_t size) {
   return input_stream.good();
 }
 
-bool HasRemainingBytes(std::istream& input_stream, uint64_t required) {
-  const auto current = input_stream.tellg();
-  if (current == std::istream::pos_type(-1)) {
-    return false;
-  }
-  input_stream.seekg(0, std::ios::end);
-  const auto end = input_stream.tellg();
-  input_stream.seekg(current, std::ios::beg);
-  return end != std::istream::pos_type(-1) && end >= current && static_cast<uint64_t>(end - current) >= required;
-}
+/**
+ * @brief Read-only stream view over an existing buffer
+ *
+ * std::istringstream copies the string it is handed, so parsing a section that
+ * had already been read into memory cost a second copy of it. This exposes the
+ * bytes that are already there instead. Seeking is supported because the
+ * section readers locate their own end through seekg/tellg.
+ */
+class BufferViewStreambuf : public std::streambuf {
+ public:
+  BufferViewStreambuf(char* data, size_t size) { setg(data, data, data + size); }
 
-/// Bytes between the read position and the end of the stream; 0 when either cannot be determined.
-uint64_t RemainingBytes(std::istream& input_stream) {
+  /// Bytes between the get pointer and the end of the view.
+  uint64_t Remaining() const { return static_cast<uint64_t>(egptr() - gptr()); }
+
+ protected:
+  pos_type seekoff(off_type offset, std::ios_base::seekdir direction, std::ios_base::openmode which) override {
+    if ((which & std::ios_base::in) == 0) {
+      return pos_type(off_type(-1));
+    }
+    off_type target = offset;
+    if (direction == std::ios_base::cur) {
+      target += gptr() - eback();
+    } else if (direction == std::ios_base::end) {
+      target += egptr() - eback();
+    }
+    if (target < 0 || target > egptr() - eback()) {
+      return pos_type(off_type(-1));
+    }
+    setg(eback(), eback() + target, egptr());
+    return pos_type(target);
+  }
+
+  pos_type seekpos(pos_type position, std::ios_base::openmode which) override {
+    return seekoff(off_type(position), std::ios_base::beg, which);
+  }
+};
+
+/// Bytes between the read position and the end of the stream; nullopt when either cannot be determined.
+std::optional<uint64_t> QueryRemainingBytes(std::istream& input_stream) {
+  // A good stream over a buffer view always seeks successfully, so the answer is the buffer's own count.
+  if (input_stream.good()) {
+    if (const auto* view = dynamic_cast<const BufferViewStreambuf*>(input_stream.rdbuf())) {
+      return view->Remaining();
+    }
+  }
   const auto current = input_stream.tellg();
   if (current == std::istream::pos_type(-1)) {
-    return 0;
+    return std::nullopt;
   }
   input_stream.seekg(0, std::ios::end);
   const auto end = input_stream.tellg();
   input_stream.seekg(current, std::ios::beg);
   if (end == std::istream::pos_type(-1) || end < current) {
-    return 0;
+    return std::nullopt;
   }
   return static_cast<uint64_t>(end - current);
+}
+
+bool HasRemainingBytes(std::istream& input_stream, uint64_t required) {
+  const auto remaining = QueryRemainingBytes(input_stream);
+  return remaining.has_value() && *remaining >= required;
+}
+
+/// Bytes between the read position and the end of the stream; 0 when either cannot be determined.
+uint64_t RemainingBytes(std::istream& input_stream) {
+  return QueryRemainingBytes(input_stream).value_or(0);
 }
 
 /// Whether sections of @p version carry uint64 length fields.
@@ -414,41 +457,6 @@ Expected<void, Error> WriteSizedPayload(std::ostream& output_stream, const std::
 bool IsFullyConsumed(std::istream& input_stream) {
   return input_stream.peek() == std::char_traits<char>::eof();
 }
-
-/**
- * @brief Read-only stream view over an existing buffer
- *
- * std::istringstream copies the string it is handed, so parsing a section that
- * had already been read into memory cost a second copy of it. This exposes the
- * bytes that are already there instead. Seeking is supported because the
- * section readers locate their own end through seekg/tellg.
- */
-class BufferViewStreambuf : public std::streambuf {
- public:
-  BufferViewStreambuf(char* data, size_t size) { setg(data, data, data + size); }
-
- protected:
-  pos_type seekoff(off_type offset, std::ios_base::seekdir direction, std::ios_base::openmode which) override {
-    if ((which & std::ios_base::in) == 0) {
-      return pos_type(off_type(-1));
-    }
-    off_type target = offset;
-    if (direction == std::ios_base::cur) {
-      target += gptr() - eback();
-    } else if (direction == std::ios_base::end) {
-      target += egptr() - eback();
-    }
-    if (target < 0 || target > egptr() - eback()) {
-      return pos_type(off_type(-1));
-    }
-    setg(eback(), eback() + target, egptr());
-    return pos_type(target);
-  }
-
-  pos_type seekpos(pos_type position, std::ios_base::openmode which) override {
-    return seekoff(off_type(position), std::ios_base::beg, which);
-  }
-};
 
 /**
  * @brief Output filter that forwards bytes onward and accumulates their CRC32
@@ -1116,6 +1124,7 @@ Expected<void, Error> DeserializeVectorStore(std::istream& input_stream, vectors
   if (vector_count > 0 && dimension == 0) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Non-empty vector store has zero dimension"));
   }
+  const uint64_t vector_bytes = dimension * sizeof(float);
   const uint64_t min_vector_size = sizeof(uint32_t) + dimension * sizeof(float);
   if (!HasRemainingBytes(input_stream, static_cast<uint64_t>(vector_count) * min_vector_size)) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Vector count exceeds remaining store data"));
@@ -1134,7 +1143,6 @@ Expected<void, Error> DeserializeVectorStore(std::istream& input_stream, vectors
     }
 
     // Read vector data
-    const uint64_t vector_bytes = dimension * sizeof(float);
     if (!HasRemainingBytes(input_stream, vector_bytes)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Vector exceeds remaining store data"));
     }
