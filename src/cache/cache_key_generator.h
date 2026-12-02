@@ -35,6 +35,9 @@ struct SimCacheKeyParams {
   uint64_t metadata_generation = 0;
   uint64_t dataset_generation = 0;
   std::optional<vectors::FieldCap> diversify{};  ///< Per-value cap; absent leaves the key unchanged
+  std::string events_norm{"none"};               ///< Co-occurrence normalization name
+  std::string fusion{"linear"};                  ///< Fusion method name
+  uint64_t popularity_generation = 0;            ///< 0 unless the query reads normalized popularity
 };
 
 /**

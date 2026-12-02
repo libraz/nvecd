@@ -370,4 +370,61 @@ utils::Expected<float, utils::Error> ParseFloatToken(std::string_view text) {
   return *narrowed;
 }
 
+utils::Expected<std::string, utils::Error> ParseEventsNorm(std::string_view text) {
+  if (text == kEventsNormNone || text == kEventsNormPopularity) {
+    return std::string(text);
+  }
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                       "Invalid events_norm value: " + std::string(text) + " (must be none or popularity)"));
+}
+
+utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view text) {
+  if (text == kFusionLinear || text == kFusionRrf) {
+    return std::string(text);
+  }
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                       "Invalid fusion value: " + std::string(text) + " (must be linear or rrf)"));
+}
+
+utils::Expected<ExploreOption, utils::Error> ParseExplore(std::string_view text) {
+  const size_t colon = text.find(':');
+  if (colon == std::string_view::npos || text.find(':', colon + 1) != std::string_view::npos) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                         "Invalid explore value: " + std::string(text) + " (expected <ratio>:<max_popularity>)"));
+  }
+  const auto ratio_text = text.substr(0, colon);
+  const auto max_text = text.substr(colon + 1);
+  const auto ratio = ParseDecimalNumber(ratio_text);
+  const auto max_popularity = ParseDecimalNumber(max_text);
+  if (!ratio || !max_popularity) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                         "Invalid explore value: " + std::string(text) + " (expected <ratio>:<max_popularity>)"));
+  }
+  return ValidateExplore(*ratio, *max_popularity, ratio_text, max_text);
+}
+
+utils::Expected<ExploreOption, utils::Error> ValidateExplore(double ratio, double max_popularity,
+                                                             std::string_view ratio_spelling,
+                                                             std::string_view max_spelling) {
+  if (!(ratio >= 0.0 && ratio <= 1.0)) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                         "explore ratio " + std::string(ratio_spelling) + " is out of range (0 to 1)"));
+  }
+  if (!(max_popularity >= 0.0)) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                         "explore max_popularity " + std::string(max_spelling) + " is out of range (0 or greater)"));
+  }
+  const auto narrowed = NarrowToFiniteFloat(max_popularity, "explore max_popularity");
+  if (!narrowed) {
+    return utils::MakeUnexpected(narrowed.error());
+  }
+  return ExploreOption{ratio, *narrowed};
+}
+
 }  // namespace nvecd::server

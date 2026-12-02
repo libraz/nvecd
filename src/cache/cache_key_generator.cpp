@@ -39,10 +39,14 @@ void AppendDiversify(std::ostringstream& oss, const std::optional<vectors::Field
   oss << ':' << diversify->limit;
 }
 
-/// Append the generation, filter and diversify suffix shared by SIM and SIMV keys.
-void AppendKeyTail(std::ostringstream& oss, uint64_t metadata_generation, uint64_t dataset_generation,
-                   const std::string& filter_expr, const std::optional<vectors::FieldCap>& diversify) {
+/// Append the ":m<metadata>:d<dataset>" generations shared by SIM and SIMV keys.
+void AppendGenerations(std::ostringstream& oss, uint64_t metadata_generation, uint64_t dataset_generation) {
   oss << ":m" << metadata_generation << ":d" << dataset_generation;
+}
+
+/// Append the filter and diversify suffix shared by SIM and SIMV keys.
+void AppendFilterAndDiversify(std::ostringstream& oss, const std::string& filter_expr,
+                              const std::optional<vectors::FieldCap>& diversify) {
   if (!filter_expr.empty()) {
     oss << ":f";
     AppendField(oss, filter_expr);
@@ -60,14 +64,21 @@ CacheKey GenerateSimCacheKey(const SimCacheKeyParams& params) {
   AppendField(oss, params.mode);
   oss << ":a" << AdaptiveCachePart(params.adaptive) << ":g" << params.cooccurrence_generation << ":v"
       << params.vector_generation;
-  AppendKeyTail(oss, params.metadata_generation, params.dataset_generation, params.filter_expr, params.diversify);
+  AppendGenerations(oss, params.metadata_generation, params.dataset_generation);
+  oss << ":n";
+  AppendField(oss, params.events_norm);
+  oss << ":u";
+  AppendField(oss, params.fusion);
+  oss << ":p" << params.popularity_generation;
+  AppendFilterAndDiversify(oss, params.filter_expr, params.diversify);
   return CacheKeyGenerator::Generate(oss.str());
 }
 
 CacheKey GenerateSimvCacheKey(const SimvCacheKeyParams& params) {
   std::ostringstream oss;
   oss << "SIMV:" << HashVector(params.vector) << ":" << params.top_k << ":v" << params.vector_generation;
-  AppendKeyTail(oss, params.metadata_generation, params.dataset_generation, params.filter_expr, params.diversify);
+  AppendGenerations(oss, params.metadata_generation, params.dataset_generation);
+  AppendFilterAndDiversify(oss, params.filter_expr, params.diversify);
   return CacheKeyGenerator::Generate(oss.str());
 }
 

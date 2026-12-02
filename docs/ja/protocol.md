@@ -981,6 +981,11 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` に `:` がない、フィールドが空、フィールドに `,`・`:`・`=`・`<`・`>`・`!` を含む、または上限が整数でない |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` の上限が 1 未満、または `similarity.max_top_k` 超過 |
 | `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` が 1 から 10000 の整数でない |
+| `Invalid events_norm value: <v> (must be none or popularity)` | `events_norm=` の値が `none` でも `popularity` でもない |
+| `Invalid fusion value: <v> (must be linear or rrf)` | `fusion=` の値が `linear` でも `rrf` でもない |
+| `Invalid explore value: <v> (expected <ratio>:<max_popularity>)` | `explore=` が 1 つの `:` で区切った 2 つの有限な 10 進数でない |
+| `explore ratio <v> is out of range (0 to 1)` | `explore=` の ratio が 0 未満、または 1 超過 |
+| `explore max_popularity <v> is out of range (0 or greater)` | `explore=` の max_popularity が 0 未満 |
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `SIMV` または `TOP` の `explain=` |
 | `Invalid filter condition: '<pair>'` | `filter=` の条件が不正 |

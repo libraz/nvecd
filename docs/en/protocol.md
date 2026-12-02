@@ -981,6 +981,11 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` without a `:`, with an empty field, a field containing `,`, `:`, `=`, `<`, `>` or `!`, or a non-integer limit |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` limit below 1 or above `similarity.max_top_k` |
 | `Invalid seeds value: <v> (must be between 1 and 10000)` | `seeds=` that is not an integer from 1 to 10000 |
+| `Invalid events_norm value: <v> (must be none or popularity)` | `events_norm=` value other than `none` or `popularity` |
+| `Invalid fusion value: <v> (must be linear or rrf)` | `fusion=` value other than `linear` or `rrf` |
+| `Invalid explore value: <v> (expected <ratio>:<max_popularity>)` | `explore=` that is not two finite decimal numbers separated by one `:` |
+| `explore ratio <v> is out of range (0 to 1)` | `explore=` ratio below 0 or above 1 |
+| `explore max_popularity <v> is out of range (0 or greater)` | `explore=` max_popularity below 0 |
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `explain=` on `SIMV` or `TOP` |
 | `Invalid filter condition: '<pair>'` | malformed `filter=` condition |

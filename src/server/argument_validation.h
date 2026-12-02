@@ -36,6 +36,14 @@ inline constexpr std::string_view kSearchModePopularity = "popularity";
 /// Mode SIMV reports in DEBUG; a label, not a SIM mode.
 inline constexpr std::string_view kSearchModeVector = "vector";
 
+/// Values accepted by events_norm= (TCP) and the HTTP events_norm field.
+inline constexpr std::string_view kEventsNormNone = "none";
+inline constexpr std::string_view kEventsNormPopularity = "popularity";
+
+/// Values accepted by fusion= (TCP) and the HTTP fusion field.
+inline constexpr std::string_view kFusionLinear = "linear";
+inline constexpr std::string_view kFusionRrf = "rrf";
+
 /// Characters that would be read as filter syntax, so no filter-addressable field or key may contain them.
 inline constexpr std::string_view kFilterSyntaxCharacters = ",:=<>!";
 
@@ -199,5 +207,48 @@ utils::Expected<float, utils::Error> NarrowToFiniteFloat(double value, std::stri
  * @brief Parse a float token (vector component or min_score)
  */
 utils::Expected<float, utils::Error> ParseFloatToken(std::string_view text);
+
+/// Validated explore option: the slot ratio and the popularity ceiling of an explored item.
+struct ExploreOption {
+  double ratio = 0.0;
+  float max_popularity = 0.0F;
+};
+
+/**
+ * @brief Parse an events_norm value (none or popularity, exact lowercase)
+ *
+ * @return The value, or kCommandSyntaxError
+ */
+utils::Expected<std::string, utils::Error> ParseEventsNorm(std::string_view text);
+
+/**
+ * @brief Parse a fusion value (linear or rrf, exact lowercase)
+ *
+ * @return The value, or kCommandSyntaxError
+ */
+utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view text);
+
+/**
+ * @brief Parse an explore value "<ratio>:<max_popularity>" (TCP)
+ *
+ * Both numbers are decimal literals read as doubles and validated by
+ * ValidateExplore.
+ *
+ * @return The option, or kCommandInvalidArgument
+ */
+utils::Expected<ExploreOption, utils::Error> ParseExplore(std::string_view text);
+
+/**
+ * @brief Check an explore ratio in [0, 1] and max_popularity >= 0
+ *
+ * Both are checked as doubles; max_popularity is narrowed to float last.
+ *
+ * @param ratio_spelling What the client sent for the ratio, echoed in the message
+ * @param max_spelling What the client sent for max_popularity, echoed in the message
+ * @return The option, or kCommandInvalidArgument
+ */
+utils::Expected<ExploreOption, utils::Error> ValidateExplore(double ratio, double max_popularity,
+                                                             std::string_view ratio_spelling,
+                                                             std::string_view max_spelling);
 
 }  // namespace nvecd::server

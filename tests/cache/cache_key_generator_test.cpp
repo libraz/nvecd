@@ -238,3 +238,56 @@ TEST(DiversifyKeyTest, DiversifyIsALengthPrefixedKeyField) {
   // The filter text cannot absorb the diversify field either.
   EXPECT_NE(GenerateSimCacheKey(SimParams(std::nullopt, "q:x1:a:1")), GenerateSimCacheKey(SimParams(Cap("a", 1), "q")));
 }
+
+TEST(GenerateSimCacheKeyTest, RankingOptionsAreKeyFields) {
+  const auto base_params = SimParams(std::nullopt);
+  const auto base = GenerateSimCacheKey(base_params);
+
+  // Defaults are one stable key, and spelling them out changes nothing.
+  EXPECT_EQ(GenerateSimCacheKey(SimParams(std::nullopt)), base);
+  auto explicit_defaults = SimParams(std::nullopt);
+  explicit_defaults.events_norm = "none";
+  explicit_defaults.fusion = "linear";
+  explicit_defaults.popularity_generation = 0;
+  EXPECT_EQ(GenerateSimCacheKey(explicit_defaults), base);
+
+  auto normalized = SimParams(std::nullopt);
+  normalized.events_norm = "popularity";
+  EXPECT_NE(GenerateSimCacheKey(normalized), base);
+
+  auto rrf = SimParams(std::nullopt);
+  rrf.fusion = "rrf";
+  EXPECT_NE(GenerateSimCacheKey(rrf), base);
+
+  auto generation = SimParams(std::nullopt);
+  generation.popularity_generation = 1;
+  EXPECT_NE(GenerateSimCacheKey(generation), base);
+  generation.popularity_generation = 2;
+  EXPECT_NE(GenerateSimCacheKey(generation), GenerateSimCacheKey([] {
+              auto params = SimParams(std::nullopt);
+              params.popularity_generation = 1;
+              return params;
+            }()));
+
+  EXPECT_NE(GenerateSimCacheKey(normalized), GenerateSimCacheKey(rrf));
+
+  // Text that imitates the key syntax cannot move into the neighbouring field.
+  auto norm_text = SimParams(std::nullopt);
+  norm_text.events_norm = "a:u4:rrf";
+  norm_text.fusion = "";
+  auto split = SimParams(std::nullopt);
+  split.events_norm = "a";
+  split.fusion = "rrf";
+  EXPECT_NE(GenerateSimCacheKey(norm_text), GenerateSimCacheKey(split));
+
+  auto fusion_text = SimParams(std::nullopt);
+  fusion_text.fusion = "x:p1";
+  auto fusion_plain = SimParams(std::nullopt);
+  fusion_plain.fusion = "x";
+  fusion_plain.popularity_generation = 1;
+  EXPECT_NE(GenerateSimCacheKey(fusion_text), GenerateSimCacheKey(fusion_plain));
+
+  // The filter text cannot absorb the ranking fields either.
+  auto filtered = SimParams(std::nullopt, "q");
+  EXPECT_NE(GenerateSimCacheKey(filtered), GenerateSimCacheKey(SimParams(std::nullopt, "q:n4:none")));
+}

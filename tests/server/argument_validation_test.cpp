@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -211,6 +212,124 @@ TEST(ArgumentValidationTest, ContextIdRules) {
   EXPECT_EQ(blank.error().code(), utils::ErrorCode::kCommandInvalidArgument);
   EXPECT_EQ(blank.error().message(), "Context must not contain whitespace or control characters");
   EXPECT_FALSE(ValidateContextId("a\x7f").has_value());
+}
+
+TEST(ArgumentValidationTest, EventsNormRules) {
+  for (const char* text : {"none", "popularity"}) {
+    auto result = ParseEventsNorm(text);
+    ASSERT_TRUE(result.has_value()) << text;
+    EXPECT_EQ(*result, text);
+  }
+  EXPECT_EQ(*ParseEventsNorm(kEventsNormNone), "none");
+  EXPECT_EQ(*ParseEventsNorm(kEventsNormPopularity), "popularity");
+
+  for (const char* text : {"", "0", "nan", "p", "Popularity", "NONE", "none ", "on", "1", "\xe4\xba\xba\xe6\xb0\x97"}) {
+    auto result = ParseEventsNorm(text);
+    ASSERT_FALSE(result.has_value()) << text;
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(),
+              std::string("Invalid events_norm value: ") + text + " (must be none or popularity)")
+        << text;
+  }
+}
+
+TEST(ArgumentValidationTest, FusionMethodRules) {
+  for (const char* text : {"linear", "rrf"}) {
+    auto result = ParseFusionMethod(text);
+    ASSERT_TRUE(result.has_value()) << text;
+    EXPECT_EQ(*result, text);
+  }
+  EXPECT_EQ(*ParseFusionMethod(kFusionLinear), "linear");
+  EXPECT_EQ(*ParseFusionMethod(kFusionRrf), "rrf");
+
+  for (const char* text : {"", "0", "1", "on", "nan", "r", "RRF", "Linear", "rrf ", "\xe4\xba\xba\xe6\xb0\x97"}) {
+    auto result = ParseFusionMethod(text);
+    ASSERT_FALSE(result.has_value()) << text;
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(), std::string("Invalid fusion value: ") + text + " (must be linear or rrf)")
+        << text;
+  }
+}
+
+TEST(ArgumentValidationTest, ExploreRules) {
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  struct AcceptRow {
+    const char* text;
+    double ratio;
+    float max_popularity;
+  };
+  const AcceptRow accepted[] = {
+      {"0:0", 0.0, 0.0F},
+      {"-0:-0", 0.0, 0.0F},
+      {"1:0", 1.0, 0.0F},
+      {"0.5:2", 0.5, 2.0F},
+      {"0.25:1234567", 0.25, 1234567.0F},
+      {"+0.1:.5", 0.1, 0.5F},
+      {"0:2147483648", 0.0, 2147483648.0F},
+      {"0:4294967296", 0.0, 4294967296.0F},
+      {"1:3.4028234663852886e38", 1.0, kFloatMax},
+      {"0.1:1e-46", 0.1, 0.0F},
+  };
+  for (const auto& row : accepted) {
+    auto result = ParseExplore(row.text);
+    ASSERT_TRUE(result.has_value()) << row.text;
+    EXPECT_EQ(result->ratio, row.ratio) << row.text;
+    EXPECT_EQ(result->max_popularity, row.max_popularity) << row.text;
+  }
+  // The ratio keeps its double value instead of being narrowed to float.
+  EXPECT_EQ(ParseExplore("0.1:5")->ratio, 0.1);
+  EXPECT_NE(ParseExplore("0.1:5")->ratio, static_cast<double>(0.1F));
+
+  for (const char* text :
+       {"", "0.1", "0.1:", ":5", ":", "nan:1", "inf:1", "0.1:inf", "0.1:nan", "on:5", "0.1:off", "0.1:5:1",
+        "::", "5.:", "0x1:5", "1e999:5", "0.1:1e999", "0.1: 5", "\xef\xbc\x90.\xef\xbc\x91:5"}) {
+    auto result = ParseExplore(text);
+    ASSERT_FALSE(result.has_value()) << text;
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
+    EXPECT_EQ(result.error().message(),
+              std::string("Invalid explore value: ") + text + " (expected <ratio>:<max_popularity>)")
+        << text;
+  }
+
+  struct RejectRow {
+    const char* text;
+    const char* message;
+  };
+  const RejectRow rejected[] = {
+      {"-0.0001:5", "explore ratio -0.0001 is out of range (0 to 1)"},
+      {"1.0001:5", "explore ratio 1.0001 is out of range (0 to 1)"},
+      {"1.00000001:5", "explore ratio 1.00000001 is out of range (0 to 1)"},
+      {"-1e-46:5", "explore ratio -1e-46 is out of range (0 to 1)"},
+      {"2147483648:5", "explore ratio 2147483648 is out of range (0 to 1)"},
+      {"4294967296:5", "explore ratio 4294967296 is out of range (0 to 1)"},
+      {"5.:1", "explore ratio 5. is out of range (0 to 1)"},
+      {"-1:5", "explore ratio -1 is out of range (0 to 1)"},
+      {"0.1:-1", "explore max_popularity -1 is out of range (0 or greater)"},
+      {"0.1:-0.5", "explore max_popularity -0.5 is out of range (0 or greater)"},
+      {"0.1:-1e-46", "explore max_popularity -1e-46 is out of range (0 or greater)"},
+      {"0.1:1e39", "explore max_popularity exceeds the finite float range"},
+      {"0.1:3.4028236e38", "explore max_popularity exceeds the finite float range"},
+      {"2:-1", "explore ratio 2 is out of range (0 to 1)"},
+  };
+  for (const auto& row : rejected) {
+    auto result = ParseExplore(row.text);
+    ASSERT_FALSE(result.has_value()) << row.text;
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument) << row.text;
+    EXPECT_EQ(result.error().message(), row.message) << row.text;
+  }
+
+  // The typed validator takes the caller's spelling and checks in double.
+  auto typed = ValidateExplore(0.5, 3.0, "0.5", "3.0");
+  ASSERT_TRUE(typed.has_value());
+  EXPECT_EQ(typed->ratio, 0.5);
+  EXPECT_EQ(typed->max_popularity, 3.0F);
+  EXPECT_EQ(ValidateExplore(1.0001, 0.0, "1.0001", "0").error().message(),
+            "explore ratio 1.0001 is out of range (0 to 1)");
+  EXPECT_EQ(ValidateExplore(0.5, -1.0, "0.5", "-1.0").error().message(),
+            "explore max_popularity -1.0 is out of range (0 or greater)");
+  EXPECT_EQ(ValidateExplore(0.5, 1e39, "0.5", "1e39").error().message(),
+            "explore max_popularity exceeds the finite float range");
+  EXPECT_FALSE(ValidateExplore(1.00000001, 0.0, "1.00000001", "0").has_value());
 }
 
 }  // namespace
