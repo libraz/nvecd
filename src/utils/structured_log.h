@@ -2,8 +2,6 @@
  * @file structured_log.h
  * @brief Structured logging utilities for JSON-formatted logs
  *
- * Reference: ../mygram-db/src/utils/structured_log.h
- * Reusability: 95% (replaced helper functions for nvecd-specific events)
  *
  * Provides helper functions for logging events in structured JSON format,
  * making it easier to parse logs programmatically for monitoring and analysis.

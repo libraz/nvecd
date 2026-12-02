@@ -2,8 +2,6 @@
  * @file nvecdclient_c.h
  * @brief C API wrapper for nvecd client library
  *
- * Reference: ../mygram-db/src/client/mygramclient_c.h
- * Reusability: 85% (client creation, connection management, common patterns)
  * Adapted for: nvecd-specific commands (EVENT, VECSET, SIM, SIMV)
  *
  * This header provides a C-compatible interface for the nvecd client library,

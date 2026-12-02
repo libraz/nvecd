@@ -1,9 +1,6 @@
 /**
  * @file fd_guard.h
  * @brief RAII guard for file descriptors to prevent leaks
- *
- * Reference: ../mygram-db/src/utils/fd_guard.h
- * Reusability: 100% (namespace change only)
  */
 
 #pragma once

@@ -2,8 +2,6 @@
  * @file error.h
  * @brief Common error types and error codes for nvecd
  *
- * Reference: ../mygram-db/src/utils/error.h
- * Reusability: 90% (adjusted error code ranges for nvecd)
  *
  * This file defines a unified error handling system using error codes and
  * structured error types. All modules should use these error types with

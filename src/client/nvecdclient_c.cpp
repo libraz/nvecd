@@ -2,8 +2,6 @@
  * @file nvecdclient_c.cpp
  * @brief C API wrapper implementation
  *
- * Reference: ../mygram-db/src/client/mygramclient_c.cpp
- * Reusability: 85% (memory management, helper functions, error handling)
  * Adapted for: nvecd-specific C API (EVENT, VECSET, SIM, SIMV)
  *
  * This file implements a C API wrapper which requires manual memory management

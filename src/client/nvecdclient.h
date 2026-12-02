@@ -2,8 +2,6 @@
  * @file nvecdclient.h
  * @brief C++ Client library for nvecd
  *
- * Reference: ../mygram-db/src/client/mygramclient.h
- * Reusability: 85% (connection management, PIMPL pattern, common commands)
  * Adapted for: nvecd vector search operations (EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, CTXGET)
  *
  * This library provides a high-level C++ interface for connecting to and

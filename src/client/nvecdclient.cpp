@@ -2,8 +2,6 @@
  * @file nvecdclient.cpp
  * @brief Implementation of nvecd client library
  *
- * Reference: ../mygram-db/src/client/mygramclient.cpp
- * Reusability: 90% (connection management, socket handling, protocol parsing)
  * Adapted for: nvecd-specific commands (EVENT, VECSET, SIM, SIMV)
  */
 
@@ -33,6 +31,7 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
+#include "utils/wire_limits.h"
 
 using namespace nvecd::utils;
 
@@ -568,7 +567,7 @@ class NvecdClient::Impl {
     }
 
     // Validate score for ADD/SET
-    if ((type == "ADD" || type == "SET") && (score < 0 || score > 100)) {  // NOLINT(readability-magic-numbers)
+    if ((type == "ADD" || type == "SET") && (score < utils::kMinEventScore || score > utils::kMaxEventScore)) {
       return InvalidArgument("Score must be between 0 and 100");
     }
 

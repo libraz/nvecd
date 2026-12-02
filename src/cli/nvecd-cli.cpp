@@ -1,9 +1,6 @@
 /**
  * @file nvecd-cli.cpp
  * @brief Command-line client for nvecd (redis-cli style)
- *
- * Reference: ../mygram-db/src/cli/mygram-cli.cpp
- * Reusability: 75% (adapted for nvecd commands)
  */
 
 #include <fcntl.h>
