@@ -9,6 +9,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "server/replication/wire_codec.h"
 #include "storage/fd_io.h"
 #include "storage/snapshot_format_v1.h"
 
@@ -26,23 +27,6 @@ constexpr const char* kTempFileName = "replication.state.tmp";
 
 std::string StatePath(const std::string& dir) {
   return dir + "/" + kStateFileName;
-}
-
-void PutU16(std::vector<uint8_t>& out, uint16_t v) {
-  out.push_back(static_cast<uint8_t>(v));
-  out.push_back(static_cast<uint8_t>(v >> 8));
-}
-
-void PutU32(std::vector<uint8_t>& out, uint32_t v) {
-  for (int i = 0; i < 4; ++i) {
-    out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-  }
-}
-
-void PutU64(std::vector<uint8_t>& out, uint64_t v) {
-  for (int i = 0; i < 8; ++i) {
-    out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-  }
 }
 
 void PutHost(std::vector<uint8_t>& out, const std::string& host) {
@@ -67,7 +51,7 @@ std::vector<uint8_t> Serialize(const ReplicationState& state) {
   PutU16(body, state.handover_port);
   body.push_back(static_cast<uint8_t>(state.lineage.size()));
   for (const auto& entry : state.lineage) {
-    body.insert(body.end(), entry.history_id.begin(), entry.history_id.end());
+    PutId(body, entry.history_id);
     PutU64(body, entry.first_seq);
   }
 
@@ -79,73 +63,18 @@ std::vector<uint8_t> Serialize(const ReplicationState& state) {
   return file;
 }
 
-/// Bounds-checked body reader; an overrun latches ok_ to false.
-class BodyReader {
- public:
-  BodyReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
-
-  bool ok() const { return ok_; }
-  size_t remaining() const { return size_ - pos_; }
-
-  uint8_t U8() { return static_cast<uint8_t>(Get(1)); }
-  uint16_t U16() { return static_cast<uint16_t>(Get(2)); }
-  uint64_t U64() { return Get(8); }
-
-  std::string Host() {
-    const size_t n = U8();
-    std::string s;
-    if (ok_ && remaining() >= n) {
-      s.assign(reinterpret_cast<const char*>(data_ + pos_), n);
-      pos_ += n;
-    } else {
-      ok_ = false;
-    }
-    return s;
-  }
-
-  std::array<uint8_t, 16> Id() {
-    std::array<uint8_t, 16> id{};
-    if (ok_ && remaining() >= id.size()) {
-      std::memcpy(id.data(), data_ + pos_, id.size());
-      pos_ += id.size();
-    } else {
-      ok_ = false;
-    }
-    return id;
-  }
-
- private:
-  uint64_t Get(size_t n) {
-    if (!ok_ || remaining() < n) {
-      ok_ = false;
-      return 0;
-    }
-    uint64_t v = 0;
-    for (size_t i = 0; i < n; ++i) {
-      v |= static_cast<uint64_t>(data_[pos_ + i]) << (8 * i);
-    }
-    pos_ += n;
-    return v;
-  }
-
-  const uint8_t* data_;
-  size_t size_;
-  size_t pos_ = 0;
-  bool ok_ = true;
-};
-
 utils::Unexpected<utils::Error> Corrupt(const std::string& path, const char* why) {
   return utils::MakeUnexpected(
       utils::MakeError(utils::ErrorCode::kReplicationStateCorrupt, std::string(why) + ": " + path));
 }
 
 bool ParseBody(const uint8_t* data, size_t size, ReplicationState& state) {
-  BodyReader r(data, size);
+  Reader r(data, size);
   const uint8_t role = r.U8();
   const uint8_t flags = r.U8();
-  state.source_host = r.Host();
+  state.source_host = r.Str(r.U8());
   state.source_port = r.U16();
-  state.handover_host = r.Host();
+  state.handover_host = r.Str(r.U8());
   state.handover_port = r.U16();
   const uint8_t count = r.U8();
   if (!r.ok() || role > 1 || (flags & ~(kFlagSyncPending | kFlagDiscardPending)) != 0 || count > kMaxLineageEntries) {
@@ -159,13 +88,9 @@ bool ParseBody(const uint8_t* data, size_t size, ReplicationState& state) {
     LineageEntry entry{};
     entry.history_id = r.Id();
     entry.first_seq = r.U64();
-    const uint64_t prev = state.lineage.empty() ? 0 : state.lineage.back().first_seq;
-    if (!r.ok() || entry.first_seq == 0 || entry.first_seq < prev) {
-      return false;
-    }
     state.lineage.push_back(entry);
   }
-  return r.ok() && r.remaining() == 0;
+  return r.ok() && r.remaining() == 0 && ValidLineage(state.lineage);
 }
 
 utils::Expected<void, utils::Error> WriteFailure(const std::string& what) {
@@ -220,7 +145,7 @@ utils::Expected<StateStore, utils::Error> StateStore::Open(const std::string& wa
   if (file.size() < kFileHeaderSize || std::memcmp(file.data(), kMagic, sizeof(kMagic)) != 0) {
     return Corrupt(path, "Bad replication state magic");
   }
-  const uint16_t version = static_cast<uint16_t>(file[4] | (file[5] << 8));
+  const uint16_t version = Reader(file.data() + 4, 2).U16();
   if (version != kStateVersion) {
     return Corrupt(path, "Unknown replication state version");
   }
@@ -262,8 +187,7 @@ utils::Expected<StateStore, utils::Error> StateStore::OpenStandby(const std::str
     s.role = Role::kReplica;
     s.source_host.clear();
     s.source_port = 0;
-    s.handover_host.clear();
-    s.handover_port = 0;
+    ClearHandover(s);
     s.discard_pending = false;
   });
   if (!written) {
@@ -307,11 +231,9 @@ utils::Expected<void, utils::Error> StateStore::Update(const std::function<void(
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInvalidArgument, "Replication host exceeds 255 bytes"));
   }
-  for (size_t i = 0; i < next.lineage.size(); ++i) {
-    if (next.lineage[i].first_seq == 0 || (i > 0 && next.lineage[i].first_seq < next.lineage[i - 1].first_seq)) {
-      return utils::MakeUnexpected(utils::MakeError(
-          utils::ErrorCode::kInvalidArgument, "Replication lineage first_seq must be non-zero and non-decreasing"));
-    }
+  if (!ValidLineage(next.lineage)) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument,
+                                                  "Replication lineage first_seq must be non-zero and non-decreasing"));
   }
   if (next.lineage.size() > kMaxLineageEntries) {
     next.lineage.erase(next.lineage.begin(),

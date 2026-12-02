@@ -11,10 +11,8 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
-#include <cstring>
 #include <deque>
 #include <filesystem>
-#include <limits>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -45,10 +43,6 @@ constexpr size_t kMaxQueuedRecordBytes = 64U * 1024U * 1024U;
 /// Name of the file a full-sync snapshot is received into, inside the snapshot directory.
 constexpr const char* kSyncTempName = ".replica-sync.tmp";
 
-utils::Error LinkLost(const std::string& message) {
-  return utils::MakeError(utils::ErrorCode::kReplicationLinkLost, message);
-}
-
 utils::Error ProtocolError(const std::string& message) {
   return utils::MakeError(utils::ErrorCode::kReplicationProtocolError, message);
 }
@@ -74,30 +68,29 @@ utils::Expected<int, utils::Error> ConnectBefore(const std::string& host, uint16
   for (const addrinfo* address = resolved; address != nullptr; address = address->ai_next) {
     utils::FDGuard fd(::socket(address->ai_family, address->ai_socktype, address->ai_protocol));
     if (fd.Get() < 0) {
-      last_error = std::strerror(errno);
+      last_error = ErrnoText(errno);
       continue;
     }
     (void)::fcntl(fd.Get(), F_SETFD, FD_CLOEXEC);
     const int flags = ::fcntl(fd.Get(), F_GETFL, 0);
     (void)::fcntl(fd.Get(), F_SETFL, flags | O_NONBLOCK);
     if (::connect(fd.Get(), address->ai_addr, address->ai_addrlen) != 0 && errno != EINPROGRESS) {
-      last_error = std::strerror(errno);
+      last_error = ErrnoText(errno);
       continue;
     }
     pollfd pfd{fd.Get(), POLLOUT, 0};
     int ready = 0;
     do {
-      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-      ready = ::poll(&pfd, 1, static_cast<int>(std::clamp<int64_t>(remaining, 0, std::numeric_limits<int>::max())));
+      ready = ::poll(&pfd, 1, PollTimeoutMs(deadline));
     } while (ready < 0 && errno == EINTR);
     if (ready <= 0) {
-      last_error = ready == 0 ? "timed out" : std::strerror(errno);
+      last_error = ready == 0 ? std::string("timed out") : ErrnoText(errno);
       continue;
     }
     int connect_error = 0;
     socklen_t length = sizeof(connect_error);
     if (::getsockopt(fd.Get(), SOL_SOCKET, SO_ERROR, &connect_error, &length) != 0 || connect_error != 0) {
-      last_error = std::strerror(connect_error != 0 ? connect_error : errno);
+      last_error = ErrnoText(connect_error != 0 ? connect_error : errno);
       continue;
     }
     ::freeaddrinfo(resolved);
@@ -127,13 +120,11 @@ utils::Expected<Decision, utils::Error> ReadDecision(int fd, uint32_t timeout_ms
     if (!frame) {
       return utils::MakeUnexpected(frame.error());
     }
-    const uint8_t* data = frame->payload.data();
-    const size_t size = frame->payload.size();
     Decision decision;
     decision.type = frame->type;
     switch (frame->type) {
       case FrameType::kHeartbeat: {
-        auto heartbeat = DecodeHeartbeat(data, size);
+        auto heartbeat = DecodePayload(DecodeHeartbeat, *frame);
         if (!heartbeat) {
           return utils::MakeUnexpected(heartbeat.error());
         }
@@ -143,7 +134,7 @@ utils::Expected<Decision, utils::Error> ReadDecision(int fd, uint32_t timeout_ms
         continue;
       }
       case FrameType::kContinue: {
-        auto decoded = DecodeContinue(data, size);
+        auto decoded = DecodePayload(DecodeContinue, *frame);
         if (!decoded) {
           return utils::MakeUnexpected(decoded.error());
         }
@@ -151,7 +142,7 @@ utils::Expected<Decision, utils::Error> ReadDecision(int fd, uint32_t timeout_ms
         return decision;
       }
       case FrameType::kFullSync: {
-        auto decoded = DecodeFullSync(data, size);
+        auto decoded = DecodePayload(DecodeFullSync, *frame);
         if (!decoded) {
           return utils::MakeUnexpected(decoded.error());
         }
@@ -159,7 +150,7 @@ utils::Expected<Decision, utils::Error> ReadDecision(int fd, uint32_t timeout_ms
         return decision;
       }
       case FrameType::kRefuse: {
-        auto decoded = DecodeRefuse(data, size);
+        auto decoded = DecodePayload(DecodeRefuse, *frame);
         if (!decoded) {
           return utils::MakeUnexpected(decoded.error());
         }
@@ -240,7 +231,7 @@ struct ReplicaLink::Impl {
   std::thread runner;
   Session* session = nullptr;  ///< The live session, for Stop()
 
-  std::string state = "none";
+  std::string state = kLinkStateNone;
   bool streaming = false;
   std::atomic<uint64_t> applied_seq{0};
   std::atomic<uint64_t> known_durable{0};
@@ -271,6 +262,16 @@ struct ReplicaLink::Impl {
     NoteProgress();
   }
 
+  /// Decode a HEARTBEAT frame and record it.
+  utils::Expected<void, utils::Error> TakeHeartbeat(Session& link, const Frame& frame) {
+    auto heartbeat = DecodePayload(DecodeHeartbeat, frame);
+    if (!heartbeat) {
+      return utils::MakeUnexpected(heartbeat.error());
+    }
+    NoteHeartbeat(link, *heartbeat);
+    return {};
+  }
+
   bool StopRequested() const {
     const std::lock_guard<std::mutex> lock(mutex);
     return stopping;
@@ -295,14 +296,14 @@ struct ReplicaLink::Impl {
   SessionEnd FailDurability(const std::string& reason) {
     ctx->durability_failed.store(true, std::memory_order_release);
     utils::StructuredLog().Event("replication_link_failed").Field("reason", reason).Error();
-    SetState("failed:durability");
+    SetState(kLinkStateFailedDurability);
     return SessionEnd::kStop;
   }
 
   void Run(const std::string& host, uint16_t port) {
     auto backoff = std::chrono::duration_cast<Clock::duration>(kReconnectMin);
     while (!StopRequested()) {
-      SetState("connecting");
+      SetState(kLinkStateConnecting);
       bool reached_streaming = false;
       const SessionEnd end = RunSession(host, port, &reached_streaming);
       if (end == SessionEnd::kStop) {
@@ -324,7 +325,7 @@ struct ReplicaLink::Impl {
     RemoveSyncTemp();
     auto connected = ConnectBefore(host, port, Clock::now() + std::chrono::milliseconds(timeout_ms));
     if (!connected) {
-      SetState("disconnected");
+      SetState(kLinkStateDisconnected);
       return SessionEnd::kRetry;
     }
     utils::FDGuard fd(*connected);
@@ -372,13 +373,13 @@ struct ReplicaLink::Impl {
     const ReplicationState persisted = callbacks.state();
     const HelloFields hello = BuildHello(persisted);
     if (!link.Send(EncodeFrame(hello))) {
-      SetState("disconnected");
+      SetState(kLinkStateDisconnected);
       return SessionEnd::kRetry;
     }
     auto decision = ReadDecision(link.fd, timeout_ms, std::nullopt,
                                  [&](const HeartbeatFrame& heartbeat) { NoteHeartbeat(link, heartbeat); });
     if (!decision) {
-      SetState("disconnected");
+      SetState(kLinkStateDisconnected);
       return SessionEnd::kRetry;
     }
     if (decision->type == FrameType::kRefuse) {
@@ -387,7 +388,7 @@ struct ReplicaLink::Impl {
           .Field("code", RefuseCodeName(decision->refused.code))
           .Field("detail", decision->refused.detail)
           .Warn();
-      SetState(std::string("refused:") + RefuseCodeName(decision->refused.code));
+      SetState(std::string(kLinkStateRefusedPrefix) + RefuseCodeName(decision->refused.code));
       return SessionEnd::kRetry;
     }
 
@@ -427,9 +428,8 @@ struct ReplicaLink::Impl {
     if (decision.type == FrameType::kContinue) {
       // The primary's lineage is adopted, and a pending DISCARD consumed, before the first record is applied.
       if (!SameLineage(decision.continued.lineage, persisted.lineage) || persisted.discard_pending) {
-        const auto lineage = decision.continued.lineage;
-        auto adopted = callbacks.update_state([&lineage](ReplicationState& state) {
-          state.lineage = lineage;
+        auto adopted = callbacks.update_state([&decision](ReplicationState& state) {
+          state.lineage = decision.continued.lineage;
           state.discard_pending = false;
         });
         if (!adopted) {
@@ -439,12 +439,12 @@ struct ReplicaLink::Impl {
       applied_seq.store(decision.continued.start_seq - 1, std::memory_order_release);
       NoteHeartbeat(link, HeartbeatFrame{decision.continued.durable_seq, link.echo_time_us.load()});
     } else {
-      SetState("syncing");
+      SetState(kLinkStateSyncing);
       if (auto end = FullSync(link, persisted, decision.full_sync)) {
         return *end;
       }
     }
-    SetState("streaming", /*is_streaming=*/true);
+    SetState(kLinkStateStreaming, /*is_streaming=*/true);
     *reached_streaming = true;
     return Stream(link);
   }
@@ -456,7 +456,7 @@ struct ReplicaLink::Impl {
         (handlers::IsLocalDatasetEmpty(*ctx) || persisted.discard_pending || persisted.sync_pending)) {
       auto taken = handlers::BeginLoadWhenFree(*ctx);
       if (!taken) {
-        SetState("disconnected");
+        SetState(kLinkStateDisconnected);
         return SessionEnd::kRetry;
       }
       load.emplace(std::move(*taken));
@@ -464,7 +464,7 @@ struct ReplicaLink::Impl {
 
     if (auto received = ReceiveSnapshot(link, frame.snapshot_size); !received) {
       RemoveSyncTemp();
-      SetState("disconnected");
+      SetState(kLinkStateDisconnected);
       return SessionEnd::kRetry;
     }
     storage::snapshot_format::IntegrityError integrity;
@@ -475,7 +475,7 @@ struct ReplicaLink::Impl {
           .Field("detail", integrity.message)
           .Warn();
       RemoveSyncTemp();
-      SetState("failed:snapshot-verify");
+      SetState(kLinkStateFailedSnapshotVerify);
       return SessionEnd::kRetryFullSync;
     }
 
@@ -486,7 +486,7 @@ struct ReplicaLink::Impl {
         return FailDurability(installed.error().message());
       }
       RemoveSyncTemp();
-      SetState("failed:snapshot-load");
+      SetState(kLinkStateFailedSnapshotLoad);
       return SessionEnd::kRetryFullSync;
     }
     applied_seq.store(frame.checkpoint_seq, std::memory_order_release);
@@ -508,18 +508,14 @@ struct ReplicaLink::Impl {
       if (!frame) {
         return utils::MakeUnexpected(frame.error());
       }
-      const uint8_t* data = frame->payload.data();
-      const size_t size = frame->payload.size();
       if (frame->type == FrameType::kHeartbeat) {
-        auto heartbeat = DecodeHeartbeat(data, size);
-        if (!heartbeat) {
-          return utils::MakeUnexpected(heartbeat.error());
+        if (auto noted = TakeHeartbeat(link, *frame); !noted) {
+          return utils::MakeUnexpected(noted.error());
         }
-        NoteHeartbeat(link, *heartbeat);
         continue;
       }
       if (frame->type == FrameType::kSnapshotChunk) {
-        auto chunk = DecodeSnapshotChunk(data, size);
+        auto chunk = DecodePayload(DecodeSnapshotChunk, *frame);
         if (!chunk) {
           return utils::MakeUnexpected(chunk.error());
         }
@@ -534,7 +530,7 @@ struct ReplicaLink::Impl {
         continue;
       }
       if (frame->type == FrameType::kSnapshotEnd) {
-        auto end = DecodeSnapshotEnd(data, size);
+        auto end = DecodePayload(DecodeSnapshotEnd, *frame);
         if (!end) {
           return utils::MakeUnexpected(end.error());
         }
@@ -560,16 +556,12 @@ struct ReplicaLink::Impl {
       if (!frame) {
         break;
       }
-      const uint8_t* data = frame->payload.data();
-      const size_t size = frame->payload.size();
       if (frame->type == FrameType::kHeartbeat) {
-        auto heartbeat = DecodeHeartbeat(data, size);
-        if (!heartbeat) {
+        if (!TakeHeartbeat(link, *frame)) {
           break;
         }
-        NoteHeartbeat(link, *heartbeat);
       } else if (frame->type == FrameType::kRecords) {
-        auto records = DecodeRecords(data, size);
+        auto records = DecodePayload(DecodeRecords, *frame);
         if (!records) {
           break;
         }
@@ -577,13 +569,13 @@ struct ReplicaLink::Impl {
           break;
         }
       } else if (frame->type == FrameType::kPromote) {
-        auto promote = DecodePromote(data, size);
+        auto promote = DecodePayload(DecodePromote, *frame);
         if (!promote) {
           break;
         }
         if (AnswerPromote(link, *promote)) {
           end = SessionEnd::kStop;
-          SetState("none");
+          SetState(kLinkStateNone);
           break;
         }
       } else {
@@ -601,7 +593,7 @@ struct ReplicaLink::Impl {
       return *link.apply_end;
     }
     if (end != SessionEnd::kStop) {
-      SetState("disconnected");
+      SetState(kLinkStateDisconnected);
     }
     return end;
   }
@@ -717,7 +709,7 @@ struct ReplicaLink::Impl {
     if (error.stage == ReplicatedApplyError::Stage::kBeforeAppend &&
         error.error.code() == utils::ErrorCode::kReplicationRoleConflict) {
       // The node stopped being a replica; the manager decides what follows.
-      SetState("disconnected");
+      SetState(kLinkStateDisconnected);
       return SessionEnd::kStop;
     }
     if (error.stage == ReplicatedApplyError::Stage::kAfterAppend) {

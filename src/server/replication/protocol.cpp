@@ -1,46 +1,19 @@
 #include "server/replication/protocol.h"
 
 #include <cassert>
-#include <cstring>
 #include <random>
 
+#include "server/replication/wire_codec.h"
 #include "storage/snapshot_format_v1.h"
 
 namespace nvecd::server::replication {
 
 namespace {
 
-/// length(4) + crc32(4) in front of every WAL record.
-constexpr size_t kRecordFramePrefix = 8;
-
-constexpr size_t kIdSize = 16;
-constexpr size_t kLineageEntrySize = kIdSize + 8;
-
-void PutU8(std::vector<uint8_t>& out, uint8_t v) {
-  out.push_back(v);
-}
-
-void PutU16(std::vector<uint8_t>& out, uint16_t v) {
-  for (int i = 0; i < 2; ++i) {
-    out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-  }
-}
-
-void PutU32(std::vector<uint8_t>& out, uint32_t v) {
-  for (int i = 0; i < 4; ++i) {
-    out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-  }
-}
-
-void PutU64(std::vector<uint8_t>& out, uint64_t v) {
-  for (int i = 0; i < 8; ++i) {
-    out.push_back(static_cast<uint8_t>(v >> (8 * i)));
-  }
-}
-
-void PutId(std::vector<uint8_t>& out, const std::array<uint8_t, 16>& id) {
-  out.insert(out.end(), id.begin(), id.end());
-}
+/// Longest node_version, password and REFUSE detail the length prefixes can carry.
+constexpr size_t kMaxNodeVersionBytes = 0xFF;
+constexpr size_t kMaxPasswordBytes = 0xFFFF;
+constexpr size_t kMaxDetailBytes = 0xFFFF;
 
 void PutLineage(std::vector<uint8_t>& out, const std::vector<LineageEntry>& lineage) {
   assert(lineage.size() <= kMaxLineageEntries);
@@ -74,94 +47,6 @@ std::vector<uint8_t> WrapFrame(FrameType type, const std::vector<uint8_t>& paylo
 utils::Unexpected<utils::Error> Malformed(const char* what) {
   return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kReplicationProtocolError, what));
 }
-
-/// Bounds-checked little-endian reader; any overrun latches `ok_` to false.
-class Reader {
- public:
-  Reader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
-
-  bool ok() const { return ok_; }
-  size_t remaining() const { return size_ - pos_; }
-
-  uint8_t U8() { return static_cast<uint8_t>(Get(1)); }
-  uint16_t U16() { return static_cast<uint16_t>(Get(2)); }
-  uint32_t U32() { return static_cast<uint32_t>(Get(4)); }
-  uint64_t U64() { return Get(8); }
-
-  std::array<uint8_t, 16> Id() {
-    std::array<uint8_t, 16> id{};
-    if (Need(kIdSize)) {
-      std::memcpy(id.data(), data_ + pos_, kIdSize);
-      pos_ += kIdSize;
-    }
-    return id;
-  }
-
-  std::string Str(size_t n) {
-    std::string s;
-    if (Need(n)) {
-      s.assign(reinterpret_cast<const char*>(data_ + pos_), n);
-      pos_ += n;
-    }
-    return s;
-  }
-
-  std::vector<uint8_t> Bytes(size_t n) {
-    std::vector<uint8_t> v;
-    if (Need(n)) {
-      v.assign(data_ + pos_, data_ + pos_ + n);
-      pos_ += n;
-    }
-    return v;
-  }
-
-  /// Reads count u8 + entries; false on a bad count, a zero first_seq or a decreasing one.
-  bool Lineage(std::vector<LineageEntry>& out) {
-    const uint8_t count = U8();
-    if (!ok_ || count > kMaxLineageEntries || !Need(static_cast<size_t>(count) * kLineageEntrySize)) {
-      return false;
-    }
-    out.reserve(count);
-    uint64_t prev = 0;
-    for (uint8_t i = 0; i < count; ++i) {
-      LineageEntry entry{};
-      entry.history_id = Id();
-      entry.first_seq = U64();
-      if (entry.first_seq == 0 || entry.first_seq < prev) {
-        return false;
-      }
-      prev = entry.first_seq;
-      out.push_back(entry);
-    }
-    return true;
-  }
-
- private:
-  bool Need(size_t n) {
-    if (!ok_ || remaining() < n) {
-      ok_ = false;
-      return false;
-    }
-    return true;
-  }
-
-  uint64_t Get(size_t n) {
-    if (!Need(n)) {
-      return 0;
-    }
-    uint64_t v = 0;
-    for (size_t i = 0; i < n; ++i) {
-      v |= static_cast<uint64_t>(data_[pos_ + i]) << (8 * i);
-    }
-    pos_ += n;
-    return v;
-  }
-
-  const uint8_t* data_;
-  size_t size_;
-  size_t pos_ = 0;
-  bool ok_ = true;
-};
 
 bool ReadContinueFields(Reader& r, ContinueFrame& f) {
   f.proto = r.U16();
@@ -207,7 +92,7 @@ utils::Expected<FrameHeader, utils::Error> DecodeFrameHeader(const uint8_t* data
   FrameHeader header;
   header.length = r.U32();
   header.crc32 = r.U32();
-  if (type == 0 || type == 5 || type > static_cast<uint8_t>(FrameType::kReject)) {
+  if (!IsAssignedFrameType(type)) {
     return Malformed("Unknown replication frame type");
   }
   header.type = static_cast<FrameType>(type);
@@ -228,8 +113,8 @@ utils::Expected<void, utils::Error> VerifyPayload(const FrameHeader& header, con
 }
 
 std::vector<uint8_t> EncodeFrame(const HelloFields& f) {
-  assert(f.node_version.size() <= 0xFF);
-  assert(f.password.size() <= 0xFFFF);
+  assert(f.node_version.size() <= kMaxNodeVersionBytes);
+  assert(f.password.size() <= kMaxPasswordBytes);
   std::vector<uint8_t> p;
   PutU16(p, f.proto);
   PutId(p, f.run_id);
@@ -265,7 +150,7 @@ std::vector<uint8_t> EncodeFrame(const FullSyncFrame& f) {
 }
 
 std::vector<uint8_t> EncodeFrame(const RefuseFrame& f) {
-  assert(f.detail.size() <= 0xFFFF);
+  assert(f.detail.size() <= kMaxDetailBytes);
   std::vector<uint8_t> p;
   PutU8(p, static_cast<uint8_t>(f.code));
   PutU16(p, static_cast<uint16_t>(f.detail.size()));
@@ -428,16 +313,16 @@ utils::Expected<RecordsFrame, utils::Error> DecodeRecords(const uint8_t* data, s
   // Split raw into exactly `count` records by their length prefixes.
   size_t pos = 0;
   for (uint32_t i = 0; i < f.count; ++i) {
-    if (f.raw.size() - pos < kRecordFramePrefix) {
+    if (f.raw.size() - pos < storage::wal_detail::kRecordFrameSize) {
       return Malformed("Malformed RECORDS");
     }
     Reader len(f.raw.data() + pos, 4);
     const uint32_t body = len.U32();
     if (body < storage::kWalRecordHeaderSize || body > storage::kMaxWalRecordBodySize ||
-        f.raw.size() - pos - kRecordFramePrefix < body) {
+        f.raw.size() - pos - storage::wal_detail::kRecordFrameSize < body) {
       return Malformed("Malformed RECORDS");
     }
-    pos += kRecordFramePrefix + body;
+    pos += storage::wal_detail::kRecordFrameSize + body;
   }
   if (pos != f.raw.size()) {
     return Malformed("Malformed RECORDS");
@@ -503,9 +388,9 @@ utils::Expected<RejectFrame, utils::Error> DecodeReject(const uint8_t* data, siz
   return f;
 }
 
-std::array<uint8_t, 16> RandomId128() {
+Id128 RandomId128() {
   static thread_local std::random_device device;
-  std::array<uint8_t, 16> id{};
+  Id128 id{};
   for (size_t i = 0; i < id.size(); i += 4) {
     const uint32_t word = device();
     for (size_t j = 0; j < 4; ++j) {
@@ -515,7 +400,7 @@ std::array<uint8_t, 16> RandomId128() {
   return id;
 }
 
-std::string IdToHex(const std::array<uint8_t, 16>& id) {
+std::string IdToHex(const Id128& id) {
   static constexpr char kDigits[] = "0123456789abcdef";
   std::string out;
   out.reserve(32);

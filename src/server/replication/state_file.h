@@ -18,6 +18,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -32,9 +33,15 @@ namespace nvecd::server::replication {
 /// Role a node plays in replication.
 enum class Role : uint8_t { kPrimary, kReplica };
 
+/// Bytes in a run id or history id.
+constexpr size_t kIdSize = 16;
+
+/// A 128-bit run id or history id.
+using Id128 = std::array<uint8_t, kIdSize>;
+
 /// One history in a node's lineage: the history id and the first sequence written under it.
 struct LineageEntry {
-  std::array<uint8_t, 16> history_id{};
+  Id128 history_id{};
   uint64_t first_seq = 0;
 };
 
@@ -56,6 +63,12 @@ struct ReplicationState {
 
   bool handover_pending() const { return !handover_host.empty(); }
 };
+
+/// Drop the pending handover mark.
+inline void ClearHandover(ReplicationState& state) {
+  state.handover_host.clear();
+  state.handover_port = 0;
+}
 
 /**
  * @brief The single reader and writer of the replication state file

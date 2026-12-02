@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "server/replication/protocol.h"
@@ -26,6 +27,22 @@ struct Frame {
   FrameType type = FrameType::kHello;
   std::vector<uint8_t> payload;
 };
+
+/// A kReplicationLinkLost error carrying @p message.
+utils::Error LinkLost(const std::string& message);
+
+/// strerror() text of @p error.
+std::string ErrnoText(int error);
+
+/// Milliseconds until @p deadline as a poll() timeout, clamped to [0, INT_MAX].
+int PollTimeoutMs(std::chrono::steady_clock::time_point deadline);
+
+/// Run a payload decoder over @p frame's payload.
+template <typename T>
+utils::Expected<T, utils::Error> DecodePayload(utils::Expected<T, utils::Error> (*decode)(const uint8_t*, size_t),
+                                               const Frame& frame) {
+  return decode(frame.payload.data(), frame.payload.size());
+}
 
 /**
  * @brief Read exactly @p size bytes from @p fd

@@ -45,7 +45,7 @@ namespace nvecd::server::replication {
 struct HandshakeView {
   bool is_primary = false;
   bool role_change = false;
-  std::array<uint8_t, 16> run_id{};
+  Id128 run_id{};
   std::vector<LineageEntry> lineage;
   uint64_t events_fingerprint = 0;
   uint32_t dimension = 0;
@@ -70,7 +70,7 @@ struct ReplicaInfo {
 struct PromoteReply {
   enum Outcome { kPromoted, kRejected, kNoReply } outcome = kNoReply;
   uint8_t reject_code = 0;  ///< kRejected only
-  std::array<uint8_t, 16> new_history_id{};
+  Id128 new_history_id{};
   uint64_t first_seq = 0;
 };
 
@@ -120,8 +120,7 @@ class Source {
    * Waits up to window_ms + 1000 ms for PROMOTED or REJECT. A session that is
    * unknown, fails to send or closes before answering yields kNoReply.
    */
-  PromoteReply SendPromote(uint64_t session_id, uint64_t final_seq, const std::array<uint8_t, 16>& history_id,
-                           uint32_t window_ms);
+  PromoteReply SendPromote(uint64_t session_id, uint64_t final_seq, const Id128& history_id, uint32_t window_ms);
 
   /// Close every open session, removing its pin and releasing its connection, before returning.
   void CloseAll();
@@ -162,11 +161,15 @@ class Source {
   void PinFrom(Session& session, uint64_t from_seq);
   /// Send a HEARTBEAT if one is due.
   bool MaybeHeartbeat(const std::shared_ptr<Session>& session);
+  /// False once the session is closed or a due HEARTBEAT failed to send.
+  bool KeepAlive(const std::shared_ptr<Session>& session);
   std::chrono::milliseconds HeartbeatInterval() const;
   /// Write one encoded frame; a failure closes the session.
   bool SendFrame(const std::shared_ptr<Session>& session, const std::vector<uint8_t>& bytes);
   /// Join and drop sessions whose sender thread has finished.
   void ReapFinished();
+  /// Session @p session_id, or nullptr once it has been dropped.
+  std::shared_ptr<Session> FindSession(uint64_t session_id) const;
 
   static void Close(Session& session);
   static bool IsClosed(Session& session);

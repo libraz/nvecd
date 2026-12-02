@@ -54,6 +54,11 @@ enum class FrameType : uint8_t {
   kReject = 13,
 };
 
+/// Whether @p type is a FrameType value; 0, 5 and anything past kReject are not.
+constexpr bool IsAssignedFrameType(uint8_t type) {
+  return type != 0 && type != 5 && type <= static_cast<uint8_t>(FrameType::kReject);
+}
+
 /// HELLO flag bits.
 constexpr uint8_t kHelloFlagDiscard = 0x01;
 constexpr uint8_t kHelloFlagHasLocalData = 0x02;
@@ -85,7 +90,7 @@ const char* RefuseCodeName(RefuseCode code);
 /// HELLO (replica -> primary): everything a replica tells the primary about itself.
 struct HelloFields {
   uint16_t proto = kProtocolVersion;
-  std::array<uint8_t, 16> run_id{};
+  Id128 run_id{};
   uint8_t flags = 0;  ///< kHelloFlag* bits
   uint16_t wal_ver_min = 0;
   uint16_t wal_ver_max = 0;
@@ -103,7 +108,7 @@ struct HelloFields {
 /// CONTINUE (primary -> replica).
 struct ContinueFrame {
   uint16_t proto = kProtocolVersion;
-  std::array<uint8_t, 16> run_id{};
+  Id128 run_id{};
   uint64_t start_seq = 0;
   uint64_t durable_seq = 0;
   std::vector<LineageEntry> lineage;
@@ -149,12 +154,12 @@ struct AckFrame {
 
 struct PromoteFrame {
   uint64_t final_seq = 0;
-  std::array<uint8_t, 16> history_id{};
+  Id128 history_id{};
   uint32_t window_ms = 0;
 };
 
 struct PromotedFrame {
-  std::array<uint8_t, 16> new_history_id{};
+  Id128 new_history_id{};
   uint64_t first_seq = 0;
 };
 
@@ -210,9 +215,9 @@ utils::Expected<PromotedFrame, utils::Error> DecodePromoted(const uint8_t* data,
 utils::Expected<RejectFrame, utils::Error> DecodeReject(const uint8_t* data, size_t size);
 
 /// A fresh random 128-bit id (run ids and history ids).
-std::array<uint8_t, 16> RandomId128();
+Id128 RandomId128();
 
 /// 32 lowercase hex digits.
-std::string IdToHex(const std::array<uint8_t, 16>& id);
+std::string IdToHex(const Id128& id);
 
 }  // namespace nvecd::server::replication

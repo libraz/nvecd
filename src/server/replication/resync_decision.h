@@ -25,7 +25,7 @@ namespace nvecd::server::replication {
 
 /// The local node as the decision sees it.
 struct ResyncLocal {
-  std::array<uint8_t, 16> run_id{};
+  Id128 run_id{};
   bool is_primary = false;
   bool role_change = false;
   std::string own_source;  ///< `host:port` this node follows, sent with not-primary

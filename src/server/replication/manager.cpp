@@ -45,6 +45,16 @@ ControlResult Invalid(std::string message) {
   return Failure(ControlError::kInvalidState, std::move(message));
 }
 
+/// Make @p state a primary with no source, no pending handover or discard, opening the history @p entry.
+void BecomePrimaryState(ReplicationState& state, const LineageEntry& entry) {
+  state.role = Role::kPrimary;
+  state.source_host.clear();
+  state.source_port = 0;
+  ClearHandover(state);
+  state.discard_pending = false;
+  state.lineage.push_back(entry);
+}
+
 const char* RejectCodeName(uint8_t code) {
   switch (static_cast<RejectCode>(code)) {
     case RejectCode::kNotFollowing:
@@ -155,9 +165,7 @@ utils::Expected<void, utils::Error> Manager::Start() {
     return {};
   }
   ctx_->replica_role.store(true, std::memory_order_release);
-  if (options_.set_decay_enabled) {
-    options_.set_decay_enabled(false);
-  }
+  SetDecay(false);
   if (state.lineage.empty() || state.sync_pending) {
     auto load = handlers::BeginLoadWhenFree(*ctx_);
     if (!load) {
@@ -212,7 +220,7 @@ ReplicationStatus Manager::GetStatus() const {
   if (!state.source_host.empty()) {
     status.replication_source = Endpoint(state.source_host, state.source_port);
   }
-  status.replication_link_state = "none";
+  status.replication_link_state = kLinkStateNone;
   {
     const std::lock_guard<std::mutex> lock(link_mutex_);
     status.replication_full_syncs = retired_link_full_syncs_;
@@ -276,9 +284,43 @@ std::optional<std::string> Manager::RoleChangeBlocker() const {
 
 void Manager::EndRoleChange() {
   ctx_->role_change.store(false, std::memory_order_release);
-  if (!ctx_->replica_role.load(std::memory_order_acquire) && options_.set_decay_enabled) {
-    options_.set_decay_enabled(true);
+  if (!ctx_->replica_role.load(std::memory_order_acquire)) {
+    SetDecay(true);
   }
+}
+
+std::optional<ControlResult> Manager::LockRole(std::unique_lock<std::timed_mutex>& role) {
+  role = std::unique_lock<std::timed_mutex>(role_mutex_, std::try_to_lock);
+  if (!role.owns_lock()) {
+    return Failure(ControlError::kBusy);
+  }
+  if (stopped_) {
+    return Invalid("cannot change role: shutting down");
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> Manager::BeginRoleChange() {
+  ctx_->role_change.store(true, std::memory_order_release);
+  auto blocker = RoleChangeBlocker();
+  if (blocker) {
+    EndRoleChange();
+  }
+  return blocker;
+}
+
+void Manager::SetDecay(bool enabled) {
+  if (options_.set_decay_enabled) {
+    options_.set_decay_enabled(enabled);
+  }
+}
+
+utils::Expected<uint64_t, utils::Error> Manager::SyncWalOrLatch() {
+  auto synced = ctx_->wal->SyncNow();
+  if (!synced) {
+    ctx_->durability_failed.store(true, std::memory_order_release);
+  }
+  return synced;
 }
 
 utils::Expected<void, utils::Error> Manager::Persist(const std::function<void(ReplicationState&)>& mutate) {
@@ -291,23 +333,16 @@ utils::Expected<void, utils::Error> Manager::Persist(const std::function<void(Re
 }
 
 ControlResult Manager::Follow(const std::string& host, uint16_t port, bool discard) {
-  std::unique_lock<std::timed_mutex> role(role_mutex_, std::try_to_lock);
-  if (!role.owns_lock()) {
-    return Failure(ControlError::kBusy);
-  }
-  if (stopped_) {
-    return Invalid("cannot change role: shutting down");
+  std::unique_lock<std::timed_mutex> role;
+  if (auto refused = LockRole(role)) {
+    return *refused;
   }
   const bool was_primary = !ctx_->replica_role.load(std::memory_order_acquire);
-  ctx_->role_change.store(true, std::memory_order_release);
-  if (auto blocker = RoleChangeBlocker()) {
-    EndRoleChange();
+  if (auto blocker = BeginRoleChange()) {
     return Invalid(*blocker);
   }
   if (was_primary) {
-    if (options_.set_decay_enabled) {
-      options_.set_decay_enabled(false);
-    }
+    SetDecay(false);
     ctx_->snapshot_coordinator.DrainAdmittedWrites();
   }
 
@@ -345,8 +380,7 @@ ControlResult Manager::Follow(const std::string& host, uint16_t port, bool disca
     next.source_host = host;
     next.source_port = port;
     next.discard_pending = discard;
-    next.handover_host.clear();
-    next.handover_port = 0;
+    ClearHandover(next);
   });
   if (!persisted) {
     EndRoleChange();
@@ -363,12 +397,9 @@ ControlResult Manager::Follow(const std::string& host, uint16_t port, bool disca
 }
 
 ControlResult Manager::Promote(bool force) {
-  std::unique_lock<std::timed_mutex> role(role_mutex_, std::try_to_lock);
-  if (!role.owns_lock()) {
-    return Failure(ControlError::kBusy);
-  }
-  if (stopped_) {
-    return Invalid("cannot change role: shutting down");
+  std::unique_lock<std::timed_mutex> role;
+  if (auto refused = LockRole(role)) {
+    return *refused;
   }
   ReplicationState state = store_.Get();
   if (state.role == Role::kPrimary) {
@@ -378,15 +409,13 @@ ControlResult Manager::Promote(bool force) {
     return Invalid("handover unresolved; promote " + Endpoint(state.handover_host, state.handover_port) +
                    " or use FORCE");
   }
-  ctx_->role_change.store(true, std::memory_order_release);
-  if (auto blocker = RoleChangeBlocker()) {
-    EndRoleChange();
+  if (auto blocker = BeginRoleChange()) {
     return Invalid(*blocker);
   }
   bool syncing = state.sync_pending;
   {
     const std::lock_guard<std::mutex> lock(link_mutex_);
-    syncing = syncing || (link_ && link_->Status().state == "syncing");
+    syncing = syncing || (link_ && link_->Status().state == kLinkStateSyncing);
   }
   if (syncing) {
     EndRoleChange();
@@ -406,22 +435,13 @@ ControlResult Manager::Promote(bool force) {
     resume();
     return Invalid("cannot promote: loading");
   }
-  if (auto synced = ctx_->wal->SyncNow(); !synced) {
-    ctx_->durability_failed.store(true, std::memory_order_release);
+  if (auto synced = SyncWalOrLatch(); !synced) {
     resume();
     return Invalid("cannot promote: " + synced.error().message());
   }
 
   const LineageEntry entry{RandomId128(), state.lineage.empty() ? 1 : ctx_->wal->CurrentSequence() + 1};
-  auto persisted = Persist([&](ReplicationState& next) {
-    next.role = Role::kPrimary;
-    next.source_host.clear();
-    next.source_port = 0;
-    next.handover_host.clear();
-    next.handover_port = 0;
-    next.discard_pending = false;
-    next.lineage.push_back(entry);
-  });
+  auto persisted = Persist([&](ReplicationState& next) { BecomePrimaryState(next, entry); });
   if (!persisted) {
     resume();
     return Invalid("cannot promote: " + persisted.error().message());
@@ -438,18 +458,13 @@ void Manager::BecomePrimaryLocked() {
   load_slot_.reset();
   ctx_->replica_role.store(false, std::memory_order_release);
   ctx_->role_change.store(false, std::memory_order_release);
-  if (options_.set_decay_enabled) {
-    options_.set_decay_enabled(true);
-  }
+  SetDecay(true);
 }
 
 ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t timeout_ms) {
-  std::unique_lock<std::timed_mutex> role(role_mutex_, std::try_to_lock);
-  if (!role.owns_lock()) {
-    return Failure(ControlError::kBusy);
-  }
-  if (stopped_) {
-    return Invalid("cannot change role: shutting down");
+  std::unique_lock<std::timed_mutex> role;
+  if (auto refused = LockRole(role)) {
+    return *refused;
   }
   const ReplicationState state = store_.Get();
   if (state.role != Role::kPrimary) {
@@ -473,9 +488,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
     return Invalid("handover target is not a streaming replica");
   }
 
-  ctx_->role_change.store(true, std::memory_order_release);
-  if (auto blocker = RoleChangeBlocker()) {
-    EndRoleChange();
+  if (auto blocker = BeginRoleChange()) {
     record(*blocker);
     return Invalid(*blocker);
   }
@@ -486,12 +499,9 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
   } running{handover_running_};
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-  if (options_.set_decay_enabled) {
-    options_.set_decay_enabled(false);
-  }
+  SetDecay(false);
   ctx_->snapshot_coordinator.DrainAdmittedWrites();
-  if (auto synced = ctx_->wal->SyncNow(); !synced) {
-    ctx_->durability_failed.store(true, std::memory_order_release);
+  if (auto synced = SyncWalOrLatch(); !synced) {
     EndRoleChange();
     record("failed: " + synced.error().message());
     return Invalid("handover failed: " + synced.error().message() + "; still primary");
@@ -530,10 +540,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
     case PromoteReply::kPromoted: {
       // The state file already says replica of the new primary; failing to clear the pending mark only
       // leaves it for the link to clear once it connects.
-      (void)Persist([](ReplicationState& next) {
-        next.handover_host.clear();
-        next.handover_port = 0;
-      });
+      (void)Persist([](ReplicationState& next) { ClearHandover(next); });
       source_->CloseAll();
       ctx_->role_change.store(false, std::memory_order_release);
       HelloFields hello = BaseHello();
@@ -557,8 +564,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
         next.role = Role::kPrimary;
         next.source_host.clear();
         next.source_port = 0;
-        next.handover_host.clear();
-        next.handover_port = 0;
+        ClearHandover(next);
       });
       if (restored) {
         ctx_->replica_role.store(false, std::memory_order_release);
@@ -638,11 +644,10 @@ LinkCallbacks Manager::MakeLinkCallbacks() {
   callbacks.update_state = [this](const std::function<void(ReplicationState&)>& mutate) {
     return Persist([&mutate](ReplicationState& next) {
       mutate(next);
-      next.handover_host.clear();
-      next.handover_port = 0;
+      ClearHandover(next);
     });
   };
-  callbacks.on_promote = [this](uint64_t final_seq, const std::array<uint8_t, 16>& history_id, uint32_t window_ms,
+  callbacks.on_promote = [this](uint64_t final_seq, const Id128& history_id, uint32_t window_ms,
                                 const std::function<bool()>& session_alive) {
     return OnPromote(final_seq, history_id, window_ms, session_alive);
   };
@@ -651,7 +656,7 @@ LinkCallbacks Manager::MakeLinkCallbacks() {
   return callbacks;
 }
 
-PromoteReply Manager::OnPromote(uint64_t final_seq, const std::array<uint8_t, 16>& history_id, uint32_t /*window_ms*/,
+PromoteReply Manager::OnPromote(uint64_t final_seq, const Id128& history_id, uint32_t /*window_ms*/,
                                 const std::function<bool()>& session_alive) {
   // An operator role change holding the mutex may be stopping this very link; waiting in slices lets
   // the closed session end the wait instead of deadlocking the join.
@@ -686,8 +691,7 @@ PromoteReply Manager::OnPromote(uint64_t final_seq, const std::array<uint8_t, 16
   }
 
   ctx_->role_change.store(true, std::memory_order_release);
-  if (auto synced = ctx_->wal->SyncNow(); !synced) {
-    ctx_->durability_failed.store(true, std::memory_order_release);
+  if (auto synced = SyncWalOrLatch(); !synced) {
     ctx_->role_change.store(false, std::memory_order_release);
     return reject(RejectCode::kDurabilityFailed);
   }
@@ -696,15 +700,7 @@ PromoteReply Manager::OnPromote(uint64_t final_seq, const std::array<uint8_t, 16
     return reject(RejectCode::kWindowExceeded);
   }
   const LineageEntry entry{RandomId128(), final_seq + 1};
-  auto persisted = Persist([&](ReplicationState& next) {
-    next.role = Role::kPrimary;
-    next.source_host.clear();
-    next.source_port = 0;
-    next.handover_host.clear();
-    next.handover_port = 0;
-    next.discard_pending = false;
-    next.lineage.push_back(entry);
-  });
+  auto persisted = Persist([&](ReplicationState& next) { BecomePrimaryState(next, entry); });
   if (!persisted) {
     ctx_->role_change.store(false, std::memory_order_release);
     return reject(RejectCode::kDurabilityFailed);

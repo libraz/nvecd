@@ -18,6 +18,13 @@ ResyncDecision FullSync() {
   return d;
 }
 
+ResyncDecision Continue(uint64_t start_seq) {
+  ResyncDecision d;
+  d.kind = ResyncDecision::Kind::kContinue;
+  d.start_seq = start_seq;
+  return d;
+}
+
 /// Compares every byte of the longer input so timing does not reveal the match length.
 bool ConstantTimeEquals(const std::string& a, const std::string& b) {
   unsigned diff = a.size() != b.size() ? 1U : 0U;
@@ -65,9 +72,12 @@ ResyncDecision DecideResync(const utils::Expected<HelloFields, utils::Error>& he
   const bool discard = (hello.flags & kHelloFlagDiscard) != 0;
   const bool local_empty = (hello.flags & kHelloFlagHasLocalData) == 0;
   const uint64_t p = hello.applied_seq;
+  const auto unknown_history = [&] {
+    return (local_empty || discard) ? FullSync() : Refuse(RefuseCode::kUnknownHistory);
+  };
 
   if (hello.lineage.empty()) {
-    return (local_empty || discard) ? FullSync() : Refuse(RefuseCode::kUnknownHistory);
+    return unknown_history();
   }
 
   const LineageEntry& last = hello.lineage.back();
@@ -79,7 +89,7 @@ ResyncDecision DecideResync(const utils::Expected<HelloFields, utils::Error>& he
     }
   }
   if (found == local.lineage.size()) {
-    return (local_empty || discard) ? FullSync() : Refuse(RefuseCode::kUnknownHistory);
+    return unknown_history();
   }
 
   // p must lie within [first_seq - 1, end of that history]; first_seq >= 1 in a valid lineage.
@@ -94,17 +104,8 @@ ResyncDecision DecideResync(const utils::Expected<HelloFields, utils::Error>& he
   if (p == UINT64_MAX) {
     return FullSync();
   }
-  if (p == local.current_seq) {
-    ResyncDecision d;
-    d.kind = ResyncDecision::Kind::kContinue;
-    d.start_seq = p + 1;
-    return d;
-  }
-  if (local.is_retained && local.is_retained(p + 1)) {
-    ResyncDecision d;
-    d.kind = ResyncDecision::Kind::kContinue;
-    d.start_seq = p + 1;
-    return d;
+  if (p == local.current_seq || (local.is_retained && local.is_retained(p + 1))) {
+    return Continue(p + 1);
   }
   return FullSync();
 }

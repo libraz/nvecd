@@ -103,6 +103,13 @@ class Manager : public Control {
   std::optional<std::string> RoleChangeBlocker() const;
   /// Clear role_change and, on a primary, turn decay back on.
   void EndRoleChange();
+  /// Take role_mutex_ into @p role without waiting; the refusal when it is busy or the manager has stopped.
+  std::optional<ControlResult> LockRole(std::unique_lock<std::timed_mutex>& role);
+  /// Set role_change; when RoleChangeBlocker() refuses, end the change again and return the refusal.
+  std::optional<std::string> BeginRoleChange();
+  void SetDecay(bool enabled);
+  /// SyncNow(); a failure latches durability_failed.
+  utils::Expected<uint64_t, utils::Error> SyncWalOrLatch();
 
   /// Persist @p mutate; a failure latches durability_failed.
   utils::Expected<void, utils::Error> Persist(const std::function<void(ReplicationState&)>& mutate);
@@ -110,7 +117,7 @@ class Manager : public Control {
   HelloFields BaseHello() const;
   HandshakeView View() const;
   LinkCallbacks MakeLinkCallbacks();
-  PromoteReply OnPromote(uint64_t final_seq, const std::array<uint8_t, 16>& history_id, uint32_t window_ms,
+  PromoteReply OnPromote(uint64_t final_seq, const Id128& history_id, uint32_t window_ms,
                          const std::function<bool()>& session_alive);
 
   /// Start following @p host:@p port; any previous link is stopped first. Caller holds role_mutex_.
@@ -123,7 +130,7 @@ class Manager : public Control {
   HandlerContext* ctx_;
   ManagerOptions options_;
   StateStore store_;
-  std::array<uint8_t, 16> run_id_;
+  Id128 run_id_;
   uint64_t events_fingerprint_;
 
   /// Serializes role changes; held for the whole of FOLLOW, PROMOTE, HANDOVER and a PROMOTE frame.

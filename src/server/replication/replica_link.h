@@ -43,7 +43,7 @@ struct LinkCallbacks {
   /// Apply a change to the persistent state and persist it before returning.
   std::function<utils::Expected<void, utils::Error>(const std::function<void(ReplicationState&)>&)> update_state;
   /// Handle a PROMOTE frame; @p session_alive tells whether this session is still open and inside the window.
-  std::function<PromoteReply(uint64_t final_seq, const std::array<uint8_t, 16>& history_id, uint32_t window_ms,
+  std::function<PromoteReply(uint64_t final_seq, const Id128& history_id, uint32_t window_ms,
                              const std::function<bool()>& session_alive)>
       on_promote;
   /// HELLO fields the node owns: run id, fingerprint, dimension, listen port, password and version ranges.
@@ -51,6 +51,18 @@ struct LinkCallbacks {
   /// The single load-session slot, owned by the manager.
   std::function<std::optional<SnapshotCoordinator::Load>&()> load_slot;
 };
+
+/// LinkStatus::state values.
+constexpr const char* kLinkStateNone = "none";
+constexpr const char* kLinkStateConnecting = "connecting";
+constexpr const char* kLinkStateSyncing = "syncing";
+constexpr const char* kLinkStateStreaming = "streaming";
+constexpr const char* kLinkStateDisconnected = "disconnected";
+constexpr const char* kLinkStateFailedDurability = "failed:durability";
+constexpr const char* kLinkStateFailedSnapshotVerify = "failed:snapshot-verify";
+constexpr const char* kLinkStateFailedSnapshotLoad = "failed:snapshot-load";
+/// Followed by the RefuseCodeName() of the refusal.
+constexpr const char* kLinkStateRefusedPrefix = "refused:";
 
 /// Link state as INFO and REPLICATION STATUS report it.
 struct LinkStatus {

@@ -24,6 +24,8 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 constexpr int kSendFlags = 0;
 #endif
 
+}  // namespace
+
 utils::Error LinkLost(const std::string& message) {
   return utils::MakeError(utils::ErrorCode::kReplicationLinkLost, message);
 }
@@ -32,17 +34,20 @@ std::string ErrnoText(int error) {
   return std::string(std::strerror(error));
 }
 
-}  // namespace
+int PollTimeoutMs(Clock::time_point deadline) {
+  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+  return static_cast<int>(std::clamp<int64_t>(remaining, 0, std::numeric_limits<int>::max()));
+}
 
 utils::Expected<void, utils::Error> ReadExact(int fd, uint8_t* data, size_t size, Clock::time_point deadline) {
   size_t done = 0;
   while (done < size) {
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
-    if (remaining <= 0) {
+    const int timeout_ms = PollTimeoutMs(deadline);
+    if (timeout_ms <= 0) {
       return utils::MakeUnexpected(LinkLost("No frame from the peer within the replication timeout"));
     }
     pollfd pfd{fd, POLLIN, 0};
-    const int ready = ::poll(&pfd, 1, static_cast<int>(std::min<int64_t>(remaining, std::numeric_limits<int>::max())));
+    const int ready = ::poll(&pfd, 1, timeout_ms);
     if (ready < 0) {
       if (errno == EINTR) {
         continue;

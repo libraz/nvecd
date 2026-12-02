@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cerrno>
 #include <condition_variable>
-#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -44,21 +43,11 @@ constexpr std::chrono::milliseconds kWaitSlice{50};
 /// Extra time a PROMOTE gets on top of its window.
 constexpr std::chrono::milliseconds kPromoteGrace{1000};
 
-utils::Error LinkLost(const std::string& message) {
-  return utils::MakeError(utils::ErrorCode::kReplicationLinkLost, message);
-}
-
-std::string ErrnoText(int error) {
-  return std::string(std::strerror(error));
-}
-
 /// Wait until @p fd has input (or hangup/error) or @p until passes; true when a read would not block.
 bool WaitReadable(int fd, Clock::time_point until) {
   while (true) {
-    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(until - Clock::now()).count();
     pollfd pfd{fd, POLLIN, 0};
-    const int ready =
-        ::poll(&pfd, 1, static_cast<int>(std::clamp<int64_t>(remaining, 0, std::numeric_limits<int>::max())));
+    const int ready = ::poll(&pfd, 1, PollTimeoutMs(until));
     if (ready < 0 && errno == EINTR) {
       continue;
     }
@@ -243,33 +232,28 @@ std::vector<ReplicaInfo> Source::Replicas() const {
   return replicas;
 }
 
+std::shared_ptr<Source::Session> Source::FindSession(uint64_t session_id) const {
+  std::lock_guard lock(mutex_);
+  auto it = sessions_.find(session_id);
+  return it == sessions_.end() ? nullptr : it->second;
+}
+
 bool Source::WaitAcked(uint64_t session_id, uint64_t seq, Clock::time_point deadline) {
-  std::shared_ptr<Session> session;
-  {
-    std::lock_guard lock(mutex_);
-    auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) {
-      return false;
-    }
-    session = it->second;
+  const std::shared_ptr<Session> session = FindSession(session_id);
+  if (!session) {
+    return false;
   }
   std::unique_lock state(session->mu);
   session->cv.wait_until(state, deadline, [&] { return session->closed || session->acked_seq >= seq; });
   return session->acked_seq >= seq;
 }
 
-PromoteReply Source::SendPromote(uint64_t session_id, uint64_t final_seq, const std::array<uint8_t, 16>& history_id,
-                                 uint32_t window_ms) {
+PromoteReply Source::SendPromote(uint64_t session_id, uint64_t final_seq, const Id128& history_id, uint32_t window_ms) {
   const auto deadline = Clock::now() + std::chrono::milliseconds(window_ms) + kPromoteGrace;
   PromoteReply no_reply;
-  std::shared_ptr<Session> session;
-  {
-    std::lock_guard lock(mutex_);
-    auto it = sessions_.find(session_id);
-    if (it == sessions_.end()) {
-      return no_reply;
-    }
-    session = it->second;
+  const std::shared_ptr<Session> session = FindSession(session_id);
+  if (!session) {
+    return no_reply;
   }
   {
     std::lock_guard state(session->mu);
@@ -412,6 +396,10 @@ void Source::PinFrom(Session& session, uint64_t from_seq) {
   session.pinned_from = from_seq;
 }
 
+bool Source::KeepAlive(const std::shared_ptr<Session>& session) {
+  return !IsClosed(*session) && MaybeHeartbeat(session);
+}
+
 bool Source::MaybeHeartbeat(const std::shared_ptr<Session>& session) {
   const auto now = Clock::now();
   if (now < session->next_heartbeat) {
@@ -503,7 +491,7 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
   if (frame->type != FrameType::kHello) {
     return "first frame is not HELLO";
   }
-  const auto hello = DecodeHello(frame->payload.data(), frame->payload.size());
+  const auto hello = DecodePayload(DecodeHello, *frame);
   const bool probe = hello && (hello->flags & kHelloFlagProbe) != 0;
   if (hello && !probe) {
     // Held from before the decision, so a CONTINUE judged on IsRetained cannot lose its records to Truncate.
@@ -618,10 +606,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
   bool fresh_taken = false;
 
   while (true) {
-    if (IsClosed(*session)) {
-      return {};
-    }
-    if (!MaybeHeartbeat(session)) {
+    if (!KeepAlive(session)) {
       return {};
     }
     base = OpenNewestBase(dir);
@@ -657,7 +642,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
   const uint64_t checkpoint = base->checkpoint;
   const auto durable_deadline = Clock::now() + std::chrono::milliseconds(timeout_ms_);
   while (wal.DurableSequence() < checkpoint) {
-    if (IsClosed(*session) || !MaybeHeartbeat(session)) {
+    if (!KeepAlive(session)) {
       return {};
     }
     const auto now = Clock::now();
@@ -678,7 +663,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
   std::vector<uint8_t> buffer(kStreamChunkBytes);
   uint64_t offset = 0;
   while (offset < base->size) {
-    if (IsClosed(*session) || !MaybeHeartbeat(session)) {
+    if (!KeepAlive(session)) {
       return {};
     }
     if (LagExceeded(*session)) {
@@ -744,7 +729,7 @@ bool Source::WaitSnapshotIdle(const std::shared_ptr<Session>& session) {
     return ctx_->fork_snapshot_writer->IsInProgress();
   };
   while (busy()) {
-    if (IsClosed(*session) || !MaybeHeartbeat(session)) {
+    if (!KeepAlive(session)) {
       return false;
     }
     WaitFor(*session, UntilNextHeartbeat(*session));
@@ -823,7 +808,7 @@ void Source::RunReceiver(const std::shared_ptr<Session>& session) {
       break;
     }
     if (frame->type == FrameType::kAck) {
-      auto ack = DecodeAck(frame->payload.data(), frame->payload.size());
+      auto ack = DecodePayload(DecodeAck, *frame);
       if (!ack) {
         reason = ack.error().message();
         break;
@@ -834,7 +819,7 @@ void Source::RunReceiver(const std::shared_ptr<Session>& session) {
     if (frame->type == FrameType::kPromoted || frame->type == FrameType::kReject) {
       PromoteReply reply;
       if (frame->type == FrameType::kPromoted) {
-        auto promoted = DecodePromoted(frame->payload.data(), frame->payload.size());
+        auto promoted = DecodePayload(DecodePromoted, *frame);
         if (!promoted) {
           reason = promoted.error().message();
           break;
@@ -843,7 +828,7 @@ void Source::RunReceiver(const std::shared_ptr<Session>& session) {
         reply.new_history_id = promoted->new_history_id;
         reply.first_seq = promoted->first_seq;
       } else {
-        auto reject = DecodeReject(frame->payload.data(), frame->payload.size());
+        auto reject = DecodePayload(DecodeReject, *frame);
         if (!reject) {
           reason = reject.error().message();
           break;
