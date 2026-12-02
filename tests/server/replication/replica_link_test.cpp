@@ -292,6 +292,11 @@ struct FakeManager {
     return persisted;
   }
 
+  int Updates() {
+    const std::lock_guard<std::mutex> lock(mutex);
+    return updates;
+  }
+
   LinkCallbacks Callbacks() {
     LinkCallbacks callbacks;
     callbacks.state = [this] { return Get(); };
@@ -492,8 +497,12 @@ TEST_F(ReplicaLinkTest, ProbeWithoutAnAnswerCannotConnect) {
 // ---------------------------------------------------------------------------
 
 TEST_F(ReplicaLinkTest, ContinuePersistsTheLineageBeforeTheFirstRecordAndStreams) {
+  std::mutex wal_at_update_mutex;
   std::vector<uint64_t> wal_at_update;
-  manager_.on_update = [&] { wal_at_update.push_back(wal_.CurrentSequence()); };
+  manager_.on_update = [&] {
+    const std::lock_guard<std::mutex> lock(wal_at_update_mutex);
+    wal_at_update.push_back(wal_.CurrentSequence());
+  };
   StartLink();
   auto peer = primary_.Accept();
   ASSERT_NE(peer, nullptr);
@@ -507,7 +516,10 @@ TEST_F(ReplicaLinkTest, ContinuePersistsTheLineageBeforeTheFirstRecordAndStreams
   peer->SendHeartbeat(3);
   ASSERT_TRUE(peer->AwaitAck(3));
 
-  EXPECT_EQ(wal_at_update, std::vector<uint64_t>{0});
+  {
+    const std::lock_guard<std::mutex> lock(wal_at_update_mutex);
+    EXPECT_EQ(wal_at_update, std::vector<uint64_t>{0});
+  }
   ASSERT_EQ(manager_.Get().lineage.size(), 1U);
   EXPECT_EQ(manager_.Get().lineage[0].history_id, MakeId(0x30));
   EXPECT_EQ(wal_.CurrentSequence(), 3U);
@@ -525,7 +537,7 @@ TEST_F(ReplicaLinkTest, UnchangedLineageIsNotWrittenAgain) {
   EXPECT_EQ(peer->ReadHello().lineage.size(), 1U);
   peer->SendContinue(1, 0, kPrimaryLineage);
   ASSERT_TRUE(AwaitState("streaming"));
-  EXPECT_EQ(manager_.updates, 0);
+  EXPECT_EQ(manager_.Updates(), 0);
 }
 
 TEST_F(ReplicaLinkTest, AcceptedContinueConsumesDiscardWithTheLineage) {
@@ -538,7 +550,7 @@ TEST_F(ReplicaLinkTest, AcceptedContinueConsumesDiscardWithTheLineage) {
   ASSERT_TRUE(first->Send(RecordsFor(1, 2)));
   ASSERT_TRUE(first->AwaitAck(2));
 
-  EXPECT_EQ(manager_.updates, 1);
+  EXPECT_EQ(manager_.Updates(), 1);
   EXPECT_FALSE(manager_.Get().discard_pending);
   ASSERT_EQ(manager_.Get().lineage.size(), 1U);
 
@@ -559,7 +571,7 @@ TEST_F(ReplicaLinkTest, AcceptedContinueConsumesDiscardOnAnUnchangedLineage) {
   first->SendContinue(1, 0, kPrimaryLineage);
   ASSERT_TRUE(AwaitState("streaming"));
 
-  EXPECT_EQ(manager_.updates, 1);
+  EXPECT_EQ(manager_.Updates(), 1);
   EXPECT_FALSE(manager_.Get().discard_pending);
 
   ASSERT_TRUE(first->AwaitClosed());
@@ -780,7 +792,7 @@ TEST_F(ReplicaLinkTest, CorruptRecordFailsBeforeAppend) {
 // ---------------------------------------------------------------------------
 
 TEST_F(ReplicaLinkTest, PromotedAnswerEndsTheLink) {
-  bool alive_during_promote = false;
+  std::atomic<bool> alive_during_promote{false};
   manager_.promote = [&](uint64_t final_seq, const std::array<uint8_t, 16>& history, uint32_t window,
                          const std::function<bool()>& alive) {
     EXPECT_EQ(final_seq, 1U);
@@ -813,13 +825,13 @@ TEST_F(ReplicaLinkTest, PromotedAnswerEndsTheLink) {
   ASSERT_TRUE(promoted.has_value());
   EXPECT_EQ(promoted->new_history_id, MakeId(0x50));
   EXPECT_EQ(promoted->first_seq, 2U);
-  EXPECT_TRUE(alive_during_promote);
+  EXPECT_TRUE(alive_during_promote.load());
   ASSERT_TRUE(AwaitState("none"));
   EXPECT_EQ(primary_.Accept(kQuietWindow), nullptr);
 }
 
 TEST_F(ReplicaLinkTest, RejectedAnswerKeepsStreamingAndNoReplySendsNothing) {
-  int calls = 0;
+  std::atomic<int> calls{0};
   manager_.promote = [&](uint64_t, const std::array<uint8_t, 16>&, uint32_t, const std::function<bool()>&) {
     PromoteReply reply;
     reply.outcome = ++calls == 1 ? PromoteReply::kRejected : PromoteReply::kNoReply;
@@ -847,7 +859,7 @@ TEST_F(ReplicaLinkTest, RejectedAnswerKeepsStreamingAndNoReplySendsNothing) {
 
   ASSERT_TRUE(peer->Send(EncodeFrame(promote)));
   peer->SendHeartbeat(0);
-  ASSERT_TRUE(WaitFor([&] { return calls == 2; }));
+  ASSERT_TRUE(WaitFor([&] { return calls.load() == 2; }));
   const auto until = Clock::now() + milliseconds(kTimeoutMs);
   while (Clock::now() < until) {
     peer->SendHeartbeat(0);
