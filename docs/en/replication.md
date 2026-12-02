@@ -110,7 +110,7 @@ Each promotion starts a new history id, recorded in every node's state file with
 - `unknown-history`: the replica holds data from a history the primary has never had, for example a node that was a primary on its own.
 - `diverged`: the replica accepted writes on a history after the point where the primary left it, for example an old primary that kept taking writes after a replica was promoted.
 
-`REPLICATION FOLLOW <host> <port> DISCARD` turns both into a full sync, so the replica's own data is dropped and replaced by the primary's. DISCARD is consent for the one `FOLLOW` it was given with, and is cleared once that `FOLLOW`'s first answer is accepted. A divergence found on a later reconnect is refused until the operator repeats `DISCARD`.
+`REPLICATION FOLLOW <host> <port> DISCARD` turns both into a full sync, so the replica's own data is dropped and replaced by the primary's. DISCARD is consent for the one `FOLLOW` it was given with. It is cleared once the replica adopts the primary's history: when a continue is accepted, or when the full sync is installed. A reconnect before that still carries it; a divergence found on a reconnect after that is refused until the operator repeats `DISCARD`.
 
 `DUMP LOAD` on a primary replaces its data and starts a new history. Connected replicas are disconnected, and each reconnect is refused with `unknown-history` until it is given `FOLLOW ... DISCARD`. `DUMP LOAD` on a replica is refused with `ERROR DUMP LOAD is not allowed on a replica`. While a `FOLLOW`, `PROMOTE` or `HANDOVER` is running, `DUMP LOAD` on a primary is refused with `ERROR READONLY Role change in progress`, or with `ERROR Role change in progress` when the role change starts while the file is being read.
 

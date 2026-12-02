@@ -110,7 +110,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 - `unknown-history`: プライマリが一度も持ったことのない履歴のデータをレプリカが持っている。たとえば、単独でプライマリだったノード。
 - `diverged`: プライマリがその履歴を離れた位置より後で、レプリカが書き込みを受けていた。たとえば、レプリカが昇格した後も書き込みを受け続けた元のプライマリ。
 
-`REPLICATION FOLLOW <host> <port> DISCARD` は、どちらも全体同期に変えます。レプリカ自身のデータは捨てられ、プライマリのデータに置き換わります。DISCARD は、それを付けた 1 回の `FOLLOW` に対する同意で、その `FOLLOW` の最初の答えが受け入れられた時点で消えます。後の再接続で見つかった食い違いは、運用者がもう一度 `DISCARD` を付けるまで拒否されます。
+`REPLICATION FOLLOW <host> <port> DISCARD` は、どちらも全体同期に変えます。レプリカ自身のデータは捨てられ、プライマリのデータに置き換わります。DISCARD は、それを付けた 1 回の `FOLLOW` に対する同意です。レプリカがプライマリの履歴を引き継いだ時点、つまり継続が受け入れられたときか全体同期のインストールが終わったときに消えます。それより前の再接続には DISCARD が付いたままです。それより後の再接続で見つかった食い違いは、運用者がもう一度 `DISCARD` を付けるまで拒否されます。
 
 プライマリでの `DUMP LOAD` はデータを置き換え、新しい履歴を始めます。接続中のレプリカは切断され、再接続は `FOLLOW ... DISCARD` を受けるまで `unknown-history` で拒否されます。レプリカでの `DUMP LOAD` は `ERROR DUMP LOAD is not allowed on a replica` で拒否されます。`FOLLOW`、`PROMOTE`、`HANDOVER` のいずれかが実行中の間、プライマリでの `DUMP LOAD` は `ERROR READONLY Role change in progress` で拒否されます。ファイルを読んでいる途中で役割の変更が始まったときは `ERROR Role change in progress` で拒否されます。
 
