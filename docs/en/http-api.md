@@ -121,7 +121,17 @@ Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`.
 
 Handler errors are mapped from the typed error code rather than sniffed from a message, so the same failure produces the same status on every route. Domain errors map as follows: item and file not-found conditions to `404`; argument, parsing, dimension, `top_k` and event-score errors to `400`; permission-denied to `403`; a concurrent snapshot operation to `409`; a registration write to an item `ITEMDEL` deleted to `410`; an unusable snapshot file to `422`; WAL write, rotation and not-open errors and a snapshot operation refused during shutdown to `503`; everything else to `500`.
 
-A body field the route does not take is rejected with `400` rather than ignored: `Unknown field: <name>`, or on the search routes the same `Invalid SIM option: <name>`, `Invalid SIMV option: <name>`, `Invalid REC option: <name>` or `Invalid TOP option: <name>` message TCP gives for an unknown option. `POST /cache/clear` is the exception and ignores every field but `scope`.
+A body that is not valid JSON is `Invalid JSON body`, and one that is valid JSON but not an object is `Request body must be a JSON object`. A body field the route does not take is rejected with `400` rather than ignored, on every route, search routes included: `Unknown field: <name>`. A nested object names a member with a dotted path, such as `Unknown field: diversify.x`. A member that appears twice in one object is `Field given more than once: <name>`, again with the dotted path of the repeated member (`top_k`, `diversify.limit`, `filter.price.gt`, `metadata.zip`) and the first duplicate in document order; inside an element of `events` the name is the member alone, such as `score`. A required field that is absent is `Missing field: <name>`, with a dotted path for a nested one: `Missing field: diversify.limit`, `Missing field: explore.ratio`. These shape errors are class `SYNTAX`; a field of the right shape with an invalid value is class `ARG`.
+
+Enum values are case-sensitive on HTTP: `"mode":"Vectors"` is refused as an unknown mode, where the TCP option `mode=Vectors` is accepted. `type` on `POST /event` is the one exception and is read case-insensitively. Booleans are JSON booleans, never the strings the TCP surface spells as `on`, `yes` or `1`.
+
+The refusal of `"mode":"Vectors"` reads:
+
+```json
+{"code":"ARG","error":"Invalid mode value: Vectors (must be events, vectors or fusion)"}
+```
+
+A search field the effective mode ignores is `400` with the TCP rule worded for a field: `adaptive applies only to mode fusion`, `fusion_method applies only to mode fusion` and `events_norm applies only to mode events or mode fusion`. The effective mode is `fusion` when `mode` is omitted.
 
 Every error body is an object with two fields, `error` and `code`:
 
@@ -229,13 +239,13 @@ A float `score` is rejected rather than truncated, so the integer contract match
 ]}
 ```
 
-Sends several events in one request. Each element of `events` takes the fields of `POST /event`. The body takes no other top-level field.
+Sends several events in one request. Each element of `events` takes the fields of `POST /event`; an element that is not an object is `Request body must be a JSON object` in its entry of `results`. The body takes no other top-level field.
 
 ```json
 {"accepted":2,"rejected":1,"results":[{"status":"ok"},{"code":"ARG","error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
 ```
 
-The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array or longer than 1000 elements is `400`, and no event is applied: `Missing required field: events`, `Field 'events' must be an array` or `events accepts at most 1000 items, got <n>`. An empty array is a valid batch: the answer is `200` with `accepted` and `rejected` at 0 and an empty `results`, so a sender does not need a branch for "nothing to send". A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
+The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array or longer than 1000 elements is `400`, and no event is applied: `Missing field: events`, `Field 'events' must be an array` or `events accepts at most 1000 items, got <n>`. An empty array is a valid batch: the answer is `200` with `accepted` and `rejected` at 0 and an empty `results`, so a sender does not need a branch for "nothing to send". A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
 
 Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>","code":"<TOKEN>"}` with the message and token `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with that refusal's message and token in its entry (`READONLY` for the save, `PERSISTENCE` for the latch), while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
 
@@ -251,7 +261,7 @@ The rate limiter counts the request once. Statistics count each element as one `
 |---|---|---|---|
 | `id` | string | yes | item ID |
 | `vector` | array of numbers | yes | every element must be finite and within float range |
-| `metadata` | object | no | values may be string, integer, float or boolean; keys must not be empty; an integer beyond the signed 64-bit range is stored as a double, as TCP stores the same spelling |
+| `metadata` | object | no | values may be string, integer, float or boolean; keys must not be empty; an integer beyond the signed 64-bit range is stored as a double, as TCP stores the same spelling. Omitted, it leaves the item's metadata unchanged; `{}` clears it; a non-empty object replaces it |
 
 ```json
 {"dimension":4,"status":"ok"}
@@ -281,7 +291,7 @@ The ID is read from a JSON body or from the query string (`DELETE /vecset?id=ite
 {"status":"ok"}
 ```
 
-`metadata` is a structured JSON object here, not the `key:value,key:value` string that TCP `METASET` and the client library take. An `id` that is empty or carries whitespace or a control character is `400`. The item needs no vector. An `id` that `ITEMDEL` deleted is `410` with `Item is deleted: <id>`.
+`metadata` is a structured JSON object here, not the `key:value,key:value` string that TCP `METASET` and the client library take. `{"id":"item1","metadata":{}}` clears the item's metadata, as `METASET <id>` does over TCP. A value that is not a string, number or boolean is `Field 'metadata.<key>' must be a string, number or boolean`, and a number that is not finite is `Field 'metadata.<key>' must be a finite number`. JSON types are kept, so `"007"` is stored as a string. An `id` that is empty or carries whitespace or a control character is `400`. The item needs no vector. An `id` that `ITEMDEL` deleted is `410` with `Item is deleted: <id>`.
 
 ### `DELETE /item`
 
@@ -319,7 +329,7 @@ A query is read in these steps, and the first failing step answers `400` with th
 1. A `%` that is not followed by two hexadecimal digits in any key or value: `Invalid percent-encoding in query string`.
 2. A key other than the identifier: `Unknown field: <key>`.
 3. The identifier given more than once, even with the same value: `Field given more than once: <field>`.
-4. The identifier absent, which only `GET /context` can reach: `Missing required field: <field>`.
+4. The identifier absent, which only `GET /context` can reach: `Missing field: <field>`.
 5. A body that is not empty on a `DELETE` whose query names the identifier: `Give <field> in the query string or in the body, not both`.
 6. A value that is empty or carries whitespace or a control character: the same message as for a body.
 
@@ -360,7 +370,7 @@ The HTTP form of `CTXGET`. The context is taken from the query string only; the 
 | `id` | string | yes | — |
 | `top_k` | integer | no | `similarity.default_top_k` |
 | `mode` | string | no | `fusion`; one of `events`, `vectors`, `fusion` |
-| `filter` | string | no | no filter |
+| `filter` | string or object | no | no filter |
 | `min_score` | finite number | no | no cut |
 | `adaptive` | boolean | no | the server's `similarity.adaptive_fusion` |
 | `exclude` | array of strings | no | nothing excluded |
@@ -381,7 +391,30 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":1,"mode":"fusion","results":[{"explain":{"event_score":10000.0,"event_score_normalized":1.0,"event_weight":0.4,"vector_score":0.994,"vector_score_normalized":1.0,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. Without `min_score` no row is cut and rows with a negative score are returned; `"min_score":0.0` keeps rows with a score of 0 or more. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify`, `explain`, `events_norm` and `fusion_method` follow the TCP options of the same names. `explore` belongs to `POST /rec` and is `400` here as `Invalid SIM option: explore`. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array excludes nothing, as an empty TCP list does; the list holds at most 10000 entries. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer`, `Field 'explain' must be a boolean`, `Field 'events_norm' must be a string` or `Field 'fusion_method' must be a string`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)` or `Invalid fusion_method value: <v> (must be linear or rrf)`. An `id` that is empty or carries whitespace or a control character is `400`. An `id` that nvecd has never seen, or has deleted, answers `200` with `"count":0`, in every mode. A deployment without vectors sets `"mode": "events"` on every `/sim` and `/rec` request.
+`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. Without `min_score` no row is cut and rows with a negative score are returned; `"min_score":0.0` keeps rows with a score of 0 or more. A `filter` string uses the same grammar and the same [quoting](./protocol.md#quoting) as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md), and keeps any whitespace as part of the field or value; `filter` can also be an object, described under [Typed filter](#typed-filter). `exclude`, `diversify`, `explain`, `events_norm` and `fusion_method` follow the TCP options of the same names. `explore` belongs to `POST /rec` and is `400` here as `Unknown field: explore`. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array excludes nothing, as an empty TCP list does; the list holds at most 10000 entries. `diversify` takes no other key than `field` and `limit`; another key is `Unknown field: diversify.<key>`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Field 'diversify.field' must be a string`, `Missing field: diversify.limit`, `Field 'diversify.limit' must be an integer`, `Field 'explain' must be a boolean`, `Field 'events_norm' must be a string` or `Field 'fusion_method' must be a string`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)` or `Invalid fusion_method value: <v> (must be linear or rrf)`. An `id` that is empty or carries whitespace or a control character is `400`. An `id` that nvecd has never seen, or has deleted, answers `200` with `"count":0`, in every mode. A deployment without vectors sets `"mode": "events"` on every `/sim` and `/rec` request.
+
+#### Typed filter
+
+`filter` is a string or an object. The object form carries typed values, so a number or boolean needs no spelling rules and a string that looks like a number stays a string:
+
+For example, `{"code":"007","price":{"gt":10,"lt":20},"category":{"in":["books","a,b"]}}` matches the items whose `code` is the string `007`, whose `price` is above 10 and below 20 and whose `category` is `books` or `a,b`.
+
+- A member is a metadata key. A direct value, a string, number or boolean, means equality. An object value holds operators, which all must match: `ne`, `gt`, `ge`, `lt`, `le`, `in` and `nin`. `in` and `nin` take a non-empty array of strings, numbers or booleans.
+- JSON types are kept: `"007"` is the string `007` and `7` is the integer 7. A key is validated by the metadata key rule.
+- Members combine as a conjunction, and several operators on one key are a conjunction too.
+- `"filter":""` and `"filter":{}` both mean no filter.
+
+| Error | Cause |
+|---|---|
+| `Field 'filter' must be a string or an object` | `filter` is a number, boolean, array or null |
+| `Field 'filter.<key>' has an unknown operator: <op>` | an operator name outside the list above |
+| `Field 'filter.<key>' has no operators` | `{"price":{}}` |
+| `Field 'filter.<key>.<op>' must be a non-empty array` | `in` or `nin` that is not an array, or is empty |
+| `Field 'filter.<key>' must be a string, number or boolean` | a direct value that is null or an array |
+| `Field 'filter.<key>.<op>' must be a string, number or boolean` | an operand, or an `in`/`nin` element, that is null, an array or an object |
+| `Field 'filter.<key>' must be a finite number` / `Field 'filter.<key>.<op>' must be a finite number` | a number that is not finite |
+
+All of these are `400` with the code `ARG`.
 
 ### `POST /simv`
 
@@ -393,7 +426,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 |---|---|---|---|
 | `vector` | array of numbers | yes | — |
 | `top_k` | integer | no | `similarity.default_top_k` |
-| `filter` | string | no | no filter |
+| `filter` | string or object | no | no filter |
 | `min_score` | finite number | no | no cut |
 | `exclude` | array of strings | no | nothing excluded |
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
@@ -402,7 +435,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":2,"dimension":4,"mode":"vectors","results":[{"id":"item1","score":1.0},{"id":"item3","score":0.9333}],"status":"ok"}
 ```
 
-`dimension` echoes the query vector's length. The response carries `"mode":"vectors"`; the request takes no `mode`, no `adaptive` and no `explain`: this route always searches vectors and has no score breakdown to report. `events_norm`, `fusion_method` and `explore` are `400` as `Invalid SIMV option: <name>`.
+`dimension` echoes the query vector's length. The response carries `"mode":"vectors"`; the request takes no `mode`, no `adaptive` and no `explain`: this route always searches vectors and has no score breakdown to report. `events_norm`, `fusion_method` and `explore` are `400` as `Unknown field: <name>`.
 
 ### `POST /rec`
 
@@ -416,7 +449,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 | `top_k` | integer | no | `similarity.default_top_k` |
 | `mode` | string | no | `fusion`; one of `events`, `vectors`, `fusion` |
 | `adaptive` | boolean | no | the server's `similarity.adaptive_fusion` |
-| `filter` | string | no | no filter |
+| `filter` | string or object | no | no filter |
 | `min_score` | finite number | no | no cut |
 | `max_seeds` | integer | no | every seed; 1 to 10000 |
 | `exclude_seen` | boolean | no | `true` |
@@ -443,7 +476,7 @@ With `explore`, the response adds `explored`, the exploration rows the TCP `# EX
 {"count":1,"explored":[{"id":"cold1","score":0.61},{"id":"cold2","score":0.58}],"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
 ```
 
-`explored` is present whenever the request had `explore`, as `[]` when no slot was filled, and absent otherwise. `count` stays the number of entries in `results`, and `min_score` does not apply to `explored`. [protocol.md](./protocol.md) describes how the slots are counted and filled. `explore` takes exactly the keys `ratio` and `max_popularity`, both required: a value that is not an object is `Field 'explore' must be an object`, a missing key is `Missing required field: ratio` or `Missing required field: max_popularity`, another key is `Unknown field: <key>`, and a value that is not a number is `Field 'ratio' must be a finite number` or `Field 'max_popularity' must be a finite number`. A number beyond the double range makes the body unreadable and is `Invalid JSON body`, as for every numeric field. A number out of range gets the TCP message with the number as the request spelled it, such as `explore ratio 1.5 is out of range (0 to 1)`.
+`explored` is present whenever the request had `explore`, as `[]` when no slot was filled, and absent otherwise. `count` stays the number of entries in `results`, and `min_score` does not apply to `explored`. [protocol.md](./protocol.md) describes how the slots are counted and filled. `explore` takes exactly the keys `ratio` and `max_popularity`, both required: a value that is not an object is `Field 'explore' must be an object`, a missing key is `Missing field: explore.ratio` or `Missing field: explore.max_popularity`, another key is `Unknown field: explore.<key>`, and a value that is not a number is `Field 'explore.ratio' must be a finite number` or `Field 'explore.max_popularity' must be a finite number`. A number beyond the double range makes the body unreadable and is `Invalid JSON body`, as for every numeric field. A number out of range gets the TCP message with the number as the request spelled it, such as `explore ratio 1.5 is out of range (0 to 1)`.
 
 ### `POST /top`
 
@@ -454,7 +487,7 @@ With `explore`, the response adds `explored`, the exploration rows the TCP `# EX
 | Field | Type | Required | Default |
 |---|---|---|---|
 | `top_k` | integer | no | `similarity.default_top_k` |
-| `filter` | string | no | no filter |
+| `filter` | string or object | no | no filter |
 | `exclude` | array of strings | no | nothing excluded |
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
 
@@ -462,7 +495,7 @@ With `explore`, the response adds `explored`, the exploration rows the TCP `# EX
 {"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-The HTTP form of `TOP`. Results are ordered by score descending, a tie going to the lower item ID, so the same data gives the same order every time. `mode` is always `"popularity"`. `mode`, `adaptive`, `min_score`, `events_norm`, `fusion_method` and `explore` are not fields of this route and are `400` as `Invalid TOP option: <name>`; `explain` is `400` as `explain option is not supported`.
+The HTTP form of `TOP`. Results are ordered by score descending, a tie going to the lower item ID, so the same data gives the same order every time. `mode` is always `"popularity"`. `mode`, `adaptive`, `min_score`, `events_norm`, `fusion_method`, `explore` and `explain` are not fields of this route and are `400` as `Unknown field: <name>`.
 
 ## Introspection routes
 
@@ -635,7 +668,7 @@ The field set is the same as TCP `CACHE STATS`, but five fields are named differ
 {"scope": "all"}
 ```
 
-An empty body is treated as `{"scope": "all"}`.
+The body is optional, and an empty body is treated as `{"scope": "all"}`. `scope` is the only member: another member is `Unknown field: <name>`, a `scope` that is not a string is `Field 'scope' must be a string`, and a body that is not a JSON object is `Request body must be a JSON object`.
 
 ```json
 {"entries_removed":0,"scope":"all","status":"ok"}
@@ -644,10 +677,8 @@ An empty body is treated as `{"scope": "all"}`.
 `entries_removed` is the entry count taken before the clear. Any scope other than `all` is `400`:
 
 ```json
-{"code":"ARG","error":"Invalid scope. Only 'all' is supported currently."}
+{"code":"ARG","error":"Invalid scope value: zz (must be all)"}
 ```
-
-A body that is not a JSON object is also `400`.
 
 ### `POST /cache/enable` and `POST /cache/disable`
 
@@ -687,7 +718,7 @@ To know that a background save has finished, call `GET /dump/status` until `snap
 {"filepath": "nvecd.nvec"}
 ```
 
-`filepath` is required and must be a string.
+`filepath` is required and must be a non-empty string: an empty `"filepath":""` is `Missing field: filepath`, as on `/dump/verify` and `/dump/info`.
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
@@ -700,6 +731,8 @@ A missing file is `404`, with the underlying open failure in the message. A path
 ```json
 {"filepath": "nvecd.nvec"}
 ```
+
+`filepath` is required and non-empty, as on `/dump/load`.
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok","valid":true}
@@ -724,6 +757,8 @@ The status is the mapped error status: `404` for a missing file, `422` for an un
 ```json
 {"filepath": "nvecd.nvec"}
 ```
+
+`filepath` is required and non-empty, as on `/dump/load`.
 
 ```json
 {

@@ -967,19 +967,19 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
   options.search.explain = true;
   options.seeds = 4;
   options.exclude_seen = false;
-  const auto result = client.Rec("reader", 3, "events", options);
+  const auto result = client.Rec("reader", 3, "fusion", options);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_EQ(result->results.size(), 1U);
   EXPECT_EQ(result->results[0].id, "item");
   EXPECT_FLOAT_EQ(result->results[0].score, 0.75F);
-  EXPECT_EQ(result->mode, "events");
+  EXPECT_EQ(result->mode, "fusion");
   ASSERT_EQ(result->explain.size(), 1U);
   EXPECT_EQ(result->explain[0], "item event_score=0.75");
 
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 1U);
   EXPECT_EQ(commands[0],
-            "REC reader 3 mode=events adaptive=off filter=category:books min_score=0.125 max_seeds=4 "
+            "REC reader 3 mode=fusion adaptive=off filter=category:books min_score=0.125 max_seeds=4 "
             "exclude_seen=off exclude=seen|private diversify=category:2 explain=on\r\n");
   client.Disconnect();
 }

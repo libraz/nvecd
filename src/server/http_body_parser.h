@@ -23,20 +23,19 @@ namespace nvecd::server {
 /**
  * @brief Parse a request body that must be a JSON object
  *
+ * A member repeated in one object, at any depth, is a syntax error naming its dotted path
+ * (relative to the innermost array element), not a silent last-wins.
+ *
  * @param body Raw request body
  * @param allow_empty Treat an empty body as an empty object
  */
 utils::Expected<nlohmann::json, utils::Error> ParseObjectBody(const std::string& body, bool allow_empty = false);
 
-/**
- * @brief Reject a body field the route does not take
- *
- * @param search_command Search command name (SIM, SIMV, REC, TOP) to report
- *        the field as TCP reports an unknown option; empty for "Unknown field: <name>"
- */
+/// Reject a body field the route does not take as "Unknown field: <name>"; inside a nested object
+/// @p parent names it, so the text reads "<parent>.<name>".
 utils::Expected<void, utils::Error> CheckFields(const nlohmann::json& body,
                                                 std::initializer_list<std::string_view> allowed,
-                                                std::string_view search_command = {});
+                                                std::string_view parent = {});
 
 /// Read an optional string field; absent yields nullopt, any other type is an error.
 utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const nlohmann::json& body, const char* field);
@@ -56,20 +55,28 @@ utils::Expected<int, utils::Error> TopKField(const nlohmann::json& body, int def
 /// Read an optional min_score, narrowed by the same check TCP float tokens use; absent means no cut.
 utils::Expected<std::optional<float>, utils::Error> MinScoreField(const nlohmann::json& body);
 
-/// Read an optional filter expression into the command.
+/**
+ * @brief Read an optional filter into the command
+ *
+ * A string takes the TCP filter grammar. An object maps each key to a value (equality) or to an
+ * object of operators (ne, gt, ge, lt, le, in, nin), keeping JSON types. "" and {} mean no filter.
+ */
 utils::Expected<void, utils::Error> FilterField(const nlohmann::json& body, Command& command);
 
 /// Read an optional boolean field; absent yields nullopt, any other type is an error.
 utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const nlohmann::json& body, const char* field);
 
-/// Read an optional mode into the command, defaulting to fusion.
+/// Read an optional mode into the command, defaulting to fusion; the value is matched exactly.
 utils::Expected<void, utils::Error> ModeField(const nlohmann::json& body, Command& command);
 
 /// Read an optional max_seeds count; a number that is not an integer is reported as TCP reports the spelling.
 utils::Expected<void, utils::Error> SeedsField(const nlohmann::json& body, Command& command);
 
-/// Read the optional events_norm and fusion_method strings (SIM, REC), validated by the checks TCP uses.
+/// Read the optional events_norm and fusion_method strings (SIM, REC); the values are matched exactly.
 utils::Expected<void, utils::Error> RankingFields(const nlohmann::json& body, Command& command);
+
+/// Refuse adaptive, events_norm or fusion_method given to a SIM or REC body whose effective mode ignores it.
+utils::Expected<void, utils::Error> OptionEffectFields(const nlohmann::json& body, const Command& command);
 
 /// Read the optional explore object ({"ratio", "max_popularity"}) of REC, validated by the check TCP explore= uses.
 utils::Expected<void, utils::Error> ExploreField(const nlohmann::json& body, Command& command);
@@ -80,6 +87,7 @@ utils::Expected<void, utils::Error> SharedSearchFields(const nlohmann::json& bod
 
 utils::Expected<std::vector<float>, utils::Error> ParseFiniteFloatVector(const nlohmann::json& value);
 
+/// Type a metadata object; an empty object yields empty metadata, which clears the item's metadata.
 utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const nlohmann::json& value);
 
 /// Build an EVENT command from an object shaped like the POST /event body.

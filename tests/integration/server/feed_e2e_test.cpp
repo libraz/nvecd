@@ -619,7 +619,10 @@ std::string BuildRecCommand(const MatrixRow& row, const std::optional<std::strin
   if (std::string_view(row.using_mode) != "omitted") {
     command << " mode=" << row.using_mode;
   }
-  if (std::string_view(row.adaptive) != "omitted") {
+  // adaptive= applies only to mode=fusion, which an omitted mode also is.
+  const std::string_view using_mode = row.using_mode;
+  const bool fusion_mode = using_mode == "omitted" || using_mode == "fusion";
+  if (fusion_mode && std::string_view(row.adaptive) != "omitted") {
     command << " adaptive=" << row.adaptive;
   }
   if (std::string_view(row.filter) == "all_match") {
@@ -830,6 +833,18 @@ std::string OptionValue(const char* level) {
   return std::string_view(level) == "unset" ? std::string() : std::string(level);
 }
 
+/// Clears the options the request's mode ignores, which the server refuses: adaptive and fusion_method need
+/// fusion, events_norm needs events or fusion.
+void DropIneffectiveOptions(RankingRequest& request) {
+  if (request.using_mode != "fusion") {
+    request.adaptive.clear();
+    request.fusion.clear();
+  }
+  if (request.using_mode == "vectors") {
+    request.events_norm.clear();
+  }
+}
+
 RankingRequest RequestForRow(const RankingRow& row) {
   const std::string_view command = row.command;
   RankingRequest request;
@@ -840,6 +855,7 @@ RankingRequest RequestForRow(const RankingRow& row) {
   request.events_norm = OptionValue(row.events_norm);
   request.fusion = OptionValue(row.fusion);
   request.adaptive = OptionValue(row.adaptive);
+  DropIneffectiveOptions(request);
   request.filter_half = std::string_view(row.filter) == "half";
   request.diversify = std::string_view(row.diversify) == "field1";
   request.explain = std::string_view(row.explain) == "on";
@@ -1406,6 +1422,7 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
       WireAnswer leading = ask(unexcluded, surface);
       if (leading.results.size() < 2) {
         unexcluded.using_mode = "fusion";
+        DropIneffectiveOptions(unexcluded);
         leading = ask(unexcluded, surface);
       }
       ASSERT_GE(leading.results.size(), 2U) << Describe(leading);
@@ -1441,6 +1458,7 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
       respelled.fusion = respelled.fusion.empty() ? std::string(nvecd::server::kFusionLinear) : "";
       any_respelled = true;
     }
+    DropIneffectiveOptions(respelled);
     if (any_respelled) {
       const WireAnswer respelled_answer = ask(respelled, surface);
       EXPECT_TRUE(respelled_answer == answer) << Describe(answer) << "\nrespelled: " << Describe(respelled_answer);
@@ -1489,6 +1507,7 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
     if (request.using_mode == "fusion" && state != "both") {
       RankingRequest alone = request;
       alone.using_mode = state == "no_seed_vector" ? "events" : "vectors";
+      DropIneffectiveOptions(alone);
       const WireAnswer alone_answer = ask(alone, surface);
       ASSERT_TRUE(alone_answer.error.empty()) << alone_answer.error;
       if (request.diversify) {

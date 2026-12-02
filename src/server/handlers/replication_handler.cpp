@@ -11,6 +11,7 @@
 #include <sstream>
 #include <system_error>
 
+#include "config/config.h"
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
 #include "server/refusals.h"
@@ -47,16 +48,23 @@ std::optional<uint64_t> JsonUnsigned(const json& value) {
   return value.get<uint64_t>();
 }
 
-utils::Expected<uint16_t, utils::Error> PortFrom(std::optional<uint64_t> value) {
-  if (!value.has_value() || *value < 1 || *value > std::numeric_limits<uint16_t>::max()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "invalid port"));
+/// @p value read from @p given, accepted in 1..65535.
+utils::Expected<uint16_t, utils::Error> PortFrom(std::optional<uint64_t> value, const std::string& given) {
+  constexpr uint16_t kMaxPort = std::numeric_limits<uint16_t>::max();
+  if (!value.has_value() || *value < 1 || *value > kMaxPort) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                         config::InvalidRangeText("port", given, "1", std::to_string(kMaxPort))));
   }
   return static_cast<uint16_t>(*value);
 }
 
-utils::Expected<uint32_t, utils::Error> TimeoutFrom(std::optional<uint64_t> value) {
+/// @p value read from @p given, accepted in 1..kMaxHandoverTimeoutMs.
+utils::Expected<uint32_t, utils::Error> TimeoutFrom(std::optional<uint64_t> value, const std::string& given) {
   if (!value.has_value() || *value < 1 || *value > kMaxHandoverTimeoutMs) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "invalid timeout_ms"));
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                         config::InvalidRangeText("timeout_ms", given, "1", std::to_string(kMaxHandoverTimeoutMs))));
   }
   return static_cast<uint32_t>(*value);
 }
@@ -116,15 +124,16 @@ ReplicationHttpReply HttpControlError(const ControlResult& result) {
   return HttpError(ControlErrorHttpStatus(result.error), ControlFailureCode(result.error), ControlErrorMessage(result));
 }
 
-/// Read a required integer field of an HTTP body through @p check.
+/// Read a required integer field of an HTTP body through @p check; an error echoes the member as JSON.
 template <typename T>
 utils::Expected<T, utils::Error> IntegerField(const json& body, const char* field,
-                                              utils::Expected<T, utils::Error> (*check)(std::optional<uint64_t>)) {
+                                              utils::Expected<T, utils::Error> (*check)(std::optional<uint64_t>,
+                                                                                        const std::string&)) {
   const auto it = body.find(field);
   if (it == body.end()) {
     return utils::MakeUnexpected(MissingField(body, field));
   }
-  return check(JsonUnsigned(*it));
+  return check(JsonUnsigned(*it), it->dump());
 }
 
 /// Host and port of an HTTP body, validated as on TCP.
@@ -164,17 +173,20 @@ utils::Expected<void, utils::Error> ValidateReplicationHost(const std::string& h
     valid = valid && byte >= kPrintableAsciiFirst && byte <= kPrintableAsciiLast;
   }
   if (!valid) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "invalid host"));
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid host: " + host + " (must be 1 to " +
+                                                                        std::to_string(kMaxReplicationHostBytes) +
+                                                                        " printable ASCII bytes)"));
   }
   return {};
 }
 
 utils::Expected<uint16_t, utils::Error> ParseReplicationPort(const std::string& text) {
-  return PortFrom(ParseDecimal(text));
+  return PortFrom(ParseDecimal(text), text);
 }
 
 utils::Expected<uint32_t, utils::Error> ParseReplicationTimeout(const std::string& text) {
-  return TimeoutFrom(ParseDecimal(text));
+  return TimeoutFrom(ParseDecimal(text), text);
 }
 
 std::string FormatReplicationSection(const replication::ReplicationStatus& status) {

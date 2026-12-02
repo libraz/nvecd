@@ -213,7 +213,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     result = ApplyLoggingLevel(value);
     store_typed_value = [this, &canonical_value] { base_config_.logging.level = canonical_value; };
   } else if (canonical_name == "logging.json") {
-    auto json_enabled = ParseBool(value);
+    auto json_enabled = ParseBool(canonical_name, value);
     if (!json_enabled) {
       return MakeUnexpected(json_enabled.error());
     }
@@ -221,7 +221,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     result = ApplyLoggingFormat(*json_enabled ? "json" : "text");
     store_typed_value = [this, json = *json_enabled] { base_config_.logging.json = json; };
   } else if (canonical_name == "cache.enabled") {
-    auto enabled = ParseBool(value);
+    auto enabled = ParseBool(canonical_name, value);
     if (!enabled) {
       return MakeUnexpected(enabled.error());
     }
@@ -229,7 +229,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     result = ApplyCacheEnabled(*enabled);
     store_typed_value = [this, enabled = *enabled] { base_config_.cache.enabled = enabled; };
   } else if (canonical_name == "cache.min_query_cost_ms") {
-    auto cost = ParseDouble(value);
+    auto cost = ParseDouble(canonical_name, value, 0.0);
     if (!cost) {
       return MakeUnexpected(cost.error());
     }
@@ -237,7 +237,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     result = ApplyCacheMinQueryCost(*cost);
     store_typed_value = [this, cost = *cost] { base_config_.cache.min_query_cost_ms = cost; };
   } else if (canonical_name == "cache.ttl_seconds") {
-    auto ttl = ParseInt(value);
+    auto ttl = ParseInt(canonical_name, value, 0);
     if (!ttl) {
       return MakeUnexpected(ttl.error());
     }
@@ -249,13 +249,9 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     // Taken up by the listener; the bounds are the schema's.
     const uint64_t max =
         canonical_name == "memory.limit_mb" ? defaults::kMemoryLimitMbMax : defaults::kReplicationMbMax;
-    auto megabytes = ParseInt(value);
+    auto megabytes = ParseInt(canonical_name, value, 0, static_cast<int>(max));
     if (!megabytes) {
       return MakeUnexpected(megabytes.error());
-    }
-    if (*megabytes < 0 || static_cast<uint64_t>(*megabytes) > max) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kInvalidArgument, canonical_name + " must be between 0 and " + std::to_string(max)));
     }
     canonical_value = std::to_string(*megabytes);
     uint64_t* target = canonical_name == "replication.wal_retain_mb" ? &base_config_.replication.wal_retain_mb
@@ -350,8 +346,9 @@ void RuntimeVariableManager::SetChangeListener(ChangeListener listener) {
 Expected<void, Error> RuntimeVariableManager::ApplyLoggingLevel(const std::string& value) {
   const auto level = utils::ParseLogLevel(value);
   if (!level) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument,
-                                    "Invalid logging level (must be trace/debug/info/warn/error): " + value));
+    return MakeUnexpected(
+        MakeError(ErrorCode::kInvalidArgument,
+                  InvalidEnumText("logging.level", value, {"trace", "debug", "info", "warn", "error"})));
   }
 
   spdlog::set_level(*level);
@@ -362,7 +359,7 @@ Expected<void, Error> RuntimeVariableManager::ApplyLoggingFormat(const std::stri
   // Validate format
   if (value != "json" && value != "text") {
     return MakeUnexpected(
-        MakeError(ErrorCode::kInvalidArgument, "Invalid logging format (must be json/text): " + value));
+        MakeError(ErrorCode::kInvalidArgument, InvalidEnumText("logging.format", value, {"json", "text"})));
   }
 
   // Apply to structured log
@@ -379,10 +376,6 @@ Expected<void, Error> RuntimeVariableManager::ApplyCacheEnabled(bool value) {
 }
 
 Expected<void, Error> RuntimeVariableManager::ApplyCacheMinQueryCost(double value) {
-  if (value < 0) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "cache.min_query_cost_ms must be >= 0"));
-  }
-
   if (cache_controller_ == nullptr) {
     return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
   }
@@ -390,10 +383,6 @@ Expected<void, Error> RuntimeVariableManager::ApplyCacheMinQueryCost(double valu
 }
 
 Expected<void, Error> RuntimeVariableManager::ApplyCacheTtl(int value) {
-  if (value < 0) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "cache.ttl_seconds must be >= 0"));
-  }
-
   if (cache_controller_ == nullptr) {
     return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
   }
@@ -658,38 +647,38 @@ std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std
 
 // ========== Parse helpers ==========
 
-Expected<bool, Error> RuntimeVariableManager::ParseBool(const std::string& value) {
-  // SET knows the key is boolean, so 1/0 are unambiguous here, unlike in YAML.
-  if (value == "1" || value == "0") {
-    return value == "1";
-  }
-  if (const auto boolean = ParseBoolLiteral(value)) {
+Expected<bool, Error> RuntimeVariableManager::ParseBool(const std::string& name, const std::string& value) {
+  if (const auto boolean = ParseBooleanWord(value)) {
     return *boolean;
   }
-  return MakeUnexpected(
-      MakeError(ErrorCode::kInvalidArgument, "Invalid boolean value (use true/false, on/off, yes/no, 1/0): " + value));
+  return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, InvalidBooleanText(name, value)));
 }
 
-Expected<int, Error> RuntimeVariableManager::ParseInt(const std::string& value) {
+Expected<int, Error> RuntimeVariableManager::ParseInt(const std::string& name, const std::string& value, int low,
+                                                      std::optional<int> high) {
   int result = 0;
   auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), result);
-  if (ec != std::errc{} || ptr != value.data() + value.size()) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Invalid integer value: " + value));
+  if (ec != std::errc{} || ptr != value.data() + value.size() || result < low || (high && result > *high)) {
+    return MakeUnexpected(
+        MakeError(ErrorCode::kInvalidArgument,
+                  InvalidRangeText(name, value, std::to_string(low), high ? std::to_string(*high) : std::string())));
   }
   return result;
 }
 
-Expected<double, Error> RuntimeVariableManager::ParseDouble(const std::string& value) {
+Expected<double, Error> RuntimeVariableManager::ParseDouble(const std::string& name, const std::string& value,
+                                                            double low) {
+  // std::stod throws on text that is not a number — library boundary catch
   try {
     size_t pos = 0;
     double result = std::stod(value, &pos);
-    if (pos != value.size() || !std::isfinite(result)) {
-      return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Invalid double value: " + value));
+    if (pos == value.size() && std::isfinite(result) && result >= low) {
+      return result;
     }
-    return result;
   } catch (const std::exception&) {
-    return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Invalid double value: " + value));
   }
+  return MakeUnexpected(
+      MakeError(ErrorCode::kInvalidArgument, InvalidRangeText(name, value, utils::FormatShortestDouble(low))));
 }
 
 }  // namespace nvecd::config

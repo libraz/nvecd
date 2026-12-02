@@ -108,6 +108,7 @@ TEST(ConfigTest, ValidateInvalidConfig) {
   auto result = ValidateConfig(config);
   EXPECT_FALSE(result);
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+  EXPECT_EQ(result.error().message(), "Invalid events.ctx_buffer_size: 0 (must be 1 or greater)");
 
   // Fix and test invalid decay_alpha
   config.events.ctx_buffer_size = 50;
@@ -115,6 +116,7 @@ TEST(ConfigTest, ValidateInvalidConfig) {
   result = ValidateConfig(config);
   EXPECT_FALSE(result);
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+  EXPECT_EQ(result.error().message(), "Invalid events.decay_alpha: 1.5 (must be 0 to 1)");
 
   // Fix and test invalid distance metric
   config.events.decay_alpha = 0.99;
@@ -122,6 +124,8 @@ TEST(ConfigTest, ValidateInvalidConfig) {
   result = ValidateConfig(config);
   EXPECT_FALSE(result);
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+  EXPECT_EQ(result.error().message(),
+            "Invalid vectors.distance_metric value: invalid_metric (must be cosine, dot or l2)");
 
   // Fix and test invalid port
   config.vectors.distance_metric = "cosine";
@@ -129,6 +133,34 @@ TEST(ConfigTest, ValidateInvalidConfig) {
   result = ValidateConfig(config);
   EXPECT_FALSE(result);
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+  EXPECT_EQ(result.error().message(), "Invalid api.tcp.port: 99999 (must be 1 to 65535)");
+}
+
+TEST(ConfigTest, ValidateConfigNamesEnumKeysWithTheirAcceptedValues) {
+  Config config;
+  config.similarity.index_type = "annoy";
+  auto index = ValidateConfig(config);
+  ASSERT_FALSE(index);
+  EXPECT_EQ(index.error().message(), "Invalid similarity.index_type value: annoy (must be hnsw, ivf or flat)");
+
+  config = Config{};
+  config.snapshot.mode = "copy";
+  auto mode = ValidateConfig(config);
+  ASSERT_FALSE(mode);
+  EXPECT_EQ(mode.error().message(), "Invalid snapshot.mode value: copy (must be fork or lock)");
+
+  config = Config{};
+  config.logging.level = "verbose";
+  auto level = ValidateConfig(config);
+  ASSERT_FALSE(level);
+  EXPECT_EQ(level.error().message(),
+            "Invalid logging.level value: verbose (must be trace, debug, info, warn or error)");
+
+  config = Config{};
+  config.replication.initial_role = "observer";
+  auto role = ValidateConfig(config);
+  ASSERT_FALSE(role);
+  EXPECT_EQ(role.error().message(), "Invalid replication.initial_role value: observer (must be primary or replica)");
 }
 
 /**

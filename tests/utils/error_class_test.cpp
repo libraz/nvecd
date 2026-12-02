@@ -54,7 +54,6 @@ const std::vector<ClassRow>& Table() {
        400,
        {
            ErrorCode::kCommandSyntaxError,
-           ErrorCode::kCommandParseError,
            ErrorCode::kCommandUnknown,
        }},
       {ErrorClass::kNotFound,

@@ -92,7 +92,7 @@ struct Command {
  * - EVENT <ctx> DEL <id> [timestamp=<epoch_sec>]
  * - VECSET <id> <f1> <f2> ... <fN>
  * - VECDEL <id>
- * - METASET <id> <key:value[,key:value...]>
+ * - METASET <id> [<key:value[,key:value...]>] (no pair list clears the item's metadata)
  * - ITEMDEL <id>
  * - CTXDEL <ctx>
  * - CTXGET <ctx>
@@ -113,6 +113,11 @@ struct Command {
  * - REPLICATION FOLLOW <host> <port> [DISCARD]
  * - REPLICATION PROMOTE [FORCE]
  * - REPLICATION HANDOVER <host> <port> <timeout_ms>
+ *
+ * Option names, boolean words and the mode / fusion_method / events_norm
+ * values are ASCII case-insensitive. The METASET pair list and the values of
+ * filter= and exclude= may hold quoted values (utils/quoted_value.h), whose
+ * spaces do not split tokens.
  *
  * @param request Raw single-line request string (an optional final CRLF is accepted)
  * @param max_top_k Maximum allowed top_k for SIM/SIMV/REC/TOP (0 = no upper-bound check)

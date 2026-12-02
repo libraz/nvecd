@@ -21,7 +21,7 @@ nvecd-cli -p 11017 SIMV 3 0.90 0.25 0.12 0.05 filter=lang=en
 ```
 
 ```text
-(error) ARG Failed to parse float: filter=lang=en
+(error) ARG Invalid float: filter=lang=en
 ```
 
 クエリベクトルはアイテムではないので、同一性を理由に結果から外れるものはありません。ベクトルがクエリと一致する保存済み文書も、ほかの候補と同じように、順位の先頭に返ります。

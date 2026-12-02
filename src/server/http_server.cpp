@@ -22,6 +22,7 @@
 
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
+#include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
@@ -306,24 +307,28 @@ json CoIndexJson(const events::CoOccurrenceIndexStatistics& stats) {
 /// Parse the body as a JSON object that carries only the @p allowed fields.
 utils::Expected<json, utils::Error> ReadBody(const httplib::Request& req,
                                              std::initializer_list<std::string_view> allowed,
-                                             std::string_view search_command = {}, bool allow_empty = false) {
+                                             bool allow_empty = false) {
   auto body = ParseObjectBody(req.body, allow_empty);
   if (!body) {
     return body;
   }
-  if (auto fields = CheckFields(*body, allowed, search_command); !fields) {
+  if (auto fields = CheckFields(*body, allowed); !fields) {
     return utils::MakeUnexpected(fields.error());
   }
   return body;
 }
 
-/// Read the `filepath` of a body that carries nothing else.
+/// Read the `filepath` of a body that carries nothing else; an empty one counts as missing, as on TCP.
 utils::Expected<std::string, utils::Error> ReadFilepathBody(const httplib::Request& req) {
   auto body = ReadBody(req, {"filepath"});
   if (!body) {
     return utils::MakeUnexpected(body.error());
   }
-  return RequiredString(*body, "filepath");
+  auto filepath = RequiredString(*body, "filepath");
+  if (filepath && filepath->empty()) {
+    return utils::MakeUnexpected(MissingFieldError("filepath"));
+  }
+  return filepath;
 }
 
 }  // namespace
@@ -1539,10 +1544,8 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(req,
-                       {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain",
-                        "events_norm", "fusion_method"},
-                       "SIM");
+  auto body = ReadBody(req, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify",
+                             "explain", "events_norm", "fusion_method"});
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -1604,6 +1607,11 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
+  if (auto effect = OptionEffectFields(*body, command); !effect) {
+    SendFailure(res, effect.error());
+    return;
+  }
+
   auto outcome = ExecuteSearch(*handler_context_, command);
   if (!outcome) {
     SendFailure(res, outcome.error());
@@ -1620,7 +1628,7 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
     return;
   }
 
-  auto body = ReadBody(req, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"}, "SIMV");
+  auto body = ReadBody(req, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"});
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -1689,10 +1697,8 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(req,
-                       {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "max_seeds", "exclude_seen",
-                        "exclude", "diversify", "explain", "events_norm", "fusion_method", "explore"},
-                       "REC");
+  auto body = ReadBody(req, {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "max_seeds", "exclude_seen",
+                             "exclude", "diversify", "explain", "events_norm", "fusion_method", "explore"});
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -1770,6 +1776,11 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
+  if (auto effect = OptionEffectFields(*body, command); !effect) {
+    SendFailure(res, effect.error());
+    return;
+  }
+
   auto outcome = ExecuteSearch(*handler_context_, command);
   if (!outcome) {
     SendFailure(res, outcome.error());
@@ -1790,7 +1801,7 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(req, {"top_k", "filter", "exclude", "diversify"}, "TOP");
+  auto body = ReadBody(req, {"top_k", "filter", "exclude", "diversify"});
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -1879,7 +1890,7 @@ void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& 
   }
 
   // The body and its filepath are optional.
-  auto body = ReadBody(req, {"filepath"}, /*search_command=*/{}, /*allow_empty=*/true);
+  auto body = ReadBody(req, {"filepath"}, /*allow_empty=*/true);
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -2264,32 +2275,27 @@ void HttpServer::HandleCacheClear(const httplib::Request& req, httplib::Response
     return;
   }
 
-  // Parse optional scope parameter (non-throwing)
-  std::string scope = "all";
-  if (!req.body.empty()) {
-    auto body = json::parse(req.body, nullptr, false);
-    if (body.is_discarded() || !body.is_object()) {
-      SendError(res, kHttpBadRequest, utils::ErrorClass::kSyntax, "Request body must be a valid JSON object");
-      return;
-    }
-    if (body.contains("scope")) {
-      if (!body["scope"].is_string()) {
-        SendError(res, kHttpBadRequest, utils::ErrorClass::kArg, "scope must be a string");
-        return;
-      }
-      scope = body["scope"].get<std::string>();
-    }
+  // The body and its scope are optional; "all" is the only scope.
+  auto body = ReadBody(req, {"scope"}, /*allow_empty=*/true);
+  if (!body) {
+    SendFailure(res, body.error());
+    return;
+  }
+  auto requested_scope = OptionalString(*body, "scope");
+  if (!requested_scope) {
+    SendFailure(res, requested_scope.error());
+    return;
+  }
+  const std::string scope = requested_scope->value_or("all");
+  if (scope != "all") {
+    SendFailure(res, utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
+                                      config::InvalidEnumText("scope", scope, {"all"})));
+    return;
   }
 
   // Get stats before clearing
   auto stats_before = controller->Cache().GetStatistics();
   uint64_t entries_before = stats_before.current_entries;
-
-  // Clear cache (currently only supports clearing all)
-  if (scope != "all") {
-    SendError(res, kHttpBadRequest, utils::ErrorClass::kArg, "Invalid scope. Only 'all' is supported currently.");
-    return;
-  }
   auto clear_result = handlers::HandleCacheClear(*handler_context_);
   if (!clear_result) {
     SendFailure(res, clear_result.error());

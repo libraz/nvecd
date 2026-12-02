@@ -97,7 +97,7 @@ TEST_F(EndToEndTest, EventAdd_Basic) {
 
 TEST_F(EndToEndTest, EventAdd_InvalidScore) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 notanumber"), "ERROR ARG Failed to parse integer: notanumber\r\n");
+  EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 notanumber"), "ERROR ARG Invalid integer: notanumber\r\n");
 }
 
 TEST_F(EndToEndTest, EventAdd_MissingArgs) {

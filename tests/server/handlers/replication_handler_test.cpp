@@ -97,9 +97,10 @@ TEST_F(ReplicationHandlerTest, PortEdgeRows) {
       EXPECT_EQ(control_.calls.size(), 2U);
     } else {
       ASSERT_FALSE(follow.has_value());
-      EXPECT_EQ(follow.error().message(), "invalid port");
+      const std::string message = std::string("Invalid port: ") + test_case.port + " (must be 1 to 65535)";
+      EXPECT_EQ(follow.error().message(), message);
       ASSERT_FALSE(handover.has_value());
-      EXPECT_EQ(handover.error().message(), "invalid port");
+      EXPECT_EQ(handover.error().message(), message);
       EXPECT_TRUE(control_.calls.empty());
     }
   }
@@ -127,7 +128,8 @@ TEST_F(ReplicationHandlerTest, TimeoutEdgeRows) {
       EXPECT_EQ(control_.calls[0], std::string("handover db1 7000 ") + test_case.timeout_ms);
     } else {
       ASSERT_FALSE(handover.has_value());
-      EXPECT_EQ(handover.error().message(), "invalid timeout_ms");
+      EXPECT_EQ(handover.error().message(),
+                std::string("Invalid timeout_ms: ") + test_case.timeout_ms + " (must be 1 to 600000)");
       EXPECT_TRUE(control_.calls.empty());
     }
   }
@@ -161,9 +163,10 @@ TEST_F(ReplicationHandlerTest, HostEdgeRows) {
       EXPECT_TRUE(handover.has_value());
     } else {
       ASSERT_FALSE(follow.has_value());
-      EXPECT_EQ(follow.error().message(), "invalid host");
+      const std::string message = "Invalid host: " + test_case.host + " (must be 1 to 255 printable ASCII bytes)";
+      EXPECT_EQ(follow.error().message(), message);
       ASSERT_FALSE(handover.has_value());
-      EXPECT_EQ(handover.error().message(), "invalid host");
+      EXPECT_EQ(handover.error().message(), message);
       EXPECT_TRUE(control_.calls.empty());
     }
   }
@@ -203,13 +206,15 @@ TEST_F(ReplicationHandlerTest, NullControlAnswersNotEnabledOnEverySurface) {
 
 TEST_F(ReplicationHandlerTest, ArgumentsAreCheckedBeforeTheEnabledCheck) {
   Install(nullptr);
-  EXPECT_EQ(HandleReplicationFollow(ctx_, "db1", "0", false).error().message(), "invalid port");
+  EXPECT_EQ(HandleReplicationFollow(ctx_, "db1", "0", false).error().message(), "Invalid port: 0 (must be 1 to 65535)");
   EXPECT_EQ(HandleReplicationFollow(ctx_, "db1", "0", false).error().code(), utils::ErrorCode::kCommandInvalidArgument);
-  EXPECT_EQ(HandleReplicationHandover(ctx_, "", "7000", "1000").error().message(), "invalid host");
-  EXPECT_EQ(HandleReplicationHandover(ctx_, "db1", "7000", "0").error().message(), "invalid timeout_ms");
+  EXPECT_EQ(HandleReplicationHandover(ctx_, "", "7000", "1000").error().message(),
+            "Invalid host:  (must be 1 to 255 printable ASCII bytes)");
+  EXPECT_EQ(HandleReplicationHandover(ctx_, "db1", "7000", "0").error().message(),
+            "Invalid timeout_ms: 0 (must be 1 to 600000)");
   const auto reply = HandleReplicationFollowHttp(ctx_, R"({"host":"db1","port":0})");
   EXPECT_EQ(reply.status, 400);
-  EXPECT_EQ(reply.body.value("error", ""), "invalid port");
+  EXPECT_EQ(reply.body.value("error", ""), "Invalid port: 0 (must be 1 to 65535)");
   EXPECT_EQ(reply.body.value("code", ""), "ARG");
 }
 
@@ -454,22 +459,24 @@ TEST_F(ReplicationHandlerTest, HttpBodyErrorsAreBadRequests) {
     const char* message;
   };
   const Case cases[] = {
-      {"follow", R"({"port":7000})", "Missing required field: host"},
-      {"follow", R"({"host":"db1"})", "Missing required field: port"},
-      {"follow", R"({"host":"db1","port":"7000"})", "invalid port"},
-      {"follow", R"({"host":"db1","port":7000.5})", "invalid port"},
-      {"follow", R"({"host":"db1","port":-1})", "invalid port"},
-      {"follow", R"({"host":"db1","port":true})", "invalid port"},
-      {"follow", R"({"host":"db1","port":65536})", "invalid port"},
-      {"follow", R"({"host":"","port":7000})", "invalid host"},
+      {"follow", R"({"port":7000})", "Missing field: host"},
+      {"follow", R"({"host":"db1"})", "Missing field: port"},
+      {"follow", R"({"host":"db1","port":"7000"})", R"(Invalid port: "7000" (must be 1 to 65535))"},
+      {"follow", R"({"host":"db1","port":7000.5})", "Invalid port: 7000.5 (must be 1 to 65535)"},
+      {"follow", R"({"host":"db1","port":-1})", "Invalid port: -1 (must be 1 to 65535)"},
+      {"follow", R"({"host":"db1","port":true})", "Invalid port: true (must be 1 to 65535)"},
+      {"follow", R"({"host":"db1","port":65536})", "Invalid port: 65536 (must be 1 to 65535)"},
+      {"follow", R"({"host":"","port":7000})", "Invalid host:  (must be 1 to 255 printable ASCII bytes)"},
       {"follow", R"({"host":"db1","port":7000,"discard":1})", "Field 'discard' must be a boolean"},
       {"follow", R"({"host":"db1","port":7000,"password":"x"})", "Unknown field: password"},
       {"promote", R"({"force":"yes"})", "Field 'force' must be a boolean"},
       {"promote", R"({"discard":true})", "Unknown field: discard"},
-      {"handover", R"({"host":"db1","port":7000})", "Missing required field: timeout_ms"},
-      {"handover", R"({"host":"db1","port":7000,"timeout_ms":"5000"})", "invalid timeout_ms"},
-      {"handover", R"({"host":"db1","port":7000,"timeout_ms":600001})", "invalid timeout_ms"},
-      {"handover", R"({"host":"db1","port":7000,"timeout_ms":0})", "invalid timeout_ms"},
+      {"handover", R"({"host":"db1","port":7000})", "Missing field: timeout_ms"},
+      {"handover", R"({"host":"db1","port":7000,"timeout_ms":"5000"})",
+       R"(Invalid timeout_ms: "5000" (must be 1 to 600000))"},
+      {"handover", R"({"host":"db1","port":7000,"timeout_ms":600001})",
+       "Invalid timeout_ms: 600001 (must be 1 to 600000)"},
+      {"handover", R"({"host":"db1","port":7000,"timeout_ms":0})", "Invalid timeout_ms: 0 (must be 1 to 600000)"},
       {"handover", R"({"host":"db1","port":7000,"timeout_ms":1000,"force":true})", "Unknown field: force"},
   };
   Install(&control_);
@@ -486,7 +493,10 @@ TEST_F(ReplicationHandlerTest, HttpBodyErrorsAreBadRequests) {
     }
     EXPECT_EQ(reply.status, 400);
     EXPECT_EQ(reply.body.value("error", ""), test_case.message);
-    EXPECT_EQ(reply.body.value("code", ""), "ARG");
+    // A body of the wrong shape is a syntax error; a well-formed value that is refused is an argument error.
+    const std::string message = test_case.message;
+    const bool shape = message.rfind("Missing field: ", 0) == 0 || message.rfind("Unknown field: ", 0) == 0;
+    EXPECT_EQ(reply.body.value("code", ""), shape ? "SYNTAX" : "ARG");
   }
   EXPECT_TRUE(control_.calls.empty());
 

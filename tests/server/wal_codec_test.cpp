@@ -492,7 +492,7 @@ TEST(WalCodecTest, MetasetRejectsTrailingBytesAfterEitherTail) {
 TEST(WalCodecTest, ItemdelIsNeverAnIntendedReplayGap) {
   for (const auto code :
        {utils::ErrorCode::kVectorNotFound, utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument,
-        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandParseError,
+        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandSyntaxError,
         utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError, utils::ErrorCode::kStorageCorrupted,
         utils::ErrorCode::kInternalError}) {
     EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kItemDel, code)) << static_cast<int>(code);
@@ -534,7 +534,7 @@ TEST(WalCodecTest, CtxdelRejectsTruncationAndTrailingBytes) {
 TEST(WalCodecTest, CtxdelIsNeverAnIntendedReplayGap) {
   for (const auto code :
        {utils::ErrorCode::kVectorNotFound, utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument,
-        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandParseError,
+        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandSyntaxError,
         utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError, utils::ErrorCode::kStorageCorrupted,
         utils::ErrorCode::kInternalError}) {
     EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kCtxDel, code)) << static_cast<int>(code);

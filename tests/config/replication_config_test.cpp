@@ -386,7 +386,7 @@ TEST(ReplicationConfigTest, RejectedRuntimeChangesLeaveValueAndListenerUntouched
 
   auto out_of_range = (*manager)->SetVariable("memory.limit_mb", "16777217");
   ASSERT_FALSE(out_of_range);
-  EXPECT_EQ(out_of_range.error().message(), "memory.limit_mb must be between 0 and 16777216");
+  EXPECT_EQ(out_of_range.error().message(), "Invalid memory.limit_mb: 16777217 (must be 0 to 16777216)");
 }
 
 TEST(ReplicationConfigTest, ConfigShowListsBothSections) {

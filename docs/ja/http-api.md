@@ -123,7 +123,17 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 ハンドラのエラーはメッセージ文字列を見るのではなく型付きのエラーコードから対応付けられるため、同じ失敗はどのルートでも同じステータスになります。対応は、アイテムやファイルが見つからない条件が `404`、引数・解析・次元・`top_k`・イベントスコアのエラーが `400`、権限拒否が `403`、並行するスナップショット操作が `409`、`ITEMDEL` で削除したアイテムへの登録系の書き込みが `410`、使えないスナップショットファイルが `422`、WAL の書き込み・ローテーション・未オープンのエラーとシャットダウン中に拒否されたスナップショット操作が `503`、それ以外が `500` です。
 
-ルートが受け取らないボディのフィールドは無視されず、`400` で拒否されます。メッセージは `Unknown field: <name>` で、検索ルートでは未知のオプションに対して TCP が返すのと同じ `Invalid SIM option: <name>`、`Invalid SIMV option: <name>`、`Invalid REC option: <name>`、`Invalid TOP option: <name>` です。例外は `POST /cache/clear` で、`scope` 以外のフィールドはすべて無視します。
+JSON として不正なボディは `Invalid JSON body`、JSON としては正しくてもオブジェクトでないボディは `Request body must be a JSON object` です。ルートが受け取らないボディのフィールドは、検索ルートを含むすべてのルートで無視されず、`Unknown field: <name>` で `400` になります。入れ子のオブジェクトのメンバーはドット区切りのパスで名指しされ、たとえば `Unknown field: diversify.x` です。1 つのオブジェクトに同じメンバーが 2 回現れると `Field given more than once: <name>` で、重複したメンバーのドット区切りのパス（`top_k`、`diversify.limit`、`filter.price.gt`、`metadata.zip`）を使い、文書内で最初に重複したものを報告します。`events` の要素の中では、`score` のようにメンバー名だけです。必須のフィールドがなければ `Missing field: <name>` で、入れ子のものはドット区切りのパスを使い、`Missing field: diversify.limit` や `Missing field: explore.ratio` になります。これらの形のエラーは `SYNTAX` クラスで、形は正しく値が不正なフィールドは `ARG` クラスです。
+
+列挙値は HTTP では大文字と小文字を区別します。`"mode":"Vectors"` は未知のモードとして拒否され、TCP の `mode=Vectors` は受け付けられます。`POST /event` の `type` だけは例外で、大文字小文字を区別せずに読みます。真偽値は JSON の真偽値で、TCP が `on`、`yes`、`1` と綴る文字列は受け付けません。
+
+`"mode":"Vectors"` の拒否は次のようになります。
+
+```json
+{"code":"ARG","error":"Invalid mode value: Vectors (must be events, vectors or fusion)"}
+```
+
+実効モードが無視する検索フィールドは、TCP の規則をフィールド向けの文言にして `400` で拒否されます。`adaptive applies only to mode fusion`、`fusion_method applies only to mode fusion`、`events_norm applies only to mode events or mode fusion` です。`mode` を省略したときの実効モードは `fusion` です。
 
 エラー本文はすべて、`error` と `code` の 2 つのフィールドを持つオブジェクトです。
 
@@ -231,13 +241,13 @@ Connection: close
 ]}
 ```
 
-1 回の要求で複数のイベントを送ります。`events` の各要素は `POST /event` のフィールドを取ります。ボディはそれ以外のトップレベルのフィールドを取りません。
+1 回の要求で複数のイベントを送ります。`events` の各要素は `POST /event` のフィールドを取り、オブジェクトでない要素は `results` のその要素のエントリで `Request body must be a JSON object` になります。ボディはそれ以外のトップレベルのフィールドを取りません。
 
 ```json
 {"accepted":2,"rejected":1,"results":[{"status":"ok"},{"code":"ARG","error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
 ```
 
-外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`events accepts at most 1000 items, got <n>` のいずれかです。空の配列は有効なバッチです。`200` が返り、`accepted` と `rejected` は 0、`results` は空になります。送り手が「送るものがなければ送らない」という分岐を持つ必要はありません。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
+外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing field: events`、`Field 'events' must be an array`、`events accepts at most 1000 items, got <n>` のいずれかです。空の配列は有効なバッチです。`200` が返り、`accepted` と `rejected` は 0、`results` は空になります。送り手が「送るものがなければ送らない」という分岐を持つ必要はありません。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
 
 この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>","code":"<TOKEN>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリにその拒否のメッセージとトークンが入ります（保存なら `READONLY`、永続化の固定なら `PERSISTENCE`）。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
 
@@ -253,7 +263,7 @@ Connection: close
 |---|---|---|---|
 | `id` | 文字列 | はい | アイテム ID |
 | `vector` | 数値の配列 | はい | 各要素は有限かつ float の範囲内 |
-| `metadata` | オブジェクト | いいえ | 値は文字列、整数、浮動小数点数、真偽値、キーは空不可。符号付き 64 ビットの範囲を超える整数は、TCP が同じ綴りを保存するのと同じく倍精度浮動小数点として保存 |
+| `metadata` | オブジェクト | いいえ | 値は文字列、整数、浮動小数点数、真偽値、キーは空不可。符号付き 64 ビットの範囲を超える整数は、TCP が同じ綴りを保存するのと同じく倍精度浮動小数点として保存。省略するとアイテムのメタデータは変わらず、`{}` は消去し、空でないオブジェクトは置き換える |
 
 ```json
 {"dimension":4,"status":"ok"}
@@ -283,7 +293,7 @@ ID は JSON ボディまたはクエリ文字列（`DELETE /vecset?id=item1`）�
 {"status":"ok"}
 ```
 
-ここでの `metadata` は構造化された JSON オブジェクトであり、TCP の `METASET` やクライアントライブラリが取る `key:value,key:value` 文字列ではありません。`id` が空または空白や制御文字を含む場合は `400` です。アイテムにベクトルは要りません。`ITEMDEL` で削除した `id` は `410` で `Item is deleted: <id>` を返します。
+ここでの `metadata` は構造化された JSON オブジェクトであり、TCP の `METASET` やクライアントライブラリが取る `key:value,key:value` 文字列ではありません。`{"id":"item1","metadata":{}}` は、TCP の `METASET <id>` と同じくアイテムのメタデータを消去します。値が文字列、数値、真偽値のいずれでもなければ `Field 'metadata.<key>' must be a string, number or boolean`、有限でない数値は `Field 'metadata.<key>' must be a finite number` です。JSON の型は保たれるので、`"007"` は文字列として保存されます。`id` が空または空白や制御文字を含む場合は `400` です。アイテムにベクトルは要りません。`ITEMDEL` で削除した `id` は `410` で `Item is deleted: <id>` を返します。
 
 ### `DELETE /item`
 
@@ -321,7 +331,7 @@ TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキ
 1. キーまたは値の中に、16 進 2 桁が続かない `%` がある: `Invalid percent-encoding in query string`。
 2. 識別子以外のキーがある: `Unknown field: <key>`。
 3. 識別子が 2 回以上ある（値が同じでも）: `Field given more than once: <field>`。
-4. 識別子がない（`GET /context` だけで起こります）: `Missing required field: <field>`。
+4. 識別子がない（`GET /context` だけで起こります）: `Missing field: <field>`。
 5. クエリが識別子を含む `DELETE` で、ボディが空でない: `Give <field> in the query string or in the body, not both`。
 6. 値が空、または空白や制御文字を含む: ボディの場合と同じメッセージ。
 
@@ -362,7 +372,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 | `id` | 文字列 | はい | — |
 | `top_k` | 整数 | いいえ | `similarity.default_top_k` |
 | `mode` | 文字列 | いいえ | `fusion`（`events`、`vectors`、`fusion` のいずれか） |
-| `filter` | 文字列 | いいえ | フィルタなし |
+| `filter` | 文字列またはオブジェクト | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | 足切りなし |
 | `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion` |
 | `exclude` | 文字列の配列 | いいえ | 除外なし |
@@ -383,7 +393,30 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 {"count":1,"mode":"fusion","results":[{"explain":{"event_score":10000.0,"event_score_normalized":1.0,"event_weight":0.4,"vector_score":0.994,"vector_score_normalized":1.0,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`min_score` を省略するとどの行も削らず、スコアが負の行も返ります。`"min_score":0.0` ならスコアが 0 以上の行を残します。`filter` は TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）を使い、[protocol.md](./protocol.md) に記載しています。`exclude`、`diversify`、`explain`、`events_norm`、`fusion_method` は同じ名前の TCP オプションに従います。`explore` は `POST /rec` のフィールドで、ここでは `Invalid SIM option: explore` で `400` になります。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく何も除外せず、リストは 10000 件までです。`diversify` は `field` と `limit` 以外のキーを取りません。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Missing required field: limit`、`Field 'limit' must be an integer`、`Field 'explain' must be a boolean`、`Field 'events_norm' must be a string`、`Field 'fusion_method' must be a string` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` や `Invalid fusion_method value: <v> (must be linear or rrf)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400` です。nvecd が一度も見ていない `id` や削除済みの `id` は、どのモードでも `200` と `"count":0` を返します。ベクトルを持たない配備では、すべての `/sim` と `/rec` のリクエストに `"mode": "events"` を指定します。
+`top_k` は正で、かつ `similarity.max_top_k` 以下でなければなりません。どちらの違反も、同じ値に対して TCP が返すのと同じメッセージで `400` になり、整数の範囲を超える値は折り返されずに拒否されます。浮動小数点の範囲を超える `min_score` も `400` です。`min_score` を省略するとどの行も削らず、スコアが負の行も返ります。`"min_score":0.0` ならスコアが 0 以上の行を残します。`filter` の文字列は、TCP の `filter=` と同じ文法（`=`、`:`、`!=`、`>`、`<`、`>=`、`<=`、`in(a|b|c)`、`nin(a|b|c)`）と同じ [引用符](./protocol.md#引用符) を使い、[protocol.md](./protocol.md) に記載しています。空白はフィールドや値の一部としてそのまま扱われます。`filter` にはオブジェクトも書けます。詳しくは [型付きフィルタ](#型付きフィルタ) にあります。`exclude`、`diversify`、`explain`、`events_norm`、`fusion_method` は同じ名前の TCP オプションに従います。`explore` は `POST /rec` のフィールドで、ここでは `Unknown field: explore` で `400` になります。`exclude` は配列なので `|` を含む ID もここでは除外でき、空の配列は空の TCP の並びと同じく何も除外せず、リストは 10000 件までです。`diversify` は `field` と `limit` 以外のキーを取らず、ほかのキーは `Unknown field: diversify.<key>` です。JSON の型が違うフィールドは、そのフィールドを名指しするメッセージで `400` になります。メッセージは `Field 'exclude' must be an array of strings`、`Field 'diversify' must be an object`、`Field 'diversify.field' must be a string`、`Missing field: diversify.limit`、`Field 'diversify.limit' must be an integer`、`Field 'explain' must be a boolean`、`Field 'events_norm' must be a string`、`Field 'fusion_method' must be a string` のいずれかです。型は正しくても TCP のオプションが拒否する値には、`diversify limit <n> is out of range (1 to <m>)` や `Invalid fusion_method value: <v> (must be linear or rrf)` のような TCP のメッセージが返ります。空または空白や制御文字を含む `id` は `400` です。nvecd が一度も見ていない `id` や削除済みの `id` は、どのモードでも `200` と `"count":0` を返します。ベクトルを持たない配備では、すべての `/sim` と `/rec` のリクエストに `"mode": "events"` を指定します。
+
+#### 型付きフィルタ
+
+`filter` は文字列かオブジェクトです。オブジェクトの形は型付きの値を運ぶので、数値や真偽値に綴りの規則は要らず、数値に見える文字列も文字列のままです。
+
+たとえば `{"code":"007","price":{"gt":10,"lt":20},"category":{"in":["books","a,b"]}}` は、`code` が文字列 `007`、`price` が 10 より大きく 20 より小さく、`category` が `books` または `a,b` のアイテムに一致します。
+
+- メンバーはメタデータのキーです。直接の値（文字列、数値、真偽値）は等価を意味します。オブジェクトの値は演算子を持ち、すべてが一致する必要があります。演算子は `ne`、`gt`、`ge`、`lt`、`le`、`in`、`nin` です。`in` と `nin` は文字列、数値、真偽値の空でない配列を取ります。
+- JSON の型は保たれ、`"007"` は文字列 `007`、`7` は整数の 7 です。キーはメタデータのキーの規則で検証されます。
+- メンバーどうしは連言で、1 つのキーに複数の演算子を書いた場合も連言です。
+- `"filter":""` と `"filter":{}` はどちらもフィルタなしです。
+
+| エラー | 原因 |
+|---|---|
+| `Field 'filter' must be a string or an object` | `filter` が数値、真偽値、配列、null |
+| `Field 'filter.<key>' has an unknown operator: <op>` | 上の一覧にない演算子名 |
+| `Field 'filter.<key>' has no operators` | `{"price":{}}` |
+| `Field 'filter.<key>.<op>' must be a non-empty array` | 配列でない、または空の `in`、`nin` |
+| `Field 'filter.<key>' must be a string, number or boolean` | null または配列の直接の値 |
+| `Field 'filter.<key>.<op>' must be a string, number or boolean` | null、配列、オブジェクトのオペランド、または `in`／`nin` の要素 |
+| `Field 'filter.<key>' must be a finite number` ／ `Field 'filter.<key>.<op>' must be a finite number` | 有限でない数値 |
+
+これらはすべて `400` で、コードは `ARG` です。
 
 ### `POST /simv`
 
@@ -395,7 +428,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 |---|---|---|---|
 | `vector` | 数値の配列 | はい | — |
 | `top_k` | 整数 | いいえ | `similarity.default_top_k` |
-| `filter` | 文字列 | いいえ | フィルタなし |
+| `filter` | 文字列またはオブジェクト | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | 足切りなし |
 | `exclude` | 文字列の配列 | いいえ | 除外なし |
 | `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
@@ -404,7 +437,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 {"count":2,"dimension":4,"mode":"vectors","results":[{"id":"item1","score":1.0},{"id":"item3","score":0.9333}],"status":"ok"}
 ```
 
-`dimension` はクエリベクトルの長さをそのまま返します。レスポンスには `"mode":"vectors"` が入ります。リクエストに `mode`、`adaptive`、`explain` はありません。このルートは常にベクトル検索を行い、報告するスコアの内訳もないためです。`events_norm`、`fusion_method`、`explore` は `Invalid SIMV option: <name>` で `400` になります。
+`dimension` はクエリベクトルの長さをそのまま返します。レスポンスには `"mode":"vectors"` が入ります。リクエストに `mode`、`adaptive`、`explain` はありません。このルートは常にベクトル検索を行い、報告するスコアの内訳もないためです。`events_norm`、`fusion_method`、`explore` は `Unknown field: <name>` で `400` になります。
 
 ### `POST /rec`
 
@@ -418,7 +451,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 | `top_k` | 整数 | いいえ | `similarity.default_top_k` |
 | `mode` | 文字列 | いいえ | `fusion`（`events`、`vectors`、`fusion` のいずれか） |
 | `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion` |
-| `filter` | 文字列 | いいえ | フィルタなし |
+| `filter` | 文字列またはオブジェクト | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | 足切りなし |
 | `max_seeds` | 整数 | いいえ | すべてのシード（1〜10000） |
 | `exclude_seen` | 真偽値 | いいえ | `true` |
@@ -445,7 +478,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 {"count":1,"explored":[{"id":"cold1","score":0.61},{"id":"cold2","score":0.58}],"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
 ```
 
-`explored` はリクエストに `explore` があれば必ず付き、埋まった枠がなければ `[]` になります。`explore` がなければ付きません。`count` は `results` の要素数のままで、`min_score` は `explored` に適用されません。枠の数え方と埋め方は [protocol.md](./protocol.md) で説明しています。`explore` が取るキーは `ratio` と `max_popularity` だけで、両方とも必須です。オブジェクトでない値は `Field 'explore' must be an object`、キーの欠落は `Missing required field: ratio` または `Missing required field: max_popularity`、ほかのキーは `Unknown field: <key>`、数値でない値は `Field 'ratio' must be a finite number` または `Field 'max_popularity' must be a finite number` です。double の範囲を超える数値はボディを読めなくするため、ほかの数値フィールドと同じく `Invalid JSON body` になります。範囲外の数値には、`explore ratio 1.5 is out of range (0 to 1)` のように、リクエストに書かれたとおりの数値を含む TCP のメッセージが返ります。
+`explored` はリクエストに `explore` があれば必ず付き、埋まった枠がなければ `[]` になります。`explore` がなければ付きません。`count` は `results` の要素数のままで、`min_score` は `explored` に適用されません。枠の数え方と埋め方は [protocol.md](./protocol.md) で説明しています。`explore` が取るキーは `ratio` と `max_popularity` だけで、両方とも必須です。オブジェクトでない値は `Field 'explore' must be an object`、キーの欠落は `Missing field: explore.ratio` または `Missing field: explore.max_popularity`、ほかのキーは `Unknown field: explore.<key>`、数値でない値は `Field 'explore.ratio' must be a finite number` または `Field 'explore.max_popularity' must be a finite number` です。double の範囲を超える数値はボディを読めなくするため、ほかの数値フィールドと同じく `Invalid JSON body` になります。範囲外の数値には、`explore ratio 1.5 is out of range (0 to 1)` のように、リクエストに書かれたとおりの数値を含む TCP のメッセージが返ります。
 
 ### `POST /top`
 
@@ -456,7 +489,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 | フィールド | 型 | 必須 | 既定値 |
 |---|---|---|---|
 | `top_k` | 整数 | いいえ | `similarity.default_top_k` |
-| `filter` | 文字列 | いいえ | フィルタなし |
+| `filter` | 文字列またはオブジェクト | いいえ | フィルタなし |
 | `exclude` | 文字列の配列 | いいえ | 除外なし |
 | `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
 
@@ -464,7 +497,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 {"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-`TOP` の HTTP の形です。結果はスコアの降順で、同点ならアイテム ID の小さい方が先なので、同じデータなら毎回同じ順序になります。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score`、`events_norm`、`fusion_method`、`explore` はこのルートのフィールドではなく、`Invalid TOP option: <name>` で `400` になります。`explain` は `explain option is not supported` で `400` になります。
+`TOP` の HTTP の形です。結果はスコアの降順で、同点ならアイテム ID の小さい方が先なので、同じデータなら毎回同じ順序になります。`mode` は常に `"popularity"` です。`mode`、`adaptive`、`min_score`、`events_norm`、`fusion_method`、`explore`、`explain` はこのルートのフィールドではなく、`Unknown field: <name>` で `400` になります。
 
 ## 内省ルート
 
@@ -637,7 +670,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 {"scope": "all"}
 ```
 
-空のボディは `{"scope": "all"}` として扱われます。
+ボディは省略でき、空のボディは `{"scope": "all"}` として扱われます。`scope` が唯一のメンバーで、ほかのメンバーは `Unknown field: <name>`、文字列でない `scope` は `Field 'scope' must be a string`、JSON オブジェクトでないボディは `Request body must be a JSON object` です。
 
 ```json
 {"entries_removed":0,"scope":"all","status":"ok"}
@@ -646,10 +679,8 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 `entries_removed` は消去前に取得したエントリ数です。`all` 以外のスコープは `400` になります。
 
 ```json
-{"code":"ARG","error":"Invalid scope. Only 'all' is supported currently."}
+{"code":"ARG","error":"Invalid scope value: zz (must be all)"}
 ```
-
-JSON オブジェクトでないボディも `400` です。
 
 ### `POST /cache/enable` と `POST /cache/disable`
 
@@ -689,7 +720,7 @@ JSON オブジェクトでないボディも `400` です。
 {"filepath": "nvecd.nvec"}
 ```
 
-`filepath` は必須で、文字列でなければなりません。
+`filepath` は必須で、空でない文字列でなければなりません。空の `"filepath":""` は `/dump/verify` や `/dump/info` と同じく `Missing field: filepath` です。
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
@@ -702,6 +733,8 @@ JSON オブジェクトでないボディも `400` です。
 ```json
 {"filepath": "nvecd.nvec"}
 ```
+
+`filepath` は `/dump/load` と同じく必須で、空であってはなりません。
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok","valid":true}
@@ -726,6 +759,8 @@ JSON オブジェクトでないボディも `400` です。
 ```json
 {"filepath": "nvecd.nvec"}
 ```
+
+`filepath` は `/dump/load` と同じく必須で、空であってはなりません。
 
 ```json
 {

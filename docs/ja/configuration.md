@@ -33,6 +33,16 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 スキーマはルートおよびすべてのセクションで `additionalProperties: false` を指定しているため、綴りを誤ったキーは黙って無視されるのではなく拒否されます。セクションは省略可能で、存在しないセクションはすべて既定値になります。空のファイルやコメントだけのファイルも、すべて既定値として読み込まれます。真偽値のキーは `true`／`false`、`yes`／`no`、`on`／`off` を、それぞれ小文字、先頭大文字、全大文字のいずれでも受け付けます。ここでの `1` と `0` は整数なので型の検査で落ちますが、実行時の `SET` コマンドは真偽値の変数に対してこれらを受け付けます。YAML としては正しくても読み込み先の型に収まらない値は、そのキーを名指しして報告されます。たとえば `Invalid value for events.ctx_buffer_size: '...' is out of range for this setting` のようになります。
 
+スキーマの違反は、キーのドット区切りのパスを付けて、同じキーと値に対する `SET` と同じ形で報告され、先頭に `Configuration validation failed: ` が付きます。
+
+| 違反 | 文言 |
+|---|---|
+| 範囲外の数値 | `Configuration validation failed: Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`。最大値のないキーは `(must be <lo> or greater)` |
+| 許される語以外の文字列 | `Configuration validation failed: Invalid logging.level value: loud (must be trace, debug, info, warn or error)` |
+| 型の誤りや未知のキーなど、それ以外のスキーマ違反 | 検証器自身の文言の後ろに ` (see CONFIG HELP <path> for the allowed values)` |
+
+整数値の境界は小数部なしで表示されます（`0.0 to 1.0` ではなく `0 to 1`）。読み込めないファイルに対する `CONFIG VERIFY` も、同じ文言を `ERROR CORRUPT` に続けて返します。
+
 ## `events`
 
 イベントの取り込みと共起グラフの設定です。[events-and-co-occurrence.md](./events-and-co-occurrence.md) を参照してください。
@@ -494,7 +504,7 @@ END
 
 HTTP の `GET /config` が返すのはずっと狭い要約で、バインドアドレス、ポート、パスワード、CIDR リストそのものはいずれも伏せられます。したがって運用上の内省は TCP 面の役割です。どちらも [protocol.md](./protocol.md) と [http-api.md](./http-api.md) で説明しています。
 
-`CONFIG VERIFY <filepath>` は別のファイルを適用せずに検証します。パスは稼働中の設定ファイルがあったディレクトリの内側、設定ファイルなしで起動したサーバーでは `snapshot.dir` の内側で解決され、そのルートの外側にあるものは拒否されます。
+`CONFIG VERIFY <filepath>` は別のファイルを適用せずに検証します。引数がなければ `CONFIG VERIFY requires 1 argument: <filepath>` です。パスは稼働中の設定ファイルがあったディレクトリの内側、設定ファイルなしで起動したサーバーでは `snapshot.dir` の内側で解決され、そのルートの外側にあるものは拒否されます。
 
 ## 実行中に設定を変更する
 
@@ -526,6 +536,15 @@ cache.enabled: true (mutable)
 END
 ```
 
-真偽値は `true`／`false`、`on`／`off`、`1`／`0`、`yes`／`no` を受け付け、`true` または `false` の正規形で保存されるため、別名で書いた値は正規形で読み出されます。`SHOW VARIABLES LIKE <prefix>%` は名前と値と可変性を一覧します。入力では `performance.` の接頭辞を `perf.` と綴ることもできますが、内省は常に `performance.` で報告します。
+真偽値は `true`／`false`、`on`／`off`、`yes`／`no`、`1`／`0` を ASCII の大文字小文字を問わず受け付け、`true` または `false` の正規形で保存されるため、別名で書いた値は正規形で読み出されます。それ以外の綴りは拒否されます。
+
+```text
+> SET cache.enabled maybe
+ERROR ARG Invalid cache.enabled value: maybe (must be true, false, on, off, yes, no, 1 or 0)
+```
+
+整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` で、`cache.ttl_seconds` と `cache.min_query_cost_ms` は `(must be 0 or greater)` です。
+
+`SHOW VARIABLES LIKE <prefix>%` は名前と値と可変性を一覧します。入力では `performance.` の接頭辞を `perf.` と綴ることもできますが、内省は常に `performance.` で報告します。
 
 実行時の変更はファイルに書き戻されないため、再起動すると設定ファイルの値に戻ります。`CACHE ENABLE` と `CACHE DISABLE` は `cache.enabled` を設定する短縮形で、HTTP の `/cache/enable` と `/cache/disable` も同じことをします。

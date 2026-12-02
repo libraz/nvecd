@@ -50,18 +50,78 @@ TEST(ArgumentValidationTest, SearchModesAreExactlyTheNamedSet) {
   EXPECT_FALSE(ParseSearchMode(kSearchModePopularity).has_value());
 }
 
-TEST(ArgumentValidationTest, ParseOnOffAcceptsOnlyOnAndOff) {
-  auto on = ParseOnOff("explain", "on");
-  ASSERT_TRUE(on.has_value());
-  EXPECT_TRUE(*on);
-  auto off = ParseOnOff("explain", "off");
-  ASSERT_TRUE(off.has_value());
-  EXPECT_FALSE(*off);
-  for (const char* text : {"ON", "Off", "1", "true", "", "yes", " on"}) {
+TEST(ArgumentValidationTest, ParseOnOffAcceptsTheEightBooleanWordsInAnyCase) {
+  for (const char* text : {"on", "ON", "true", "True", "yes", "YES", "1"}) {
+    auto result = ParseOnOff("explain", text);
+    ASSERT_TRUE(result.has_value()) << text;
+    EXPECT_TRUE(*result) << text;
+  }
+  for (const char* text : {"off", "Off", "false", "FALSE", "no", "No", "0"}) {
+    auto result = ParseOnOff("explain", text);
+    ASSERT_TRUE(result.has_value()) << text;
+    EXPECT_FALSE(*result) << text;
+  }
+  for (const char* text : {"2", "", "y", "t", " on", "on ", "onn", "-1"}) {
     auto result = ParseOnOff("explain", text);
     ASSERT_FALSE(result.has_value()) << text;
     EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
-    EXPECT_EQ(result.error().message(), std::string("Invalid explain value: ") + text + " (must be on or off)");
+    EXPECT_EQ(result.error().message(),
+              std::string("Invalid explain value: ") + text + " (must be true, false, on, off, yes, no, 1 or 0)");
+  }
+}
+
+TEST(ArgumentValidationTest, IntegerTokenErrorsShareOneText) {
+  for (const char* text : {"abc", "5x", "", "1.5"}) {
+    auto result = ParseIntegerToken(text);
+    ASSERT_FALSE(result.has_value()) << text;
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument) << text;
+    EXPECT_EQ(result.error().message(), std::string("Invalid integer: ") + text) << text;
+  }
+}
+
+TEST(ArgumentValidationTest, OptionEffectFollowsTheEffectiveMode) {
+  // Arguments: effective mode, adaptive, events_norm, fusion_method given.
+  for (const char* mode : {"fusion", "events", "vectors"}) {
+    EXPECT_TRUE(ValidateOptionEffect(mode, false, false, false, OptionSurface::kTcp).has_value()) << mode;
+  }
+  EXPECT_TRUE(ValidateOptionEffect("fusion", true, true, true, OptionSurface::kTcp).has_value());
+  EXPECT_TRUE(ValidateOptionEffect("events", false, true, false, OptionSurface::kTcp).has_value());
+
+  struct Row {
+    const char* mode;
+    bool adaptive;
+    bool events_norm;
+    bool fusion_method;
+    const char* tcp;
+    const char* http;
+  };
+  const Row rows[] = {
+      {"events", true, false, false, "adaptive= applies only to mode=fusion", "adaptive applies only to mode fusion"},
+      {"vectors", true, false, false, "adaptive= applies only to mode=fusion", "adaptive applies only to mode fusion"},
+      {"events", false, false, true, "fusion_method= applies only to mode=fusion",
+       "fusion_method applies only to mode fusion"},
+      {"vectors", false, false, true, "fusion_method= applies only to mode=fusion",
+       "fusion_method applies only to mode fusion"},
+      {"vectors", false, true, false, "events_norm= applies only to mode=events or mode=fusion",
+       "events_norm applies only to mode events or mode fusion"},
+      // Checked in the order adaptive, events_norm, fusion_method.
+      {"vectors", true, true, true, "adaptive= applies only to mode=fusion", "adaptive applies only to mode fusion"},
+      {"vectors", false, true, true, "events_norm= applies only to mode=events or mode=fusion",
+       "events_norm applies only to mode events or mode fusion"},
+      {"events", false, true, true, "fusion_method= applies only to mode=fusion",
+       "fusion_method applies only to mode fusion"},
+  };
+  for (const Row& row : rows) {
+    SCOPED_TRACE(std::string(row.mode) + (row.adaptive ? " adaptive" : "") + (row.events_norm ? " events_norm" : "") +
+                 (row.fusion_method ? " fusion_method" : ""));
+    auto tcp = ValidateOptionEffect(row.mode, row.adaptive, row.events_norm, row.fusion_method, OptionSurface::kTcp);
+    ASSERT_FALSE(tcp.has_value());
+    EXPECT_EQ(tcp.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(tcp.error().message(), row.tcp);
+    auto http = ValidateOptionEffect(row.mode, row.adaptive, row.events_norm, row.fusion_method, OptionSurface::kHttp);
+    ASSERT_FALSE(http.has_value());
+    EXPECT_EQ(http.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(http.error().message(), row.http);
   }
 }
 
@@ -104,7 +164,7 @@ TEST(ArgumentValidationTest, ExcludeListRules) {
   for (const char* text : {"a||b", "a|", "|a", "|"}) {
     auto result = ParseExcludeList(text);
     ASSERT_FALSE(result.has_value()) << text;
-    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandSyntaxError);
     EXPECT_EQ(result.error().message(), "exclude contains an empty ID") << text;
   }
 

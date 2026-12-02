@@ -5,7 +5,10 @@
 
 #include "server/filter_parser.h"
 
+#include <algorithm>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "server/argument_validation.h"
 #include "utils/wire_limits.h"
@@ -35,105 +38,184 @@ vectors::MetadataValue ParseValue(const std::string& val) {
   return val;
 }
 
-bool ParseCondition(const std::string& pair, vectors::FilterCondition* condition) {
-  struct Operator {
-    std::string_view text;
-    vectors::FilterOp op;
-  };
-  constexpr Operator kOperators[] = {{"!=", vectors::FilterOp::kNe}, {">=", vectors::FilterOp::kGe},
-                                     {"<=", vectors::FilterOp::kLe}, {"=", vectors::FilterOp::kEq},
-                                     {">", vectors::FilterOp::kGt},  {"<", vectors::FilterOp::kLt},
-                                     {":", vectors::FilterOp::kEq}};
+struct Operator {
+  std::string_view text;
+  vectors::FilterOp op;
+};
 
-  size_t operator_pos = std::string::npos;
-  const Operator* selected = nullptr;
+/// The operator starting at pair[pos], the longest when several do; nullptr when none.
+const Operator* OperatorAt(std::string_view pair, size_t pos) {
+  static constexpr Operator kOperators[] = {{"!=", vectors::FilterOp::kNe}, {">=", vectors::FilterOp::kGe},
+                                            {"<=", vectors::FilterOp::kLe}, {"=", vectors::FilterOp::kEq},
+                                            {">", vectors::FilterOp::kGt},  {"<", vectors::FilterOp::kLt},
+                                            {":", vectors::FilterOp::kEq}};
   for (const auto& candidate : kOperators) {
-    const size_t pos = pair.find(candidate.text);
-    if (pos != std::string::npos && (operator_pos == std::string::npos || pos < operator_pos ||
-                                     (pos == operator_pos && candidate.text.size() > selected->text.size()))) {
-      operator_pos = pos;
-      selected = &candidate;
+    if (pair.compare(pos, candidate.text.size(), candidate.text) == 0) {
+      return &candidate;
     }
   }
-  if (selected == nullptr || operator_pos == 0) {
-    return false;
-  }
+  return nullptr;
+}
 
-  condition->field = pair.substr(0, operator_pos);
-  const std::string value = pair.substr(operator_pos + selected->text.size());
-  if (value.empty()) {
-    return false;
+/// A value as typed for storage or comparison: a quoted value is always a string.
+vectors::MetadataValue TypedValue(utils::FieldText&& field) {
+  if (field.quoted) {
+    return std::move(field.text);
   }
+  return ParseValue(field.text);
+}
 
-  condition->op = selected->op;
-  // A list needs at least one item and the closing parenthesis after its prefix.
-  const bool is_in = value.size() >= kInPrefix.size() + 2 && value.rfind(kInPrefix, 0) == 0;
-  const bool is_nin = value.size() >= kNinPrefix.size() + 2 && value.rfind(kNinPrefix, 0) == 0;
-  if (selected->op == vectors::FilterOp::kEq && (is_in || is_nin) && value.back() == ')') {
-    const size_t prefix = is_nin ? kNinPrefix.size() : kInPrefix.size();
-    condition->op = is_nin ? vectors::FilterOp::kNotIn : vectors::FilterOp::kIn;
-    const std::string list = value.substr(prefix, value.size() - prefix - 1);
+utils::Unexpected<utils::Error> InvalidCondition(std::string_view pair) {
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid filter condition: " + std::string(pair)));
+}
+
+/// Parse the members of an in()/nin() list; @p list is the text between the parentheses of @p pair.
+utils::Expected<void, utils::Error> ParseListMembers(std::string_view pair, std::string_view list,
+                                                     utils::QuoteRule rule, vectors::FilterCondition& condition) {
+  if (rule == utils::QuoteRule::kLiteral) {
     size_t start = 0;
-    while (start <= list.size()) {
+    while (true) {
       const size_t separator = list.find('|', start);
-      const std::string item =
-          list.substr(start, separator == std::string::npos ? std::string::npos : separator - start);
+      const std::string item(list.substr(start, separator == std::string_view::npos ? separator : separator - start));
       if (item.empty()) {
-        return false;
+        return InvalidCondition(pair);
       }
-      condition->values.push_back(ParseValue(item));
-      if (separator == std::string::npos) {
-        break;
+      condition.values.push_back(ParseValue(item));
+      if (separator == std::string_view::npos) {
+        return {};
       }
       start = separator + 1;
     }
-    return !condition->values.empty();
+  }
+  for (const std::string_view element : utils::SplitQuotedList(list, "|")) {
+    if (element.empty()) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "in() contains an empty value"));
+    }
+    auto member = utils::ReadElement(element);
+    if (!member) {
+      return utils::MakeUnexpected(member.error());
+    }
+    condition.values.push_back(TypedValue(std::move(*member)));
+  }
+  return {};
+}
+
+/**
+ * @brief Parse one condition: `<key><op><value>`, the operator being the first one in the text
+ *
+ * Under kLiteral every byte is itself and an in()/nin() list needs at least one
+ * member character. Under kQuoted a value (or list member) may be quoted, and a
+ * quote opening before the operator sits at the key position.
+ */
+utils::Expected<vectors::FilterCondition, utils::Error> ParseCondition(std::string_view pair, utils::QuoteRule rule) {
+  const bool quoting = rule == utils::QuoteRule::kQuoted;
+  size_t operator_pos = 0;
+  const Operator* selected = nullptr;
+  for (; operator_pos < pair.size(); ++operator_pos) {
+    if (quoting && utils::OpensQuoteAt(pair, operator_pos)) {
+      return utils::MakeUnexpected(utils::QuotedValueNotAllowed());
+    }
+    selected = OperatorAt(pair, operator_pos);
+    if (selected != nullptr) {
+      break;
+    }
+  }
+  if (selected == nullptr || operator_pos == 0) {
+    return InvalidCondition(pair);
   }
 
-  condition->value = ParseValue(value);
-  return true;
+  vectors::FilterCondition condition;
+  condition.field = std::string(pair.substr(0, operator_pos));
+  condition.op = selected->op;
+  const std::string_view value = pair.substr(operator_pos + selected->text.size());
+  if (value.empty()) {
+    return InvalidCondition(pair);
+  }
+
+  // A list is `in(...)` / `nin(...)` after an equality operator; kLiteral also needs one member byte.
+  const size_t min_list_size = quoting ? 1 : 2;
+  const bool is_in = value.size() >= kInPrefix.size() + min_list_size && value.rfind(kInPrefix, 0) == 0;
+  const bool is_nin = value.size() >= kNinPrefix.size() + min_list_size && value.rfind(kNinPrefix, 0) == 0;
+  if (selected->op == vectors::FilterOp::kEq && (is_in || is_nin) && value.back() == ')') {
+    const size_t prefix = is_nin ? kNinPrefix.size() : kInPrefix.size();
+    condition.op = is_nin ? vectors::FilterOp::kNotIn : vectors::FilterOp::kIn;
+    auto members = ParseListMembers(pair, value.substr(prefix, value.size() - prefix - 1), rule, condition);
+    if (!members) {
+      return utils::MakeUnexpected(members.error());
+    }
+    return condition;
+  }
+
+  if (!quoting) {
+    condition.value = ParseValue(std::string(value));
+    return condition;
+  }
+  auto field = utils::ReadElement(value, utils::OpensQuoteAfter(selected->text.back()));
+  if (!field) {
+    return utils::MakeUnexpected(field.error());
+  }
+  condition.value = TypedValue(std::move(*field));
+  return condition;
+}
+
+/**
+ * @brief Parse a ','-separated condition list
+ *
+ * kLiteral skips empty conditions; kQuoted rejects one with @p empty_text.
+ */
+utils::Expected<std::vector<vectors::FilterCondition>, utils::Error> ParseConditions(std::string_view expr,
+                                                                                     utils::QuoteRule rule,
+                                                                                     const char* empty_text) {
+  std::vector<vectors::FilterCondition> conditions;
+  if (expr.empty()) {
+    return conditions;
+  }
+  if (rule == utils::QuoteRule::kLiteral) {
+    size_t pos = 0;
+    while (pos < expr.size()) {
+      const size_t comma = std::min(expr.find(',', pos), expr.size());
+      const std::string_view pair = expr.substr(pos, comma - pos);
+      pos = comma + 1;
+      if (pair.empty()) {
+        continue;
+      }
+      auto condition = ParseCondition(pair, rule);
+      if (!condition) {
+        return utils::MakeUnexpected(condition.error());
+      }
+      conditions.push_back(std::move(*condition));
+    }
+    return conditions;
+  }
+  for (const std::string_view pair : utils::SplitQuotedList(expr, ",")) {
+    if (pair.empty()) {
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError, empty_text));
+    }
+    auto condition = ParseCondition(pair, rule);
+    if (!condition) {
+      return utils::MakeUnexpected(condition.error());
+    }
+    conditions.push_back(std::move(*condition));
+  }
+  return conditions;
 }
 
 }  // namespace
 
-utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(const std::string& expr) {
+utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(const std::string& expr,
+                                                                         utils::QuoteRule rule) {
+  auto conditions = ParseConditions(expr, rule, "filter contains an empty condition");
+  if (!conditions) {
+    return utils::MakeUnexpected(conditions.error());
+  }
   vectors::MetadataFilter filter;
-
-  if (expr.empty()) {
-    return filter;
-  }
-
-  // Split by ','
-  size_t pos = 0;
-  while (pos < expr.size()) {
-    size_t comma = expr.find(',', pos);
-    if (comma == std::string::npos) {
-      comma = expr.size();
-    }
-
-    std::string pair = expr.substr(pos, comma - pos);
-    pos = comma + 1;
-
-    if (pair.empty()) {
-      continue;
-    }
-
-    vectors::FilterCondition cond;
-    if (!ParseCondition(pair, &cond)) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandParseError, "Invalid filter condition: '" + pair + "'"));
-    }
-    filter.conditions.push_back(std::move(cond));
-  }
-
+  filter.conditions = std::move(*conditions);
   return filter;
 }
 
 utils::Expected<void, utils::Error> ValidateMetadata(const vectors::Metadata& metadata) {
-  if (metadata.empty()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "METASET requires at least one key:value pair"));
-  }
   for (const auto& entry : metadata) {
     const std::string& key = entry.first;
     const bool addressable =
@@ -147,21 +229,30 @@ utils::Expected<void, utils::Error> ValidateMetadata(const vectors::Metadata& me
   return {};
 }
 
-utils::Expected<vectors::Metadata, utils::Error> ParseMetadataPairs(const std::string& expr) {
-  auto parsed = ParseSimpleFilter(expr);
-  if (!parsed) {
-    return utils::MakeUnexpected(parsed.error());
+utils::Expected<vectors::Metadata, utils::Error> ParseMetadataPairs(const std::string& expr, utils::QuoteRule rule) {
+  auto conditions = ParseConditions(expr, rule, "metadata contains an empty pair");
+  if (!conditions) {
+    return utils::MakeUnexpected(conditions.error());
   }
   vectors::Metadata metadata;
-  for (auto& condition : parsed->conditions) {
+  for (auto& condition : *conditions) {
     // A stored value is a single value: comparisons and in(...) / nin(...) lists have no
     // metadata meaning, so they are rejected rather than reduced to one.
     if (condition.op != vectors::FilterOp::kEq) {
       return utils::MakeUnexpected(utils::MakeError(
           utils::ErrorCode::kCommandInvalidArgument,
-          "METASET accepts only key:value pairs, got '" + condition.field + "' with a comparison or in(...) value"));
+          "METASET accepts only key:value pairs, got " + condition.field + " with a comparison or in(...) value"));
+    }
+    if (rule == utils::QuoteRule::kQuoted && metadata.count(condition.field) != 0) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "Duplicate metadata key: " + condition.field));
     }
     metadata[condition.field] = std::move(condition.value);
+  }
+  // A legacy record never carried an empty pair list; one that does is rejected as it always was.
+  if (rule == utils::QuoteRule::kLiteral && metadata.empty()) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "METASET record carries no key:value pair"));
   }
   if (auto valid = ValidateMetadata(metadata); !valid) {
     return utils::MakeUnexpected(valid.error());

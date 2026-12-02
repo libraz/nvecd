@@ -130,9 +130,9 @@ class TestRec:
 
     def test_rejects_a_bad_on_off_value(self, nvecd, ids):
         assert_error(
-            nvecd.tcp_command(f"REC {ids['user']} 5 exclude_seen=yes"),
+            nvecd.tcp_command(f"REC {ids['user']} 5 exclude_seen=maybe"),
             "ARG",
-            "Invalid exclude_seen value: yes (must be on or off)",
+            "Invalid exclude_seen value: maybe (must be true, false, on, off, yes, no, 1 or 0)",
         )
 
     def test_rejects_seeds_out_of_range(self, nvecd, ids):
@@ -145,19 +145,30 @@ class TestRec:
     def test_rec_ranking_options(self, nvecd, nvecd_http, ids):
         """One seed answers as SIM on it in every mode, events_norm and fusion combination."""
         assert nvecd.event(ids["user"], ids["a"], 100) == "OK EVENT"
-        for mode in ("events", "vectors", "fusion"):
-            for events_norm in ("none", "popularity"):
-                for fusion in ("linear", "rrf"):
+        # events_norm applies to events and fusion, fusion_method to fusion only.
+        for mode, norms, fusions in (
+            ("events", ("none", "popularity"), (None,)),
+            ("vectors", (None,), (None,)),
+            ("fusion", ("none", "popularity"), ("linear", "rrf")),
+        ):
+            for events_norm in norms:
+                for fusion in fusions:
                     options = {"mode": mode, "events_norm": events_norm, "fusion": fusion}
                     rec = nvecd.rec(ids["user"], 100, **options)
                     assert rec == nvecd.sim(ids["a"], 100, **options), options
 
-        message = "Invalid fusion_method value: RRF (must be linear or rrf)"
-        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 fusion_method=RRF"), "ARG", message)
-        status, payload = nvecd_http.rec(ids["user"], 5, fusion_method="RRF")
+        message = "Invalid fusion_method value: bm25 (must be linear or rrf)"
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 fusion_method=bm25"), "ARG", message)
+        status, payload = nvecd_http.rec(ids["user"], 5, fusion_method="bm25")
         assert status == 400, payload
         assert payload["error"] == message
         assert payload["code"] == "ARG"
+
+        # TCP ignores the case of an enum value; HTTP does not.
+        assert result_ids(nvecd.tcp_command(f"REC {ids['user']} 5 fusion_method=RRF"))
+        status, payload = nvecd_http.rec(ids["user"], 5, fusion_method="RRF")
+        assert status == 400, payload
+        assert payload["error"] == "Invalid fusion_method value: RRF (must be linear or rrf)"
 
     def _cold_items(self, nvecd, new_item):
         """Two vectors near the seed a with no events, so their popularity is 0."""

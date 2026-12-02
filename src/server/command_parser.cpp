@@ -14,6 +14,7 @@
 
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
+#include "utils/quoted_value.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
 
@@ -22,6 +23,8 @@ namespace nvecd::server {
 namespace {
 
 constexpr std::string_view kTimestampPrefix = "timestamp=";
+constexpr std::string_view kFilterOptionPrefix = "filter=";
+constexpr std::string_view kExcludeOptionPrefix = "exclude=";
 
 /**
  * @brief Split string_view by delimiter, returning owned strings
@@ -67,6 +70,99 @@ std::string ToUpper(std::string_view str) {
 }
 
 /**
+ * @brief Convert string to lowercase
+ */
+std::string ToLower(std::string_view str) {
+  std::string result(str);
+  std::transform(result.begin(), result.end(), result.begin(), [](unsigned char chr) { return std::tolower(chr); });
+  return result;
+}
+
+/// Whether @p text starts with @p prefix, ASCII case-insensitive.
+bool StartsWithIgnoreCase(std::string_view text, std::string_view prefix) {
+  return text.size() >= prefix.size() &&
+         std::equal(prefix.begin(), prefix.end(), text.begin(),
+                    [](unsigned char lhs, unsigned char rhs) { return std::tolower(lhs) == std::tolower(rhs); });
+}
+
+/// Whether @p lhs and @p rhs are equal, ASCII case-insensitive.
+bool EqualsIgnoreCase(std::string_view lhs, std::string_view rhs) {
+  return lhs.size() == rhs.size() && StartsWithIgnoreCase(lhs, rhs);
+}
+
+/// A request line split at spaces, with its verb upper-cased.
+struct RequestTokens {
+  std::string verb;
+  std::vector<std::string> tokens;
+};
+
+/// Index of the first token that may hold a quoting context, npos for a verb whose tokens never do.
+size_t QuotingContextIndex(std::string_view verb) {
+  struct VerbIndex {
+    std::string_view verb;
+    size_t index;
+  };
+  static constexpr std::array<VerbIndex, 5> kContextIndexes = {{
+      {"METASET", 2},
+      {"SIM", 3},
+      {"REC", 3},
+      {"SIMV", 2},
+      {"TOP", 2},
+  }};
+  for (const auto& entry : kContextIndexes) {
+    if (entry.verb == verb) {
+      return entry.index;
+    }
+  }
+  return std::string_view::npos;
+}
+
+/**
+ * @brief Split a trimmed request line at spaces, keeping the spaces of a quoted value
+ *
+ * Empty tokens are skipped. A quoting context is the METASET pair token, or the
+ * value of a filter= / exclude= token at or after the verb's context index;
+ * inside one, a space within an open quote does not end the token. Quote bytes
+ * and escapes stay in the token for the field parser. A token outside a
+ * context is found with one find(), exactly as a plain split would.
+ */
+RequestTokens Tokenize(std::string_view line) {
+  RequestTokens request;
+  size_t context_index = std::string_view::npos;
+  bool metaset = false;
+  size_t start = 0;
+  while (start < line.size()) {
+    const size_t index = request.tokens.size();
+    const std::string_view rest = line.substr(start);
+    size_t length = std::string_view::npos;
+    if (index >= context_index) {
+      if (metaset) {
+        if (index == context_index) {
+          length = utils::FindUnquoted(rest, " ");
+        }
+      } else if (StartsWithIgnoreCase(rest, kFilterOptionPrefix)) {
+        length = kFilterOptionPrefix.size() + utils::FindUnquoted(rest.substr(kFilterOptionPrefix.size()), " ");
+      } else if (StartsWithIgnoreCase(rest, kExcludeOptionPrefix)) {
+        length = kExcludeOptionPrefix.size() + utils::FindUnquoted(rest.substr(kExcludeOptionPrefix.size()), " ");
+      }
+    }
+    if (length == std::string_view::npos) {
+      length = std::min(rest.find(' '), rest.size());
+    }
+    if (length > 0) {
+      request.tokens.emplace_back(rest.substr(0, length));
+      if (index == 0) {
+        request.verb = ToUpper(request.tokens.front());
+        context_index = QuotingContextIndex(request.verb);
+        metaset = request.verb == "METASET";
+      }
+    }
+    start += length + 1;
+  }
+  return request;
+}
+
+/**
  * @brief Parse an event score and validate its documented [0, 100] range
  *
  * Scores are integers in the inclusive range [0, 100]. Negative or otherwise
@@ -92,9 +188,9 @@ utils::Expected<int, utils::Error> ParseEventScore(const std::string& str) {
  * @brief Parse the optional "timestamp=<value>" EVENT token
  */
 utils::Expected<uint64_t, utils::Error> ParseTimestampOption(const std::string& str) {
-  if (str.rfind(kTimestampPrefix, 0) != 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                                                  "Invalid option: " + str + " (expected timestamp=<value>)"));
+  if (!StartsWithIgnoreCase(str, kTimestampPrefix)) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "Invalid EVENT option: " + str));
   }
   return ParseTimestamp(std::string_view(str).substr(kTimestampPrefix.size()));
 }
@@ -169,36 +265,65 @@ constexpr unsigned kSimvOptions = kOptFilter | kOptMinScore | kOptExclude | kOpt
 constexpr unsigned kRecOptions = kSimOptions | kOptMaxSeeds | kOptExcludeSeen | kOptExplore;
 constexpr unsigned kTopOptions = kOptFilter | kOptExclude | kOptDiversify;
 
-/// Option bit for a name, 0 when the name is not a search option.
+/// Search option names in their canonical lower-case spelling, with their bits.
+constexpr std::array<std::pair<std::string_view, unsigned>, 12> kSearchOptions = {{
+    {"mode", kOptMode},
+    {"adaptive", kOptAdaptive},
+    {"filter", kOptFilter},
+    {"min_score", kOptMinScore},
+    {"max_seeds", kOptMaxSeeds},
+    {"exclude_seen", kOptExcludeSeen},
+    {"exclude", kOptExclude},
+    {"diversify", kOptDiversify},
+    {"explain", kOptExplain},
+    {"events_norm", kOptEventsNorm},
+    {"fusion_method", kOptFusionMethod},
+    {"explore", kOptExplore},
+}};
+
+/// Option bit for a name in any letter case, 0 when the name is not a search option.
 unsigned SearchOptionOf(std::string_view name) {
-  static constexpr std::array<std::pair<std::string_view, unsigned>, 12> kOptions = {{
-      {"mode", kOptMode},
-      {"adaptive", kOptAdaptive},
-      {"filter", kOptFilter},
-      {"min_score", kOptMinScore},
-      {"max_seeds", kOptMaxSeeds},
-      {"exclude_seen", kOptExcludeSeen},
-      {"exclude", kOptExclude},
-      {"diversify", kOptDiversify},
-      {"explain", kOptExplain},
-      {"events_norm", kOptEventsNorm},
-      {"fusion_method", kOptFusionMethod},
-      {"explore", kOptExplore},
-  }};
-  for (const auto& [option_name, bit] : kOptions) {
-    if (option_name == name) {
+  for (const auto& [option_name, bit] : kSearchOptions) {
+    if (EqualsIgnoreCase(option_name, name)) {
       return bit;
     }
   }
   return 0;
 }
 
+/// Canonical name of a search option bit.
+std::string_view SearchOptionName(unsigned bit) {
+  for (const auto& [option_name, option_bit] : kSearchOptions) {
+    if (option_bit == bit) {
+      return option_name;
+    }
+  }
+  return {};
+}
+
+/**
+ * @brief Parse an enum option value in any letter case
+ *
+ * The parser sees the lower-cased spelling; a rejection is re-reported for the
+ * spelling as given, so the error echoes what the client sent.
+ */
+template <typename Parser>
+utils::Expected<std::string, utils::Error> ParseEnumIgnoringCase(std::string_view value, Parser parse) {
+  auto parsed = parse(ToLower(value));
+  if (!parsed) {
+    return utils::MakeUnexpected(parse(value).error());
+  }
+  return parsed;
+}
+
 /**
  * @brief Parse the "name=value" search options of SIM, SIMV, REC and TOP
  *
- * Repeated options keep the last value. A name outside @p allowed, or a token
- * without '=', is an unsupported option. With @p stop_at_non_option the scan
- * ends at the first token without '=' (where SIMV's vector starts).
+ * Option names and enum and boolean values are ASCII case-insensitive. A
+ * repeated option, a name outside @p allowed, a token without '=', or an
+ * option the effective mode ignores is a syntax error. With
+ * @p stop_at_non_option the scan ends at the first token without '=' (where
+ * SIMV's vector starts).
  *
  * @param first Index of the first option token
  * @return Index of the first token not consumed
@@ -207,6 +332,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
                                                          std::string_view command, unsigned allowed,
                                                          bool stop_at_non_option, uint32_t max_top_k, Command& cmd) {
   size_t i = first;
+  unsigned given = 0;
   for (; i < tokens.size(); ++i) {
     const std::string& token = tokens[i];
     if (stop_at_non_option && token.find('=') == std::string::npos) {
@@ -215,13 +341,20 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
     const std::string_view name = OptionName(token);
     const unsigned bit = SearchOptionOf(name);
     if (bit == 0 || (allowed & bit) == 0 || name.size() == token.size()) {
-      return utils::MakeUnexpected(UnsupportedSearchOption(command, name, token));
+      return utils::MakeUnexpected(UnsupportedSearchOption(command, ToLower(name), token));
     }
+    const std::string_view canonical_name = SearchOptionName(bit);
+    if ((given & bit) != 0) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                           "Duplicate " + std::string(command) + " option: " + std::string(canonical_name)));
+    }
+    given |= bit;
     const std::string_view value = std::string_view(token).substr(name.size() + 1);
 
     switch (bit) {
       case kOptMode: {
-        auto mode = ParseSearchMode(value);
+        auto mode = ParseEnumIgnoringCase(value, ParseSearchMode);
         if (!mode) {
           return utils::MakeUnexpected(mode.error());
         }
@@ -231,7 +364,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
       case kOptAdaptive:
       case kOptExcludeSeen:
       case kOptExplain: {
-        auto flag = ParseOnOff(name, value);
+        auto flag = ParseOnOff(canonical_name, value);
         if (!flag) {
           return utils::MakeUnexpected(flag.error());
         }
@@ -286,7 +419,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         break;
       }
       case kOptEventsNorm: {
-        auto norm = ParseEventsNorm(value);
+        auto norm = ParseEnumIgnoringCase(value, ParseEventsNorm);
         if (!norm) {
           return utils::MakeUnexpected(norm.error());
         }
@@ -294,7 +427,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         break;
       }
       case kOptFusionMethod: {
-        auto fusion = ParseFusionMethod(value);
+        auto fusion = ParseEnumIgnoringCase(value, ParseFusionMethod);
         if (!fusion) {
           return utils::MakeUnexpected(fusion.error());
         }
@@ -313,6 +446,11 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         assert(false && "unhandled search option bit");
         break;
     }
+  }
+  if (auto effect = ValidateOptionEffect(cmd.mode, (given & kOptAdaptive) != 0, (given & kOptEventsNorm) != 0,
+                                         (given & kOptFusionMethod) != 0, OptionSurface::kTcp);
+      !effect) {
+    return utils::MakeUnexpected(effect.error());
   }
   return i;
 }
@@ -344,8 +482,8 @@ utils::Expected<std::optional<std::string>, utils::Error> ParseAuth(const std::s
   return std::optional<std::string>(line.substr(word_end + 1));
 }
 
-utils::Error UnknownReplicationOption() {
-  return utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "unknown option");
+utils::Unexpected<utils::Error> ReplicationSyntaxError(const std::string& text) {
+  return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError, text));
 }
 
 /**
@@ -363,7 +501,7 @@ utils::Expected<void, utils::Error> ParseReplication(const std::vector<std::stri
   if (subcmd == "STATUS") {
     cmd.type = CommandType::kReplicationStatus;
     if (tokens.size() > 2) {
-      return utils::MakeUnexpected(UnknownReplicationOption());
+      return ReplicationSyntaxError("REPLICATION STATUS takes no arguments");
     }
   } else if (subcmd == "FOLLOW") {
     cmd.type = CommandType::kReplicationFollow;
@@ -371,16 +509,22 @@ utils::Expected<void, utils::Error> ParseReplication(const std::vector<std::stri
       return utils::MakeUnexpected(utils::MakeError(
           utils::ErrorCode::kCommandSyntaxError, "REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]"));
     }
-    if (tokens.size() > 5 || (tokens.size() == 5 && ToUpper(tokens[4]) != "DISCARD")) {
-      return utils::MakeUnexpected(UnknownReplicationOption());
+    if (tokens.size() > 5) {
+      return ReplicationSyntaxError("REPLICATION FOLLOW takes at most 3 arguments: <host> <port> [DISCARD]");
+    }
+    if (tokens.size() == 5 && ToUpper(tokens[4]) != "DISCARD") {
+      return ReplicationSyntaxError("Invalid REPLICATION FOLLOW option: " + tokens[4]);
     }
     cmd.replication_host = tokens[2];
     cmd.replication_port = tokens[3];
     cmd.replication_discard = tokens.size() == 5;
   } else if (subcmd == "PROMOTE") {
     cmd.type = CommandType::kReplicationPromote;
-    if (tokens.size() > 3 || (tokens.size() == 3 && ToUpper(tokens[2]) != "FORCE")) {
-      return utils::MakeUnexpected(UnknownReplicationOption());
+    if (tokens.size() > 3) {
+      return ReplicationSyntaxError("REPLICATION PROMOTE takes at most 1 argument: [FORCE]");
+    }
+    if (tokens.size() == 3 && ToUpper(tokens[2]) != "FORCE") {
+      return ReplicationSyntaxError("Invalid REPLICATION PROMOTE option: " + tokens[2]);
     }
     cmd.replication_force = tokens.size() == 3;
   } else if (subcmd == "HANDOVER") {
@@ -391,7 +535,7 @@ utils::Expected<void, utils::Error> ParseReplication(const std::vector<std::stri
                            "REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>"));
     }
     if (tokens.size() > 5) {
-      return utils::MakeUnexpected(UnknownReplicationOption());
+      return ReplicationSyntaxError("REPLICATION HANDOVER takes at most 3 arguments: <host> <port> <timeout_ms>");
     }
     cmd.replication_host = tokens[2];
     cmd.replication_port = tokens[3];
@@ -445,12 +589,13 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
   }
 
   std::string first_line = Trim(raw_first_line);
-  auto tokens = Split(first_line, ' ');
+  auto request_tokens = Tokenize(first_line);
+  const auto& tokens = request_tokens.tokens;
   if (tokens.empty()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "Empty command"));
   }
 
-  std::string cmd_name = ToUpper(tokens[0]);
+  const std::string& cmd_name = request_tokens.verb;
 
   // Parse command type and arguments
   if (cmd_name == "EVENT") {
@@ -500,9 +645,8 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       }
 
     } else {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                           "Invalid EVENT type: " + ToUpper(tokens[2]) + " (must be ADD, SET, or DEL)"));
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                                                    "Invalid type value: " + tokens[2] + " (must be ADD, SET or DEL)"));
     }
 
   } else if (cmd_name == "VECSET") {
@@ -572,21 +716,31 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     }
 
   } else if (cmd_name == "METASET") {
-    // METASET <id> <key:value[,key:value...]>
-    if (tokens.size() != 3) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                                                    "METASET requires 2 arguments: <id> <key:value[,key:value...]>"));
+    // METASET <id> [<key:value[,key:value...]>]; no pair list clears the item's metadata
+    if (tokens.size() < 2) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                           "METASET requires at least 1 argument: <id> [<key:value[,key:value...]>]"));
+    }
+    if (tokens.size() > 3) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                           "METASET takes at most 2 arguments: <id> [<key:value[,key:value...]>]"));
     }
     cmd.type = CommandType::kMetaset;
     cmd.id = tokens[1];
     if (auto id_check = ValidateItemId(cmd.id); !id_check) {
       return utils::MakeUnexpected(id_check.error());
     }
-    auto metadata = ParseMetadataPairs(tokens[2]);
-    if (!metadata) {
-      return utils::MakeUnexpected(metadata.error());
+    if (tokens.size() == 2) {
+      cmd.metadata = vectors::Metadata{};
+    } else {
+      auto metadata = ParseMetadataPairs(tokens[2]);
+      if (!metadata) {
+        return utils::MakeUnexpected(metadata.error());
+      }
+      cmd.metadata = std::move(*metadata);
     }
-    cmd.metadata = std::move(*metadata);
 
   } else if (cmd_name == "SIM") {
     // SIM <id> <top_k> [mode=<mode>]
@@ -639,8 +793,8 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return utils::MakeUnexpected(vec.error());
     }
     if (vec->empty()) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "SIMV requires at least one vector float"));
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                                                    "SIMV requires at least 2 arguments: <top_k> <floats>"));
     }
 
     cmd.dimension = static_cast<int>(vec->size());
@@ -715,6 +869,10 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
                                                     "CONFIG " + subcmd + " takes at most 1 argument: [path]"));
     }
+    if (cmd.type == CommandType::kConfigVerify && tokens.size() == 2) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "CONFIG VERIFY requires 1 argument: <filepath>"));
+    }
     if (tokens.size() == 3) {
       cmd.path = tokens[2];
     }
@@ -748,6 +906,12 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
                                                     "DUMP " + subcmd + " takes at most 1 argument: <filepath>"));
     }
+    const bool needs_path = cmd.type == CommandType::kDumpLoad || cmd.type == CommandType::kDumpVerify ||
+                            cmd.type == CommandType::kDumpInfo;
+    if (needs_path && tokens.size() == 2) {
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                                                    "DUMP " + subcmd + " requires 1 argument: <filepath>"));
+    }
     if (tokens.size() == 3) {
       cmd.path = tokens[2];
     }
@@ -756,7 +920,7 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     // DEBUG ON|OFF
     if (tokens.size() != 2) {
       return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "DEBUG requires exactly one argument: ON|OFF"));
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "DEBUG requires 1 argument: ON|OFF"));
     }
     std::string arg = ToUpper(tokens[1]);
     if (arg == "ON") {
@@ -764,8 +928,8 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     } else if (arg == "OFF") {
       cmd.type = CommandType::kDebugOff;
     } else {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "DEBUG requires ON or OFF, got: " + arg));
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                                                    "Invalid DEBUG value: " + tokens[1] + " (must be ON or OFF)"));
     }
 
   } else if (cmd_name == "CACHE") {
@@ -838,8 +1002,8 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       if (tokens.size() == 4 && ToUpper(tokens[2]) == "LIKE") {
         cmd.pattern = tokens[3];
       } else if (tokens.size() != 2) {
-        return utils::MakeUnexpected(
-            utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "SHOW VARIABLES accepts only: [LIKE <pattern>]"));
+        return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+                                                      "SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]"));
       }
     } else {
       return utils::MakeUnexpected(

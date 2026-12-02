@@ -151,7 +151,7 @@ class TestCtxgetHttp:
     @pytest.mark.parametrize(
         ("query", "message"),
         [
-            ("", "Missing required field: ctx"),
+            ("", "Missing field: ctx"),
             ("other=1", "Unknown field: other"),
             ("ctx=a&ctx=a", "Field given more than once: ctx"),
             ("ctx=a&ctx=b", "Field given more than once: ctx"),
@@ -162,7 +162,7 @@ class TestCtxgetHttp:
     )
     def test_malformed_query_is_400(self, nvecd_http, query, message):
         status, payload = nvecd_http.get("/context" + (f"?{query}" if query else ""))
-        assert (status, payload) == (400, {"error": message, "code": "ARG"})
+        assert (status, payload) == (400, {"error": message, "code": "SYNTAX"})
 
     def test_a_malformed_context_id_is_400(self, nvecd_http):
         status, payload = nvecd_http.get("/context?ctx=has%20space")
@@ -222,7 +222,7 @@ class TestQueryStringDelete:
     )
     def test_malformed_query_is_400(self, nvecd_http, path, query, message):
         status, payload = nvecd_http.delete_by_query(path, query)
-        assert (status, payload) == (400, {"error": message, "code": "ARG"})
+        assert (status, payload) == (400, {"error": message, "code": "SYNTAX"})
 
     def test_requires_credentials(self, nvecd_http, scene):
         status, payload = nvecd_http.delete_by_query(

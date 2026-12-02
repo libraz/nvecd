@@ -170,6 +170,24 @@ TEST_F(ApplyReplicatedTest, AppendsUnderThePrimarySequenceAndApplies) {
   EXPECT_FALSE(ctx_->durability_failed.load());
 }
 
+TEST_F(ApplyReplicatedTest, ReplicatedLegacyMetasetKeepsTheOldRules) {
+  ASSERT_TRUE(dispatcher_->ApplyReplicated(Next(Vecset("item", {1.0F, 0.0F}))).has_value());
+  Command legacy;
+  legacy.type = CommandType::kMetaset;
+  legacy.id = "item";
+  // A quote is an ordinary byte, empty conditions are skipped and a repeated key keeps its last value.
+  legacy.filter_expr = R"x(k:"v",,j:1,j:2)x";
+  ASSERT_TRUE(dispatcher_->ApplyReplicated(Next(legacy)).has_value());
+
+  const auto stored = metadata_store_->Get("item");
+  ASSERT_TRUE(stored.has_value());
+  EXPECT_EQ(stored->size(), 2U);
+  EXPECT_EQ(std::get<std::string>(stored->at("k")), R"x("v")x");
+  EXPECT_EQ(std::get<int64_t>(stored->at("j")), 2);
+  EXPECT_EQ(stats_.replication_records_skipped.load(), 0U);
+  EXPECT_FALSE(ctx_->durability_failed.load());
+}
+
 TEST_F(ApplyReplicatedTest, SequenceGapLatchesAndWritesNothing) {
   ASSERT_TRUE(dispatcher_->ApplyReplicated(Next(Vecset("v1", {1.0F, 0.0F}))).has_value());
   auto skipped_ahead = Next(Vecset("v2", {0.0F, 1.0F}));

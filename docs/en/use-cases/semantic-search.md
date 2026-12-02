@@ -21,7 +21,7 @@ nvecd-cli -p 11017 SIMV 3 0.90 0.25 0.12 0.05 filter=lang=en
 ```
 
 ```text
-(error) ARG Failed to parse float: filter=lang=en
+(error) ARG Invalid float: filter=lang=en
 ```
 
 The query vector is not an item, so nothing is excluded from the result on identity grounds. A stored document whose vector equals the query is returned like any other candidate, at the top of the ranking.

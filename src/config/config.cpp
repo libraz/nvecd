@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
@@ -44,6 +45,104 @@ template <typename T>
 bool OutsideRange(T value, T low, T high) {
   return value < low || value > high;
 }
+
+/// A value outside its range, worded as SET and the schema check word it.
+utils::Error RangeError(std::string_view name, const nlohmann::json& given, std::string_view low,
+                        std::string_view high = {}) {
+  return utils::MakeError(utils::ErrorCode::kConfigInvalidValue, InvalidRangeText(name, given.dump(), low, high));
+}
+
+/// A value outside a closed set, worded as SET and the schema check word it.
+utils::Error EnumError(std::string_view name, std::string_view given, const std::vector<std::string_view>& allowed) {
+  return utils::MakeError(utils::ErrorCode::kConfigInvalidValue, InvalidEnumText(name, given, allowed));
+}
+
+/// A schema bound as SET words it: an integral float prints without its fraction.
+std::string BoundText(const nlohmann::json& bound) {
+  constexpr double kExactIntegerLimit = 9007199254740992.0;  // 2^53
+  if (bound.is_number_float()) {
+    const double value = bound.get<double>();
+    if (std::floor(value) == value && std::fabs(value) < kExactIntegerLimit) {
+      return std::to_string(static_cast<int64_t>(value));
+    }
+  }
+  return bound.dump();
+}
+
+/**
+ * @brief Schema error handler that words minimum, maximum and enum failures with the range and enum templates
+ *
+ * Keeps the first failure only, as the throwing handler does. A failure of any other keyword, or one
+ * under an array element, keeps the library's own text.
+ */
+class ConfigSchemaErrorHandler : public nlohmann::json_schema::error_handler {
+ public:
+  explicit ConfigSchemaErrorHandler(const nlohmann::json& schema) : schema_(schema) {}
+
+  void error(const nlohmann::json::json_pointer& ptr, const nlohmann::json& instance,
+             const std::string& message) override {
+    if (failed_) {
+      return;
+    }
+    failed_ = true;
+    if (auto worded = Word(ptr, instance, message)) {
+      text_ = *worded;
+      worded_ = true;
+      return;
+    }
+    text_ = "At " + ptr.to_string() + " of " + instance.dump() + " - " + message;
+  }
+
+  bool failed() const { return failed_; }
+  bool worded() const { return worded_; }
+  const std::string& text() const { return text_; }
+
+ private:
+  std::optional<std::string> Word(nlohmann::json::json_pointer ptr, const nlohmann::json& instance,
+                                  const std::string& message) const {
+    std::vector<std::string> keys;
+    while (!ptr.empty()) {
+      keys.insert(keys.begin(), ptr.back());
+      ptr.pop_back();
+    }
+    const nlohmann::json* leaf = &schema_;
+    std::string name;
+    for (const auto& key : keys) {
+      auto properties = leaf->find("properties");
+      if (properties == leaf->end() || !properties->contains(key)) {
+        return std::nullopt;
+      }
+      leaf = &(*properties)[key];
+      name += (name.empty() ? "" : ".") + key;
+    }
+    if (name.empty()) {
+      return std::nullopt;
+    }
+    const bool out_of_range =
+        message.rfind("instance exceeds maximum of ", 0) == 0 || message.rfind("instance is below minimum of ", 0) == 0;
+    if (out_of_range && leaf->contains("minimum")) {
+      const std::string high = leaf->contains("maximum") ? BoundText((*leaf)["maximum"]) : std::string();
+      return InvalidRangeText(name, instance.dump(), BoundText((*leaf)["minimum"]), high);
+    }
+    if (message == "instance not found in required enum" && instance.is_string() && leaf->contains("enum")) {
+      std::vector<std::string> words;
+      for (const auto& word : (*leaf)["enum"]) {
+        if (!word.is_string()) {
+          return std::nullopt;
+        }
+        words.push_back(word.get<std::string>());
+      }
+      return InvalidEnumText(name, instance.get<std::string>(),
+                             std::vector<std::string_view>(words.begin(), words.end()));
+    }
+    return std::nullopt;
+  }
+
+  const nlohmann::json& schema_;
+  bool failed_ = false;
+  bool worded_ = false;
+  std::string text_;
+};
 
 /**
  * @brief Convert YAML node to JSON (recursive)
@@ -462,26 +561,35 @@ utils::Expected<void, utils::Error> ValidateConfigSchema(const nlohmann::json& c
         utils::MakeError(utils::ErrorCode::kInternalError, "Failed to parse embedded JSON schema"));
   }
 
-  // json_validator throws on validation failure — library boundary catch
+  // The validator throws on a schema it cannot read, not on a failing document — library boundary catch
+  ConfigSchemaErrorHandler handler(schema_json);
   try {
     json_validator validator;
     validator.set_root_schema(schema_json);
-    validator.validate(config_json);
-    utils::StructuredLog().Event("config_validation").Field("status", "passed").Info();
+    validator.validate(config_json, handler);
   } catch (const std::exception& e) {
-    // One line: the message travels as a single-line ERROR reply from CONFIG VERIFY.
-    std::string detail = e.what();
-    std::replace(detail.begin(), detail.end(), '\n', ' ');
-    std::replace(detail.begin(), detail.end(), '\r', ' ');
-    while (!detail.empty() && detail.back() == ' ') {
-      detail.pop_back();
-    }
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kConfigValidationError,
-        "Configuration validation failed: " + detail + " (see CONFIG HELP <path> for the allowed values)"));
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError,
+                                                  "Failed to load embedded JSON schema: " + std::string(e.what())));
   }
-
-  return {};
+  if (!handler.failed()) {
+    utils::StructuredLog().Event("config_validation").Field("status", "passed").Info();
+    return {};
+  }
+  // A worded failure reads exactly as SET reports the same value.
+  if (handler.worded()) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigValidationError,
+                                                  "Configuration validation failed: " + handler.text()));
+  }
+  // One line: the message travels as a single-line ERROR reply from CONFIG VERIFY.
+  std::string detail = handler.text();
+  std::replace(detail.begin(), detail.end(), '\n', ' ');
+  std::replace(detail.begin(), detail.end(), '\r', ' ');
+  while (!detail.empty() && detail.back() == ' ') {
+    detail.pop_back();
+  }
+  return utils::MakeUnexpected(utils::MakeError(
+      utils::ErrorCode::kConfigValidationError,
+      "Configuration validation failed: " + detail + " (see CONFIG HELP <path> for the allowed values)"));
 }
 
 }  // namespace
@@ -577,97 +685,85 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
 
   // Validate events configuration
   if (config.events.ctx_buffer_size == 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "events.ctx_buffer_size must be greater than 0"));
+    return utils::MakeUnexpected(RangeError("events.ctx_buffer_size", config.events.ctx_buffer_size, "1"));
   }
   if (config.events.min_support < 0.0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "events.min_support must not be negative"));
+    return utils::MakeUnexpected(RangeError("events.min_support", config.events.min_support, "0"));
   }
   if (!events::IsValidDecayAlpha(config.events.decay_alpha)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "events.decay_alpha must be between 0.0 and 1.0"));
+    return utils::MakeUnexpected(RangeError("events.decay_alpha", config.events.decay_alpha, "0", "1"));
   }
   if (config.events.temporal_half_life_sec <= 0.0) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "events.temporal_half_life_sec must be greater than 0"));
   }
   if (OutsideRange(config.events.seed_recency_floor, defaults::kSeedRecencyFloor, 1.0)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "events.seed_recency_floor must be between 1e-6 and 1.0"));
+    return utils::MakeUnexpected(
+        RangeError("events.seed_recency_floor", config.events.seed_recency_floor, "1e-06", "1"));
   }
   if (OutsideRange(config.events.negative_weight, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "events.negative_weight must be between 0.0 and 1.0"));
+    return utils::MakeUnexpected(RangeError("events.negative_weight", config.events.negative_weight, "0", "1"));
   }
 
   // Validate vectors configuration
   if (config.vectors.default_dimension == 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "vectors.default_dimension must be greater than 0"));
+    return utils::MakeUnexpected(RangeError("vectors.default_dimension", config.vectors.default_dimension, "1"));
   }
   if (config.vectors.distance_metric != "cosine" && config.vectors.distance_metric != "dot" &&
       config.vectors.distance_metric != "l2") {
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kConfigInvalidValue,
-        "vectors.distance_metric must be one of: cosine, dot, l2 (got: " + config.vectors.distance_metric + ")"));
+    return utils::MakeUnexpected(
+        EnumError("vectors.distance_metric", config.vectors.distance_metric, {"cosine", "dot", "l2"}));
   }
 
   // Validate similarity configuration
   if (config.similarity.default_top_k == 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.default_top_k must be greater than 0"));
+    return utils::MakeUnexpected(RangeError("similarity.default_top_k", config.similarity.default_top_k, "1"));
   }
   if (config.similarity.max_top_k < config.similarity.default_top_k) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.max_top_k must be >= default_top_k"));
   }
   if (OutsideRange(config.similarity.fusion_alpha, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.fusion_alpha must be between 0.0 and 1.0"));
+    return utils::MakeUnexpected(RangeError("similarity.fusion_alpha", config.similarity.fusion_alpha, "0", "1"));
   }
   if (OutsideRange(config.similarity.fusion_beta, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.fusion_beta must be between 0.0 and 1.0"));
+    return utils::MakeUnexpected(RangeError("similarity.fusion_beta", config.similarity.fusion_beta, "0", "1"));
   }
   if (config.similarity.fusion_alpha + config.similarity.fusion_beta <= 0.0) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "similarity.fusion_alpha and fusion_beta must not both be 0"));
   }
   if (OutsideRange(config.similarity.adaptive_min_alpha, 0.0, 1.0)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "similarity.adaptive_min_alpha must be between 0.0 and 1.0"));
+    return utils::MakeUnexpected(
+        RangeError("similarity.adaptive_min_alpha", config.similarity.adaptive_min_alpha, "0", "1"));
   }
   if (OutsideRange(config.similarity.adaptive_max_alpha, 0.0, 1.0)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "similarity.adaptive_max_alpha must be between 0.0 and 1.0"));
+    return utils::MakeUnexpected(
+        RangeError("similarity.adaptive_max_alpha", config.similarity.adaptive_max_alpha, "0", "1"));
   }
   if (config.similarity.adaptive_min_alpha > config.similarity.adaptive_max_alpha) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "similarity.adaptive_min_alpha must be <= adaptive_max_alpha"));
   }
   if (config.similarity.adaptive_maturity_threshold == 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "similarity.adaptive_maturity_threshold must be greater than 0"));
+    return utils::MakeUnexpected(
+        RangeError("similarity.adaptive_maturity_threshold", config.similarity.adaptive_maturity_threshold, "1"));
   }
 
   // Validate index_type
   const auto& idx_type = config.similarity.index_type;
   if (idx_type != "flat" && idx_type != "ivf" && idx_type != "hnsw") {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                         "similarity.index_type must be 'flat', 'ivf', or 'hnsw' (got: " + idx_type + ")"));
+    return utils::MakeUnexpected(EnumError("similarity.index_type", idx_type, {"hnsw", "ivf", "flat"}));
   }
 
   // Validate IVF configuration
   if (config.similarity.ivf_enabled || idx_type == "ivf") {
     if (config.similarity.ivf_nprobe == 0) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.ivf_nprobe must be greater than 0"));
+      return utils::MakeUnexpected(RangeError("similarity.ivf_nprobe", config.similarity.ivf_nprobe, "1"));
     }
     if (config.similarity.ivf_train_threshold == 0) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                    "similarity.ivf_train_threshold must be greater than 0"));
+      return utils::MakeUnexpected(
+          RangeError("similarity.ivf_train_threshold", config.similarity.ivf_train_threshold, "1"));
     }
     if (config.similarity.ivf_nlist > 0 && config.similarity.ivf_nprobe > config.similarity.ivf_nlist) {
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
@@ -678,32 +774,26 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   // Validate HNSW configuration
   if (idx_type == "hnsw") {
     if (config.similarity.hnsw_m < 2) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.hnsw_m must be >= 2"));
+      return utils::MakeUnexpected(RangeError("similarity.hnsw_m", config.similarity.hnsw_m, "2"));
     }
     if (config.similarity.hnsw_ef_construction == 0) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                    "similarity.hnsw_ef_construction must be greater than 0"));
+      return utils::MakeUnexpected(
+          RangeError("similarity.hnsw_ef_construction", config.similarity.hnsw_ef_construction, "1"));
     }
     if (config.similarity.hnsw_ef_search == 0) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.hnsw_ef_search must be greater than 0"));
+      return utils::MakeUnexpected(RangeError("similarity.hnsw_ef_search", config.similarity.hnsw_ef_search, "1"));
     }
   }
 
   // Validate snapshot configuration
   if (config.snapshot.interval_sec < 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "snapshot.interval_sec must be >= 0 (0 = disabled)"));
+    return utils::MakeUnexpected(RangeError("snapshot.interval_sec", config.snapshot.interval_sec, "0"));
   }
   if (config.snapshot.retain < 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "snapshot.retain must be >= 0"));
+    return utils::MakeUnexpected(RangeError("snapshot.retain", config.snapshot.retain, "0"));
   }
   if (config.snapshot.mode != "fork" && config.snapshot.mode != "lock") {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                         "snapshot.mode must be 'fork' or 'lock' (got: " + config.snapshot.mode + ")"));
+    return utils::MakeUnexpected(EnumError("snapshot.mode", config.snapshot.mode, {"fork", "lock"}));
   }
   // A default name recovery would not scan could checkpoint the WAL against an unrecoverable file.
   if (!config.snapshot.default_filename.empty() &&
@@ -717,69 +807,62 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
 
   // Validate performance configuration
   if (config.perf.thread_pool_size < 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "performance.thread_pool_size must be >= 0 (0 = auto-detect)"));
+    return utils::MakeUnexpected(RangeError("performance.thread_pool_size", config.perf.thread_pool_size, "0"));
   }
   if (config.perf.max_connections <= 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "performance.max_connections must be greater than 0"));
+    return utils::MakeUnexpected(RangeError("performance.max_connections", config.perf.max_connections, "1"));
   }
   if (config.perf.connection_timeout_sec <= 0) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "performance.connection_timeout_sec must be greater than 0"));
+    return utils::MakeUnexpected(
+        RangeError("performance.connection_timeout_sec", config.perf.connection_timeout_sec, "1"));
   }
   if (OutsideRange(config.perf.recv_buffer_size, 1024, 1048576)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "performance.recv_buffer_size must be between 1024 and 1048576"));
+    return utils::MakeUnexpected(
+        RangeError("performance.recv_buffer_size", config.perf.recv_buffer_size, "1024", "1048576"));
   }
   if (OutsideRange(config.perf.send_buffer_size, 1024, 16777216)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "performance.send_buffer_size must be between 1024 and 16777216"));
+    return utils::MakeUnexpected(
+        RangeError("performance.send_buffer_size", config.perf.send_buffer_size, "1024", "16777216"));
   }
   if (OutsideRange(config.perf.max_query_length, 1024, 16777216)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "performance.max_query_length must be between 1024 and 16777216"));
+    return utils::MakeUnexpected(
+        RangeError("performance.max_query_length", config.perf.max_query_length, "1024", "16777216"));
   }
   if (OutsideRange(config.perf.shutdown_timeout_ms, 100, 60000)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "performance.shutdown_timeout_ms must be between 100 and 60000"));
+    return utils::MakeUnexpected(
+        RangeError("performance.shutdown_timeout_ms", config.perf.shutdown_timeout_ms, "100", "60000"));
   }
   if (OutsideRange(config.perf.reactor_max_total_buffered_bytes, static_cast<int>(defaults::kBytesPerMB),
                    1024 * static_cast<int>(defaults::kBytesPerMB))) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                         "performance.reactor_max_total_buffered_bytes must be between 1048576 and 1073741824"));
+    return utils::MakeUnexpected(RangeError("performance.reactor_max_total_buffered_bytes",
+                                            config.perf.reactor_max_total_buffered_bytes, "1048576", "1073741824"));
   }
 
   // Validate API configuration
   if (config.api.tcp.enable && (config.api.tcp.port <= 0 || config.api.tcp.port > kMaxPortNumber)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.tcp.port must be between 1 and 65535"));
+    return utils::MakeUnexpected(RangeError("api.tcp.port", config.api.tcp.port, "1", "65535"));
   }
   if (config.api.http.enable && (config.api.http.port <= 0 || config.api.http.port > kMaxPortNumber)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.http.port must be between 1 and 65535"));
+    return utils::MakeUnexpected(RangeError("api.http.port", config.api.http.port, "1", "65535"));
   }
   if (!config.api.tcp.enable && !config.api.http.enable && config.api.unix_socket.path.empty()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "api: at least one of tcp, http or unix_socket must be enabled"));
   }
   if (OutsideRange(config.api.http.timeout_sec, 1, 300)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.http.timeout_sec must be between 1 and 300"));
+    return utils::MakeUnexpected(RangeError("api.http.timeout_sec", config.api.http.timeout_sec, "1", "300"));
   }
   if (config.api.rate_limiting.enable) {
     if (config.api.rate_limiting.capacity <= 0) {
-      return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "api.rate_limiting.capacity must be greater than 0"));
+      return utils::MakeUnexpected(RangeError("api.rate_limiting.capacity", config.api.rate_limiting.capacity, "1"));
     }
     if (config.api.rate_limiting.refill_rate <= 0) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                    "api.rate_limiting.refill_rate must be greater than 0"));
+      return utils::MakeUnexpected(
+          RangeError("api.rate_limiting.refill_rate", config.api.rate_limiting.refill_rate, "1"));
     }
     if (config.api.rate_limiting.max_clients <= 0) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                    "api.rate_limiting.max_clients must be greater than 0"));
+      return utils::MakeUnexpected(
+          RangeError("api.rate_limiting.max_clients", config.api.rate_limiting.max_clients, "1"));
     }
   }
 
@@ -811,9 +894,8 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
 
   // Validate logging configuration
   if (!utils::ParseLogLevel(config.logging.level)) {
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kConfigInvalidValue,
-        "logging.level must be one of: trace, debug, info, warn, error (got: " + config.logging.level + ")"));
+    return utils::MakeUnexpected(
+        EnumError("logging.level", config.logging.level, {"trace", "debug", "info", "warn", "error"}));
   }
 
   // Validate cache configuration
@@ -822,16 +904,13 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
                                                   "cache.max_memory_mb must be greater than 0 when cache is enabled"));
   }
   if (config.cache.ttl_seconds < 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "cache.ttl_seconds must be >= 0 (0 = no TTL)"));
+    return utils::MakeUnexpected(RangeError("cache.ttl_seconds", config.cache.ttl_seconds, "0"));
   }
   if (config.cache.min_query_cost_ms < 0.0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "cache.min_query_cost_ms must be >= 0"));
+    return utils::MakeUnexpected(RangeError("cache.min_query_cost_ms", config.cache.min_query_cost_ms, "0"));
   }
   if (config.cache.eviction_batch_size <= 0) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "cache.eviction_batch_size must be greater than 0"));
+    return utils::MakeUnexpected(RangeError("cache.eviction_batch_size", config.cache.eviction_batch_size, "1"));
   }
 
   // Validate WAL configuration
@@ -852,8 +931,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must be ASCII"));
   }
   if (OutsideRange(replication.listen.port, 0, kMaxPortNumber)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.port must be between 0 and 65535"));
+    return utils::MakeUnexpected(RangeError("replication.listen.port", replication.listen.port, "0", "65535"));
   }
   // The handshake carries the password behind a 16-bit length.
   if (replication.password.size() > std::numeric_limits<uint16_t>::max()) {
@@ -861,23 +939,19 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.password exceeds 65535 bytes"));
   }
   if (OutsideRange(replication.timeout_ms, defaults::kReplicationTimeoutMinMs, defaults::kReplicationTimeoutMaxMs)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                                                  "replication.timeout_ms must be between " +
-                                                      std::to_string(defaults::kReplicationTimeoutMinMs) + " and " +
-                                                      std::to_string(defaults::kReplicationTimeoutMaxMs)));
+    return utils::MakeUnexpected(RangeError("replication.timeout_ms", replication.timeout_ms,
+                                            std::to_string(defaults::kReplicationTimeoutMinMs),
+                                            std::to_string(defaults::kReplicationTimeoutMaxMs)));
   }
   for (const auto& [value, name] : {std::pair{replication.wal_retain_mb, "replication.wal_retain_mb"},
                                     std::pair{replication.max_lag_mb, "replication.max_lag_mb"}}) {
     if (value > defaults::kReplicationMbMax) {
-      return utils::MakeUnexpected(utils::MakeError(
-          utils::ErrorCode::kConfigInvalidValue,
-          std::string(name) + " must be between 0 and " + std::to_string(defaults::kReplicationMbMax)));
+      return utils::MakeUnexpected(RangeError(name, value, "0", std::to_string(defaults::kReplicationMbMax)));
     }
   }
   if (replication.initial_role != "primary" && replication.initial_role != "replica") {
-    return utils::MakeUnexpected(utils::MakeError(
-        utils::ErrorCode::kConfigInvalidValue,
-        "replication.initial_role must be 'primary' or 'replica' (got: " + replication.initial_role + ")"));
+    return utils::MakeUnexpected(
+        EnumError("replication.initial_role", replication.initial_role, {"primary", "replica"}));
   }
   // The stream ships WAL records as they are, so a replica can only rebuild
   // what the log holds.
@@ -890,11 +964,44 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   // Validate memory guard configuration
   if (config.memory.limit_mb > defaults::kMemoryLimitMbMax) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
-                         "memory.limit_mb must be between 0 and " + std::to_string(defaults::kMemoryLimitMbMax)));
+        RangeError("memory.limit_mb", config.memory.limit_mb, "0", std::to_string(defaults::kMemoryLimitMbMax)));
   }
 
   return {};
+}
+
+std::optional<bool> ParseBooleanWord(std::string_view text) {
+  for (size_t index = 0; index < kBooleanWords.size(); ++index) {
+    const std::string_view word = kBooleanWords[index];
+    if (word.size() == text.size() && std::equal(word.begin(), word.end(), text.begin(), [](char lhs, char rhs) {
+          return lhs == std::tolower(static_cast<unsigned char>(rhs));
+        })) {
+      return index % 2 == 0;
+    }
+  }
+  return std::nullopt;
+}
+
+std::string InvalidEnumText(std::string_view name, std::string_view given,
+                            const std::vector<std::string_view>& allowed) {
+  std::string text = "Invalid " + std::string(name) + " value: " + std::string(given) + " (must be ";
+  for (size_t index = 0; index < allowed.size(); ++index) {
+    if (index > 0) {
+      text += index + 1 == allowed.size() ? " or " : ", ";
+    }
+    text += allowed[index];
+  }
+  return text + ")";
+}
+
+std::string InvalidBooleanText(std::string_view name, std::string_view given) {
+  return InvalidEnumText(name, given, std::vector<std::string_view>(kBooleanWords.begin(), kBooleanWords.end()));
+}
+
+std::string InvalidRangeText(std::string_view name, std::string_view given, std::string_view lo, std::string_view hi) {
+  std::string text = "Invalid " + std::string(name) + ": " + std::string(given) + " (must be " + std::string(lo);
+  text += hi.empty() ? std::string(" or greater") : " to " + std::string(hi);
+  return text + ")";
 }
 
 std::optional<bool> ParseBoolLiteral(std::string_view text) {

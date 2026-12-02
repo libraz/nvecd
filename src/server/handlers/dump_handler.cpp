@@ -6,6 +6,7 @@
 #include "server/handlers/dump_handler.h"
 
 #include <array>
+#include <cassert>
 #include <chrono>
 #include <ctime>
 #include <filesystem>
@@ -260,9 +261,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
 }
 
 utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, const std::string& filepath) {
-  if (filepath.empty()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument, "DUMP LOAD requires a filepath"));
-  }
+  assert(!filepath.empty() && "the parser and the HTTP body both require a filepath");
 
   // With a WAL the loaded file becomes the recovery base the WAL is truncated
   // against, so it must carry a name startup recovery scans for.
@@ -456,10 +455,7 @@ utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
 }
 
 utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& dump_dir, const std::string& filepath) {
-  if (filepath.empty()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInvalidArgument, "DUMP VERIFY requires a filepath"));
-  }
+  assert(!filepath.empty() && "the parser and the HTTP body both require a filepath");
 
   auto validated = utils::ValidateDumpPath(filepath, dump_dir);
   if (!validated) {
@@ -485,9 +481,7 @@ utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& d
 }
 
 utils::Expected<std::string, utils::Error> HandleDumpInfo(const std::string& dump_dir, const std::string& filepath) {
-  if (filepath.empty()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument, "DUMP INFO requires a filepath"));
-  }
+  assert(!filepath.empty() && "the parser and the HTTP body both require a filepath");
 
   auto validated = utils::ValidateDumpPath(filepath, dump_dir);
   if (!validated) {

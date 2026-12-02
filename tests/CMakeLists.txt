@@ -49,6 +49,14 @@ target_link_libraries(error_class_test
 )
 gtest_discover_tests(error_class_test)
 
+add_executable(quoted_value_test
+  utils/quoted_value_test.cpp
+)
+target_link_libraries(quoted_value_test
+  gtest_main
+)
+gtest_discover_tests(quoted_value_test)
+
 add_executable(network_utils_test
   utils/network_utils_test.cpp
 )

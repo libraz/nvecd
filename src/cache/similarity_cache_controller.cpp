@@ -6,6 +6,9 @@
 #include "cache/similarity_cache_controller.h"
 
 #include <cmath>
+#include <string>
+
+#include "utils/number_format.h"
 
 namespace nvecd::cache {
 
@@ -35,7 +38,9 @@ utils::Expected<void, utils::Error> SimilarityCacheController::SetEnabled(bool e
 utils::Expected<void, utils::Error> SimilarityCacheController::SetMinQueryCost(double min_query_cost_ms) {
   if (!std::isfinite(min_query_cost_ms) || min_query_cost_ms < 0.0) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInvalidArgument, "cache.min_query_cost_ms must be finite and >= 0"));
+        utils::MakeError(utils::ErrorCode::kInvalidArgument,
+                         "Invalid cache.min_query_cost_ms: " + utils::FormatShortestDouble(min_query_cost_ms) +
+                             " (must be 0 or greater)"));
   }
   std::scoped_lock lock(mutex_);
   cache_->SetMinQueryCost(min_query_cost_ms);
@@ -45,7 +50,8 @@ utils::Expected<void, utils::Error> SimilarityCacheController::SetMinQueryCost(d
 utils::Expected<void, utils::Error> SimilarityCacheController::SetTtl(int ttl_seconds) {
   if (ttl_seconds < 0) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInvalidArgument, "cache.ttl_seconds must be >= 0"));
+        utils::MakeError(utils::ErrorCode::kInvalidArgument,
+                         "Invalid cache.ttl_seconds: " + std::to_string(ttl_seconds) + " (must be 0 or greater)"));
   }
   std::scoped_lock lock(mutex_);
   cache_->SetTtl(ttl_seconds);

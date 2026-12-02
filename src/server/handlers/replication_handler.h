@@ -33,13 +33,14 @@ struct ReplicationHttpReply {
   nlohmann::json body;
 };
 
-/// Accept a host of 1 to 255 printable ASCII bytes; otherwise `invalid host`.
+/// Accept a host of 1 to 255 printable ASCII bytes; otherwise `Invalid host: <host> (must be ...)`.
 utils::Expected<void, utils::Error> ValidateReplicationHost(const std::string& host);
 
-/// Parse a decimal port as 64 bits, then accept 1..65535; otherwise `invalid port`.
+/// Parse a decimal port as 64 bits, then accept 1..65535; otherwise `Invalid port: <text> (must be 1 to 65535)`.
 utils::Expected<uint16_t, utils::Error> ParseReplicationPort(const std::string& text);
 
-/// Parse a decimal timeout as 64 bits, then accept 1..600000; otherwise `invalid timeout_ms`.
+/// Parse a decimal timeout as 64 bits, then accept 1..600000; otherwise `Invalid timeout_ms: <text> (must be 1 to
+/// 600000)`.
 utils::Expected<uint32_t, utils::Error> ParseReplicationTimeout(const std::string& text);
 
 /**

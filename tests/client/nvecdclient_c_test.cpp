@@ -782,13 +782,13 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   rec_options.has_exclude_seen = 1;
 
   NvecdSimResponse_C* rec_raw = nullptr;
-  const int rec_status = nvecdclient_rec(client.get(), "reader", 3, "events", &rec_options, &rec_raw);
+  const int rec_status = nvecdclient_rec(client.get(), "reader", 3, "fusion", &rec_options, &rec_raw);
   std::unique_ptr<NvecdSimResponse_C, decltype(&nvecdclient_free_sim_response)> rec_response(
       rec_raw, nvecdclient_free_sim_response);
   ASSERT_EQ(rec_status, 0) << nvecdclient_get_last_error(client.get());
   ASSERT_NE(rec_response, nullptr);
   ASSERT_EQ(rec_response->count, 2U);
-  EXPECT_STREQ(rec_response->mode, "events");
+  EXPECT_STREQ(rec_response->mode, "fusion");
   EXPECT_STREQ(rec_response->results[0].id, "item-a");
   EXPECT_FLOAT_EQ(rec_response->results[0].score, 0.9F);
   EXPECT_STREQ(rec_response->results[1].id, "item-b");
@@ -817,7 +817,7 @@ TEST(NvecdClientCFramingTest, RecTopItemdelRoundTripThroughTheCApi) {
   EXPECT_EQ(server.Commands(),
             (std::vector<std::string>{
                 "ITEMDEL obsolete-item\r\n",
-                "REC reader 3 mode=events adaptive=off filter=category:books min_score=0.125 "
+                "REC reader 3 mode=fusion adaptive=off filter=category:books min_score=0.125 "
                 "max_seeds=3 exclude_seen=off exclude=seen|blocked diversify=category:2 explain=on\r\n",
                 "TOP 1 filter=active:true exclude=hidden diversify=topic:1\r\n",
             }));

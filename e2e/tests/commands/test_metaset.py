@@ -2,6 +2,7 @@
 
 import pytest
 
+from lib.assertions import assert_error
 from lib.ids import unique_id
 
 
@@ -54,11 +55,45 @@ class TestMetaset:
         # The re-registered vector finds its metadata still in place.
         assert filtered_ids(nvecd, f"category:{tag}") == [dropped]
 
-    def test_metaset_requires_an_id_and_a_pair_list(self, nvecd):
-        resp = nvecd.tcp_command("METASET meta_a")
-        assert resp is not None
-        assert resp.startswith("ERROR"), resp
-        assert "METASET requires 2 arguments" in resp
+    def test_metaset_arity(self, nvecd):
+        arguments = "<id> [<key:value[,key:value...]>]"
+        assert_error(
+            nvecd.tcp_command("METASET"),
+            "SYNTAX",
+            f"METASET requires at least 1 argument: {arguments}",
+        )
+        assert_error(
+            nvecd.tcp_command("METASET meta_a k:v extra"),
+            "SYNTAX",
+            f"METASET takes at most 2 arguments: {arguments}",
+        )
+
+    def test_metaset_without_a_pair_clears_the_metadata(self, nvecd, new_item):
+        tag = unique_id("meta_clear")
+        item = new_item("meta_clear")
+        assert nvecd.vecset(item, [0.85, 0.15, 0.0]) == "OK VECSET"
+        assert nvecd.metaset(item, {"category": tag}) == "OK METASET"
+        assert filtered_ids(nvecd, f"category:{tag}") == [item]
+        assert nvecd.tcp_command(f"METASET {item}") == "OK METASET"
+        assert filtered_ids(nvecd, f"category:{tag}") == []
+
+    def test_metaset_refuses_a_repeated_key_and_an_empty_pair(self, nvecd):
+        assert_error(
+            nvecd.tcp_command("METASET meta_a k:1,k:2"), "SYNTAX", "Duplicate metadata key: k"
+        )
+        assert_error(
+            nvecd.tcp_command("METASET meta_a k:1,,j:2"),
+            "SYNTAX",
+            "metadata contains an empty pair",
+        )
+
+    def test_a_quoted_value_is_a_string_that_may_hold_spaces(self, nvecd):
+        assert nvecd.metaset("meta_c", 'zip:"007",title:"red shoes",n:7') == "OK METASET"
+        assert filtered_ids(nvecd, 'title:"red shoes"') == ["meta_c"]
+        assert filtered_ids(nvecd, 'zip:"007"') == ["meta_c"]
+        assert filtered_ids(nvecd, "zip:007") == []
+        assert filtered_ids(nvecd, 'n:"7"') == []
+        assert filtered_ids(nvecd, "n:7") == ["meta_c"]
 
     def test_metaset_rejects_a_malformed_pair(self, nvecd):
         resp = nvecd.metaset("meta_a", "categoryelectronics")

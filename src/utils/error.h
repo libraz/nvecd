@@ -65,7 +65,6 @@ enum class ErrorCode : std::uint16_t {
   kCommandUnknown = 3006,          ///< Unknown command
   kCommandInvalidTopK = 3007,      ///< Invalid top_k value
   kCommandInvalidVector = 3009,    ///< Invalid vector format
-  kCommandParseError = 3010,       ///< General command parsing error
 
   // ===== Vector/Similarity Errors (4000-4999) =====
   kVectorDimensionMismatch = 4000,  ///< Vector dimension mismatch
@@ -141,7 +140,7 @@ enum class ErrorCode : std::uint16_t {
 };
 
 /// Every ErrorCode enumerator, in declaration order.
-inline constexpr std::array<ErrorCode, 88> kAllErrorCodes = {
+inline constexpr std::array<ErrorCode, 87> kAllErrorCodes = {
     ErrorCode::kSuccess,
     ErrorCode::kInvalidArgument,
     ErrorCode::kNotImplemented,
@@ -167,7 +166,6 @@ inline constexpr std::array<ErrorCode, 88> kAllErrorCodes = {
     ErrorCode::kCommandUnknown,
     ErrorCode::kCommandInvalidTopK,
     ErrorCode::kCommandInvalidVector,
-    ErrorCode::kCommandParseError,
     ErrorCode::kVectorDimensionMismatch,
     ErrorCode::kVectorNotFound,
     ErrorCode::kVectorInvalidDimension,
@@ -294,8 +292,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Invalid top_k";
     case ErrorCode::kCommandInvalidVector:
       return "Invalid vector";
-    case ErrorCode::kCommandParseError:
-      return "Command parse error";
 
     // Vector/Similarity
     case ErrorCode::kVectorDimensionMismatch:

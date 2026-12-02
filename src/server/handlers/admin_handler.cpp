@@ -5,6 +5,7 @@
 
 #include "server/handlers/admin_handler.h"
 
+#include <cassert>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -128,10 +129,7 @@ utils::Expected<std::string, utils::Error> ResolveConfigPath(const std::string& 
 }  // namespace
 
 utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerContext& ctx, const std::string& filepath) {
-  if (filepath.empty()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInvalidArgument, "CONFIG VERIFY requires a filepath"));
-  }
+  assert(!filepath.empty() && "the parser requires the filepath argument");
 
   // A server started without a configuration file has no config directory; the
   // snapshot directory is then the operator-configured root, so the command is

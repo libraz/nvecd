@@ -215,19 +215,23 @@ class RuntimeVariableManager {
   void InitializeRuntimeValues();
 
   /**
-   * @brief Parse boolean value
+   * @brief Parse a boolean SET value: one of kBooleanWords, ASCII case-insensitive
    */
-  static utils::Expected<bool, utils::Error> ParseBool(const std::string& value);
+  static utils::Expected<bool, utils::Error> ParseBool(const std::string& name, const std::string& value);
 
   /**
-   * @brief Parse integer value
+   * @brief Parse an integer SET value in [low, high] (no upper bound without @p high)
+   *
+   * Text that is not an integer and an integer out of range get the same range text.
    */
-  static utils::Expected<int, utils::Error> ParseInt(const std::string& value);
+  static utils::Expected<int, utils::Error> ParseInt(const std::string& name, const std::string& value, int low,
+                                                     std::optional<int> high = std::nullopt);
 
   /**
-   * @brief Parse double value
+   * @brief Parse a finite double SET value of at least @p low, with the same range text for any failure
    */
-  static utils::Expected<double, utils::Error> ParseDouble(const std::string& value);
+  static utils::Expected<double, utils::Error> ParseDouble(const std::string& name, const std::string& value,
+                                                           double low);
 };
 
 }  // namespace nvecd::config

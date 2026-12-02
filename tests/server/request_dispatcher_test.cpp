@@ -382,7 +382,7 @@ TEST_F(RequestDispatcherTest, ReplicationCommandsReportNotEnabledWithoutAControl
     const std::string reply = Dispatch(request);
     EXPECT_EQ(reply.rfind("ERROR CONFLICT replication is not enabled", 0), 0U) << reply;
   }
-  EXPECT_EQ(Dispatch("REPLICATION FOLLOW db1 0\r\n").rfind("ERROR ARG invalid port", 0), 0U);
+  EXPECT_EQ(Dispatch("REPLICATION FOLLOW db1 0\r\n").rfind("ERROR ARG Invalid port: 0 (must be 1 to 65535)", 0), 0U);
 }
 
 TEST_F(RequestDispatcherTest, ReadsAndWritesAreRejectedWhileSnapshotLoadIsInProgress) {
@@ -1388,6 +1388,23 @@ TEST_F(RequestDispatcherTest, ReplayTypesLegacyMetasetTextWithTheMetasetGrammar)
   ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(legacy)).has_value());
   EXPECT_EQ(stats_.wal_replay_records_skipped.load(), 1U);
   EXPECT_EQ(std::get<int64_t>(metadata_store_->Get("item")->at("price")), 12);
+}
+
+TEST_F(RequestDispatcherTest, ReplayedLegacyMetasetKeepsTheOldRules) {
+  ASSERT_TRUE(vector_store_->SetVector("item", {1.0F, 0.0F}).has_value());
+  Command legacy;
+  legacy.type = CommandType::kMetaset;
+  legacy.id = "item";
+  // A quote is an ordinary byte, empty conditions are skipped and a repeated key keeps its last value.
+  legacy.filter_expr = R"x(k:"v",,j:1,j:2)x";
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(legacy)).has_value());
+
+  const auto stored = metadata_store_->Get("item");
+  ASSERT_TRUE(stored.has_value());
+  EXPECT_EQ(stored->size(), 2U);
+  EXPECT_EQ(std::get<std::string>(stored->at("k")), R"x("v")x");
+  EXPECT_EQ(std::get<int64_t>(stored->at("j")), 2);
+  EXPECT_EQ(stats_.wal_replay_records_skipped.load(), 0U);
 }
 
 TEST_F(RequestDispatcherTest, ReplayAppliesEveryLoggedEventWhateverTheDedupCacheHolds) {

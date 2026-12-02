@@ -34,7 +34,7 @@ struct FilterCondition {
   std::string field;                  ///< Metadata field name
   FilterOp op;                        ///< Comparison operator
   MetadataValue value;                ///< Value for Eq, Ne, Gt, Ge, Lt, Le
-  std::vector<MetadataValue> values;  ///< Values for In and NotIn operators
+  std::vector<MetadataValue> values;  ///< Values for In and NotIn; empty: In matches nothing, NotIn everything
 
   /**
    * @brief Check if a single metadata value matches this condition
@@ -54,6 +54,8 @@ struct FieldCap {
 
 /**
  * @brief AND-combined metadata filter (all conditions must match)
+ *
+ * Several conditions may name the same field; each one must hold.
  */
 struct MetadataFilter {
   std::vector<FilterCondition> conditions;

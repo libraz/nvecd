@@ -238,8 +238,9 @@ whose scores are dominated by a few outliers, such as raw co-occurrence sums on 
 catalogue with a handful of very popular items. A larger `top_k`, cut down by
 the caller, softens the window-edge step.
 
-`fusion_method=` is accepted and has no effect in `mode=events` and `mode=vectors`,
-where nothing is fused, as `adaptive=` is. `SIMV` and `TOP` reject it.
+`fusion_method=` applies to `mode=fusion` only. In `mode=events` and `mode=vectors`
+nothing is fused, so the option is refused as `fusion_method= applies only to mode=fusion`,
+as `adaptive=` is. `SIMV` and `TOP` reject it too.
 
 The fused scores of the two methods are both within 0–1 but are distributed
 differently, so a `min_score` cutoff tuned under one needs to be chosen again
@@ -293,7 +294,8 @@ SIM item42 10 mode=fusion adaptive=off
 The per-query value wins in both directions — `adaptive=off` disables it under a
 configuration that enables it, and `adaptive=on` enables it under one that does
 not. Omitting the option leaves the configured value in force. `adaptive=` is
-accepted on `SIM` regardless of mode but only affects fusion.
+accepted in `mode=fusion` only; in another mode it is refused as
+`adaptive= applies only to mode=fusion`.
 
 ## When one side has nothing
 

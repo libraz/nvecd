@@ -146,7 +146,7 @@ r  = 1 + 同じリストの中でその候補より厳密に大きいスコア�
 
 `linear` はスコアの差を使います。一方のソースで大きく先行する候補は、統合後も大きく先行します。生のスコアに意味があり、その開きが情報を持つときはこちらを選びます。`rrf` は順序だけを使うので、少数の外れ値がスコアを支配するソースに向いています。ごく一部のアイテムだけが極端に人気のあるカタログでの、生の共起の合計がその例です。`top_k` を大きく取って呼び出し側で切り詰めると、窓の端の段差がやわらぎます。
 
-`fusion_method=` は、何も統合しない `mode=events` と `mode=vectors` では受け付けられ、効果を持ちません。`adaptive=` と同じ扱いです。`SIMV` と `TOP` は拒否します。
+`fusion_method=` が効くのは `mode=fusion` だけです。何も統合しない `mode=events` と `mode=vectors` では `fusion_method= applies only to mode=fusion` で拒否されます。`adaptive=` も同じです。`SIMV` と `TOP` も拒否します。
 
 2 つの方式の統合スコアはどちらも 0 から 1 に収まりますが、分布が違います。一方で調整した `min_score` の下限は、もう一方では選び直す必要があります。`explain=on` では、`event_score` と `vector_score` は統合に入った値、`event_score_normalized` と `vector_score_normalized` は `rr` の値で、スコアは引き続き `event_weight × event_score_normalized + vector_weight × vector_score_normalized` です。順位は `61 / rr − 60` で求まり、小数 4 桁から正確に戻せるのはおよそ 700 位までです。
 
@@ -175,7 +175,7 @@ SIM item42 10 mode=fusion adaptive=on
 SIM item42 10 mode=fusion adaptive=off
 ```
 
-クエリ単位の値は双方向に優先します。有効な設定のもとでも `adaptive=off` で無効になり、無効な設定のもとでも `adaptive=on` で有効になります。オプションを省けば設定値がそのまま効きます。`adaptive=` はモードにかかわらず `SIM` で受け付けますが、効果があるのは統合検索だけです。
+クエリ単位の値は双方向に優先します。有効な設定のもとでも `adaptive=off` で無効になり、無効な設定のもとでも `adaptive=on` で有効になります。オプションを省けば設定値がそのまま効きます。`adaptive=` を受け付けるのは `mode=fusion` だけで、ほかのモードでは `adaptive= applies only to mode=fusion` で拒否されます。
 
 ## 片側に返すものがないとき
 

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -315,15 +316,41 @@ utils::Expected<Config, utils::Error> LoadConfig(const std::string& path);
 utils::Expected<void, utils::Error> ValidateConfig(const Config& config);
 
 /**
- * @brief Read a boolean word: true/false, yes/no or on/off
+ * @brief Read a YAML boolean scalar: true/false, yes/no or on/off
  *
  * Each word is accepted in lower, Capitalised or UPPER case, the YAML 1.1
- * spellings yaml-cpp reads as bool. This is the one alias table for both the
- * config file and runtime SET.
+ * spellings yaml-cpp reads as bool. Only the config file's scalar typing uses
+ * it; a bare 1 or 0 in YAML stays an integer.
  *
  * @param text Scalar text
  * @return The boolean, or std::nullopt when @p text is not a boolean word
  */
 std::optional<bool> ParseBoolLiteral(std::string_view text);
+
+/// The boolean spellings every TCP option and SET accept, true and false alternating.
+inline constexpr std::array<std::string_view, 8> kBooleanWords = {"true", "false", "on", "off", "yes", "no", "1", "0"};
+
+/**
+ * @brief Read a boolean option or SET value: one of kBooleanWords, ASCII case-insensitive
+ *
+ * @return The boolean, or std::nullopt for any other spelling
+ */
+std::optional<bool> ParseBooleanWord(std::string_view text);
+
+/// "Invalid <name> value: <given> (must be a, b or c)": a value outside a closed set.
+std::string InvalidEnumText(std::string_view name, std::string_view given,
+                            const std::vector<std::string_view>& allowed);
+
+/// InvalidEnumText over kBooleanWords.
+std::string InvalidBooleanText(std::string_view name, std::string_view given);
+
+/**
+ * @brief "Invalid <name>: <given> (must be <lo> to <hi>)": a value outside a numeric range
+ *
+ * With @p hi empty the bound reads "(must be <lo> or greater)". A value that
+ * is not a number at all gets the same text.
+ */
+std::string InvalidRangeText(std::string_view name, std::string_view given, std::string_view lo,
+                             std::string_view hi = {});
 
 }  // namespace nvecd::config

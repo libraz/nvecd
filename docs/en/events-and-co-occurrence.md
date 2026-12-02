@@ -239,8 +239,9 @@ with ties broken by ascending item ID, and the `top_k` boundary is drawn on the
 same float.
 
 `events_norm=none`, the default, returns the raw sums. The option is accepted on
-`SIM` and `REC` and has no effect in `mode=vectors`, as `adaptive=` is. `SIMV`
-and `TOP` reject it. In `mode=fusion` it changes the event list before the
+`SIM` and `REC` and is refused in `mode=vectors` as
+`events_norm= applies only to mode=events or mode=fusion`. `SIMV` and `TOP`
+reject it. In `mode=fusion` it changes the event list before the
 fusion step, so it applies under both fusion methods.
 
 A hub `H` that appears in 50 contexts and shares 3 of them with `item42`, against

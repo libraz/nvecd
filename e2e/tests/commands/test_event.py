@@ -24,7 +24,7 @@ class TestEvent:
 
     def test_event_invalid_score(self, nvecd):
         resp = nvecd.tcp_command("EVENT ctx1 ADD item1 notanumber")
-        assert_error(resp, "ARG", "Failed to parse integer: notanumber")
+        assert_error(resp, "ARG", "Invalid integer: notanumber")
 
     def test_event_missing_args(self, nvecd):
         assert_error(nvecd.tcp_command("EVENT ctx1 ADD"), "SYNTAX", _ARITY)

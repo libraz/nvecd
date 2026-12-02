@@ -36,6 +36,7 @@
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
 #include "utils/error.h"
+#include "utils/quoted_value.h"
 #include "utils/response_words.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
@@ -61,12 +62,12 @@ bool IsSnapshotProtectedCommand(CommandType type) {
 }
 
 /// Types the pairs of a legacy METASET record that carries them as text, with
-/// the parser TCP uses.
+/// the grammar it was written under: no quoting, empty pairs skipped, last value wins.
 utils::Expected<void, utils::Error> ResolveLegacyMetaset(Command& cmd) {
   if (cmd.type != CommandType::kMetaset || cmd.metadata.has_value()) {
     return {};
   }
-  auto metadata = ParseMetadataPairs(cmd.filter_expr);
+  auto metadata = ParseMetadataPairs(cmd.filter_expr, utils::QuoteRule::kLiteral);
   if (!metadata) {
     return utils::MakeUnexpected(metadata.error());
   }
@@ -1065,7 +1066,13 @@ std::string FormatExplainBlock(const std::vector<std::pair<std::string, float>>&
     if (!row.seeds.empty()) {
       oss << " seeds=";
       for (size_t seed = 0; seed < row.seeds.size(); ++seed) {
-        oss << (seed == 0 ? "" : "|") << row.seeds[seed];
+        const auto& id = row.seeds[seed];
+        oss << (seed == 0 ? "" : "|");
+        if (utils::NeedsQuoting(id)) {
+          oss << utils::QuoteValue(id);
+        } else {
+          oss << id;
+        }
       }
     }
     oss << "\r\n";

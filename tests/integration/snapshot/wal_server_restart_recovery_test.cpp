@@ -25,7 +25,9 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/command_parser.h"
 #include "server/nvecd_server.h"
+#include "server/wal_codec.h"
 #include "storage/snapshot_format_v1.h"
 #include "storage/wal.h"
 #include "vectors/vector_store.h"
@@ -330,6 +332,43 @@ TEST(WalServerRestartRecovery, LoggedVecdelOfAbsentVectorRecoversWithoutAGapRepo
   EXPECT_NE(recovered[0].find("vector_count: 0"), std::string::npos) << recovered[0];
   EXPECT_EQ(recovered[1], "OK RESULTS 0\r\nEND\r\n");
   EXPECT_EQ(recovered[2], "OK VECDEL\r\n");
+
+  fs::remove_all(root);
+}
+
+TEST(WalServerRestartRecovery, LegacyMetasetRecordReplaysUnderTheOldRules) {
+  const auto root = MakeRoot("nvecd_wal_legacy_metaset");
+  const auto config = MakeConfig((root / "snapshots").string(), (root / "wal").string());
+
+  auto first = RunLifetime(config, {"VECSET item 1 0"});
+  ASSERT_EQ(first.size(), 1U);
+  ASSERT_EQ(first[0], "OK VECSET\r\n");
+
+  {
+    // A record written before METASET carried typed pairs: the text stays in filter_expr.
+    storage::WriteAheadLog wal;
+    storage::WriteAheadLog::Config wal_config;
+    wal_config.directory = (root / "wal").string();
+    ASSERT_TRUE(wal.Open(wal_config).has_value());
+    Command legacy;
+    legacy.type = CommandType::kMetaset;
+    legacy.id = "item";
+    legacy.filter_expr = R"x(k:"v",,j:1,j:2)x";
+    const auto payload = EncodeCommand(legacy);
+    ASSERT_TRUE(wal.Append(WalOpForCommand(legacy), payload.data(), static_cast<uint32_t>(payload.size())).has_value());
+    wal.Close();
+  }
+
+  // A quote is an ordinary byte, so the value kept its quote bytes; the empty condition is skipped and the
+  // repeated key keeps its last value.
+  auto recovered = RunLifetime(config, {"INFO", R"x(SIMV 10 filter=k:"\"v\"" 1 0)x", "SIMV 10 filter=j:2 1 0",
+                                        "SIMV 10 filter=j:1 1 0", R"x(SIMV 10 filter=k:v 1 0)x"});
+  ASSERT_EQ(recovered.size(), 5U) << "restart over a legacy METASET record failed";
+  EXPECT_NE(recovered[0].find("wal_replay_records_skipped: 0"), std::string::npos) << recovered[0];
+  EXPECT_EQ(recovered[1].rfind("OK RESULTS 1\r\nitem ", 0), 0U) << recovered[1];
+  EXPECT_EQ(recovered[2].rfind("OK RESULTS 1\r\nitem ", 0), 0U) << recovered[2];
+  EXPECT_EQ(recovered[3], "OK RESULTS 0\r\nEND\r\n");
+  EXPECT_EQ(recovered[4], "OK RESULTS 0\r\nEND\r\n");
 
   fs::remove_all(root);
 }

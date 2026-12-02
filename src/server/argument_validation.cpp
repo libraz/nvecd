@@ -14,9 +14,12 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include "config/config.h"
 #include "events/id_validation.h"
+#include "utils/quoted_value.h"
 
 namespace nvecd::server {
 
@@ -59,15 +62,6 @@ size_t ScanDecimalLiteral(std::string_view text) {
   return pos;
 }
 
-bool IsNonFiniteSpelling(std::string_view text) {
-  const size_t start = ScanSign(text, 0);
-  std::string lowered;
-  for (size_t i = start; i < text.size(); ++i) {
-    lowered.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(text[i]))));
-  }
-  return lowered == "nan" || lowered == "inf" || lowered == "infinity";
-}
-
 /// True for "+-5" and "++5": a leading '+' is followed by at most the digits.
 bool HasSecondSign(std::string_view text) {
   return text.size() >= 2 && text[0] == '+' && (text[1] == '+' || text[1] == '-');
@@ -80,11 +74,7 @@ utils::Expected<int64_t, utils::Error> ParseSaturatedInteger(std::string_view te
   const char* last = text.data() + text.size();
   int64_t value = 0;
   const auto [ptr, ec] = std::from_chars(first, last, value);
-  if (ptr == first || HasSecondSign(text)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Failed to parse integer: " + std::string(text)));
-  }
-  if (ptr != last) {
+  if (ptr == first || ptr != last || HasSecondSign(text)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid integer: " + std::string(text)));
   }
@@ -157,15 +147,11 @@ utils::Expected<void, utils::Error> ValidateContextId(const std::string& ctx) {
 }
 
 utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::string_view text) {
-  if (text == "on") {
-    return true;
-  }
-  if (text == "off") {
-    return false;
+  if (const auto flag = config::ParseBooleanWord(text)) {
+    return *flag;
   }
   return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                       "Invalid " + std::string(name) + " value: " + std::string(text) + " (must be on or off)"));
+      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, config::InvalidBooleanText(name, text)));
 }
 
 utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const std::vector<std::string>& ids) {
@@ -180,7 +166,7 @@ utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const
   for (const auto& id : ids) {
     if (id.empty()) {
       return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "exclude contains an empty ID"));
+          utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "exclude contains an empty ID"));
     }
     if (auto id_check = ValidateItemId(id); !id_check) {
       return utils::MakeUnexpected(id_check.error());
@@ -195,14 +181,14 @@ utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const
 utils::Expected<std::vector<std::string>, utils::Error> ParseExcludeList(std::string_view text) {
   std::vector<std::string> ids;
   if (!text.empty()) {
-    size_t start = 0;
-    while (true) {
-      const size_t end = text.find('|', start);
-      ids.emplace_back(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
-      if (end == std::string_view::npos) {
-        break;
+    const auto elements = utils::SplitQuotedList(text, "|");
+    ids.reserve(elements.size());
+    for (const std::string_view element : elements) {
+      auto id = utils::ReadElement(element);
+      if (!id) {
+        return utils::MakeUnexpected(id.error());
       }
-      start = end + 1;
+      ids.push_back(std::move(id->text));
     }
   }
   return ValidateExcludeIds(ids);
@@ -355,11 +341,6 @@ utils::Expected<float, utils::Error> NarrowToFiniteFloat(double value, std::stri
 }
 
 utils::Expected<float, utils::Error> ParseFloatToken(std::string_view text) {
-  const size_t literal_length = ScanDecimalLiteral(text);
-  if (literal_length == 0 && !IsNonFiniteSpelling(text)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Failed to parse float: " + std::string(text)));
-  }
   const auto invalid = [text]() {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid float: " + std::string(text)));
@@ -373,6 +354,26 @@ utils::Expected<float, utils::Error> ParseFloatToken(std::string_view text) {
     return invalid();
   }
   return *narrowed;
+}
+
+utils::Expected<void, utils::Error> ValidateOptionEffect(std::string_view effective_mode, bool adaptive_given,
+                                                         bool events_norm_given, bool fusion_method_given,
+                                                         OptionSurface surface) {
+  const bool tcp = surface == OptionSurface::kTcp;
+  const auto no_effect = [](const char* text) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError, text));
+  };
+  if (adaptive_given && effective_mode != kSearchModeFusion) {
+    return no_effect(tcp ? "adaptive= applies only to mode=fusion" : "adaptive applies only to mode fusion");
+  }
+  if (events_norm_given && effective_mode == kSearchModeVectors) {
+    return no_effect(tcp ? "events_norm= applies only to mode=events or mode=fusion"
+                         : "events_norm applies only to mode events or mode fusion");
+  }
+  if (fusion_method_given && effective_mode != kSearchModeFusion) {
+    return no_effect(tcp ? "fusion_method= applies only to mode=fusion" : "fusion_method applies only to mode fusion");
+  }
+  return {};
 }
 
 utils::Expected<std::string, utils::Error> ParseEventsNorm(std::string_view text) {

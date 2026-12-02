@@ -45,6 +45,8 @@ A request is one line terminated by `\n` or `\r\n`. A command cannot span lines:
 
 A response is a sequence of CRLF-terminated lines with exactly one trailing CRLF. Handler bodies that build their text with bare `\n` are normalised before the bytes leave the socket, so a client may split on `\r\n` unconditionally.
 
+Option names, boolean spellings and enum values (`mode=`, `fusion_method=`, `events_norm=`) are ASCII case-insensitive, so `MODE=EVENTS` and `explain=On` are accepted. Item IDs, context IDs, metadata keys and values, and filter fields and values are case-sensitive. An error text echoes a rejected value as the client spelled it: `MODE=Vectorz` is answered `Invalid mode value: Vectorz (must be events, vectors or fusion)`. See [Quoting](#quoting) for the three places a value may be double-quoted.
+
 A request longer than `performance.max_query_length` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
 
 A response is framed by its first line alone. A reply whose first line is listed below continues up to the first line that is exactly `END`; a line that only begins with `END`, such as the result row `END 0.5` for an item named `END`, does not end it.
@@ -198,13 +200,19 @@ OK VECDEL
 ### `METASET`
 
 ```text
-METASET <id> <key:value[,key:value...]>
+METASET <id> [<key:value[,key:value...]>]
 ```
 
-Replaces the metadata map of `<id>`. The item needs no vector: an item known only from events can carry metadata, and `filter=` and `diversify=` then apply to it on every search mode. The pairs are one whitespace-free token of `key:value` or `key=value` entries separated by `,`; each becomes one metadata entry. A comparison operator, an `in(...)` or `nin(...)` value or an empty list is rejected rather than reduced to a stored value. Values are typed by their spelling: `true`/`false` become booleans, a bare integer becomes an integer, a finite decimal literal (optional sign, digits, optional fraction and exponent) becomes a double — including an integer too large for 64 bits — and anything else, `nan`, `inf` and hex spellings included, stays a string.
+Replaces the metadata map of `<id>`. The item needs no vector: an item known only from events can carry metadata, and `filter=` and `diversify=` then apply to it on every search mode. The pairs are one token of `key:value` or `key=value` entries separated by `,`; each becomes one metadata entry. The token holds no space unless a value is [quoted](#quoting). A comparison operator or an `in(...)` or `nin(...)` value is rejected rather than reduced to a stored value. An empty entry, as in `k:1,,j:2`, is `metadata contains an empty pair`, and a key given twice in one command is `Duplicate metadata key: <key>`. `METASET <id>` with no pair token clears the item's metadata: the map is replaced with the empty set. Values are typed by their spelling: lower-case `true`/`false` become booleans, a bare integer becomes an integer, a finite decimal literal (optional sign, digits, optional fraction and exponent) becomes a double — including an integer too large for 64 bits — and anything else, `nan`, `inf` and hex spellings included, stays a string. A quoted value is always a string.
 
 ```text
 > METASET item1 category:books,price:12,active:true
+OK METASET
+
+> METASET item1 zip:"007",title:"red shoes"
+OK METASET
+
+> METASET item1
 OK METASET
 
 > METASET removed category:books
@@ -308,20 +316,30 @@ Searches for items similar to `<id>`. `top_k` is a positive integer and must not
 | Option | Values | Default |
 |---|---|---|
 | `mode=` | `events`, `vectors`, `fusion` | `fusion` |
-| `adaptive=` | `on`, `off` | server's `similarity.adaptive_fusion` |
+| `adaptive=` | a boolean spelling | server's `similarity.adaptive_fusion` |
 | `filter=` | a filter expression (see below) | no filter |
 | `min_score=` | any finite float | no cut |
 | `exclude=` | item IDs separated by `\|` | nothing excluded |
 | `diversify=` | `<field>:<n>` | no cap |
-| `explain=` | `on`, `off` | `off` |
+| `explain=` | a boolean spelling | `off` |
 | `events_norm=` | `none`, `popularity` | `none` |
 | `fusion_method=` | `linear`, `rrf` | `linear` |
 
-When an option appears more than once, the last occurrence wins.
+A boolean option takes any of `true`, `false`, `on`, `off`, `yes`, `no`, `1` and `0`, in any ASCII case; anything else is `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)`. An option given more than once is `Duplicate SIM option: <name>`, with the name in lower case, such as `Duplicate SIM option: exclude`; `SIMV`, `REC` and `TOP` name themselves the same way.
 
-`adaptive=` applies to fusion mode only. `min_score=` is applied after the search, so it trims the result set rather than widening it. Without it no row is cut, so rows with a negative score are returned; `min_score=0` keeps rows with a score of 0 or more.
+`min_score=` is applied after the search, so it trims the result set rather than widening it. Without it no row is cut, so rows with a negative score are returned; `min_score=0` keeps rows with a score of 0 or more.
 
-`events_norm=popularity` divides each co-occurrence score by the popularity of the two items it joins before candidates are ranked, so an item that co-occurs with everything no longer outranks a specific neighbour by volume alone; [Events and co-occurrence](./events-and-co-occurrence.md) gives the formula. It changes the `events` mode and the events side of `fusion`, and has no effect under `mode=vectors`. `fusion_method=rrf` blends the two lists by rank instead of by normalized score, as described in [Fusion](./fusion.md), and changes `mode=fusion` only. A value with no effect in the request's mode is still accepted. `SIMV` and `TOP` refuse both options as `Invalid SIMV option: <t>` and `Invalid TOP option: <t>`, and `SIM` refuses `explore=` as `Invalid SIM option: <t>`.
+`events_norm=popularity` divides each co-occurrence score by the popularity of the two items it joins before candidates are ranked, so an item that co-occurs with everything no longer outranks a specific neighbour by volume alone; [Events and co-occurrence](./events-and-co-occurrence.md) gives the formula. It changes the `events` mode and the events side of `fusion`. `fusion_method=rrf` blends the two lists by rank instead of by normalized score, as described in [Fusion](./fusion.md), and changes `mode=fusion` only.
+
+An option the request's effective mode ignores is a syntax error, checked against the mode the search runs in, so an omitted `mode=` is `fusion`. The first failing option is reported, in the order `adaptive=`, `events_norm=`, `fusion_method=`:
+
+| Option given | Refused when the effective mode is | Text |
+|---|---|---|
+| `adaptive=` | `events` or `vectors` | `adaptive= applies only to mode=fusion` |
+| `events_norm=` | `vectors` | `events_norm= applies only to mode=events or mode=fusion` |
+| `fusion_method=` | `events` or `vectors` | `fusion_method= applies only to mode=fusion` |
+
+`mode=events events_norm=popularity` and `mode=fusion fusion_method=rrf` are valid; `mode=events fusion_method=rrf` and `mode=vectors adaptive=on` are not. `SIMV` and `TOP` refuse both options as `Invalid SIMV option: <t>` and `Invalid TOP option: <t>`, and `SIM` refuses `explore=` as `Invalid SIM option: <t>`.
 
 ```text
 > SIM item1 5 mode=vectors
@@ -347,6 +365,12 @@ Any other unknown token is a syntax error:
 ```text
 > SIM item1 5 bogus=1
 ERROR SYNTAX Invalid SIM option: bogus=1
+
+> SIM item1 5 mode=events fusion_method=rrf
+ERROR SYNTAX fusion_method= applies only to mode=fusion
+
+> SIM item1 5 exclude=a exclude=b
+ERROR SYNTAX Duplicate SIM option: exclude
 ```
 
 An ID with no vector and no co-occurrence neighbours, including one nvecd has never seen or one that was deleted, answers `OK RESULTS 0` in every mode instead of an error:
@@ -404,12 +428,12 @@ REC <ctx> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>]
                   [events_norm=none|popularity] [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
 ```
 
-Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`, plus the `# EXPLORE` block when the request carries `explore=`. `mode=`, `adaptive=`, `filter=`, `min_score=`, `events_norm=` and `fusion_method=` behave as they do on `SIM`; the options only `REC` takes are:
+Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`, plus the `# EXPLORE` block when the request carries `explore=`. `mode=`, `adaptive=`, `filter=`, `min_score=`, `events_norm=` and `fusion_method=` behave as they do on `SIM`, including the refusal of an option the effective mode ignores; the options only `REC` takes are:
 
 | Option | Values | Default |
 |---|---|---|
 | `max_seeds=` | integer from 1 to 10000 | every seed |
-| `exclude_seen=` | `on`, `off` | `on` |
+| `exclude_seen=` | a boolean spelling | `on` |
 | `explore=` | `<ratio>:<max_popularity>` | no exploration rows |
 
 The seeds are chosen from the context's states:
@@ -487,7 +511,7 @@ Popularity decays with the co-occurrence graph: each decay pass multiplies every
 
 ### `exclude=`
 
-`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. An empty list, `exclude=` with nothing after the equals sign, excludes nothing and is answered like a request without the option. An entry may not be empty, and the list holds at most 10000 IDs, counted before duplicates are collapsed. An ID containing `|` cannot be written here; the HTTP surface takes the list as a JSON array and has no such limit. The request as a whole is still bounded by `performance.max_query_length`, so very long IDs reach that limit before the count.
+`SIM`, `SIMV`, `REC` and `TOP` take `exclude=<id>|<id>|...`, a list of item IDs that must not appear in the results. Exclusion happens while candidates are collected, not after the top `k` are chosen, so the result still holds `top_k` rows unless the candidates run out. Duplicates are collapsed. An empty list, `exclude=` with nothing after the equals sign, excludes nothing and is answered like a request without the option. An entry may not be empty: `a||b`, a leading `|` and a trailing `|` are `exclude contains an empty ID`, and so is `exclude=""`. The list holds at most 10000 IDs, counted before duplicates are collapsed. An ID containing `|`, a space or `"` is written [quoted](#quoting), as in `exclude="a|b"|c`, which excludes the two IDs `a|b` and `c`. The HTTP surface takes the list as a JSON array and has no count limit. The request as a whole is still bounded by `performance.max_query_length`, so very long IDs reach that limit before the count.
 
 A `SIM` or `SIMV` with a non-empty `exclude=` neither reads nor fills the query cache.
 
@@ -521,7 +545,7 @@ The block has one line per result row, in the same order:
 - The weights are the effective ones after adaptive weighting.
 - On `REC`, `seeds=` lists the seeds that contributed to the events score, largest contribution first, ties by ascending ID. The line omits it when the events side contributed nothing.
 - A seed is listed even when it fails the filter, because the filter applies to candidates, not to the seeds.
-- An ID containing `|` cannot be told apart from the separator in `seeds=`; the HTTP form returns an array.
+- `seeds=` joins the seed IDs with `|`. An ID that contains `|`, `"`, `\` or `,`, or is empty, is written quoted with the escapes of [Quoting](#quoting), so the list can always be split again; the HTTP form returns an array.
 
 A row that `min_score=` drops leaves the block as well. An `explain=on` request neither reads nor fills the query cache. `SIMV` and `TOP` refuse the option.
 
@@ -551,7 +575,7 @@ A client that does not parse the block still finds the end of the reply at `END`
 
 ### The `filter=` grammar
 
-A filter expression is a comma-separated list of conditions, all of which must match. Each condition is `<field><operator><value>`. Over TCP the whole expression is one space-delimited token, so it cannot contain a space; the HTTP `filter` string keeps any whitespace as part of the field or value. The field must not be empty and the value must not be empty. Values are typed the same way `METASET` types them.
+A filter expression is a comma-separated list of conditions, all of which must match. Each condition is `<field><operator><value>`. Over TCP the whole expression is one space-delimited token, so it cannot contain a space; the HTTP `filter` string keeps any whitespace as part of the field or value. The field must not be empty and the value must not be empty. Values are typed the same way `METASET` types them, and a [quoted](#quoting) value is always a string. An empty condition, as in `a:1,,b:2` or a leading or trailing `,`, is `filter contains an empty condition`; `filter=` with nothing after the equals sign is no filter.
 
 | Operator | Meaning | Example |
 |---|---|---|
@@ -565,7 +589,7 @@ A filter expression is a comma-separated list of conditions, all of which must m
 | `in(a\|b\|c)` | member of the list | `filter=category=in(books\|music)` |
 | `nin(a\|b\|c)` | not a member of the list | `filter=category=nin(books\|music)` |
 
-`in(...)` and `nin(...)` are written as a value after `=` or `:`, with `|` separating members; an empty member makes the whole expression invalid. `nin(...)` is the conjunction of `!=` against each member. Conditions combine with `,` as a conjunction, and there is no disjunction between conditions and no grouping — `in(...)` is the way to express a set.
+`in(...)` and `nin(...)` are written as a value after `=` or `:`, with `|` separating members; an empty member, as in `in(a||b)` or a list with no member such as `in()`, is `in() contains an empty value`, and `in("")` is the one member that is the empty string. `nin(...)` is the conjunction of `!=` against each member. Conditions combine with `,` as a conjunction, and there is no disjunction between conditions and no grouping — `in(...)` is the way to express a set.
 
 ```text
 > SIM item1 5 mode=vectors filter=active:true,price>10
@@ -574,10 +598,31 @@ item2 0.9940
 END
 
 > SIM item1 5 mode=vectors filter=bogus
-ERROR SYNTAX Invalid filter condition: 'bogus'
+ERROR ARG Invalid filter condition: bogus
 ```
 
 An item with no metadata is evaluated as an empty metadata map: it fails every condition except `!=` and `nin(...)`, which treat an absent field as different from every value. Unless the filter is made only of those two, it therefore narrows results to items that have been through `METASET` or the HTTP `/metaset` and `/vecset` routes.
+
+### Quoting
+
+A value may be double-quoted in three places: the pair token of `METASET`, the value of `filter=` and the value of `exclude=`. Quoting lets a value carry a space, `,`, `|`, `(`, `)` or `"`, which the unquoted grammar reserves. Everywhere else a `"` is an ordinary byte, so a positional ID such as `sku:"42"` is plain bytes with the quotes in it, and `mode="events"` is `Invalid mode value: "events" (must be events, vectors or fusion)`.
+
+```text
+> METASET item1 zip:"007",title:"red shoes"
+OK METASET
+
+> SIM item1 5 filter=title="red shoes" exclude="a|b"|c
+OK RESULTS 0
+END
+```
+
+- A `"` opens a quote when it is the first byte of the value or follows one of `:`, `=`, `|`, `,` and `(`. Any other `"` is an ordinary byte.
+- Inside a quote a space does not end the token, and `,`, `|` and `(` carry no meaning. The escapes are `\"` and `\\`; the next unescaped `"` closes the quote. Any other backslash sequence is `Invalid escape in quoted value`.
+- After the closing quote the token ends or continues with `,`, `|` or `)`. Anything else is `Unexpected text after quoted value`, and a line that ends inside a quote is `Unterminated quoted value`.
+- A quoted value may be a `METASET` value, a `filter=` value (including each member of `in(...)` and `nin(...)`) or an `exclude=` entry. A quote at a `METASET` key or a `filter=` field is `Quoted value is not allowed here`: keys cannot be quoted.
+- A quoted value is always a string: `zip:"007"` stores the string `007`, and `price="10"` matches the string `10` and not the integer 10. `""` is the empty string, which `in("")` accepts as a member, while `exclude=""` is an empty ID and is refused as `exclude contains an empty ID`.
+
+The text a client sends is the quoted form; the stored value is the unquoted one. `# EXPLAIN` writes a `seeds=` ID with the same escapes.
 
 ## Administrative commands
 
@@ -739,7 +784,7 @@ ttl_seconds: 3600
 END
 ```
 
-`CONFIG VERIFY` loads and validates a configuration file without applying it. The path is resolved inside the directory the running configuration file came from — or, for a server started without one, inside the snapshot directory. Every path that resolves outside that root, does not exist, or cannot be opened is refused with one message, so the command answers no questions about the surrounding filesystem.
+`CONFIG VERIFY` loads and validates a configuration file without applying it; with no argument it is `CONFIG VERIFY requires 1 argument: <filepath>`. The path is resolved inside the directory the running configuration file came from — or, for a server started without one, inside the snapshot directory. Every path that resolves outside that root, does not exist, or cannot be opened is refused with one message, so the command answers no questions about the surrounding filesystem.
 
 ```text
 > CONFIG VERIFY /etc/passwd
@@ -756,7 +801,7 @@ DUMP INFO <filepath>
 DUMP STATUS
 ```
 
-Every filepath is resolved inside `snapshot.dir`; a path that escapes it is refused with `ERROR ARG Invalid filepath: path traversal detected`. Only `DUMP SAVE` may omit its filepath — it then writes `snapshot.default_filename`, which goes through the same validation. `LOAD`, `VERIFY` and `INFO` each reject an empty filepath with their own message.
+Every filepath is resolved inside `snapshot.dir`; a path that escapes it is refused with `ERROR ARG Invalid filepath: path traversal detected`. Only `DUMP SAVE` may omit its filepath — it then writes `snapshot.default_filename`, which goes through the same validation. `LOAD`, `VERIFY` and `INFO` without a filepath are refused as `DUMP <S> requires 1 argument: <filepath>`.
 
 `DUMP LOAD`, `DUMP VERIFY` and `DUMP INFO` wrap whatever went wrong underneath into one message naming the resolved path, so a missing file and a corrupt file are told apart by the reason rather than by the message shape.
 
@@ -840,7 +885,7 @@ Controls this node's role in a primary and replica set. [replication.md](./repli
 | `PROMOTE [FORCE]` | `OK PROMOTE history=<id> first_seq=<n>`; the replica becomes a primary on a new history |
 | `HANDOVER <host> <port> <timeout_ms>` | `OK HANDOVER final_seq=<n> primary=<host>:<port>`, with ` follow=version-blocked` appended when this node cannot follow the new primary's version |
 
-`<host>` is 1 to 255 printable ASCII bytes without spaces, `<port>` a decimal from 1 to 65535, and `<timeout_ms>` a decimal from 1 to 600000; these are checked before anything else. `DISCARD` and `FORCE` are case-insensitive. `STATUS` is a read command; the other three are admin commands.
+`<host>` is 1 to 255 printable ASCII bytes without spaces, `<port>` a decimal from 1 to 65535, and `<timeout_ms>` a decimal from 1 to 600000; these are checked before anything else and are refused as `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`, `Invalid port: <v> (must be 1 to 65535)` and `Invalid timeout_ms: <v> (must be 1 to 600000)`. A word other than `DISCARD` or `FORCE` where one belongs is `Invalid REPLICATION FOLLOW option: <t>` or `Invalid REPLICATION PROMOTE option: <t>`, and an extra argument is refused by the subcommand's own arity text. `DISCARD` and `FORCE` are case-insensitive. `STATUS` is a read command; the other three are admin commands.
 
 A node without `wal.enabled` and `wal.include_vectors` answers every subcommand with `ERROR CONFLICT replication is not enabled`. A second role change while one is running is refused with `ERROR CONFLICT role change in progress`. The other refusals are listed under [Error responses](#error-responses).
 
@@ -959,7 +1004,7 @@ ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
 ERROR NOTFOUND Unknown variable: nosuch
 ```
 
-Boolean values accept `true`/`false`, `on`/`off` and `yes`/`no` in lower, Capitalised or UPPER case, plus `1`/`0`, and are stored canonically as `true` or `false`.
+Boolean values accept `true`/`false`, `on`/`off`, `yes`/`no` and `1`/`0`, in any ASCII case, and are stored canonically as `true` or `false`; anything else is refused with the boolean text listed under [Error responses](#error-responses). An integer variable takes decimal digits within its range, and a value that is not an integer reads the same as one out of range: `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`. `cache.ttl_seconds` and `cache.min_query_cost_ms` read `(must be 0 or greater)`, and `logging.level` lists its allowed words.
 
 `SHOW VARIABLES` returns `OK VARIABLES <n>`, one `<name>: <value> (mutable|immutable)` line per variable sorted by name, then `END`. `LIKE` matches the whole name: `%` matches any run of characters, including none, `_` matches exactly one character, and there is no escape character. Letters match regardless of ASCII case. `cache.%` lists the `cache.` variables, `%ttl%` lists every variable whose name contains `ttl`, and a pattern without a wildcard, such as `cache`, matches only a variable of exactly that name.
 
@@ -1039,18 +1084,16 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]` | `EVENT ADD` arity |
 | `EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]` | `EVENT SET` arity |
 | `EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]` | `EVENT DEL` arity |
-| `Invalid EVENT type: <T> (must be ADD, SET, or DEL)` | unknown `EVENT` subcommand |
+| `Invalid type value: <T> (must be ADD, SET or DEL)` | unknown `EVENT` subcommand, echoed as the client spelled it |
 | `Score must be in range [0, 100], got <n>` | event score out of range |
-| `Invalid integer: <t>` | integer token with trailing characters, such as a decimal score or `top_k` |
-| `Failed to parse integer: <t>` | integer token that is not a number at all |
+| `Invalid integer: <t>` | integer token that is not a whole decimal number, such as a decimal score or `top_k` |
 | `Invalid timestamp value: <v>` | `timestamp=` that is not unsigned decimal digits fitting 64 bits |
-| `Invalid option: <t> (expected timestamp=<value>)` | the token after the score (or after the ID for `DEL`) is not `timestamp=` |
+| `Invalid EVENT option: <t>` | the token after the score (or after the ID for `DEL`) is not `timestamp=` |
 | `Context cannot be empty` / `ID cannot be empty` | empty `EVENT` context or item ID |
 | `Context must not contain whitespace or control characters` | `EVENT`, `CTXDEL` or `REC` context carrying a byte at or below `0x20`, or `0x7F` |
 | `ID must not contain whitespace or control characters` | the same rule for an `EVENT` item ID, for the ID of `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `SIM`, and for each `exclude=` entry |
 | `VECSET requires at least 2 arguments: <id> <floats>` | `VECSET` arity |
-| `Invalid float: <t>` | float token with trailing characters (a hex spelling included), a non-finite spelling such as `nan` or `inf`, or a magnitude beyond the float range |
-| `Failed to parse float: <t>` | float token that is not a number at all |
+| `Invalid float: <t>` | float token that is not a number: trailing characters (a hex spelling included), a non-finite spelling such as `nan` or `inf`, or a magnitude beyond the float range |
 | `ID cannot be empty` | `VECSET` with an empty item ID |
 | `Vector cannot be empty` | `VECSET` with no components |
 | `Vector dimension exceeds maximum of <n>` | `VECSET` above the store's hard ceiling |
@@ -1065,21 +1108,26 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` arity |
 | `CTXGET requires 1 argument: <ctx>` | `CTXGET` arity |
 | `Item is deleted: <id>` | `VECSET` or `METASET` on an ID that `ITEMDEL` deleted |
-| `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` arity |
-| `METASET requires at least one key:value pair` | `METASET` whose pair list is empty |
-| `METASET accepts only key:value pairs, got '<key>' with a comparison or in(...) value` | `METASET` pair using `>`, `<`, `>=`, `<=`, `!=` or `in(...)` |
+| `METASET requires at least 1 argument: <id> [<key:value[,key:value...]>]` | `METASET` with no ID |
+| `METASET takes at most 2 arguments: <id> [<key:value[,key:value...]>]` | `METASET` with more than an ID and one pair token, such as an unquoted space in a value |
+| `METASET accepts only key:value pairs, got <key> with a comparison or in(...) value` | `METASET` pair using `>`, `<`, `>=`, `<=`, `!=` or `in(...)` |
+| `metadata contains an empty pair` | `METASET` pair list with an empty entry, such as `k:1,,j:2` |
+| `Duplicate metadata key: <key>` | `METASET` naming one key twice |
 | `Metadata keys must be non-empty with no whitespace, control character, ',' or filter operator (: = < > !)` | `METASET` key that a `filter=` condition could not address |
 | `SIM requires at least 2 arguments: <id> <top_k>` | `SIM` arity |
-| `SIMV requires at least 2 arguments: <top_k> <floats>` | `SIMV` arity |
+| `SIMV requires at least 2 arguments: <top_k> <floats>` | `SIMV` arity, including a request whose tokens after `top_k` are all options |
 | `REC requires at least 2 arguments: <ctx> <top_k>` | `REC` arity |
 | `TOP requires at least 1 argument: <top_k>` | `TOP` arity |
-| `SIMV requires at least one vector float` | `SIMV` whose tokens were all options |
 | `top_k must be positive, got <n>` | non-positive `top_k` |
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` above `similarity.max_top_k`, however large |
 | `Invalid mode value: <v> (must be events, vectors or fusion)` | unknown mode |
-| `Invalid <name> value: <v> (must be on or off)` | `adaptive=`, `exclude_seen=` or `explain=` value other than `on` or `off` |
+| `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` | `adaptive=`, `exclude_seen=` or `explain=` value that is not a boolean spelling |
 | `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `mode=` and `adaptive=` on `TOP`; `max_seeds=`, `exclude_seen=` and `explore=` outside `REC`; `events_norm=` and `fusion_method=` on `SIMV` and `TOP`) |
-| `exclude contains an empty ID` | `exclude=` list with an empty entry such as `a\|\|b` |
+| `Duplicate SIM option: <name>` / `Duplicate SIMV option: <name>` / `Duplicate REC option: <name>` / `Duplicate TOP option: <name>` | an option given more than once; `<name>` is the lower-case option name |
+| `adaptive= applies only to mode=fusion` | `adaptive=` on a search whose effective mode is `events` or `vectors` |
+| `events_norm= applies only to mode=events or mode=fusion` | `events_norm=` on a search whose effective mode is `vectors` |
+| `fusion_method= applies only to mode=fusion` | `fusion_method=` on a search whose effective mode is `events` or `vectors` |
+| `exclude contains an empty ID` | `exclude=` list with an empty entry such as `a\|\|b`, or `exclude=""` |
 | `exclude accepts at most 10000 IDs, got <n>` | `exclude=` list longer than 10000 entries (counted before duplicates are collapsed) |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` without a `:`, with an empty field, a field containing `,`, `:`, `=`, `<`, `>` or `!`, or a non-integer limit |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` limit below 1 or above `similarity.max_top_k` |
@@ -1092,22 +1140,28 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `explore max_popularity exceeds the finite float range` | `explore=` max_popularity above the largest float |
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `explain=` on `SIMV` or `TOP` |
-| `Invalid filter condition: '<pair>'` | malformed `filter=` condition |
+| `Invalid filter condition: <pair>` | malformed `filter=` condition |
+| `filter contains an empty condition` | `filter=` list with an empty condition, such as `a:1,,b:2` or a trailing `,` |
+| `in() contains an empty value` | `in(...)` or `nin(...)` list with an empty member, such as `in(a\|\|b)` |
+| `Unexpected text after quoted value` | a closing quote followed by anything but the end of the token, `,`, `\|` or `)` |
+| `Unterminated quoted value` | a quote still open at the end of the line |
+| `Invalid escape in quoted value` | a backslash in a quote followed by anything but `"` or `\` |
+| `Quoted value is not allowed here` | a quote opened at a `METASET` key or a `filter=` field |
 | `INFO takes no arguments` | `INFO` followed by any token |
 | `CONFIG requires subcommand: HELP\|SHOW\|VERIFY` | `CONFIG` arity |
 | `Unknown CONFIG subcommand: <S>` | unknown `CONFIG` subcommand |
 | `CONFIG <S> takes at most 1 argument: [path]` | `CONFIG` subcommand followed by more than one path |
 | `Configuration path not found: <path>` | `CONFIG HELP` on a path the schema does not define |
-| `CONFIG VERIFY requires a filepath` | `CONFIG VERIFY` with no argument |
+| `CONFIG VERIFY requires 1 argument: <filepath>` | `CONFIG VERIFY` with no argument |
 | `Configuration file is not accessible` | `CONFIG VERIFY` path outside the allowed root, missing or unreadable |
-| `Configuration validation failed: <reason>` | `CONFIG VERIFY` on a file that does not load |
+| `Configuration validation failed: <reason>` | `CONFIG VERIFY` on a file that does not load. A value outside its schema range reads `Invalid <key>: <v> (must be <lo> to <hi>)` or `(must be <lo> or greater)`, and one outside its allowed words `Invalid <key> value: <v> (must be a, b or c)`; any other schema failure ends with ` (see CONFIG HELP <path> for the allowed values)` |
 | `DUMP requires subcommand: SAVE\|LOAD\|VERIFY\|INFO\|STATUS` | `DUMP` arity |
 | `Unknown DUMP subcommand: <S>` | unknown `DUMP` subcommand |
 | `DUMP <S> takes at most 1 argument: <filepath>` | `DUMP` subcommand followed by more than one path |
 | `DUMP STATUS takes no arguments` | `DUMP STATUS` followed by any token |
-| `DUMP LOAD requires a filepath` | `DUMP LOAD` with no argument |
-| `DUMP VERIFY requires a filepath` | `DUMP VERIFY` with no argument |
-| `DUMP INFO requires a filepath` | `DUMP INFO` with no argument |
+| `DUMP LOAD requires 1 argument: <filepath>` | `DUMP LOAD` with no argument |
+| `DUMP VERIFY requires 1 argument: <filepath>` | `DUMP VERIFY` with no argument |
+| `DUMP INFO requires 1 argument: <filepath>` | `DUMP INFO` with no argument |
 | `Invalid filepath: must not contain whitespace or control characters` | snapshot path carrying a byte at or below `0x20`, or `0x7F` |
 | `Invalid filepath: path traversal detected` | snapshot path with a `..` component, or one that resolves outside `snapshot.dir` |
 | `Invalid filepath: names the dump directory itself, not a file` | snapshot path that resolves to `snapshot.dir` |
@@ -1126,10 +1180,15 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Unknown REPLICATION subcommand: <S>` | unknown `REPLICATION` subcommand |
 | `REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` arity |
 | `REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>` | `REPLICATION HANDOVER` arity |
-| `unknown option` | `REPLICATION` with an extra token, or a word other than `DISCARD` or `FORCE` in that position |
-| `invalid host` | `REPLICATION FOLLOW` or `HANDOVER` host that is empty, longer than 255 bytes, or holds a byte outside printable ASCII |
-| `invalid port` | port that is not a decimal from 1 to 65535 |
-| `invalid timeout_ms` | `REPLICATION HANDOVER` timeout that is not a decimal from 1 to 600000 |
+| `REPLICATION STATUS takes no arguments` | `REPLICATION STATUS` followed by any token |
+| `REPLICATION FOLLOW takes at most 3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` with more than three arguments |
+| `REPLICATION PROMOTE takes at most 1 argument: [FORCE]` | `REPLICATION PROMOTE` with more than one argument |
+| `REPLICATION HANDOVER takes at most 3 arguments: <host> <port> <timeout_ms>` | `REPLICATION HANDOVER` with more than three arguments |
+| `Invalid REPLICATION FOLLOW option: <t>` | a word other than `DISCARD` after the port |
+| `Invalid REPLICATION PROMOTE option: <t>` | a word other than `FORCE` |
+| `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)` | `REPLICATION FOLLOW` or `HANDOVER` host that is empty, longer than 255 bytes, or holds a byte outside printable ASCII |
+| `Invalid port: <v> (must be 1 to 65535)` | port that is not a decimal from 1 to 65535 |
+| `Invalid timeout_ms: <v> (must be 1 to 600000)` | `REPLICATION HANDOVER` timeout that is not a decimal from 1 to 600000 |
 | `replication is not enabled` | any `REPLICATION` command on a server without `wal.enabled` and `wal.include_vectors` |
 | `role change in progress` | a `REPLICATION` command while another one is running |
 | `cannot change role: <reason>` | `FOLLOW`, `PROMOTE` or `HANDOVER` refused because the server has latched a durability failure (`durability failed`), is in a lock-mode save (`snapshot in progress`) or is loading a snapshot as a primary (`loading`), or because `FOLLOW` could not write the state file |
@@ -1151,21 +1210,19 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `CACHE <S> takes no arguments` | `CACHE` subcommand followed by any token |
 | `Cache controller is not initialized` | `CACHE STATS` or `CACHE CLEAR` on a server with no cache controller |
 | `Runtime variable manager is not initialized` | `CACHE ENABLE` or `CACHE DISABLE` with no variable manager |
-| `DEBUG requires exactly one argument: ON\|OFF` | `DEBUG` arity |
-| `DEBUG requires ON or OFF, got: <A>` | `DEBUG` argument other than `ON` or `OFF` |
+| `DEBUG requires 1 argument: ON\|OFF` | `DEBUG` arity |
+| `Invalid DEBUG value: <A> (must be ON or OFF)` | `DEBUG` argument other than `ON` or `OFF` |
 | `SET requires 2 arguments: <variable_name> <value>` | `SET` arity |
 | `GET requires 1 argument: <variable_name>` | `GET` arity |
 | `SHOW requires subcommand: VARIABLES` | `SHOW` arity |
 | `Unknown SHOW subcommand: <S>` | `SHOW` followed by anything but `VARIABLES` |
-| `SHOW VARIABLES accepts only: [LIKE <pattern>]` | `SHOW VARIABLES` followed by anything but one `LIKE <pattern>` |
+| `SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]` | `SHOW VARIABLES` followed by anything but one `LIKE <pattern>` |
 | `Unknown variable: <name>` | unknown runtime variable |
 | `Variable '<name>' is immutable (requires restart)` | write to an immutable variable |
-| `Invalid boolean value (use true/false, on/off, yes/no, 1/0): <v>` | `SET` of a boolean variable to another spelling |
-| `Invalid integer value: <v>` | `SET` of `cache.ttl_seconds`, `replication.wal_retain_mb`, `replication.max_lag_mb` or `memory.limit_mb` to a value that is not an integer |
-| `<name> must be between 0 and <max>` | `SET` of `replication.wal_retain_mb`, `replication.max_lag_mb` or `memory.limit_mb` outside its range |
-| `Invalid double value: <v>` | `SET cache.min_query_cost_ms` to a value that is not a finite number |
-| `cache.ttl_seconds must be >= 0` / `cache.min_query_cost_ms must be >= 0` | negative value for either |
-| `Invalid logging level (must be trace/debug/info/warn/error): <v>` | `SET logging.level` to an unknown level |
+| `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` | `SET` of a boolean variable to another spelling |
+| `Invalid <name>: <v> (must be 0 to <max>)` | `SET` of `replication.wal_retain_mb`, `replication.max_lag_mb` or `memory.limit_mb` to a value that is not an integer or is outside its range, such as `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` |
+| `Invalid <name>: <v> (must be 0 or greater)` | `SET` of `cache.ttl_seconds` or `cache.min_query_cost_ms` to a value that is not a number or is negative |
+| `Invalid logging.level value: <v> (must be trace, debug, info, warn or error)` | `SET logging.level` to an unknown level |
 
 Error codes are partitioned by module: 1000–1999 configuration, 2000–2999 event processing, 3000–3999 command parsing, 4000–4999 vector and similarity, 5000–5999 storage and snapshot, 6000–6999 network and server, 7000–7999 client, 8000–8999 cache. The TCP surface reports the message only; the [HTTP surface](./http-api.md) maps the code to a status.
 

@@ -20,6 +20,7 @@
 
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/quoted_value.h"
 #include "vectors/metadata_filter.h"
 
 namespace nvecd::server {
@@ -30,30 +31,44 @@ namespace nvecd::server {
  * Format: "key1:value1,key2:value2,..."
  * - Keys and values are separated by ':'
  * - Multiple conditions are separated by ',' (AND logic)
- * - Values are auto-typed: bool > int64 > double > string
+ * - Values are auto-typed: bool > int64 > double > string; a quoted value is always a string
  *
- * @param expr Filter expression string
+ * Under utils::QuoteRule::kQuoted a value or in()/nin() member may be quoted
+ * (utils/quoted_value.h) and an empty condition or member is a syntax error.
+ * kLiteral reads '"' as an ordinary byte and skips empty conditions.
+ *
+ * @param expr Filter expression string; empty means no filter
+ * @param rule How '"' is read
  * @return MetadataFilter or error if parsing fails
  */
-utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(const std::string& expr);
+utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(
+    const std::string& expr, utils::QuoteRule rule = utils::QuoteRule::kQuoted);
 
 /**
  * @brief Parse a METASET pair list into metadata
  *
  * Uses the filter grammar with values typed the same way, but accepts only
- * equality pairs (`key:value` / `key=value`): a comparison, an in(...) / nin(...) list or
- * an empty list is rejected so nothing but the written values is ever stored.
+ * equality pairs (`key:value` / `key=value`): a comparison or an in(...) / nin(...) list
+ * is rejected so nothing but the written values is ever stored.
+ *
+ * kQuoted (TCP METASET): an empty text is the empty set, an empty pair and a
+ * repeated key are syntax errors. kLiteral (a legacy WAL record): '"' is an
+ * ordinary byte, empty pairs are skipped, a repeated key keeps its last value
+ * and a list with no pair at all is rejected.
  *
  * @param expr Pair list, e.g. "category:books,price:12"
- * @return Metadata or kCommandInvalidArgument / kCommandParseError
+ * @param rule How '"' is read
+ * @return Metadata or kCommandInvalidArgument / kCommandSyntaxError
  */
-utils::Expected<vectors::Metadata, utils::Error> ParseMetadataPairs(const std::string& expr);
+utils::Expected<vectors::Metadata, utils::Error> ParseMetadataPairs(const std::string& expr,
+                                                                    utils::QuoteRule rule = utils::QuoteRule::kQuoted);
 
 /**
  * @brief Check metadata about to be stored, whichever surface typed it
  *
- * At least one pair, and every key one the filter grammar can address: non-empty,
- * with no whitespace or control character, ',' or operator character.
+ * Every key must be one the filter grammar can address: non-empty, with no
+ * whitespace or control character, ',' or operator character. An empty set
+ * is valid and clears the item's metadata.
  *
  * @param metadata Typed pairs
  * @return Success or kCommandInvalidArgument

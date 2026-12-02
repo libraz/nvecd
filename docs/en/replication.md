@@ -166,7 +166,7 @@ Every reply other than `OK` is one of these:
 | `ERROR CONFLICT role change in progress` | Unchanged | Another `REPLICATION` command is running; retry after it finishes |
 | `ERROR CONFLICT not primary` | Unchanged | `HANDOVER` was sent to a replica; send it to the primary |
 | `ERROR CONFLICT cannot change role: <reason>` | Unchanged | `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running). Retry once it has passed; `durability failed` needs a restart. A shutdown that begins during the role change is answered `ERROR SHUTDOWN Server is shutting down` |
-| `ERROR ARG invalid host`, `ERROR ARG invalid port`, `ERROR ARG invalid timeout_ms` | Unchanged | An argument is out of range; `timeout_ms` runs from 1 to 600000 |
+| `ERROR ARG Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`, `ERROR ARG Invalid port: <v> (must be 1 to 65535)`, `ERROR ARG Invalid timeout_ms: <v> (must be 1 to 600000)` | Unchanged | An argument is out of range; the text echoes the rejected value |
 | `ERROR CONFLICT replication is not enabled` | Unchanged | The node has no WAL with vector bodies |
 
 **Unresolved** means the target was asked to become primary and no answer came back within the window. The old primary has already made itself a replica of the target and keeps trying to follow it. Two cases:
@@ -229,7 +229,7 @@ Writes reaching a node that cannot take them are refused before anything is appl
 | `READONLY Role change in progress` | A `FOLLOW`, `PROMOTE` or `HANDOVER` is running on this node | 503, `Retry-After: 1` |
 | `DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica | 409 |
 
-Over TCP the refusal is `ERROR <TOKEN> <text>`: `CONFLICT` for a refused command or state (a role change that collides with another is `ERROR CONFLICT cannot change role: <reason>`), `SHUTDOWN` for a shutdown that begins during a role change, `ARG` for an invalid host, port or timeout or for `cannot follow self`, and `INTERNAL` for `cannot connect`, `handover timed out` and `handover unresolved`. Reads, `DUMP SAVE` and `REPLICATION STATUS` are served on a replica.
+Over TCP the refusal is `ERROR <TOKEN> <text>`: `CONFLICT` for a refused command or state (a role change that collides with another is `ERROR CONFLICT cannot change role: <reason>`), `SHUTDOWN` for a shutdown that begins during a role change, `ARG` for `Invalid host`, `Invalid port` or `Invalid timeout_ms` or for `cannot follow self`, and `INTERNAL` for `cannot connect`, `handover timed out` and `handover unresolved`. Reads, `DUMP SAVE` and `REPLICATION STATUS` are served on a replica.
 
 After a `READONLY Replica` refusal the replica closes the connection, over TCP and over HTTP keep-alive. A client behind a virtual IP or a proxy that follows the primary therefore reaches the new primary on its next connection. A client using a Unix socket reconnects to the same node, which is still a replica, so it keeps being refused until the operator moves it.
 
@@ -337,7 +337,7 @@ The replication listener admits peers by `network.allow_cidrs`, the same list as
 | `POST /replication/promote` | `{"force": false}`, or empty | `{"status":"ok","history":"...","first_seq":48212}` |
 | `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_seq":48230,"primary":"host:port"}` |
 
-Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled`), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. See [HTTP API](./http-api.md).
+Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled`), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. An invalid argument echoes the JSON member as written, so a string port `"80"` is `Invalid port: "80" (must be 1 to 65535)`. See [HTTP API](./http-api.md).
 
 ## Limits and non-goals
 

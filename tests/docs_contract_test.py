@@ -56,6 +56,7 @@ WIRE_ERROR_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("src/server/command_parser.cpp", None),
     ("src/server/argument_validation.cpp", None),
     ("src/server/filter_parser.cpp", None),
+    ("src/utils/quoted_value.h", None),
     ("src/server/request_dispatcher.cpp", None),
     ("src/server/reactor_connection.cpp", None),
     ("src/server/nvecd_server.cpp", None),
@@ -113,10 +114,16 @@ UNLISTED_ERROR_MESSAGES = (
     "DEL score must be 0, got <>",
     "Invalid event type: <>",
     "Invalid filepath: must not be empty",
-    "Invalid logging format (must be json/text): <>",
+    "Invalid logging.format value: <> (must be json or text)",
     "top_k exceeds maximum allowed: <>",
     "top_k must be positive",
     "Vector components must be finite",
+    # HTTP spellings of the no-effect refusal; http-api.md lists them.
+    "adaptive applies only to mode fusion",
+    "events_norm applies only to mode events or mode fusion",
+    "fusion_method applies only to mode fusion",
+    # A legacy METASET WAL record without pairs: a skipped-record reason at replay.
+    "METASET record carries no key:value pair",
     # Snapshot restore reasons, which reach the wire only inside
     # "Failed to load snapshot from <path>: <reason>".
     "Cannot restore dimension <> onto a store holding <>-dimensional vectors",
@@ -347,6 +354,39 @@ def without_class_token(message: str, tokens: set[str]) -> str:
     return rest if word in tokens and rest else message
 
 
+def literal_or_hole(argument: str) -> str:
+    """The text of a string-literal argument, or "<>" for a computed one."""
+    match = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', argument.strip())
+    return unescape(match.group(1)) if match else "<>"
+
+
+def text_helper_templates(code: str) -> list[str]:
+    """Messages built by the range, enum and boolean text helpers of src/config/config.h."""
+    templates = []
+    for call in re.finditer(r"\b(InvalidRangeText|InvalidEnumText|InvalidBooleanText)\(", code):
+        arguments = split_top_level(code[call.end() : balanced(code, call.end()) - 1], ",")
+        name = literal_or_hole(arguments[0])
+        if call.group(1) == "InvalidRangeText":
+            low = literal_or_hole(arguments[2])
+            high = arguments[3].strip() if len(arguments) > 3 else ""
+            # An absent or empty upper bound reads "or greater"; a conditional one can give either.
+            if high in ("", "{}", '""', "std::string()") or "?" in high:
+                templates.append(f"Invalid {name}: <> (must be {low} or greater)")
+            if high not in ("", "{}", '""', "std::string()"):
+                templates.append(f"Invalid {name}: <> (must be {low} to {literal_or_hole(high)})")
+        elif call.group(1) == "InvalidEnumText":
+            listed = re.fullmatch(r"\{(.*)\}", arguments[2].strip(), re.S)
+            words = [literal_or_hole(word) for word in split_top_level(listed.group(1), ",")] if listed else []
+            if len(words) > 1 and "<>" not in words:
+                allowed = ", ".join(words[:-1]) + " or " + words[-1]
+            else:
+                allowed = words[0] if len(words) == 1 else "<>"
+            templates.append(f"Invalid {name} value: <> (must be {allowed})")
+        else:
+            templates.append(f"Invalid {name} value: <> (must be true, false, on, off, yes, no, 1 or 0)")
+    return templates
+
+
 def wire_error_templates(source_root: Path) -> dict[str, str]:
     """Every TCP error message template in WIRE_ERROR_SOURCES, with its file.
 
@@ -362,9 +402,13 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
                 fail(f"WIRE_ERROR_SOURCES names a function {relative} does not define: {function}")
                 continue
         expressions: list[str] = []
-        for call in re.finditer(r"\b(MakeError|refuse|Refuse|FormatErrorReply|Invalid)\(", code):
+        for call in re.finditer(
+            r"\b(MakeError|refuse|Refuse|FormatErrorReply|Invalid|no_effect|QuotedValueError"
+            r"|ReplicationSyntaxError|ParseConditions)\(",
+            code,
+        ):
             arguments = split_top_level(code[call.end() : balanced(code, call.end()) - 1], ",")
-            # MakeError takes the message second; the refusal helpers take it last.
+            # MakeError takes the message second; the refusal and syntax helpers take it last.
             if call.group(1) != "MakeError":
                 expressions.append(arguments[-1])
             elif len(arguments) > 1:
@@ -384,6 +428,8 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
             )
             for template in message_templates(expression):
                 templates.setdefault(without_class_token(template, tokens), relative)
+        for template in text_helper_templates(code):
+            templates.setdefault(template, relative)
     return templates
 
 

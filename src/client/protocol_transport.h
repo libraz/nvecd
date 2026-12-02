@@ -24,6 +24,9 @@
 #include <string_view>
 #include <vector>
 
+#include "utils/error.h"
+#include "utils/expected.h"
+#include "utils/quoted_value.h"
 #include "utils/response_words.h"
 #include "utils/wire_limits.h"
 
@@ -367,6 +370,24 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
     return std::nullopt;
   }
   return parsed;
+}
+
+/**
+ * @brief Seed IDs of one EXPLAIN row (an entry of ParsedSearchResponse::explain)
+ *
+ * The seeds field is the row's last; an ID the server had to quote is
+ * unquoted with the routine the server's parsers use.
+ *
+ * @return The IDs in order, empty when the row has no seeds field, or the quoting error
+ */
+inline utils::Expected<std::vector<std::string>, utils::Error> ExplainRowSeeds(std::string_view row) {
+  constexpr std::string_view kSeedsField = " seeds=";
+  const size_t id_end = row.find(' ');
+  const size_t field = id_end == std::string_view::npos ? id_end : row.find(kSeedsField, id_end);
+  if (field == std::string_view::npos) {
+    return std::vector<std::string>();
+  }
+  return utils::DecodeSeedList(row.substr(field + kSeedsField.size()));
 }
 
 /**

@@ -78,12 +78,12 @@ utils::Error UnsupportedSearchOption(std::string_view command, std::string_view 
 utils::Expected<void, utils::Error> ValidateContextId(const std::string& ctx);
 
 /**
- * @brief Parse an on/off option value
+ * @brief Parse a boolean option value
  *
- * Only the exact lowercase spellings "on" and "off" are accepted.
+ * One of config::kBooleanWords, ASCII case-insensitive.
  *
  * @param name Option name used in the error message
- * @return The flag, or kCommandSyntaxError
+ * @return The flag, or kCommandInvalidArgument with config::InvalidBooleanText
  */
 utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::string_view text);
 
@@ -93,12 +93,15 @@ utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::strin
  * The list may hold 0 to utils::kMaxExcludeIds entries (counted before collapsing),
  * none empty, each a valid item ID. An empty list excludes nothing.
  *
- * @return The IDs in first-occurrence order, or kCommandInvalidArgument
+ * @return The IDs in first-occurrence order, kCommandSyntaxError for an empty ID,
+ *         or kCommandInvalidArgument
  */
 utils::Expected<std::vector<std::string>, utils::Error> ValidateExcludeIds(const std::vector<std::string>& ids);
 
 /**
  * @brief Parse a '|'-separated exclude list (TCP) and validate it
+ *
+ * An element may be a quoted value (utils/quoted_value.h); an empty text excludes nothing.
  */
 utils::Expected<std::vector<std::string>, utils::Error> ParseExcludeList(std::string_view text);
 
@@ -166,9 +169,8 @@ utils::Expected<int, utils::Error> ParseTopK(std::string_view text, uint32_t max
 /**
  * @brief Parse an integer token, saturating values beyond the int64 range
  *
- * "Failed to parse integer" for a token that is not a number at all, "Invalid
- * integer" for one with trailing characters. Callers echo the token, not the
- * saturated value, in their own range errors.
+ * "Invalid integer: <token>" for anything that is not one. Callers echo the
+ * token, not the saturated value, in their own range errors.
  */
 utils::Expected<int64_t, utils::Error> ParseIntegerToken(std::string_view text);
 
@@ -210,6 +212,14 @@ struct ExploreOption {
   double ratio = 0.0;
   float max_popularity = 0.0F;
 };
+
+/// Surface whose spelling a no-effect option error uses.
+enum class OptionSurface { kTcp, kHttp };
+
+/// A fusion-only or events-only option given to a search whose effective mode ignores it is a syntax error.
+utils::Expected<void, utils::Error> ValidateOptionEffect(std::string_view effective_mode, bool adaptive_given,
+                                                         bool events_norm_given, bool fusion_method_given,
+                                                         OptionSurface surface);
 
 /**
  * @brief Parse an events_norm value (none or popularity, exact lowercase)

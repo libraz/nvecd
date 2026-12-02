@@ -8,8 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 #include <utility>
 
+#include "config/config.h"
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
 
@@ -39,14 +41,115 @@ std::optional<int64_t> JsonInteger(const json& value) {
   return std::nullopt;
 }
 
+/// A body whose shape is wrong: not a JSON object, or a member missing, unknown or repeated.
+utils::Error ShapeError(const std::string& message) {
+  return utils::MakeError(utils::ErrorCode::kCommandSyntaxError, message);
+}
+
+/// A member whose value is wrong.
 utils::Error FieldError(const std::string& message) {
   return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, message);
 }
 
 /// Error for a field whose JSON type is wrong; @p expected reads as "a string".
-utils::Error FieldTypeError(const char* field, const char* expected) {
-  return FieldError("Field '" + std::string(field) + "' must be " + expected);
+utils::Error FieldTypeError(std::string_view field, std::string_view expected) {
+  return FieldError("Field '" + std::string(field) + "' must be " + std::string(expected));
 }
+
+/// Type a JSON scalar as a metadata value; @p path names the member in the error.
+utils::Expected<vectors::MetadataValue, utils::Error> ScalarField(const json& item, const std::string& path) {
+  if (item.is_string()) {
+    return vectors::MetadataValue(std::in_place_type<std::string>, item.get<std::string>());
+  }
+  if (item.is_boolean()) {
+    return vectors::MetadataValue(std::in_place_type<bool>, item.get<bool>());
+  }
+  if (item.is_number_unsigned() && item.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+    // Beyond int64: a double, the type TCP gives the same spelling.
+    return vectors::MetadataValue(std::in_place_type<double>, static_cast<double>(item.get<uint64_t>()));
+  }
+  if (item.is_number_integer()) {
+    return vectors::MetadataValue(std::in_place_type<int64_t>, item.get<int64_t>());
+  }
+  if (item.is_number_float()) {
+    const double number = item.get<double>();
+    if (!std::isfinite(number)) {
+      return utils::MakeUnexpected(FieldTypeError(path, "a finite number"));
+    }
+    return vectors::MetadataValue(std::in_place_type<double>, number);
+  }
+  return utils::MakeUnexpected(FieldTypeError(path, "a string, number or boolean"));
+}
+
+/// Read an optional string field whose value must be one of @p allowed, spelled exactly.
+utils::Expected<std::optional<std::string>, utils::Error> OptionalEnum(const json& body, const char* field,
+                                                                       const std::vector<std::string_view>& allowed) {
+  auto value = OptionalString(body, field);
+  if (!value || !value->has_value()) {
+    return value;
+  }
+  if (std::find(allowed.begin(), allowed.end(), **value) == allowed.end()) {
+    return utils::MakeUnexpected(FieldError(config::InvalidEnumText(field, **value, allowed)));
+  }
+  return value;
+}
+
+/**
+ * @brief Parser callback state that finds the first member repeating a key of its own object
+ *
+ * One key set per open object. A path is the dotted chain of member names from the innermost
+ * enclosing array element (or the document root) down to the repeated member.
+ */
+class DuplicateMemberFinder {
+ public:
+  bool Visit(json::parse_event_t event, const json& parsed) {
+    switch (event) {
+      case json::parse_event_t::object_start:
+        frames_.push_back(Frame{true, ChildPrefix(), {}, nullptr});
+        break;
+      case json::parse_event_t::array_start:
+        frames_.push_back(Frame{false, {}, {}, nullptr});
+        break;
+      case json::parse_event_t::object_end:
+      case json::parse_event_t::array_end:
+        frames_.pop_back();
+        break;
+      case json::parse_event_t::key: {
+        Frame& frame = frames_.back();
+        const auto [it, inserted] = frame.keys.insert(parsed.get<std::string>());
+        if (!inserted && !duplicate_.has_value()) {
+          duplicate_ = frame.prefix + *it;
+        }
+        frame.last_key = &*it;
+        break;
+      }
+      case json::parse_event_t::value:
+        break;
+    }
+    return true;
+  }
+
+  /// Path of the first repeated member in document order, if any.
+  const std::optional<std::string>& duplicate() const { return duplicate_; }
+
+ private:
+  struct Frame {
+    bool is_object;
+    std::string prefix;
+    std::unordered_set<std::string> keys;
+    const std::string* last_key;  // element of keys, read only before the next frame is pushed
+  };
+
+  std::string ChildPrefix() const {
+    if (frames_.empty() || !frames_.back().is_object || frames_.back().last_key == nullptr) {
+      return {};
+    }
+    return frames_.back().prefix + *frames_.back().last_key + ".";
+  }
+
+  std::vector<Frame> frames_;
+  std::optional<std::string> duplicate_;
+};
 
 /// Value of one hex digit, or -1 for any other character.
 int HexDigit(char digit) {
@@ -74,7 +177,7 @@ utils::Expected<std::string, utils::Error> PercentDecode(std::string_view text) 
     const int high = i + 1 < text.size() ? HexDigit(text[i + 1]) : -1;
     const int low = i + 2 < text.size() ? HexDigit(text[i + 2]) : -1;
     if (high < 0 || low < 0) {
-      return utils::MakeUnexpected(FieldError("Invalid percent-encoding in query string"));
+      return utils::MakeUnexpected(ShapeError("Invalid percent-encoding in query string"));
     }
     decoded.push_back(static_cast<char>((high << 4) | low));  // NOLINT(hicpp-signed-bitwise)
     i += 2;
@@ -88,27 +191,31 @@ utils::Expected<json, utils::Error> ParseObjectBody(const std::string& body, boo
   if (allow_empty && body.empty()) {
     return json::object();
   }
-  auto parsed = json::parse(body, nullptr, false);
+  DuplicateMemberFinder finder;
+  auto parsed = json::parse(
+      body, [&finder](int /*depth*/, json::parse_event_t event, json& value) { return finder.Visit(event, value); },
+      false);
   if (parsed.is_discarded()) {
-    return utils::MakeUnexpected(FieldError("Invalid JSON body"));
+    return utils::MakeUnexpected(ShapeError("Invalid JSON body"));
   }
   if (!parsed.is_object()) {
-    return utils::MakeUnexpected(FieldError("Request body must be a JSON object"));
+    return utils::MakeUnexpected(ShapeError("Request body must be a JSON object"));
+  }
+  if (finder.duplicate().has_value()) {
+    return utils::MakeUnexpected(ShapeError("Field given more than once: " + *finder.duplicate()));
   }
   return parsed;
 }
 
 utils::Expected<void, utils::Error> CheckFields(const json& body, std::initializer_list<std::string_view> allowed,
-                                                std::string_view search_command) {
+                                                std::string_view parent) {
   for (const auto& item : body.items()) {
     const std::string& key = item.key();
     if (std::find(allowed.begin(), allowed.end(), key) != allowed.end()) {
       continue;
     }
-    if (!search_command.empty()) {
-      return utils::MakeUnexpected(UnsupportedSearchOption(search_command, key, key));
-    }
-    return utils::MakeUnexpected(FieldError("Unknown field: " + key));
+    return utils::MakeUnexpected(
+        ShapeError("Unknown field: " + (parent.empty() ? key : std::string(parent) + "." + key)));
   }
   return {};
 }
@@ -125,7 +232,7 @@ utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const j
 }
 
 utils::Error MissingFieldError(std::string_view field) {
-  return FieldError("Missing required field: " + std::string(field));
+  return ShapeError("Missing field: " + std::string(field));
 }
 
 utils::Expected<const json*, utils::Error> RequiredField(const json& body, const char* field) {
@@ -174,19 +281,106 @@ utils::Expected<std::optional<float>, utils::Error> MinScoreField(const json& bo
   return std::optional<float>(*narrowed);
 }
 
-utils::Expected<void, utils::Error> FilterField(const json& body, Command& command) {
-  auto filter_expr = OptionalString(body, "filter");
-  if (!filter_expr) {
-    return utils::MakeUnexpected(filter_expr.error());
+namespace {
+
+/// Operator of a typed filter object member; nullopt for any other name.
+std::optional<vectors::FilterOp> FilterOperator(std::string_view name) {
+  struct Operator {
+    std::string_view name;
+    vectors::FilterOp op;
+  };
+  constexpr Operator kOperators[] = {{"ne", vectors::FilterOp::kNe},    {"gt", vectors::FilterOp::kGt},
+                                     {"ge", vectors::FilterOp::kGe},    {"lt", vectors::FilterOp::kLt},
+                                     {"le", vectors::FilterOp::kLe},    {"in", vectors::FilterOp::kIn},
+                                     {"nin", vectors::FilterOp::kNotIn}};
+  for (const auto& candidate : kOperators) {
+    if (candidate.name == name) {
+      return candidate.op;
+    }
   }
-  if (!filter_expr->has_value()) {
+  return std::nullopt;
+}
+
+/// Build the conditions of a non-empty typed filter object; JSON types are kept, so "007" stays a string.
+utils::Expected<vectors::MetadataFilter, utils::Error> ParseFilterObject(const json& object) {
+  vectors::MetadataFilter filter;
+  for (const auto& [key, spec] : object.items()) {
+    // A filter key is one a metadata pair could have stored.
+    if (auto valid = ValidateMetadata(vectors::Metadata{{key, vectors::MetadataValue{}}}); !valid) {
+      return utils::MakeUnexpected(valid.error());
+    }
+    const std::string path = "filter." + key;
+    if (!spec.is_object()) {
+      auto value = ScalarField(spec, path);
+      if (!value) {
+        return utils::MakeUnexpected(value.error());
+      }
+      filter.conditions.push_back(vectors::FilterCondition{key, vectors::FilterOp::kEq, std::move(*value), {}});
+      continue;
+    }
+    if (spec.empty()) {
+      return utils::MakeUnexpected(FieldError("Field '" + path + "' has no operators"));
+    }
+    for (const auto& [op_name, operand] : spec.items()) {
+      const auto op = FilterOperator(op_name);
+      if (!op) {
+        return utils::MakeUnexpected(FieldError("Field '" + path + "' has an unknown operator: " + op_name));
+      }
+      const std::string op_path = path + "." + op_name;
+      vectors::FilterCondition condition{key, *op, {}, {}};
+      if (*op == vectors::FilterOp::kIn || *op == vectors::FilterOp::kNotIn) {
+        if (!operand.is_array() || operand.empty()) {
+          return utils::MakeUnexpected(FieldTypeError(op_path, "a non-empty array"));
+        }
+        condition.values.reserve(operand.size());
+        for (const auto& element : operand) {
+          auto value = ScalarField(element, op_path);
+          if (!value) {
+            return utils::MakeUnexpected(value.error());
+          }
+          condition.values.push_back(std::move(*value));
+        }
+      } else {
+        auto value = ScalarField(operand, op_path);
+        if (!value) {
+          return utils::MakeUnexpected(value.error());
+        }
+        condition.value = std::move(*value);
+      }
+      filter.conditions.push_back(std::move(condition));
+    }
+  }
+  return filter;
+}
+
+}  // namespace
+
+utils::Expected<void, utils::Error> FilterField(const json& body, Command& command) {
+  const auto it = body.find("filter");
+  if (it == body.end()) {
     return {};
   }
-  command.filter_expr = std::move(**filter_expr);
-  auto filter = ParseSimpleFilter(command.filter_expr);
+  if (it->is_string()) {
+    command.filter_expr = it->get<std::string>();
+    auto filter = ParseSimpleFilter(command.filter_expr);
+    if (!filter) {
+      return utils::MakeUnexpected(filter.error());
+    }
+    command.filter = std::move(*filter);
+    return {};
+  }
+  if (!it->is_object()) {
+    return utils::MakeUnexpected(FieldTypeError("filter", "a string or an object"));
+  }
+  if (it->empty()) {
+    return {};
+  }
+  auto filter = ParseFilterObject(*it);
   if (!filter) {
     return utils::MakeUnexpected(filter.error());
   }
+  // A leading comma is an empty condition, so no string filter that parses shares this cache key.
+  command.filter_expr = "," + it->dump();
   command.filter = std::move(*filter);
   return {};
 }
@@ -203,19 +397,11 @@ utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const json& body
 }
 
 utils::Expected<void, utils::Error> ModeField(const json& body, Command& command) {
-  auto mode = OptionalString(body, "mode");
+  auto mode = OptionalEnum(body, "mode", {kSearchModeEvents, kSearchModeVectors, kSearchModeFusion});
   if (!mode) {
     return utils::MakeUnexpected(mode.error());
   }
-  if (!mode->has_value()) {
-    command.mode = std::string(kSearchModeFusion);
-    return {};
-  }
-  auto parsed = ParseSearchMode(**mode);
-  if (!parsed) {
-    return utils::MakeUnexpected(parsed.error());
-  }
-  command.mode = std::move(*parsed);
+  command.mode = mode->has_value() ? std::move(**mode) : std::string(kSearchModeFusion);
   return {};
 }
 
@@ -256,22 +442,25 @@ utils::Expected<void, utils::Error> DiversifyField(const json& body, Command& co
   if (!it->is_object()) {
     return utils::MakeUnexpected(FieldError("Field 'diversify' must be an object"));
   }
-  if (auto fields = CheckFields(*it, {"field", "limit"}); !fields) {
+  if (auto fields = CheckFields(*it, {"field", "limit"}, "diversify"); !fields) {
     return utils::MakeUnexpected(fields.error());
   }
-  auto field = RequiredString(*it, "field");
-  if (!field) {
-    return utils::MakeUnexpected(field.error());
+  const auto field = it->find("field");
+  if (field == it->end()) {
+    return utils::MakeUnexpected(MissingFieldError("diversify.field"));
   }
-  const auto limit_field = RequiredField(*it, "limit");
-  if (!limit_field) {
-    return utils::MakeUnexpected(limit_field.error());
+  if (!field->is_string()) {
+    return utils::MakeUnexpected(FieldTypeError("diversify.field", "a string"));
   }
-  const auto limit = JsonInteger(**limit_field);
+  const auto limit_field = it->find("limit");
+  if (limit_field == it->end()) {
+    return utils::MakeUnexpected(MissingFieldError("diversify.limit"));
+  }
+  const auto limit = JsonInteger(*limit_field);
   if (!limit) {
-    return utils::MakeUnexpected(FieldError("Field 'limit' must be an integer"));
+    return utils::MakeUnexpected(FieldError("Field 'diversify.limit' must be an integer"));
   }
-  auto cap = ValidateDiversify(*field, *limit, max_top_k);
+  auto cap = ValidateDiversify(field->get<std::string>(), *limit, max_top_k);
   if (!cap) {
     return utils::MakeUnexpected(cap.error());
   }
@@ -302,29 +491,26 @@ utils::Expected<void, utils::Error> SeedsField(const json& body, Command& comman
 }
 
 utils::Expected<void, utils::Error> RankingFields(const json& body, Command& command) {
-  auto events_norm = OptionalString(body, "events_norm");
+  auto events_norm = OptionalEnum(body, "events_norm", {kEventsNormNone, kEventsNormPopularity});
   if (!events_norm) {
     return utils::MakeUnexpected(events_norm.error());
   }
   if (events_norm->has_value()) {
-    auto parsed = ParseEventsNorm(**events_norm);
-    if (!parsed) {
-      return utils::MakeUnexpected(parsed.error());
-    }
-    command.events_norm = std::move(*parsed);
+    command.events_norm = std::move(**events_norm);
   }
-  auto fusion = OptionalString(body, "fusion_method");
+  auto fusion = OptionalEnum(body, "fusion_method", {kFusionLinear, kFusionRrf});
   if (!fusion) {
     return utils::MakeUnexpected(fusion.error());
   }
   if (fusion->has_value()) {
-    auto parsed = ParseFusionMethod(**fusion);
-    if (!parsed) {
-      return utils::MakeUnexpected(parsed.error());
-    }
-    command.fusion = std::move(*parsed);
+    command.fusion = std::move(**fusion);
   }
   return {};
+}
+
+utils::Expected<void, utils::Error> OptionEffectFields(const json& body, const Command& command) {
+  return ValidateOptionEffect(command.mode, body.contains("adaptive"), body.contains("events_norm"),
+                              body.contains("fusion_method"), OptionSurface::kHttp);
 }
 
 utils::Expected<void, utils::Error> ExploreField(const json& body, Command& command) {
@@ -335,26 +521,26 @@ utils::Expected<void, utils::Error> ExploreField(const json& body, Command& comm
   if (!it->is_object()) {
     return utils::MakeUnexpected(FieldTypeError("explore", "an object"));
   }
-  if (auto fields = CheckFields(*it, {"ratio", "max_popularity"}); !fields) {
+  if (auto fields = CheckFields(*it, {"ratio", "max_popularity"}, "explore"); !fields) {
     return utils::MakeUnexpected(fields.error());
   }
-  const auto ratio = RequiredField(*it, "ratio");
-  if (!ratio) {
-    return utils::MakeUnexpected(ratio.error());
+  const auto ratio = it->find("ratio");
+  if (ratio == it->end()) {
+    return utils::MakeUnexpected(MissingFieldError("explore.ratio"));
   }
-  if (!JsonNumberIsFinite(**ratio)) {
-    return utils::MakeUnexpected(FieldTypeError("ratio", "a finite number"));
+  if (!JsonNumberIsFinite(*ratio)) {
+    return utils::MakeUnexpected(FieldTypeError("explore.ratio", "a finite number"));
   }
-  const auto max_popularity = RequiredField(*it, "max_popularity");
-  if (!max_popularity) {
-    return utils::MakeUnexpected(max_popularity.error());
+  const auto max_popularity = it->find("max_popularity");
+  if (max_popularity == it->end()) {
+    return utils::MakeUnexpected(MissingFieldError("explore.max_popularity"));
   }
-  if (!JsonNumberIsFinite(**max_popularity)) {
-    return utils::MakeUnexpected(FieldTypeError("max_popularity", "a finite number"));
+  if (!JsonNumberIsFinite(*max_popularity)) {
+    return utils::MakeUnexpected(FieldTypeError("explore.max_popularity", "a finite number"));
   }
   // The JSON spelling of each number is what the error message echoes, as TCP echoes its token.
-  auto explore = ValidateExplore((*ratio)->get<double>(), (*max_popularity)->get<double>(), (*ratio)->dump(),
-                                 (*max_popularity)->dump());
+  auto explore =
+      ValidateExplore(ratio->get<double>(), max_popularity->get<double>(), ratio->dump(), max_popularity->dump());
   if (!explore) {
     return utils::MakeUnexpected(explore.error());
   }
@@ -405,26 +591,15 @@ utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const json& v
   }
 
   vectors::Metadata metadata;
+  if (value.empty()) {
+    return metadata;
+  }
   for (const auto& [key, item] : value.items()) {
-    if (item.is_string()) {
-      metadata[key] = item.get<std::string>();
-    } else if (item.is_boolean()) {
-      metadata[key] = item.get<bool>();
-    } else if (item.is_number_unsigned() &&
-               item.get<uint64_t>() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
-      // Beyond int64: stored as a double, the type TCP gives the same spelling.
-      metadata[key] = static_cast<double>(item.get<uint64_t>());
-    } else if (item.is_number_integer()) {
-      metadata[key] = item.get<int64_t>();
-    } else if (item.is_number_float()) {
-      double number = item.get<double>();
-      if (!std::isfinite(number)) {
-        return utils::MakeUnexpected(FieldError("Metadata numeric values must be finite"));
-      }
-      metadata[key] = number;
-    } else {
-      return utils::MakeUnexpected(FieldError("Metadata values must be string, integer, float, or bool"));
+    auto typed = ScalarField(item, "metadata." + key);
+    if (!typed) {
+      return utils::MakeUnexpected(typed.error());
     }
+    metadata.emplace(key, std::move(*typed));
   }
   if (auto valid = ValidateMetadata(metadata); !valid) {
     return utils::MakeUnexpected(valid.error());
@@ -434,7 +609,7 @@ utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const json& v
 
 utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
   if (!body.is_object()) {
-    return utils::MakeUnexpected(FieldError("Request body must be a JSON object"));
+    return utils::MakeUnexpected(ShapeError("Request body must be a JSON object"));
   }
   if (auto fields = CheckFields(body, {"ctx", "id", "type", "score", "timestamp"}); !fields) {
     return utils::MakeUnexpected(fields.error());
@@ -450,7 +625,7 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
 
   const auto parsed_type = ParseEventType(*type_str);
   if (!parsed_type) {
-    return utils::MakeUnexpected(FieldError("Invalid type: " + *type_str + " (must be ADD, SET, or DEL)"));
+    return utils::MakeUnexpected(FieldError(config::InvalidEnumText("type", *type_str, {"ADD", "SET", "DEL"})));
   }
   const events::EventType event_type = *parsed_type;
 
@@ -458,17 +633,17 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
   if (event_type != events::EventType::DEL) {
     const auto score_field = body.find("score");
     if (score_field == body.end()) {
-      return utils::MakeUnexpected(FieldError(*type_str + " type requires 'score' field"));
+      return utils::MakeUnexpected(MissingFieldError("score"));
     }
     // Scores are integers. Reject non-integer (float) values instead of
-    // silently truncating, to match the TCP integer contract; the value range
-    // itself is enforced by the shared write path.
+    // silently truncating, to match the TCP integer contract.
     const auto raw_score = JsonInteger(*score_field);
     if (!raw_score) {
       return utils::MakeUnexpected(FieldError("Field 'score' must be an integer"));
     }
-    if (*raw_score < std::numeric_limits<int>::min() || *raw_score > std::numeric_limits<int>::max()) {
-      return utils::MakeUnexpected(FieldError("Field 'score' is out of range, got " + score_field->dump()));
+    if (*raw_score < utils::kMinEventScore || *raw_score > utils::kMaxEventScore) {
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventInvalidScore,
+                                                    "Score must be in range [0, 100], got " + score_field->dump()));
     }
     score = static_cast<int>(*raw_score);
   }
@@ -542,11 +717,11 @@ utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::s
       std::count_if(pairs.begin(), pairs.end(), [field](const auto& pair) { return pair.first == field; });
   for (const auto& pair : pairs) {
     if (pair.first != field) {
-      return utils::MakeUnexpected(FieldError("Unknown field: " + pair.first));
+      return utils::MakeUnexpected(ShapeError("Unknown field: " + pair.first));
     }
   }
   if (named > 1) {
-    return utils::MakeUnexpected(FieldError("Field given more than once: " + std::string(field)));
+    return utils::MakeUnexpected(ShapeError("Field given more than once: " + std::string(field)));
   }
   if (named == 0) {
     return utils::MakeUnexpected(MissingFieldError(field));

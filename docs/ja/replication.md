@@ -166,7 +166,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 | `ERROR CONFLICT role change in progress` | 変化なし | 別の `REPLICATION` コマンドが実行中。終わってからやり直す |
 | `ERROR CONFLICT not primary` | 変化なし | `HANDOVER` をレプリカに送った。プライマリに送る |
 | `ERROR CONFLICT cannot change role: <reason>` | 変化なし | `durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。終わってからやり直す。`durability failed` は再起動が要る。役割の変更中にシャットダウンが始まった場合は `ERROR SHUTDOWN Server is shutting down` を返す |
-| `ERROR ARG invalid host`、`ERROR ARG invalid port`、`ERROR ARG invalid timeout_ms` | 変化なし | 引数が範囲外。`timeout_ms` は 1 から 600000 |
+| `ERROR ARG Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`、`ERROR ARG Invalid port: <v> (must be 1 to 65535)`、`ERROR ARG Invalid timeout_ms: <v> (must be 1 to 600000)` | 変化なし | 引数が範囲外。文言は拒否した値をそのまま含む |
 | `ERROR CONFLICT replication is not enabled` | 変化なし | ノードにベクトル本体を含む WAL が無い |
 
 **unresolved** は、移行先に昇格を求めたものの、時間内に答えが返らなかった状態です。元のプライマリはすでに移行先のレプリカになっていて、フォローを試み続けます。場合は 2 つです。
@@ -229,7 +229,7 @@ nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019 DISCARD
 | `READONLY Role change in progress` | このノードで `FOLLOW`、`PROMOTE`、`HANDOVER` のいずれかが実行中 | 503、`Retry-After: 1` |
 | `DUMP LOAD is not allowed on a replica` | レプリカでの `DUMP LOAD` | 409 |
 
-TCP では、拒否は `ERROR <TOKEN> <text>` で返ります。拒否されたコマンドや状態は `CONFLICT`（別の役割の変更と衝突した場合は `ERROR CONFLICT cannot change role: <reason>`）、役割の変更中に始まったシャットダウンは `SHUTDOWN`、不正なホスト・ポート・タイムアウトと `cannot follow self` は `ARG`、`cannot connect`・`handover timed out`・`handover unresolved` は `INTERNAL` です。レプリカでも、読み取り、`DUMP SAVE`、`REPLICATION STATUS` は処理されます。
+TCP では、拒否は `ERROR <TOKEN> <text>` で返ります。拒否されたコマンドや状態は `CONFLICT`（別の役割の変更と衝突した場合は `ERROR CONFLICT cannot change role: <reason>`）、役割の変更中に始まったシャットダウンは `SHUTDOWN`、`Invalid host`・`Invalid port`・`Invalid timeout_ms` と `cannot follow self` は `ARG`、`cannot connect`・`handover timed out`・`handover unresolved` は `INTERNAL` です。レプリカでも、読み取り、`DUMP SAVE`、`REPLICATION STATUS` は処理されます。
 
 `READONLY Replica` で拒否した後、レプリカは接続を閉じます。TCP でも HTTP の keep-alive でも同じです。そのため、仮想 IP やプライマリに追従するプロキシの後ろにいるクライアントは、次の接続で新しいプライマリに届きます。Unix ソケットを使うクライアントは同じノードに接続し直し、そのノードはレプリカのままなので、運用者が向け先を変えるまで拒否され続けます。
 
@@ -337,7 +337,7 @@ replica0:addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=0
 | `POST /replication/promote` | `{"force": false}` か空 | `{"status":"ok","history":"...","first_seq":48212}` |
 | `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_seq":48230,"primary":"host:port"}` |
 
-エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（`replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。[HTTP API](./http-api.md) を参照してください。
+エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（`replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。
 
 ## 制約と対象外のこと
 

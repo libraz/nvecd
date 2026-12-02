@@ -304,8 +304,8 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
   switch (op) {
     case WalOpType::kMetaSet:
       // A legacy text record whose pairs the METASET grammar now rejects (a
-      // comparison or in(...) value).
-      return code == utils::ErrorCode::kCommandInvalidArgument || code == utils::ErrorCode::kCommandParseError;
+      // comparison or in(...) value, or no pair at all).
+      return code == utils::ErrorCode::kCommandInvalidArgument;
     case WalOpType::kVecSet:
       // VECSET carries its own payload, so a missing vector means the handler
       // rejected the record rather than that the log omitted it. An id or

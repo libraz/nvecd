@@ -37,7 +37,7 @@ SIMV:<vector_digest>:<top_k>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<fil
 結果を変えうるものはすべてキーに入っているので、ミスの予測はどの要素が違うかを確かめる作業になります。
 
 - `top_k` が違えば別のキーです。10 件の要求が 20 件のキャッシュを流用することはなく、5 件の要求がキャッシュ済み 20 件の先頭 5 件を再利用することもありません。
-- `mode=` の値が違えば別のキーです。`events_norm=` や `fusion_method=` の値が違っても別のキーです。値は、効果を持たないモードでもキーに入ります。`mode=events fusion_method=rrf` と `mode=events` は同じリストを返しますが、キーは 2 つになります。`adaptive=` と同じです。一方、オプションを省いた場合と既定値（`events_norm=none`、`fusion_method=linear`）を明示した場合は同じキーです。キーには常に 2 つの欄が入り、クエリが指定しなかった欄には既定値が入ります。
+- `mode=` の値が違えば別のキーです。`events_norm=` や `fusion_method=` の値が違っても別のキーです。`mode=fusion fusion_method=rrf` と `mode=fusion` は 2 つのキーです。一方、オプションを省いた場合と既定値（`events_norm=none`、`fusion_method=linear`）を明示した場合は同じキーなので、`mode=fusion` と `mode=fusion fusion_method=linear` は 1 つのエントリを共有します。キーには常に 2 つの欄が入り、クエリが指定しなかった欄には既定値が入ります。
 - フィルタ式は呼び出し側が書いたとおりの文字列としてキーに入ります。`filter=a=1,b=2` と `filter=b=2,a=1` は、同じ絞り込みでも別のキーです。
 - `diversify=` の上限は、フィールドと上限値の組でキーに入ります。上限のないクエリには `:x` の部分がありません。
 - 4 つの世代カウンタがキーに入ります。それぞれクエリがそのストアに依存する場合にだけ値を記録し、それ以外は `0` です。`co_occurrence_gen`（events と fusion の `SIM`）は共起スコアを変えるイベントと減衰サイクルごとに、`vector_gen`（vectors と fusion の `SIM`、すべての `SIMV`）は `VECSET` と `VECDEL` ごとに、`metadata_gen`（`filter=` か `diversify=` を付けたクエリ）は `METASET` とメタデータを伴う書き込みごとに、`dataset_gen`（すべてのクエリ）は `DUMP LOAD` と起動時の復旧で進みます。

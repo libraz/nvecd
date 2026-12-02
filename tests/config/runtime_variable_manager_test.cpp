@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -469,6 +470,73 @@ TEST(RuntimeVariableManagerTest, SetVariable_ImmutableSnapshotDir_Fails) {
 
   auto result = manager->SetVariable("snapshot.dir", "/new/path");
   EXPECT_FALSE(result);
+}
+
+// ============================================================================
+// SetVariable: refusal texts
+// ============================================================================
+
+TEST(RuntimeVariableManagerTest, SetVariable_RefusalsNameTheVariableTheValueAndTheAcceptedSet) {
+  struct Row {
+    const char* name;
+    const char* value;
+    const char* message;
+  };
+  const Row rows[] = {
+      {"cache.ttl_seconds", "abc", "Invalid cache.ttl_seconds: abc (must be 0 or greater)"},
+      {"cache.ttl_seconds", "-1", "Invalid cache.ttl_seconds: -1 (must be 0 or greater)"},
+      {"cache.min_query_cost_ms", "-1", "Invalid cache.min_query_cost_ms: -1 (must be 0 or greater)"},
+      {"cache.min_query_cost_ms", "fast", "Invalid cache.min_query_cost_ms: fast (must be 0 or greater)"},
+      {"memory.limit_mb", "x", "Invalid memory.limit_mb: x (must be 0 to 16777216)"},
+      {"memory.limit_mb", "16777217", "Invalid memory.limit_mb: 16777217 (must be 0 to 16777216)"},
+      {"replication.wal_retain_mb", "1048577", "Invalid replication.wal_retain_mb: 1048577 (must be 0 to 1048576)"},
+      {"replication.max_lag_mb", "-1", "Invalid replication.max_lag_mb: -1 (must be 0 to 1048576)"},
+      {"cache.enabled", "maybe", "Invalid cache.enabled value: maybe (must be true, false, on, off, yes, no, 1 or 0)"},
+      {"logging.json", "2", "Invalid logging.json value: 2 (must be true, false, on, off, yes, no, 1 or 0)"},
+      {"logging.level", "verbose", "Invalid logging.level value: verbose (must be trace, debug, info, warn or error)"},
+  };
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+  for (const Row& row : rows) {
+    SCOPED_TRACE(std::string(row.name) + "=" + row.value);
+    auto result = manager->SetVariable(row.name, row.value);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(result.error().message(), row.message);
+  }
+}
+
+TEST(RuntimeVariableManagerTest, CacheControllerRefusalsUseTheSameTexts) {
+  Config config = MakeDefaultConfig();
+  std::atomic<nvecd::cache::SimilarityCache*> publication{nullptr};
+  auto manager = *RuntimeVariableManager::Create(config);
+  auto controller = AttachCacheController(*manager, config, publication);
+
+  auto ttl = controller->SetTtl(-1);
+  ASSERT_FALSE(ttl);
+  EXPECT_EQ(ttl.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
+  EXPECT_EQ(ttl.error().message(), "Invalid cache.ttl_seconds: -1 (must be 0 or greater)");
+
+  auto cost = controller->SetMinQueryCost(-1.0);
+  ASSERT_FALSE(cost);
+  EXPECT_EQ(cost.error().message(), "Invalid cache.min_query_cost_ms: -1 (must be 0 or greater)");
+
+  auto not_a_number = controller->SetMinQueryCost(std::numeric_limits<double>::quiet_NaN());
+  ASSERT_FALSE(not_a_number);
+  EXPECT_EQ(not_a_number.error().message(), "Invalid cache.min_query_cost_ms: nan (must be 0 or greater)");
+}
+
+TEST(RuntimeVariableManagerTest, SetVariable_BooleanWordsIgnoreCase) {
+  Config config = MakeDefaultConfig();
+  auto manager = *RuntimeVariableManager::Create(config);
+  for (const auto& [word, expected] :
+       {std::pair<const char*, const char*>{"TRUE", "true"}, {"Off", "false"}, {"yes", "true"}, {"0", "false"}}) {
+    auto result = manager->SetVariable("logging.json", word);
+    ASSERT_TRUE(result) << word << ": " << result.error().message();
+    auto val = manager->GetVariable("logging.json");
+    ASSERT_TRUE(val);
+    EXPECT_EQ(*val, expected) << word;
+  }
 }
 
 // ============================================================================

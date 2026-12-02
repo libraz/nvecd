@@ -9,6 +9,7 @@
 
 #include <string>
 #include <variant>
+#include <vector>
 
 using namespace nvecd::server;
 using namespace nvecd::utils;
@@ -227,18 +228,130 @@ TEST(CommandParserTest, ParseMetaset_Valid) {
 }
 
 TEST(CommandParserTest, ParseMetaset_RejectsAnythingButEqualityPairs) {
-  for (const char* request : {"METASET x price>10", "METASET x price<=10", "METASET x k!=v", "METASET x k=in(a|b)",
-                              "METASET x ,", "METASET x ,,,"}) {
+  for (const char* request : {"METASET x price>10", "METASET x price<=10", "METASET x k!=v", "METASET x k=in(a|b)"}) {
     auto result = ParseCommand(request);
     ASSERT_FALSE(result.has_value()) << request;
     EXPECT_EQ(result.error().code(), ErrorCode::kCommandInvalidArgument) << request;
   }
+  for (const char* request : {"METASET x ,", "METASET x ,,,"}) {
+    auto result = ParseCommand(request);
+    ASSERT_FALSE(result.has_value()) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError) << request;
+    EXPECT_EQ(result.error().message(), "metadata contains an empty pair") << request;
+  }
 }
 
-TEST(CommandParserTest, ParseMetaset_MissingArgs) {
+TEST(CommandParserTest, ParseMetaset_ArityIsAnIdAndAnOptionalPairList) {
+  const char* const arguments = "<id> [<key:value[,key:value...]>]";
+  auto none = ParseCommand("METASET");
+  ASSERT_FALSE(none.has_value());
+  EXPECT_EQ(none.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(none.error().message(), std::string("METASET requires at least 1 argument: ") + arguments);
+
+  auto many = ParseCommand("METASET item123 k:v extra");
+  ASSERT_FALSE(many.has_value());
+  EXPECT_EQ(many.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(many.error().message(), std::string("METASET takes at most 2 arguments: ") + arguments);
+}
+
+TEST(CommandParserTest, ParseMetaset_WithoutAPairClearsTheMetadata) {
   auto result = ParseCommand("METASET item123");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->type, CommandType::kMetaset);
+  EXPECT_EQ(result->id, "item123");
+  ASSERT_TRUE(result->metadata.has_value());
+  EXPECT_TRUE(result->metadata->empty());
+}
+
+TEST(CommandParserTest, ParseMetaset_RefusesARepeatedKey) {
+  auto result = ParseCommand("METASET item123 k:1,k:2");
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(result.error().message(), "Duplicate metadata key: k");
+}
+
+TEST(CommandParserTest, ParseMetaset_QuotedValuesAreStringsAndMayHoldSpaces) {
+  auto result = ParseCommand(R"x(METASET item1 zip:"007",title:"red shoes",n:7)x");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  ASSERT_TRUE(result->metadata.has_value());
+  EXPECT_EQ(result->metadata->size(), 3U);
+  EXPECT_EQ(std::get<std::string>(result->metadata->at("zip")), "007");
+  EXPECT_EQ(std::get<std::string>(result->metadata->at("title")), "red shoes");
+  EXPECT_EQ(std::get<int64_t>(result->metadata->at("n")), 7);
+
+  auto key = ParseCommand(R"x(METASET item1 "k":1)x");
+  ASSERT_FALSE(key.has_value());
+  EXPECT_EQ(key.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(key.error().message(), "Quoted value is not allowed here");
+
+  auto open = ParseCommand(R"x(METASET item1 k:"red shoes)x");
+  ASSERT_FALSE(open.has_value());
+  EXPECT_EQ(open.error().message(), "Unterminated quoted value");
+}
+
+TEST(CommandParserTest, AQuoteOutsideAQuotingContextIsAnOrdinaryByte) {
+  auto sim = ParseCommand(R"x(SIM sku:"42" 5)x");
+  ASSERT_TRUE(sim.has_value()) << sim.error().message();
+  EXPECT_EQ(sim->id, R"x(sku:"42")x");
+
+  auto event = ParseCommand(R"x(EVENT c ADD sku:"42" 5)x");
+  ASSERT_TRUE(event.has_value()) << event.error().message();
+  EXPECT_EQ(event->id, R"x(sku:"42")x");
+
+  auto metaset = ParseCommand(R"x(METASET sku:"42" k:v)x");
+  ASSERT_TRUE(metaset.has_value()) << metaset.error().message();
+  EXPECT_EQ(metaset->id, R"x(sku:"42")x");
+
+  auto mode = ParseCommand(R"x(SIM item1 5 mode="events")x");
+  ASSERT_FALSE(mode.has_value());
+  EXPECT_EQ(mode.error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(mode.error().message(), R"x(Invalid mode value: "events" (must be events, vectors or fusion))x");
+}
+
+TEST(CommandParserTest, QuotedFilterAndExcludeValuesKeepSpacesInsideTheToken) {
+  auto sim = ParseCommand(R"x(SIM item1 5 filter=title="red shoes" exclude="a|b"|c)x");
+  ASSERT_TRUE(sim.has_value()) << sim.error().message();
+  ASSERT_EQ(sim->filter.conditions.size(), 1U);
+  EXPECT_EQ(sim->filter.conditions[0].field, "title");
+  EXPECT_EQ(std::get<std::string>(sim->filter.conditions[0].value), "red shoes");
+  EXPECT_EQ(sim->exclude_ids, (std::vector<std::string>{"a|b", "c"}));
+
+  auto simv = ParseCommand(R"x(SIMV 5 filter=title:"red shoes" 0.1 0.2)x");
+  ASSERT_TRUE(simv.has_value()) << simv.error().message();
+  EXPECT_EQ(simv->vector.size(), 2U);
+  ASSERT_EQ(simv->filter.conditions.size(), 1U);
+
+  auto top = ParseCommand(R"x(TOP 5 exclude="a|b")x");
+  ASSERT_TRUE(top.has_value()) << top.error().message();
+  EXPECT_EQ(top->exclude_ids, (std::vector<std::string>{"a|b"}));
+
+  auto rec = ParseCommand(R"x(REC u 5 FILTER=k:"a" exclude="a"|b)x");
+  ASSERT_TRUE(rec.has_value()) << rec.error().message();
+  EXPECT_EQ(rec->exclude_ids, (std::vector<std::string>{"a", "b"}));
+}
+
+TEST(CommandParserTest, QuotedValueErrorsAreSyntaxErrors) {
+  struct Case {
+    const char* request;
+    const char* message;
+  };
+  const Case cases[] = {
+      {R"x(SIM a 5 filter=k:"a"b)x", "Unexpected text after quoted value"},
+      {R"x(SIM a 5 filter=k:"a)x", "Unterminated quoted value"},
+      {R"x(SIM a 5 filter=k:"a\nb")x", "Invalid escape in quoted value"},
+      {R"x(SIM a 5 filter="k":1)x", "Quoted value is not allowed here"},
+      {R"x(SIM a 5 exclude="")x", "exclude contains an empty ID"},
+      {R"x(SIM a 5 exclude=a||b)x", "exclude contains an empty ID"},
+      {R"x(SIM a 5 filter=a:1,,b:2)x", "filter contains an empty condition"},
+      {R"x(SIM a 5 filter=k:in(a||b))x", "in() contains an empty value"},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.request);
+    auto result = ParseCommand(test_case.request);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(), test_case.message);
+  }
 }
 
 // SIM command tests
@@ -349,6 +462,13 @@ TEST(CommandParserTest, ParseSimv_DimensionMismatch) {
   EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
 }
 
+TEST(CommandParserTest, ParseSimv_WithoutAVectorNamesItsArity) {
+  auto result = ParseCommand("SIMV 5");
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(result.error().message(), "SIMV requires at least 2 arguments: <top_k> <floats>");
+}
+
 TEST(CommandParserTest, ParseSimv_MissingVectorAfterSupportedOptions) {
   auto result = ParseCommand("SIMV 5 min_score=0.1");
   ASSERT_FALSE(result.has_value());
@@ -389,9 +509,15 @@ TEST(CommandParserTest, ParseConfigShow_WithPath) {
 }
 
 TEST(CommandParserTest, ParseConfigVerify) {
-  auto result = ParseCommand("CONFIG VERIFY");
-  ASSERT_TRUE(result.has_value());
+  auto result = ParseCommand("CONFIG VERIFY /etc/nvecd.yaml");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
   EXPECT_EQ(result->type, CommandType::kConfigVerify);
+  EXPECT_EQ(result->path, "/etc/nvecd.yaml");
+
+  auto bare = ParseCommand("CONFIG VERIFY");
+  ASSERT_FALSE(bare.has_value());
+  EXPECT_EQ(bare.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(bare.error().message(), "CONFIG VERIFY requires 1 argument: <filepath>");
 }
 
 // DUMP command tests
@@ -403,10 +529,20 @@ TEST(CommandParserTest, ParseDumpSave) {
 }
 
 TEST(CommandParserTest, ParseDumpLoad) {
-  auto result = ParseCommand("DUMP LOAD");
-  ASSERT_TRUE(result.has_value());
+  auto result = ParseCommand("DUMP LOAD /data/nvecd.dmp");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
   EXPECT_EQ(result->type, CommandType::kDumpLoad);
-  EXPECT_TRUE(result->path.empty());
+  EXPECT_EQ(result->path, "/data/nvecd.dmp");
+}
+
+TEST(CommandParserTest, DumpSubcommandsThatReadAFileRequireItsPath) {
+  for (const char* subcommand : {"LOAD", "VERIFY", "INFO"}) {
+    const std::string request = std::string("DUMP ") + subcommand;
+    auto result = ParseCommand(request);
+    ASSERT_FALSE(result.has_value()) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError) << request;
+    EXPECT_EQ(result.error().message(), request + " requires 1 argument: <filepath>");
+  }
 }
 
 // DEBUG command tests
@@ -426,6 +562,16 @@ TEST(CommandParserTest, ParseDebug_InvalidArg) {
   auto result = ParseCommand("DEBUG INVALID");
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(result.error().message(), "Invalid DEBUG value: INVALID (must be ON or OFF)");
+}
+
+TEST(CommandParserTest, ParseDebug_WrongArity) {
+  for (const char* request : {"DEBUG", "DEBUG ON now"}) {
+    auto result = ParseCommand(request);
+    ASSERT_FALSE(result.has_value()) << request;
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError) << request;
+    EXPECT_EQ(result.error().message(), "DEBUG requires 1 argument: ON|OFF") << request;
+  }
 }
 
 // CACHE command tests
@@ -527,6 +673,18 @@ TEST(CommandParserTest, EventInvalidTimestamp) {
   EXPECT_FALSE(result.has_value());
 }
 
+TEST(CommandParserTest, EventNamesAnUnknownOptionAndATypeOutsideTheSet) {
+  auto option = ParseCommand("EVENT ctx1 ADD item1 10 bogus=1");
+  ASSERT_FALSE(option.has_value());
+  EXPECT_EQ(option.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(option.error().message(), "Invalid EVENT option: bogus=1");
+
+  auto type = ParseCommand("EVENT ctx1 Bogus item1 10");
+  ASSERT_FALSE(type.has_value());
+  EXPECT_EQ(type.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(type.error().message(), "Invalid type value: Bogus (must be ADD, SET or DEL)");
+}
+
 // ============================================================================
 // SIM adaptive parameter tests
 // ============================================================================
@@ -556,7 +714,48 @@ TEST(CommandParserTest, SimWithUsingAndAdaptive) {
 
 TEST(CommandParserTest, SimWithAdaptiveInvalid) {
   auto result = ParseCommand("SIM item1 10 adaptive=maybe");
-  EXPECT_FALSE(result.has_value());
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(result.error().message(), "Invalid adaptive value: maybe (must be true, false, on, off, yes, no, 1 or 0)");
+}
+
+TEST(CommandParserTest, BooleanOptionsTakeEightCaseInsensitiveSpellings) {
+  for (const char* word : {"true", "TRUE", "On", "yes", "YES", "1"}) {
+    auto result = ParseCommand(std::string("SIM item1 10 adaptive=") + word);
+    ASSERT_TRUE(result.has_value()) << word << ": " << result.error().message();
+    ASSERT_TRUE(result->adaptive.has_value()) << word;
+    EXPECT_TRUE(*result->adaptive) << word;
+  }
+  for (const char* word : {"false", "False", "OFF", "no", "No", "0"}) {
+    auto result = ParseCommand(std::string("SIM item1 10 adaptive=") + word);
+    ASSERT_TRUE(result.has_value()) << word << ": " << result.error().message();
+    ASSERT_TRUE(result->adaptive.has_value()) << word;
+    EXPECT_FALSE(*result->adaptive) << word;
+  }
+  auto empty = ParseCommand("SIM item1 10 adaptive=");
+  ASSERT_FALSE(empty.has_value());
+  EXPECT_EQ(empty.error().message(), "Invalid adaptive value:  (must be true, false, on, off, yes, no, 1 or 0)");
+}
+
+TEST(CommandParserTest, OptionNamesAndEnumValuesIgnoreCaseOnTcp) {
+  auto result = ParseCommand("SIM item1 10 MODE=EVENTS Explain=On EVENTS_NORM=POPULARITY");
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(result->mode, "events");
+  EXPECT_TRUE(result->explain);
+  EXPECT_EQ(result->events_norm, "popularity");
+
+  auto fusion = ParseCommand("REC u 5 Fusion_Method=RRF");
+  ASSERT_TRUE(fusion.has_value()) << fusion.error().message();
+  EXPECT_EQ(fusion->fusion, "rrf");
+
+  // Identifiers and filter text keep their case; an error echoes the value as sent.
+  auto filter = ParseCommand("SIM Item1 10 filter=Key:Value");
+  ASSERT_TRUE(filter.has_value()) << filter.error().message();
+  EXPECT_EQ(filter->id, "Item1");
+  EXPECT_EQ(filter->filter.conditions[0].field, "Key");
+  auto bad = ParseCommand("SIM item1 10 MODE=Vectorz");
+  ASSERT_FALSE(bad.has_value());
+  EXPECT_EQ(bad.error().message(), "Invalid mode value: Vectorz (must be events, vectors or fusion)");
 }
 
 // Case insensitivity tests
@@ -631,7 +830,7 @@ TEST(CommandParserTest, FloatTokensRejectNonDecimalSpellings) {
 
   auto word = ParseCommand("VECSET item1 abc 0.5");
   ASSERT_FALSE(word.has_value());
-  EXPECT_EQ(word.error().message(), "Failed to parse float: abc");
+  EXPECT_EQ(word.error().message(), "Invalid float: abc");
 }
 
 TEST(CommandParserTest, FilterIsParsedWithTheCommand) {
@@ -642,7 +841,7 @@ TEST(CommandParserTest, FilterIsParsedWithTheCommand) {
 
   auto bad = ParseCommand("SIMV 5 filter=novalue 0.1");
   ASSERT_FALSE(bad.has_value());
-  EXPECT_EQ(bad.error().code(), ErrorCode::kCommandParseError);
+  EXPECT_EQ(bad.error().code(), ErrorCode::kCommandInvalidArgument);
 }
 
 // ============================================================================
@@ -676,6 +875,9 @@ TEST(CommandParserTest, AdminCommandsRejectExtraAndMissingTokens) {
     ASSERT_FALSE(result.has_value()) << request;
     EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError) << request;
   }
+  auto variables = ParseCommand("SHOW VARIABLES cache.%");
+  ASSERT_FALSE(variables.has_value());
+  EXPECT_EQ(variables.error().message(), "SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]");
   for (const char* request : {"INFO", "DUMP INFO snap.nvec", "DUMP STATUS", "DUMP SAVE", "CONFIG SHOW", "CACHE STATS",
                               "GET a", "SHOW VARIABLES", "SHOW VARIABLES LIKE cache.%"}) {
     EXPECT_TRUE(ParseCommand(request).has_value()) << request;
@@ -711,13 +913,13 @@ TEST(CommandParserTest, UnsupportedSearchOptionsKeepTheirMessages) {
 // REC / TOP and the shared search options
 TEST(CommandParserTest, ParseRecWithEveryOption) {
   auto result = ParseCommand(
-      "REC user1 7 mode=events adaptive=off filter=category=books min_score=0.25 max_seeds=12 exclude_seen=off "
+      "REC user1 7 mode=fusion adaptive=off filter=category=books min_score=0.25 max_seeds=12 exclude_seen=off "
       "exclude=a|b|a diversify=brand:2 explain=on");
   ASSERT_TRUE(result.has_value()) << result.error().message();
   EXPECT_EQ(result->type, CommandType::kRec);
   EXPECT_EQ(result->ctx, "user1");
   EXPECT_EQ(result->top_k, 7);
-  EXPECT_EQ(result->mode, "events");
+  EXPECT_EQ(result->mode, "fusion");
   ASSERT_TRUE(result->adaptive.has_value());
   EXPECT_FALSE(*result->adaptive);
   EXPECT_EQ(result->filter_expr, "category=books");
@@ -815,22 +1017,21 @@ TEST(CommandParserTest, RankingOptionsBelongToSimAndRec) {
     EXPECT_EQ(top.error().message(), std::string("Invalid TOP option: ") + option);
   }
 
-  // Defaults hold without the options, and the last repeated value wins.
+  // Defaults hold without the options; a repeated option is refused.
   auto bare = ParseCommand("SIM item1 5");
   ASSERT_TRUE(bare.has_value());
   EXPECT_EQ(bare->events_norm, "none");
   EXPECT_EQ(bare->fusion, "linear");
-  auto repeated =
-      ParseCommand("SIM item1 5 fusion_method=rrf fusion_method=linear events_norm=popularity events_norm=none");
-  ASSERT_TRUE(repeated.has_value());
-  EXPECT_EQ(repeated->fusion, "linear");
-  EXPECT_EQ(repeated->events_norm, "none");
+  auto repeated = ParseCommand("SIM item1 5 fusion_method=rrf fusion_method=linear");
+  ASSERT_FALSE(repeated.has_value());
+  EXPECT_EQ(repeated.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(repeated.error().message(), "Duplicate SIM option: fusion_method");
 
-  // Values are exact lowercase; the messages come from the shared validators.
-  auto upper = ParseCommand("SIM item1 5 fusion_method=RRF");
-  ASSERT_FALSE(upper.has_value());
-  EXPECT_EQ(upper.error().code(), ErrorCode::kCommandInvalidArgument);
-  EXPECT_EQ(upper.error().message(), "Invalid fusion_method value: RRF (must be linear or rrf)");
+  // The messages come from the shared validators and echo the value as sent.
+  auto unknown = ParseCommand("SIM item1 5 fusion_method=Bm25");
+  ASSERT_FALSE(unknown.has_value());
+  EXPECT_EQ(unknown.error().code(), ErrorCode::kCommandInvalidArgument);
+  EXPECT_EQ(unknown.error().message(), "Invalid fusion_method value: Bm25 (must be linear or rrf)");
   auto empty = ParseCommand("REC user1 5 events_norm=");
   ASSERT_FALSE(empty.has_value());
   EXPECT_EQ(empty.error().message(), "Invalid events_norm value:  (must be none or popularity)");
@@ -906,7 +1107,7 @@ TEST(CommandParserTest, SimAcceptsExcludeDiversifyExplain) {
 
   auto bad = ParseCommand("SIM item1 10 explain=maybe");
   ASSERT_FALSE(bad.has_value());
-  EXPECT_EQ(bad.error().message(), "Invalid explain value: maybe (must be on or off)");
+  EXPECT_EQ(bad.error().message(), "Invalid explain value: maybe (must be true, false, on, off, yes, no, 1 or 0)");
   EXPECT_EQ(ParseCommand("SIM item1 10 diversify=group:0").error().code(), ErrorCode::kCommandInvalidArgument);
 }
 
@@ -916,9 +1117,14 @@ TEST(CommandParserTest, EmptyExcludeOptionExcludesNothing) {
     ASSERT_TRUE(result.has_value()) << line;
     EXPECT_TRUE(result->exclude_ids.empty()) << line;
   }
-  auto cleared = ParseCommand("SIM item1 10 exclude=a|b exclude=");
-  ASSERT_TRUE(cleared.has_value());
-  EXPECT_TRUE(cleared->exclude_ids.empty());
+}
+
+TEST(CommandParserTest, EmptyFilterOptionMeansNoFilter) {
+  for (const char* line : {"SIM item1 10 filter=", "REC u 5 filter=", "TOP 5 filter="}) {
+    auto result = ParseCommand(line);
+    ASSERT_TRUE(result.has_value()) << line;
+    EXPECT_TRUE(result->filter.conditions.empty()) << line;
+  }
 }
 
 TEST(CommandParserTest, SimvAcceptsExcludeAndDiversifyButRefusesExplain) {
@@ -945,30 +1151,74 @@ TEST(CommandParserTest, SeedsAndExcludeSeenBelongToRecOnly) {
   auto bad_seeds = ParseCommand("REC u 5 max_seeds=0");
   ASSERT_FALSE(bad_seeds.has_value());
   EXPECT_EQ(bad_seeds.error().message(), "Invalid max_seeds value: 0 (must be between 1 and 10000)");
-  auto bad_seen = ParseCommand("REC u 5 exclude_seen=ON");
+  auto upper_seen = ParseCommand("REC u 5 exclude_seen=OFF");
+  ASSERT_TRUE(upper_seen.has_value()) << upper_seen.error().message();
+  EXPECT_FALSE(upper_seen->exclude_seen);
+  auto bad_seen = ParseCommand("REC u 5 exclude_seen=maybe");
   ASSERT_FALSE(bad_seen.has_value());
-  EXPECT_EQ(bad_seen.error().message(), "Invalid exclude_seen value: ON (must be on or off)");
+  EXPECT_EQ(bad_seen.error().message(),
+            "Invalid exclude_seen value: maybe (must be true, false, on, off, yes, no, 1 or 0)");
 }
 
-TEST(CommandParserTest, RepeatedOptionLastWins) {
-  auto rec = ParseCommand(
-      "REC u 5 max_seeds=3 max_seeds=9 exclude_seen=off exclude_seen=on exclude=a exclude=b|c diversify=x:1 "
-      "diversify=y:4 "
-      "explain=on explain=off min_score=0.1 min_score=0.7");
-  ASSERT_TRUE(rec.has_value()) << rec.error().message();
-  EXPECT_EQ(*rec->seeds, 9);
-  EXPECT_TRUE(rec->exclude_seen);
-  EXPECT_EQ(rec->exclude_ids, (std::vector<std::string>{"b", "c"}));
-  EXPECT_EQ(rec->diversify->field, "y");
-  EXPECT_EQ(rec->diversify->limit, 4);
-  EXPECT_FALSE(rec->explain);
-  ASSERT_TRUE(rec->min_score.has_value());
-  EXPECT_FLOAT_EQ(*rec->min_score, 0.7F);
+TEST(CommandParserTest, ARepeatedOptionIsASyntaxError) {
+  struct Case {
+    const char* request;
+    const char* message;
+  };
+  const Case cases[] = {
+      {"REC u 5 max_seeds=3 max_seeds=9", "Duplicate REC option: max_seeds"},
+      {"REC u 5 exclude_seen=off exclude_seen=on", "Duplicate REC option: exclude_seen"},
+      {"REC u 5 exclude=a exclude=b|c", "Duplicate REC option: exclude"},
+      {"REC u 5 diversify=x:1 diversify=y:4", "Duplicate REC option: diversify"},
+      {"REC u 5 explain=on explain=off", "Duplicate REC option: explain"},
+      {"REC u 5 min_score=0.1 min_score=0.7", "Duplicate REC option: min_score"},
+      {"REC u 5 explore=0.1:1 explore=0.2:2", "Duplicate REC option: explore"},
+      {"SIM a 5 mode=events mode=vectors", "Duplicate SIM option: mode"},
+      {"SIM a 5 adaptive=on adaptive=off", "Duplicate SIM option: adaptive"},
+      {"SIM a 5 exclude=a exclude=", "Duplicate SIM option: exclude"},
+      {"SIM a 5 filter=a:1 filter=b:2", "Duplicate SIM option: filter"},
+      {"SIM a 5 events_norm=none events_norm=popularity", "Duplicate SIM option: events_norm"},
+      {"SIMV 5 exclude=a exclude=b 1 0", "Duplicate SIMV option: exclude"},
+      {"TOP 5 diversify=x:1 diversify=y:2", "Duplicate TOP option: diversify"},
+      {"SIM a 5 MODE=events Mode=vectors", "Duplicate SIM option: mode"},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.request);
+    auto result = ParseCommand(test_case.request);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(), test_case.message);
+  }
+}
 
-  auto sim = ParseCommand("SIM a 5 mode=events mode=vectors adaptive=on adaptive=off");
-  ASSERT_TRUE(sim.has_value());
-  EXPECT_EQ(sim->mode, "vectors");
-  EXPECT_FALSE(*sim->adaptive);
+TEST(CommandParserTest, OptionsThatTheEffectiveModeIgnoresAreSyntaxErrors) {
+  struct Case {
+    const char* request;
+    const char* message;
+  };
+  const Case cases[] = {
+      {"SIM a 5 mode=events adaptive=on", "adaptive= applies only to mode=fusion"},
+      {"REC u 5 mode=vectors adaptive=off", "adaptive= applies only to mode=fusion"},
+      {"SIM a 5 mode=events fusion_method=rrf", "fusion_method= applies only to mode=fusion"},
+      {"REC u 5 mode=vectors fusion_method=linear", "fusion_method= applies only to mode=fusion"},
+      {"SIM a 5 mode=vectors events_norm=popularity", "events_norm= applies only to mode=events or mode=fusion"},
+      {"SIM a 5 MODE=EVENTS ADAPTIVE=ON", "adaptive= applies only to mode=fusion"},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.request);
+    auto result = ParseCommand(test_case.request);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().message(), test_case.message);
+  }
+
+  // The omitted mode is fusion, and events_norm also applies to events.
+  for (const char* request : {"SIM a 5 adaptive=on fusion_method=rrf events_norm=popularity",
+                              "SIM a 5 mode=fusion adaptive=off fusion_method=rrf events_norm=popularity",
+                              "SIM a 5 mode=events events_norm=popularity", "REC u 5 mode=events events_norm=none"}) {
+    auto result = ParseCommand(request);
+    EXPECT_TRUE(result.has_value()) << request << ": " << (result.has_value() ? "" : result.error().message());
+  }
 }
 
 TEST(CommandParserTest, ParseReplicationAcceptsEverySubcommand) {
@@ -1037,15 +1287,26 @@ TEST(CommandParserTest, ParseReplicationRejectsWrongArity) {
 }
 
 TEST(CommandParserTest, ParseReplicationRejectsUnknownOptions) {
-  const char* const requests[] = {
-      "REPLICATION STATUS now",  "REPLICATION FOLLOW db1 7000 KEEP", "REPLICATION FOLLOW db1 7000 DISCARD extra",
-      "REPLICATION PROMOTE NOW", "REPLICATION PROMOTE FORCE extra",  "REPLICATION HANDOVER db1 7000 5000 extra",
+  struct Case {
+    const char* request;
+    const char* message;
   };
-  for (const char* request : requests) {
-    SCOPED_TRACE(request);
-    auto parsed = ParseCommand(request);
+  const Case cases[] = {
+      {"REPLICATION STATUS now", "REPLICATION STATUS takes no arguments"},
+      {"REPLICATION FOLLOW db1 7000 KEEP", "Invalid REPLICATION FOLLOW option: KEEP"},
+      {"REPLICATION FOLLOW db1 7000 DISCARD extra",
+       "REPLICATION FOLLOW takes at most 3 arguments: <host> <port> [DISCARD]"},
+      {"REPLICATION PROMOTE NOW", "Invalid REPLICATION PROMOTE option: NOW"},
+      {"REPLICATION PROMOTE FORCE extra", "REPLICATION PROMOTE takes at most 1 argument: [FORCE]"},
+      {"REPLICATION HANDOVER db1 7000 5000 extra",
+       "REPLICATION HANDOVER takes at most 3 arguments: <host> <port> <timeout_ms>"},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.request);
+    auto parsed = ParseCommand(test_case.request);
     ASSERT_FALSE(parsed.has_value());
-    EXPECT_EQ(parsed.error().message(), "unknown option");
+    EXPECT_EQ(parsed.error().code(), ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(parsed.error().message(), test_case.message);
   }
 }
 

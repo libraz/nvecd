@@ -79,4 +79,4 @@ class TestVariables:
 
     def test_show_variables_requires_like(self, nvecd):
         resp = nvecd.tcp_command("SHOW VARIABLES cache.%")
-        assert_error(resp, "SYNTAX", "SHOW VARIABLES accepts only: [LIKE <pattern>]")
+        assert_error(resp, "SYNTAX", "SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]")

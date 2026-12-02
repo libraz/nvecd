@@ -543,13 +543,6 @@ TEST_F(HandlerTest, ConfigHelp_InvalidPath_ReturnsError) {
   EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kNotFound);
 }
 
-TEST_F(HandlerTest, ConfigVerify_EmptyFilepath_ReturnsError) {
-  auto result = HandleConfigVerify(*ctx_, "");
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
-  EXPECT_THAT(result.error().message(), HasSubstr("requires a filepath"));
-}
-
 TEST_F(HandlerTest, ConfigVerify_NonexistentFile_ReturnsError) {
   auto result = HandleConfigVerify(*ctx_, "/tmp/nonexistent_config_12345.yaml");
   ASSERT_FALSE(result.has_value());
@@ -668,27 +661,6 @@ TEST_F(HandlerNullTest, DumpSave_NullCoIndex_ReturnsError) {
   auto result = HandleDumpSave(*ctx_, "");
   ASSERT_FALSE(result.has_value());
   EXPECT_THAT(result.error().message(), HasSubstr("required stores not initialized"));
-}
-
-TEST_F(HandlerTest, DumpLoad_EmptyFilepath_ReturnsError) {
-  auto result = HandleDumpLoad(*ctx_, "");
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
-  EXPECT_THAT(result.error().message(), HasSubstr("requires a filepath"));
-}
-
-TEST_F(HandlerTest, DumpVerify_EmptyFilepath_ReturnsError) {
-  auto result = HandleDumpVerify("", "");
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
-  EXPECT_THAT(result.error().message(), HasSubstr("requires a filepath"));
-}
-
-TEST_F(HandlerTest, DumpInfo_EmptyFilepath_ReturnsError) {
-  auto result = HandleDumpInfo("", "");
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);
-  EXPECT_THAT(result.error().message(), HasSubstr("requires a filepath"));
 }
 
 TEST_F(HandlerTest, DumpVerify_NonexistentFile_ReturnsError) {

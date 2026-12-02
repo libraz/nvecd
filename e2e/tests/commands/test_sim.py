@@ -50,17 +50,30 @@ class TestSim:
         assert [line.split()[0] for line in explained] == [item for item, _ in rows]
         assert all("seeds=" not in line for line in explained)  # seeds= belongs to REC only
 
-    def test_sim_explain_off_and_last_value_wins(self, nvecd):
-        assert "# EXPLAIN" not in nvecd.tcp_command(
-            "SIM sim_a 10 mode=events explain=on explain=off"
-        )
-        assert "# EXPLAIN" in nvecd.tcp_command("SIM sim_a 10 mode=events explain=off explain=on")
+    def test_sim_explain_off_and_repeated_option(self, nvecd):
+        assert "# EXPLAIN" not in nvecd.tcp_command("SIM sim_a 10 mode=events explain=off")
+        assert "# EXPLAIN" in nvecd.tcp_command("SIM sim_a 10 mode=events explain=on")
+        for repeated in ("explain=on explain=off", "explain=off explain=on"):
+            assert_error(
+                nvecd.tcp_command(f"SIM sim_a 10 mode=events {repeated}"),
+                "SYNTAX",
+                "Duplicate SIM option: explain",
+            )
+
+    def test_sim_boolean_spellings_and_option_names_ignore_case(self, nvecd):
+        for spelling in ("on", "ON", "True", "yes", "1"):
+            assert "# EXPLAIN" in nvecd.tcp_command(f"SIM sim_a 10 mode=events explain={spelling}")
+        for spelling in ("off", "False", "no", "0"):
+            assert "# EXPLAIN" not in nvecd.tcp_command(
+                f"SIM sim_a 10 mode=events explain={spelling}"
+            )
+        assert "# EXPLAIN" in nvecd.tcp_command("SIM sim_a 10 MODE=EVENTS Explain=On")
 
     def test_sim_rejects_a_bad_explain_value(self, nvecd):
         assert_error(
-            nvecd.tcp_command("SIM sim_a 10 explain=1"),
+            nvecd.tcp_command("SIM sim_a 10 explain=2"),
             "ARG",
-            "Invalid explain value: 1 (must be on or off)",
+            "Invalid explain value: 2 (must be true, false, on, off, yes, no, 1 or 0)",
         )
 
     def test_simv_still_refuses_explain(self, nvecd):
@@ -83,10 +96,18 @@ class TestSim:
 
     def test_sim_ranking_options(self, nvecd, nvecd_http):
         """Explicit defaults answer as the bare query; the other values keep the candidates."""
-        for mode in ("events", "vectors", "fusion"):
+        # events_norm applies to events and fusion, fusion_method to fusion only.
+        options_by_mode = {
+            "events": {"events_norm": ("none", "popularity")},
+            "vectors": {},
+            "fusion": {"events_norm": ("none", "popularity"), "fusion": ("linear", "rrf")},
+        }
+        for mode, options in options_by_mode.items():
             plain = nvecd.sim("sim_a", 100, mode=mode)
-            assert nvecd.sim("sim_a", 100, mode=mode, events_norm="none", fusion="linear") == plain
-            ranked = nvecd.sim("sim_a", 100, mode=mode, events_norm="popularity", fusion="rrf")
+            defaults = {name: values[0] for name, values in options.items()}
+            assert nvecd.sim("sim_a", 100, mode=mode, **defaults) == plain
+            others = {name: values[1] for name, values in options.items()}
+            ranked = nvecd.sim("sim_a", 100, mode=mode, **others)
             assert sorted(result_ids(ranked)) == sorted(result_ids(plain)), mode
         # Reciprocal ranks with weights summing to one never exceed 1.
         fused = parse_results(nvecd.sim("sim_a", 100, mode="fusion", fusion="rrf"))
@@ -96,19 +117,30 @@ class TestSim:
         for field, value, message in (
             (
                 "events_norm",
-                "Popularity",
-                "Invalid events_norm value: Popularity (must be none or popularity)",
+                "zipf",
+                "Invalid events_norm value: zipf (must be none or popularity)",
             ),
             (
                 "fusion_method",
-                "RRF",
-                "Invalid fusion_method value: RRF (must be linear or rrf)",
+                "bm25",
+                "Invalid fusion_method value: bm25 (must be linear or rrf)",
             ),
         ):
             assert_error(nvecd.tcp_command(f"SIM sim_a 10 {field}={value}"), "ARG", message)
             status, payload = nvecd_http.sim("sim_a", 10, **{field: value})
             assert status == 400, payload
             assert payload["error"] == message
+            assert payload["code"] == "ARG"
+
+        # TCP ignores the case of an enum value; HTTP does not.
+        for field, value, allowed in (
+            ("events_norm", "Popularity", "none or popularity"),
+            ("fusion_method", "RRF", "linear or rrf"),
+        ):
+            assert result_ids(nvecd.tcp_command(f"SIM sim_a 10 {field}={value}"))
+            status, payload = nvecd_http.sim("sim_a", 10, **{field: value})
+            assert status == 400, payload
+            assert payload["error"] == f"Invalid {field} value: {value} (must be {allowed})"
             assert payload["code"] == "ARG"
         assert_error(
             nvecd.tcp_command("SIMV 10 events_norm=popularity 1 0 0"),

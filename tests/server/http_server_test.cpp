@@ -611,7 +611,7 @@ TEST_F(HttpServerTest, SimAndSimvRejectWrongOptionalFieldTypesWithBadRequest) {
   EXPECT_EQ(invalid_top_k_response->status, 400);
 }
 
-TEST_F(HttpServerTest, SimAndSimvRefuseFieldsTheyDoNotTakeWithTheTcpMessages) {
+TEST_F(HttpServerTest, SimAndSimvRefuseFieldsTheyDoNotTake) {
   const json vector = json::array({1.0, 0.0, 0.0, 0.0});
   const std::vector<std::pair<std::string, json>> cases = {
       {"/sim", json{{"id", "item"}, {"bogus", 1}}},
@@ -620,9 +620,9 @@ TEST_F(HttpServerTest, SimAndSimvRefuseFieldsTheyDoNotTakeWithTheTcpMessages) {
       {"/simv", json{{"vector", vector}, {"mode", "events"}}},
       {"/simv", json{{"vector", vector}, {"adaptive", true}}},
   };
-  const std::vector<std::string> messages = {"Invalid SIM option: bogus", "candidate_limit option is not supported",
-                                             "explain option is not supported", "Invalid SIMV option: mode",
-                                             "Invalid SIMV option: adaptive"};
+  const std::vector<std::string> messages = {"Unknown field: bogus", "Unknown field: candidate_limit",
+                                             "Unknown field: explain", "Unknown field: mode",
+                                             "Unknown field: adaptive"};
   for (size_t i = 0; i < cases.size(); ++i) {
     auto res = client_->Post(cases[i].first, cases[i].second.dump(), "application/json");
     ASSERT_TRUE(res);
@@ -644,19 +644,48 @@ TEST_F(HttpServerTest, MetadataFollowsTheMetasetPairRulesOnHttp) {
   ASSERT_TRUE(vector_store_->SetVector("item", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
   metadata_store_->Set("item", {{"k", std::string("original")}});
 
-  for (const char* metadata : {"{}", R"({"a:b":"v"})", R"({"a,b":"v"})", R"({"a b":"v"})"}) {
+  for (const char* metadata : {R"({"a:b":"v"})", R"({"a,b":"v"})", R"({"a b":"v"})"}) {
     const std::string body = std::string(R"({"id":"item","metadata":)") + metadata + "}";
     auto res = client_->Post("/metaset", body, "application/json");
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 400) << metadata;
   }
-  auto vecset = client_->Post("/vecset", R"({"id":"item2","vector":[1,0,0,0],"metadata":{}})", "application/json");
-  ASSERT_TRUE(vecset);
-  EXPECT_EQ(vecset->status, 400);
-
   ASSERT_TRUE(metadata_store_->Get("item").has_value());
   EXPECT_EQ(std::get<std::string>(metadata_store_->Get("item")->at("k")), "original");
-  EXPECT_FALSE(vector_store_->HasVector("item2"));
+}
+
+TEST_F(HttpServerTest, EmptyMetadataObjectClearsAndAbsentMetadataLeavesTheItemAlone) {
+  ASSERT_TRUE(vector_store_->SetVector("item", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
+  metadata_store_->Set("item", {{"k", std::string("original")}});
+
+  // A vector write without metadata keeps what the item has.
+  auto kept = client_->Post("/vecset", R"({"id":"item","vector":[1,0,0,0]})", "application/json");
+  ASSERT_TRUE(kept);
+  EXPECT_EQ(kept->status, 200) << kept->body;
+  ASSERT_TRUE(metadata_store_->Get("item").has_value());
+  EXPECT_EQ(std::get<std::string>(metadata_store_->Get("item")->at("k")), "original");
+
+  // An empty object clears it, on /vecset as on /metaset.
+  auto cleared = client_->Post("/vecset", R"({"id":"item","vector":[1,0,0,0],"metadata":{}})", "application/json");
+  ASSERT_TRUE(cleared);
+  EXPECT_EQ(cleared->status, 200) << cleared->body;
+  const auto after_vecset = metadata_store_->Get("item");
+  EXPECT_TRUE(!after_vecset.has_value() || after_vecset->empty());
+
+  metadata_store_->Set("item", {{"k", std::string("again")}});
+  auto metaset = client_->Post("/metaset", R"({"id":"item","metadata":{}})", "application/json");
+  ASSERT_TRUE(metaset);
+  EXPECT_EQ(metaset->status, 200) << metaset->body;
+  const auto after_metaset = metadata_store_->Get("item");
+  EXPECT_TRUE(!after_metaset.has_value() || after_metaset->empty());
+
+  // A non-empty object replaces.
+  auto replaced = client_->Post("/metaset", R"({"id":"item","metadata":{"j":"new"}})", "application/json");
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(replaced->status, 200) << replaced->body;
+  ASSERT_TRUE(metadata_store_->Get("item").has_value());
+  EXPECT_EQ(metadata_store_->Get("item")->size(), 1U);
+  EXPECT_EQ(std::get<std::string>(metadata_store_->Get("item")->at("j")), "new");
 }
 
 TEST_F(HttpServerTest, LookupRoutesRejectAnInvalidIdWithBadRequest) {
@@ -952,6 +981,8 @@ TEST_F(HttpServerTest, CacheClearInvalidScope) {
   auto res = client_->Post("/cache/clear", req_body.dump(), "application/json");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 400);
+  EXPECT_EQ(json::parse(res->body)["error"], "Invalid scope value: invalid (must be all)");
+  EXPECT_EQ(json::parse(res->body)["code"], "ARG");
 }
 
 TEST_F(HttpServerTest, CacheClearRejectsMalformedOrWrongTypedBodyWithoutClearing) {
@@ -960,12 +991,41 @@ TEST_F(HttpServerTest, CacheClearRejectsMalformedOrWrongTypedBodyWithoutClearing
   auto malformed = client_->Post("/cache/clear", "{", "application/json");
   ASSERT_TRUE(malformed);
   EXPECT_EQ(malformed->status, 400);
+  EXPECT_EQ(json::parse(malformed->body)["error"], "Invalid JSON body");
+  EXPECT_EQ(json::parse(malformed->body)["code"], "SYNTAX");
   EXPECT_EQ(cache_->GetStatistics().current_entries, entries_before);
 
   auto wrong_type = client_->Post("/cache/clear", R"({"scope":42})", "application/json");
   ASSERT_TRUE(wrong_type);
   EXPECT_EQ(wrong_type->status, 400);
+  EXPECT_EQ(json::parse(wrong_type->body)["error"], "Field 'scope' must be a string");
+  EXPECT_EQ(json::parse(wrong_type->body)["code"], "ARG");
   EXPECT_EQ(cache_->GetStatistics().current_entries, entries_before);
+
+  auto not_object = client_->Post("/cache/clear", "[]", "application/json");
+  ASSERT_TRUE(not_object);
+  EXPECT_EQ(not_object->status, 400);
+  EXPECT_EQ(json::parse(not_object->body)["error"], "Request body must be a JSON object");
+  EXPECT_EQ(json::parse(not_object->body)["code"], "SYNTAX");
+
+  auto unknown = client_->Post("/cache/clear", R"({"scope":"all","extra":1})", "application/json");
+  ASSERT_TRUE(unknown);
+  EXPECT_EQ(unknown->status, 400);
+  EXPECT_EQ(json::parse(unknown->body)["error"], "Unknown field: extra");
+  EXPECT_EQ(json::parse(unknown->body)["code"], "SYNTAX");
+  EXPECT_EQ(cache_->GetStatistics().current_entries, entries_before);
+}
+
+TEST_F(HttpServerTest, DumpRoutesThatReadAFileRequireItsPath) {
+  for (const char* route : {"/dump/load", "/dump/verify", "/dump/info"}) {
+    for (const char* body : {"{}", R"({"filepath":""})"}) {
+      auto res = client_->Post(route, body, "application/json");
+      ASSERT_TRUE(res) << route;
+      EXPECT_EQ(res->status, 400) << route << " " << body;
+      EXPECT_EQ(json::parse(res->body)["error"], "Missing field: filepath") << route << " " << body;
+      EXPECT_EQ(json::parse(res->body)["code"], "SYNTAX") << route << " " << body;
+    }
+  }
 }
 
 TEST_F(HttpServerTest, CacheControlSurfacesShareEffectiveStateAndTuning) {
@@ -1874,14 +1934,14 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
   const json explore_ok = {{"ratio", 0.1}, {"max_popularity", 5}};
   // Each value is spelled the same by the TCP token and by the JSON number's dump().
   const std::vector<Case> cases = {
-      {"SIM item 5 events_norm=Popularity",
+      {"SIM item 5 events_norm=zipf",
        "/sim",
-       {{"id", "item"}, {"top_k", 5}, {"events_norm", "Popularity"}},
-       "Invalid events_norm value: Popularity (must be none or popularity)"},
-      {"SIM item 5 fusion_method=RRF",
+       {{"id", "item"}, {"top_k", 5}, {"events_norm", "zipf"}},
+       "Invalid events_norm value: zipf (must be none or popularity)"},
+      {"SIM item 5 fusion_method=bm25",
        "/sim",
-       {{"id", "item"}, {"top_k", 5}, {"fusion_method", "RRF"}},
-       "Invalid fusion_method value: RRF (must be linear or rrf)"},
+       {{"id", "item"}, {"top_k", 5}, {"fusion_method", "bm25"}},
+       "Invalid fusion_method value: bm25 (must be linear or rrf)"},
       {"REC u 5 events_norm=",
        "/rec",
        {{"ctx", "u"}, {"top_k", 5}, {"events_norm", ""}},
@@ -1910,10 +1970,10 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
        "/rec",
        {{"ctx", "u"}, {"top_k", 5}, {"explore", {{"ratio", 0.1}, {"max_popularity", 1e39}}}},
        "explore max_popularity exceeds the finite float range"},
-      {"REC u 5 fusion_method=RRF explore=0.1:5",
+      {"REC u 5 fusion_method=bm25 explore=0.1:5",
        "/rec",
-       {{"ctx", "u"}, {"top_k", 5}, {"fusion_method", "RRF"}, {"explore", explore_ok}},
-       "Invalid fusion_method value: RRF (must be linear or rrf)"},
+       {{"ctx", "u"}, {"top_k", 5}, {"fusion_method", "bm25"}, {"explore", explore_ok}},
+       "Invalid fusion_method value: bm25 (must be linear or rrf)"},
   };
   for (const auto& c : cases) {
     EXPECT_EQ(dispatcher.Dispatch(c.tcp + "\r\n", conn), "ERROR ARG " + c.message + "\r\n") << c.tcp;
@@ -1922,6 +1982,25 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
     EXPECT_EQ(res->status, 400) << c.body.dump();
     EXPECT_EQ(json::parse(res->body)["error"], c.message) << c.body.dump();
     EXPECT_EQ(json::parse(res->body)["code"], "ARG") << c.body.dump();
+  }
+
+  // Enum values are case-insensitive on TCP and exact on HTTP.
+  EXPECT_EQ(dispatcher.Dispatch("SIM item 5 events_norm=Popularity fusion_method=RRF\r\n", conn).rfind("OK RESULTS", 0),
+            0U);
+  struct EnumRow {
+    const char* field;
+    const char* value;
+    const char* allowed;
+  };
+  for (const EnumRow& row :
+       {EnumRow{"events_norm", "Popularity", "none or popularity"}, EnumRow{"fusion_method", "RRF", "linear or rrf"}}) {
+    auto res =
+        client_->Post("/sim", json({{"id", "item"}, {"top_k", 5}, {row.field, row.value}}).dump(), "application/json");
+    ASSERT_TRUE(res) << row.field;
+    EXPECT_EQ(res->status, 400) << res->body;
+    EXPECT_EQ(json::parse(res->body)["error"],
+              std::string("Invalid ") + row.field + " value: " + row.value + " (must be " + row.allowed + ")");
+    EXPECT_EQ(json::parse(res->body)["code"], "ARG");
   }
 
   // The accepting side of the same options answers on both surfaces.
@@ -2017,8 +2096,12 @@ TEST_F(HttpServerTest, TcpAndHttpResolveTheSameRankingQueryToOneCacheEntry) {
     // The context an edge-changing EVENT joins.
     ASSERT_EQ(dispatcher.Dispatch("EVENT " + prefix + "e ADD " + prefix + "y 10\r\n", conn), "OK EVENT\r\n");
 
-    const std::string tcp = "SIM " + query + " 2 mode=" + row.mode + " events_norm=" + row.events_norm +
-                            " fusion_method=" + row.fusion + "\r\n";
+    // events_norm applies to events and fusion, fusion_method to fusion only; the others are refused.
+    const bool sends_events_norm = std::string(row.mode) != "vectors";
+    const bool sends_fusion = std::string(row.mode) == "fusion";
+    const std::string tcp = "SIM " + query + " 2 mode=" + row.mode +
+                            (sends_events_norm ? std::string(" events_norm=") + row.events_norm : std::string()) +
+                            (sends_fusion ? std::string(" fusion_method=") + row.fusion : std::string()) + "\r\n";
     const auto entries_before = cache_->GetStatistics().current_entries;
     const auto warm = TcpRows(dispatcher.Dispatch(tcp, conn));
     ASSERT_TRUE(warm.has_value()) << row.name;
@@ -2045,11 +2128,13 @@ TEST_F(HttpServerTest, TcpAndHttpResolveTheSameRankingQueryToOneCacheEntry) {
 
     const auto hits_before = cache_->GetStatistics().cache_hits;
     if (row.other_surface) {
-      const json body = {{"id", query},
-                         {"top_k", 2},
-                         {"mode", row.mode},
-                         {"events_norm", row.events_norm},
-                         {"fusion_method", row.fusion}};
+      json body = {{"id", query}, {"top_k", 2}, {"mode", row.mode}};
+      if (sends_events_norm) {
+        body["events_norm"] = row.events_norm;
+      }
+      if (sends_fusion) {
+        body["fusion_method"] = row.fusion;
+      }
       auto res = client_->Post("/sim", body.dump(), "application/json");
       ASSERT_TRUE(res) << row.name;
       ASSERT_EQ(res->status, 200) << row.name << " " << res->body;
@@ -2075,18 +2160,18 @@ TEST_F(HttpServerTest, ExploreFieldRules) {
   for (const char* value : {"null", "[0.1,5]", R"("0.1:5")", "1"}) {
     expect_400("/rec", rec_with("explore", value), "Field 'explore' must be an object");
   }
-  expect_400("/rec", rec_with("explore", "{}"), "Missing required field: ratio");
-  expect_400("/rec", rec_with("explore", R"({"ratio":0.1})"), "Missing required field: max_popularity");
-  expect_400("/rec", rec_with("explore", R"({"max_popularity":5})"), "Missing required field: ratio");
+  expect_400("/rec", rec_with("explore", "{}"), "Missing field: explore.ratio");
+  expect_400("/rec", rec_with("explore", R"({"ratio":0.1})"), "Missing field: explore.max_popularity");
+  expect_400("/rec", rec_with("explore", R"({"max_popularity":5})"), "Missing field: explore.ratio");
   expect_400("/rec", rec_with("explore", R"({"ratio":0.1,"max_popularity":5,"filter":"a:b"})"),
-             "Unknown field: filter");
+             "Unknown field: explore.filter");
   for (const char* ratio : {R"("0.1")", "true", "null"}) {
     expect_400("/rec", rec_with("explore", std::string(R"({"ratio":)") + ratio + R"(,"max_popularity":5})"),
-               "Field 'ratio' must be a finite number");
+               "Field 'explore.ratio' must be a finite number");
   }
   for (const char* max_popularity : {R"("5")", "false", "[5]"}) {
     expect_400("/rec", rec_with("explore", std::string(R"({"ratio":0.1,"max_popularity":)") + max_popularity + "}"),
-               "Field 'max_popularity' must be a finite number");
+               "Field 'explore.max_popularity' must be a finite number");
   }
 
   // A number beyond double range fails the body parse before any field rule.
@@ -2116,14 +2201,13 @@ TEST_F(HttpServerTest, ExploreFieldRules) {
   expect_400("/sim", R"({"id":"item","fusion_method":""})", "Invalid fusion_method value:  (must be linear or rrf)");
 
   // Routes that do not take the fields refuse them by name.
-  expect_400("/sim", R"({"id":"item","explore":{"ratio":0.1,"max_popularity":5}})", "Invalid SIM option: explore");
-  expect_400("/simv", R"({"vector":[1,0,0,0],"events_norm":"popularity"})", "Invalid SIMV option: events_norm");
-  expect_400("/simv", R"({"vector":[1,0,0,0],"fusion_method":"rrf"})", "Invalid SIMV option: fusion_method");
-  expect_400("/simv", R"({"vector":[1,0,0,0],"explore":{"ratio":0.1,"max_popularity":5}})",
-             "Invalid SIMV option: explore");
-  expect_400("/top", R"({"top_k":3,"events_norm":"popularity"})", "Invalid TOP option: events_norm");
-  expect_400("/top", R"({"top_k":3,"fusion_method":"rrf"})", "Invalid TOP option: fusion_method");
-  expect_400("/top", R"({"top_k":3,"explore":{"ratio":0.1,"max_popularity":5}})", "Invalid TOP option: explore");
+  expect_400("/sim", R"({"id":"item","explore":{"ratio":0.1,"max_popularity":5}})", "Unknown field: explore");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"events_norm":"popularity"})", "Unknown field: events_norm");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"fusion_method":"rrf"})", "Unknown field: fusion_method");
+  expect_400("/simv", R"({"vector":[1,0,0,0],"explore":{"ratio":0.1,"max_popularity":5}})", "Unknown field: explore");
+  expect_400("/top", R"({"top_k":3,"events_norm":"popularity"})", "Unknown field: events_norm");
+  expect_400("/top", R"({"top_k":3,"fusion_method":"rrf"})", "Unknown field: fusion_method");
+  expect_400("/top", R"({"top_k":3,"explore":{"ratio":0.1,"max_popularity":5}})", "Unknown field: explore");
 
   // Accepted values: 0 and -0 reserve no slot, and the answer carries "explored" exactly when asked.
   const auto expect_explored = [&](const std::string& body, bool present) {
@@ -2415,22 +2499,23 @@ class HttpIdentifierSourceTest : public HttpServerTest {
                                                           : server::ValidateItemId("a b").error().message();
     const bool query_names_field = query != Query::kAbsent && query != Query::kForeignOnly;
     std::optional<std::string> error;
-    std::string code = "ARG";
+    std::string code = "SYNTAX";
     if (query == Query::kWithExtraKey || (get && query == Query::kForeignOnly)) {
       error = "Unknown field: x";
     } else if (query == Query::kRepeatedSame || query == Query::kRepeatedDiffer) {
       error = "Field given more than once: " + field;
     } else if (get && query == Query::kAbsent) {
-      error = "Missing required field: ctx";
+      error = "Missing field: ctx";
     } else if (get && query == Query::kInvalidId) {
       error = invalid_id_message;
+      code = "ARG";
     } else if (get) {
       error = std::nullopt;
     } else if (query_names_field && body != Body::kAbsent) {
       error = "Give " + field + " in the query string or in the body, not both";
-      code = "SYNTAX";
     } else if (query == Query::kInvalidId) {
       error = invalid_id_message;
+      code = "ARG";
     } else if (query_names_field) {
       error = std::nullopt;
     } else if (body == Body::kAbsent || body == Body::kMalformed) {
@@ -2588,14 +2673,14 @@ TEST_F(HttpIdentifierSourceTest, MalformedEscapeIsRejected) {
       auto res = Send(method, target);
       ASSERT_TRUE(res) << method << " " << target;
       EXPECT_EQ(res->status, 400) << method << " " << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << method << " " << target;
+      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "SYNTAX"}})) << method << " " << target;
     }
   }
   // A key that names no field is still decoded when a query is required.
   auto res = Send("GET", "/context?trace=50%");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}}));
+  EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "SYNTAX"}}));
   ExpectUntouched("malformed escapes");
 }
 
@@ -2689,7 +2774,7 @@ TEST_F(HttpIdentifierSourceTest, EmptyKeyIsNotTheField) {
   auto res = Send("GET", "/context?=a");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: "}, {"code", "ARG"}}));
+  EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: "}, {"code", "SYNTAX"}}));
   ExpectUntouched("empty key on GET");
 
   // Without the field in the query, DELETE reads its identifier from the body.
@@ -2706,14 +2791,14 @@ TEST_F(HttpIdentifierSourceTest, QueryWithNoPairsNamesNoField) {
     const auto [status, body] =
         RawExchange(port_, std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     EXPECT_EQ(status, 400) << target;
-    EXPECT_EQ(json::parse(body), json({{"error", "Missing required field: ctx"}, {"code", "ARG"}})) << target;
+    EXPECT_EQ(json::parse(body), json({{"error", "Missing field: ctx"}, {"code", "SYNTAX"}})) << target;
 
     // Without the field, a DELETE takes the body path exactly as without a query.
     const auto [no_body_status, no_body] =
         RawExchange(port_, std::string("DELETE ") + target +
                                " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     EXPECT_EQ(no_body_status, 400) << target;
-    EXPECT_EQ(json::parse(no_body), json({{"error", "Invalid JSON body"}, {"code", "ARG"}})) << target;
+    EXPECT_EQ(json::parse(no_body), json({{"error", "Invalid JSON body"}, {"code", "SYNTAX"}})) << target;
   }
   ExpectUntouched("no pairs");
 }
@@ -2776,34 +2861,34 @@ TEST_F(HttpServerTest, NewFieldsRejectWithTcpMessages) {
   expect_400("/sim", json{{"id", "item"}, {"diversify", json{{"field", "color"}, {"limit", 0}}}},
              server::ValidateDiversify("color", 0, max_top_k).error().message());
   expect_400("/rec", with(rec, "diversify", json{{"field", "color"}, {"limit", 1}, {"extra", 1}}),
-             "Unknown field: extra");
+             "Unknown field: diversify.extra");
   expect_400("/rec", with(rec, "diversify", "color"), "Field 'diversify' must be an object");
-  expect_400("/rec", with(rec, "diversify", json{{"field", "color"}}), "Missing required field: limit");
-  expect_400("/rec", with(rec, "diversify", json{{"field", 1}, {"limit", 1}}), "Field 'field' must be a string");
+  expect_400("/rec", with(rec, "diversify", json{{"field", "color"}}), "Missing field: diversify.limit");
+  expect_400("/rec", with(rec, "diversify", json{{"field", 1}, {"limit", 1}}),
+             "Field 'diversify.field' must be a string");
   expect_400("/rec", with(rec, "diversify", json{{"field", "color"}, {"limit", "1"}}),
-             "Field 'limit' must be an integer");
+             "Field 'diversify.limit' must be an integer");
 
   ASSERT_FALSE(server::ValidateContextId("bad ctx").has_value());
   expect_400("/rec", json{{"ctx", "bad ctx"}, {"top_k", 5}}, server::ValidateContextId("bad ctx").error().message());
-  expect_400("/rec", json{{"top_k", 5}}, "Missing required field: ctx");
+  expect_400("/rec", json{{"top_k", 5}}, "Missing field: ctx");
 
   expect_400("/rec", with(rec, "explain", "yes"), "Field 'explain' must be a boolean");
   expect_400("/rec", with(rec, "exclude_seen", 1), "Field 'exclude_seen' must be a boolean");
   expect_400("/rec", with(rec, "adaptive", "on"), "Field 'adaptive' must be a boolean");
-  expect_400("/rec", with(rec, "bogus", 1), "Invalid REC option: bogus");
+  expect_400("/rec", with(rec, "bogus", 1), "Unknown field: bogus");
 
-  expect_400("/top", json{{"top_k", 3}, {"min_score", 0.5}}, "Invalid TOP option: min_score");
-  expect_400("/top", json{{"top_k", 3}, {"mode", "events"}}, "Invalid TOP option: mode");
-  expect_400("/top", json{{"top_k", 3}, {"adaptive", true}}, "Invalid TOP option: adaptive");
-  expect_400("/top", json{{"top_k", 3}, {"max_seeds", 2}}, "Invalid TOP option: max_seeds");
-  expect_400("/top", json{{"top_k", 3}, {"explain", true}}, "explain option is not supported");
-  expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"explain", true}}, "explain option is not supported");
-  expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"exclude_seen", true}},
-             "Invalid SIMV option: exclude_seen");
-  expect_400("/sim", json{{"id", "item"}, {"max_seeds", 2}}, "Invalid SIM option: max_seeds");
-  expect_400("/sim", json{{"id", "item"}, {"fusion", "rrf"}}, "Invalid SIM option: fusion");
-  expect_400("/rec", with(rec, "seeds", 2), "Invalid REC option: seeds");
-  expect_400("/rec", with(rec, "fusion", "rrf"), "Invalid REC option: fusion");
+  expect_400("/top", json{{"top_k", 3}, {"min_score", 0.5}}, "Unknown field: min_score");
+  expect_400("/top", json{{"top_k", 3}, {"mode", "events"}}, "Unknown field: mode");
+  expect_400("/top", json{{"top_k", 3}, {"adaptive", true}}, "Unknown field: adaptive");
+  expect_400("/top", json{{"top_k", 3}, {"max_seeds", 2}}, "Unknown field: max_seeds");
+  expect_400("/top", json{{"top_k", 3}, {"explain", true}}, "Unknown field: explain");
+  expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"explain", true}}, "Unknown field: explain");
+  expect_400("/simv", json{{"vector", {1.0, 0.0, 0.0, 0.0}}, {"exclude_seen", true}}, "Unknown field: exclude_seen");
+  expect_400("/sim", json{{"id", "item"}, {"max_seeds", 2}}, "Unknown field: max_seeds");
+  expect_400("/sim", json{{"id", "item"}, {"fusion", "rrf"}}, "Unknown field: fusion");
+  expect_400("/rec", with(rec, "seeds", 2), "Unknown field: seeds");
+  expect_400("/rec", with(rec, "fusion", "rrf"), "Unknown field: fusion");
   expect_400("/sim", json{{"id", "item"}, {"explain", "yes"}}, "Field 'explain' must be a boolean");
 }
 
@@ -2980,8 +3065,9 @@ TEST_F(HttpServerTest, EventsBatchAppliesValidItemsAndReportsEachStatus) {
   EXPECT_EQ(out["results"][1], json::object({{"status", "error"}, {"error", score_message}, {"code", "ARG"}}));
   EXPECT_EQ(out["results"][2], json::object({{"status", "ok"}}));
   EXPECT_EQ(out["results"][3],
-            json::object({{"status", "error"}, {"error", "Request body must be a JSON object"}, {"code", "ARG"}}));
-  EXPECT_EQ(out["results"][4], json::object({{"status", "error"}, {"error", "Unknown field: bogus"}, {"code", "ARG"}}));
+            json::object({{"status", "error"}, {"error", "Request body must be a JSON object"}, {"code", "SYNTAX"}}));
+  EXPECT_EQ(out["results"][4],
+            json::object({{"status", "error"}, {"error", "Unknown field: bogus"}, {"code", "SYNTAX"}}));
   EXPECT_EQ(event_store_->GetTotalEventCount(), 2U);
 }
 
@@ -4007,17 +4093,17 @@ TEST_F(HttpServerTest, ReplicationRoutesRejectAMissingFieldWith400) {
     const char* message;
   };
   const Case cases[] = {
-      {"/replication/follow", R"({"port":7000})", "Missing required field: host"},
-      {"/replication/follow", R"({"host":"db1"})", "Missing required field: port"},
-      {"/replication/handover", R"({"port":7000,"timeout_ms":1000})", "Missing required field: host"},
-      {"/replication/handover", R"({"host":"db1","timeout_ms":1000})", "Missing required field: port"},
-      {"/replication/handover", R"({"host":"db1","port":7000})", "Missing required field: timeout_ms"},
+      {"/replication/follow", R"({"port":7000})", "Missing field: host"},
+      {"/replication/follow", R"({"host":"db1"})", "Missing field: port"},
+      {"/replication/handover", R"({"port":7000,"timeout_ms":1000})", "Missing field: host"},
+      {"/replication/handover", R"({"host":"db1","timeout_ms":1000})", "Missing field: port"},
+      {"/replication/handover", R"({"host":"db1","port":7000})", "Missing field: timeout_ms"},
   };
   for (const auto& test_case : cases) {
     SCOPED_TRACE(std::string(test_case.path) + " " + test_case.body);
     EXPECT_EQ(HttpError(client_->Post(test_case.path, test_case.body, "application/json")),
               std::make_pair(400, std::string(test_case.message)));
-    EXPECT_EQ(HttpErrorCode(client_->Post(test_case.path, test_case.body, "application/json")), "ARG");
+    EXPECT_EQ(HttpErrorCode(client_->Post(test_case.path, test_case.body, "application/json")), "SYNTAX");
   }
   // An argument the TCP form also checks gets the same text on both surfaces.
   const std::string tcp_port =

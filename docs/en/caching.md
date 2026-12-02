@@ -59,12 +59,12 @@ matter of checking whether any component differs:
   cached request for 20, and asking for 5 does not reuse the first 5 of a cached
   20.
 - A different `mode=` value is a different key, and so is a different
-  `events_norm=` or `fusion_method=` value. A value is part of the key even in a mode
-  where it has no effect: `mode=events fusion_method=rrf` and `mode=events` return
-  the same list under two keys, as `adaptive=` does. Omitting either option
-  and stating its default (`events_norm=none`, `fusion_method=linear`) give the same
-  key: the key always carries both fields, filled with the default when the
-  query does not name one.
+  `events_norm=` or `fusion_method=` value: `mode=fusion fusion_method=rrf` and
+  `mode=fusion` are two keys. Omitting either option and stating its default
+  (`events_norm=none`, `fusion_method=linear`) give the same key, so
+  `mode=fusion` and `mode=fusion fusion_method=linear` share one entry: the key
+  always carries both fields, filled with the default when the query does not
+  name one.
 - The filter expression enters the key **verbatim**, as the caller wrote it.
   `filter=a=1,b=2` and `filter=b=2,a=1` are different keys for the same filter.
 - A `diversify=` cap is part of the key, field and limit together; a query

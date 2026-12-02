@@ -111,11 +111,12 @@ class TestCtxdelHttp:
         assert nvecd_http.ctxdel(unique_id("ctxdel_unknown")) == (200, {"status": "ok"})
 
     def test_a_missing_or_malformed_ctx_is_400(self, nvecd_http):
-        for body in ({}, {"ctx": ""}, {"ctx": "has space"}):
+        # A body without the field has the wrong shape; a value that is refused is an argument error.
+        for body, code in (({}, "SYNTAX"), ({"ctx": ""}, "ARG"), ({"ctx": "has space"}, "ARG")):
             status, payload = nvecd_http.delete("/context", body)
             assert status == 400, (body, payload)
             assert "error" in payload
-            assert payload["code"] == "ARG"
+            assert payload["code"] == code, (body, payload)
 
     def test_requires_credentials(self, nvecd_http, scene):
         status, payload = nvecd_http.delete("/context", {"ctx": scene["ctx"]}, authenticated=False)

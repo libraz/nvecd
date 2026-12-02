@@ -108,7 +108,6 @@ constexpr ErrorClass ClassifyErrorCode(ErrorCode code) {
     case ErrorCode::kConfigInvalidValue:
       return ErrorClass::kArg;
     case ErrorCode::kCommandSyntaxError:
-    case ErrorCode::kCommandParseError:
     case ErrorCode::kCommandUnknown:
       return ErrorClass::kSyntax;
     case ErrorCode::kNotFound:

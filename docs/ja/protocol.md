@@ -45,6 +45,8 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 応答は CRLF で終端された行の並びで、末尾の CRLF はちょうど 1 個です。ハンドラ本体が素の `\n` で組み立てたテキストもソケットに出る前に正規化されるため、クライアントは常に `\r\n` で分割できます。
 
+オプション名、真偽値の綴り、列挙値（`mode=`、`fusion_method=`、`events_norm=`）は ASCII の大文字と小文字を区別しないため、`MODE=EVENTS` や `explain=On` も受け付けます。アイテム ID、コンテキスト ID、メタデータのキーと値、フィルタのフィールドと値は区別します。拒否した値は、クライアントが書いた綴りのままエラー文に出ます。`MODE=Vectorz` への応答は `Invalid mode value: Vectorz (must be events, vectors or fusion)` です。値を二重引用符で囲める 3 か所は [引用符](#引用符) を参照してください。
+
 `performance.max_query_length`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
 
 応答の枠は 1 行目だけで決まります。1 行目が次の表にある応答は、ちょうど `END` だけの行が現れるまで続きます。`END` という名前のアイテムの結果行 `END 0.5` のように、`END` で始まるだけの行では終わりません。
@@ -198,13 +200,19 @@ OK VECDEL
 ### `METASET`
 
 ```text
-METASET <id> <key:value[,key:value...]>
+METASET <id> [<key:value[,key:value...]>]
 ```
 
-`<id>` のメタデータマップを置き換えます。アイテムにベクトルは要りません。イベントだけで知られているアイテムにもメタデータを付けられ、そのアイテムにはどの検索モードでも `filter=` と `diversify=` が効きます。組は空白を含まない 1 トークンで、`key:value` または `key=value` を `,` で区切って並べ、それぞれがメタデータの 1 エントリになります。比較演算子、`in(...)` や `nin(...)` の値、空の並びは、保存値に縮めずに拒否されます。値は綴りから型付けされます。`true`／`false` は真偽値、裸の整数は整数、有限の 10 進リテラル（符号、数字、省略可能な小数部と指数部）は倍精度浮動小数点（64 ビットに収まらない整数も含みます）になり、`nan`、`inf`、16 進表記を含むそれ以外は文字列のままです。
+`<id>` のメタデータマップを置き換えます。アイテムにベクトルは要りません。イベントだけで知られているアイテムにもメタデータを付けられ、そのアイテムにはどの検索モードでも `filter=` と `diversify=` が効きます。組は 1 トークンで、`key:value` または `key=value` を `,` で区切って並べ、それぞれがメタデータの 1 エントリになります。値を [引用符](#引用符) で囲まない限り、トークンに空白は含められません。比較演算子や `in(...)`、`nin(...)` の値は、保存値に縮めずに拒否されます。`k:1,,j:2` のような空のエントリは `metadata contains an empty pair`、同じキーを 1 コマンドに 2 回書くと `Duplicate metadata key: <key>` です。組のトークンを付けない `METASET <id>` は、そのアイテムのメタデータを消去します。マップが空集合に置き換わります。値は綴りから型付けされます。小文字の `true`／`false` は真偽値、裸の整数は整数、有限の 10 進リテラル（符号、数字、省略可能な小数部と指数部）は倍精度浮動小数点（64 ビットに収まらない整数も含みます）になり、`nan`、`inf`、16 進表記を含むそれ以外は文字列のままです。引用符で囲んだ値は常に文字列です。
 
 ```text
 > METASET item1 category:books,price:12,active:true
+OK METASET
+
+> METASET item1 zip:"007",title:"red shoes"
+OK METASET
+
+> METASET item1
 OK METASET
 
 > METASET removed category:books
@@ -308,20 +316,30 @@ SIM <id> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] 
 | オプション | 値 | 既定値 |
 |---|---|---|
 | `mode=` | `events`、`vectors`、`fusion` | `fusion` |
-| `adaptive=` | `on`、`off` | サーバーの `similarity.adaptive_fusion` |
+| `adaptive=` | 真偽値の綴り | サーバーの `similarity.adaptive_fusion` |
 | `filter=` | フィルタ式（後述） | フィルタなし |
 | `min_score=` | 有限の浮動小数点数 | 足切りなし |
 | `exclude=` | `\|` で区切ったアイテム ID | 除外なし |
 | `diversify=` | `<field>:<n>` | 上限なし |
-| `explain=` | `on`、`off` | `off` |
+| `explain=` | 真偽値の綴り | `off` |
 | `events_norm=` | `none`、`popularity` | `none` |
 | `fusion_method=` | `linear`、`rrf` | `linear` |
 
-同じオプションを複数回書いた場合は最後のものが有効です。
+真偽値のオプションは `true`、`false`、`on`、`off`、`yes`、`no`、`1`、`0` のいずれかを、ASCII の大文字小文字を問わず受け付けます。それ以外は `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` です。同じオプションを複数回書くと `Duplicate SIM option: <name>` になります。名前は小文字で、たとえば `Duplicate SIM option: exclude` です。`SIMV`、`REC`、`TOP` も、それぞれ自分のコマンド名で同じように報告します。
 
-`adaptive=` は統合検索にのみ適用されます。`min_score=` は検索後に適用されるため、結果集合を広げるのではなく削ります。指定しなければどの行も削らないので、スコアが負の行も返ります。`min_score=0` ならスコアが 0 以上の行を残します。
+`min_score=` は検索後に適用されるため、結果集合を広げるのではなく削ります。指定しなければどの行も削らないので、スコアが負の行も返ります。`min_score=0` ならスコアが 0 以上の行を残します。
 
-`events_norm=popularity` は、候補を順位付けする前に各共起スコアを、それが結ぶ 2 つのアイテムの人気度で割ります。何とでも共起するアイテムが、量だけで特定の近傍より上に来ることはなくなります。式は [イベントと共起](./events-and-co-occurrence.md) にあります。このオプションが変えるのは `events` モードと `fusion` のイベント側で、`mode=vectors` では効果がありません。`fusion_method=rrf` は、[統合検索](./fusion.md) で説明するとおり 2 つのリストを正規化スコアではなく順位で混ぜ、`mode=fusion` だけを変えます。要求のモードで効果のない値も受け付けます。`SIMV` と `TOP` はどちらのオプションも `Invalid SIMV option: <t>`、`Invalid TOP option: <t>` として拒否し、`SIM` は `explore=` を `Invalid SIM option: <t>` として拒否します。
+`events_norm=popularity` は、候補を順位付けする前に各共起スコアを、それが結ぶ 2 つのアイテムの人気度で割ります。何とでも共起するアイテムが、量だけで特定の近傍より上に来ることはなくなります。式は [イベントと共起](./events-and-co-occurrence.md) にあります。このオプションが変えるのは `events` モードと `fusion` のイベント側です。`fusion_method=rrf` は、[統合検索](./fusion.md) で説明するとおり 2 つのリストを正規化スコアではなく順位で混ぜ、`mode=fusion` だけを変えます。
+
+実効モードが無視するオプションは構文エラーです。検索が実際に動くモードで判定するので、`mode=` を省略したときは `fusion` として扱います。複数が該当するときは `adaptive=`、`events_norm=`、`fusion_method=` の順で、最初の失敗を報告します。
+
+| 指定したオプション | 拒否される実効モード | 文言 |
+|---|---|---|
+| `adaptive=` | `events`、`vectors` | `adaptive= applies only to mode=fusion` |
+| `events_norm=` | `vectors` | `events_norm= applies only to mode=events or mode=fusion` |
+| `fusion_method=` | `events`、`vectors` | `fusion_method= applies only to mode=fusion` |
+
+`mode=events events_norm=popularity` と `mode=fusion fusion_method=rrf` は有効です。`mode=events fusion_method=rrf` と `mode=vectors adaptive=on` は有効ではありません。`SIMV` と `TOP` はどちらのオプションも `Invalid SIMV option: <t>`、`Invalid TOP option: <t>` として拒否し、`SIM` は `explore=` を `Invalid SIM option: <t>` として拒否します。
 
 ```text
 > SIM item1 5 mode=vectors
@@ -347,6 +365,12 @@ ERROR SYNTAX candidate_limit option is not supported
 ```text
 > SIM item1 5 bogus=1
 ERROR SYNTAX Invalid SIM option: bogus=1
+
+> SIM item1 5 mode=events fusion_method=rrf
+ERROR SYNTAX fusion_method= applies only to mode=fusion
+
+> SIM item1 5 exclude=a exclude=b
+ERROR SYNTAX Duplicate SIM option: exclude
 ```
 
 ベクトルも共起の隣接も持たない ID は、nvecd が一度も見ていない ID や削除済みの ID も含めて、エラーではなく、どのモードでも `OK RESULTS 0` を返します。
@@ -404,12 +428,12 @@ REC <ctx> <top_k> [mode=events|vectors|fusion] [adaptive=on|off] [filter=<expr>]
                   [events_norm=none|popularity] [fusion_method=linear|rrf] [explore=<ratio>:<max_popularity>]
 ```
 
-コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じで、要求に `explore=` があれば `# EXPLORE` ブロックが加わります。`mode=`、`adaptive=`、`filter=`、`min_score=`、`events_norm=`、`fusion_method=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次のとおりです。
+コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じで、要求に `explore=` があれば `# EXPLORE` ブロックが加わります。`mode=`、`adaptive=`、`filter=`、`min_score=`、`events_norm=`、`fusion_method=` は、実効モードが無視するオプションの拒否も含めて `SIM` と同じように働きます。`REC` だけが取るオプションは次のとおりです。
 
 | オプション | 値 | 既定値 |
 |---|---|---|
 | `max_seeds=` | 1〜10000 の整数 | すべてのシード |
-| `exclude_seen=` | `on`、`off` | `on` |
+| `exclude_seen=` | 真偽値の綴り | `on` |
 | `explore=` | `<ratio>:<max_popularity>` | 探索行なし |
 
 シードは、コンテキストの状態から選ばれます。
@@ -487,7 +511,7 @@ END
 
 ### `exclude=`
 
-`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。空の並び、つまり等号の後ろに何も書かない `exclude=` は何も除外せず、オプションを付けない要求と同じに扱われます。空の要素は含められません。ID は最大 10000 個で、重複をまとめる前の個数で数えます。`|` を含む ID はここには書けません。HTTP 面はこの並びを JSON 配列で受け取るため、その制約はありません。要求全体は引き続き `performance.max_query_length` で制限されるので、ID がとても長ければ、個数より先にその上限に達します。
+`SIM`、`SIMV`、`REC`、`TOP` は `exclude=<id>|<id>|...` を取ります。結果に含めてはならないアイテム ID の並びです。除外は上位 `k` 件を選んだ後ではなく候補を集める段階で行うため、候補が尽きない限り結果は `top_k` 行そろいます。重複はまとめられます。空の並び、つまり等号の後ろに何も書かない `exclude=` は何も除外せず、オプションを付けない要求と同じに扱われます。空の要素は含められません。`a||b`、先頭の `|`、末尾の `|` は `exclude contains an empty ID` で、`exclude=""` も同じです。ID は最大 10000 個で、重複をまとめる前の個数で数えます。`|`、空白、`"` を含む ID は [引用符](#引用符) で囲んで書きます。`exclude="a|b"|c` は `a|b` と `c` の 2 つの ID を除外します。HTTP 面はこの並びを JSON 配列で受け取るため、個数の制約はありません。要求全体は引き続き `performance.max_query_length` で制限されるので、ID がとても長ければ、個数より先にその上限に達します。
 
 空でない `exclude=` を付けた `SIM` と `SIMV` は、クエリキャッシュを読みも書きもしません。
 
@@ -521,7 +545,7 @@ END
 - 重みは適応的な重み付けを反映した実効値です。
 - `REC` では `seeds=` がイベントスコアに寄与したシードを、寄与の大きい順（同点なら ID の昇順）に並べます。イベント側の寄与がない行には付きません。
 - シードはフィルタに合わなくても並びます。フィルタが適用されるのは候補で、シードではないためです。
-- `|` を含む ID は `seeds=` の区切りと見分けられません。HTTP の形は配列を返します。
+- `seeds=` はシード ID を `|` でつないだものです。`|`、`"`、`\`、`,` を含む ID や空の ID は、[引用符](#引用符) のエスケープを使って引用符付きで書かれるため、並びはいつでも元に分割できます。HTTP の形は配列を返します。
 
 `min_score=` で落ちた行はブロックからも消えます。`explain=on` の要求はクエリキャッシュを読みも書きもしません。`SIMV` と `TOP` はこのオプションを拒否します。
 
@@ -551,7 +575,7 @@ END
 
 ### `filter=` の文法
 
-フィルタ式はカンマ区切りの条件の並びで、そのすべてが一致する必要があります。各条件は `<field><operator><value>` です。TCP では式全体が空白で区切られた 1 つのトークンなので、空白を含められません。HTTP の `filter` 文字列では、空白もフィールドや値の一部としてそのまま扱われます。フィールドは空であってはならず、値も空であってはなりません。値の型付けは `METASET` と同じです。
+フィルタ式はカンマ区切りの条件の並びで、そのすべてが一致する必要があります。各条件は `<field><operator><value>` です。TCP では式全体が空白で区切られた 1 つのトークンなので、空白を含められません。HTTP の `filter` 文字列では、空白もフィールドや値の一部としてそのまま扱われます。フィールドは空であってはならず、値も空であってはなりません。値の型付けは `METASET` と同じで、[引用符](#引用符) で囲んだ値は常に文字列です。`a:1,,b:2` や先頭・末尾の `,` のような空の条件は `filter contains an empty condition` です。等号の後ろに何も書かない `filter=` はフィルタなしです。
 
 | 演算子 | 意味 | 例 |
 |---|---|---|
@@ -565,7 +589,7 @@ END
 | `in(a\|b\|c)` | 列挙のいずれか | `filter=category=in(books\|music)` |
 | `nin(a\|b\|c)` | 列挙のどれでもない | `filter=category=nin(books\|music)` |
 
-`in(...)` と `nin(...)` は `=` または `:` の後ろの値として書き、要素を `|` で区切ります。空の要素があると式全体が無効になります。`nin(...)` は各要素に対する `!=` の連言です。条件は `,` で連言として結合され、条件どうしの選言もグループ化もありません。集合を表現する手段が `in(...)` です。
+`in(...)` と `nin(...)` は `=` または `:` の後ろの値として書き、要素を `|` で区切ります。空の要素は、たとえば `in(a||b)` や要素のない `in()` が `in() contains an empty value` になり、`in("")` は空文字列そのものを 1 つの要素とします。`nin(...)` は各要素に対する `!=` の連言です。条件は `,` で連言として結合され、条件どうしの選言もグループ化もありません。集合を表現する手段が `in(...)` です。
 
 ```text
 > SIM item1 5 mode=vectors filter=active:true,price>10
@@ -574,10 +598,31 @@ item2 0.9940
 END
 
 > SIM item1 5 mode=vectors filter=bogus
-ERROR SYNTAX Invalid filter condition: 'bogus'
+ERROR ARG Invalid filter condition: bogus
 ```
 
 メタデータを持たないアイテムは空のメタデータマップとして評価されます。`!=` と `nin(...)` 以外のすべての条件に失敗し、この 2 つは欠けたフィールドをどの値とも異なるものとして扱います。そのためフィルタがこの 2 つだけで構成されていない限り、結果は `METASET` または HTTP の `/metaset` と `/vecset` を通ったアイテムに絞り込まれます。
+
+### 引用符
+
+値を二重引用符で囲めるのは 3 か所です。`METASET` の組のトークン、`filter=` の値、`exclude=` の値です。引用符で囲むと、引用符なしの文法が予約している空白、`,`、`|`、`(`、`)`、`"` を値に含められます。それ以外の場所の `"` は普通のバイトなので、位置引数の ID `sku:"42"` は引用符を含むそのままのバイト列で、`mode="events"` は `Invalid mode value: "events" (must be events, vectors or fusion)` になります。
+
+```text
+> METASET item1 zip:"007",title:"red shoes"
+OK METASET
+
+> SIM item1 5 filter=title="red shoes" exclude="a|b"|c
+OK RESULTS 0
+END
+```
+
+- `"` が引用符を開くのは、値の先頭のバイトであるとき、または直前のバイトが `:`、`=`、`|`、`,`、`(` のいずれかであるときです。それ以外の `"` は普通のバイトです。
+- 引用符の内側では空白でトークンが分かれず、`,`、`|`、`(` も意味を持ちません。エスケープは `\"` と `\\` だけで、次のエスケープされていない `"` で閉じます。それ以外のバックスラッシュの並びは `Invalid escape in quoted value` です。
+- 閉じ引用符の後ろは、トークンの終わりか、`,`、`|`、`)` が続きます。それ以外は `Unexpected text after quoted value` で、引用符の内側で行が終わると `Unterminated quoted value` です。
+- 引用符で囲めるのは、`METASET` の値、`filter=` の値（`in(...)` と `nin(...)` の各要素を含みます）、`exclude=` の要素です。`METASET` のキーや `filter=` のフィールドの位置で引用符を開くと `Quoted value is not allowed here` で、キーは引用符で囲めません。
+- 引用符で囲んだ値は常に文字列です。`zip:"007"` は文字列 `007` を保存し、`price="10"` は整数の 10 ではなく文字列 `10` に一致します。`""` は空文字列で、`in("")` は要素として受け付けますが、`exclude=""` は空の ID なので `exclude contains an empty ID` で拒否されます。
+
+クライアントが送るのは引用符付きの形で、保存される値は引用符を外した形です。`# EXPLAIN` の `seeds=` に載る ID にも同じエスケープが使われます。
 
 ## 管理コマンド
 
@@ -739,7 +784,7 @@ ttl_seconds: 3600
 END
 ```
 
-`CONFIG VERIFY` は設定ファイルを適用せずに読み込んで検証します。パスは稼働中の設定ファイルがあったディレクトリの内側で解決され、設定ファイルなしで起動したサーバーの場合はスナップショットディレクトリの内側で解決されます。そのルートの外側に解決されるパス、存在しないパス、開けないパスはすべて同じメッセージで拒否されるため、このコマンドは周囲のファイルシステムについて何も答えません。
+`CONFIG VERIFY` は設定ファイルを適用せずに読み込んで検証します。引数がなければ `CONFIG VERIFY requires 1 argument: <filepath>` です。パスは稼働中の設定ファイルがあったディレクトリの内側で解決され、設定ファイルなしで起動したサーバーの場合はスナップショットディレクトリの内側で解決されます。そのルートの外側に解決されるパス、存在しないパス、開けないパスはすべて同じメッセージで拒否されるため、このコマンドは周囲のファイルシステムについて何も答えません。
 
 ```text
 > CONFIG VERIFY /etc/passwd
@@ -756,7 +801,7 @@ DUMP INFO <filepath>
 DUMP STATUS
 ```
 
-`<filepath>` はすべて `snapshot.dir` の内側で解決され、そこから逃げ出すパスは `ERROR ARG Invalid filepath: path traversal detected` で拒否されます。パスを省略できるのは `DUMP SAVE` だけで、その場合は `snapshot.default_filename` に書き込み、これも同じ検証を通ります。`LOAD`、`VERIFY`、`INFO` は空のパスをそれぞれ固有のメッセージで拒否します。
+`<filepath>` はすべて `snapshot.dir` の内側で解決され、そこから逃げ出すパスは `ERROR ARG Invalid filepath: path traversal detected` で拒否されます。パスを省略できるのは `DUMP SAVE` だけで、その場合は `snapshot.default_filename` に書き込み、これも同じ検証を通ります。パスのない `LOAD`、`VERIFY`、`INFO` は `DUMP <S> requires 1 argument: <filepath>` で拒否されます。
 
 `DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO` は下層で起きたことを解決済みのパスを含む 1 つのメッセージに包むため、ファイルが存在しない場合と壊れている場合はメッセージの形ではなく理由の側で区別します。
 
@@ -840,7 +885,7 @@ REPLICATION HANDOVER <host> <port> <timeout_ms>
 | `PROMOTE [FORCE]` | `OK PROMOTE history=<id> first_seq=<n>`。レプリカが新しい履歴のプライマリになる |
 | `HANDOVER <host> <port> <timeout_ms>` | `OK HANDOVER final_seq=<n> primary=<host>:<port>`。このノードが新しいプライマリのバージョンをフォローできないときは末尾に ` follow=version-blocked` が付く |
 
-`<host>` は空白を含まない 1 から 255 バイトの印字可能な ASCII、`<port>` は 1 から 65535 の 10 進数、`<timeout_ms>` は 1 から 600000 の 10 進数で、他の何より先に検査します。`DISCARD` と `FORCE` は大文字小文字を区別しません。`STATUS` は読み取りコマンドで、残りの 3 つは管理コマンドです。
+`<host>` は空白を含まない 1 から 255 バイトの印字可能な ASCII、`<port>` は 1 から 65535 の 10 進数、`<timeout_ms>` は 1 から 600000 の 10 進数で、他の何より先に検査し、それぞれ `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`、`Invalid port: <v> (must be 1 to 65535)`、`Invalid timeout_ms: <v> (must be 1 to 600000)` で拒否します。`DISCARD` や `FORCE` を置くべき位置に別の語があると `Invalid REPLICATION FOLLOW option: <t>` または `Invalid REPLICATION PROMOTE option: <t>` で、余分な引数はそのサブコマンド固有の引数の個数の文言で拒否されます。`DISCARD` と `FORCE` は大文字小文字を区別しません。`STATUS` は読み取りコマンドで、残りの 3 つは管理コマンドです。
 
 `wal.enabled` と `wal.include_vectors` が有効でないノードは、すべてのサブコマンドに `ERROR CONFLICT replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR CONFLICT role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
 
@@ -959,7 +1004,7 @@ ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
 ERROR NOTFOUND Unknown variable: nosuch
 ```
 
-真偽値は `true`／`false`、`on`／`off`、`yes`／`no` を小文字、先頭大文字、全大文字のいずれでも受け付け、加えて `1`／`0` も受け付けます。保存されるのは `true` または `false` の正規形です。
+真偽値は `true`／`false`、`on`／`off`、`yes`／`no`、`1`／`0` を ASCII の大文字小文字を問わず受け付け、保存されるのは `true` または `false` の正規形です。それ以外は [エラー応答](#エラー応答) にある真偽値用の文言で拒否されます。整数の変数は 10 進数の数字だけを取り、整数でない値も範囲外の値と同じ文言になります。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` です。`cache.ttl_seconds` と `cache.min_query_cost_ms` は `(must be 0 or greater)`、`logging.level` は許される語を並べます。
 
 `SHOW VARIABLES` は `OK VARIABLES <n>` に続けて、変数ごとに `<name>: <value> (mutable|immutable)` の行を名前順に返し、最後に `END` を返します。`LIKE` は名前全体と照合します。`%` は空を含む任意の文字列に、`_` はちょうど 1 文字に一致し、エスケープ文字はありません。英字は ASCII の大文字と小文字を区別せずに照合します。`cache.%` は `cache.` の変数を、`%ttl%` は名前に `ttl` を含むすべての変数を列挙します。`cache` のようにワイルドカードを含まないパターンは、ちょうどその名前の変数にだけ一致します。
 
@@ -1039,18 +1084,16 @@ END
 | `EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]` | `EVENT ADD` の引数個数 |
 | `EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]` | `EVENT SET` の引数個数 |
 | `EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]` | `EVENT DEL` の引数個数 |
-| `Invalid EVENT type: <T> (must be ADD, SET, or DEL)` | `EVENT` のサブコマンドが未知 |
+| `Invalid type value: <T> (must be ADD, SET or DEL)` | `EVENT` のサブコマンドが未知（綴りはクライアントが書いたまま） |
 | `Score must be in range [0, 100], got <n>` | イベントスコアが範囲外 |
-| `Invalid integer: <t>` | 末尾に余分な文字が付いた整数トークン（小数のスコアや `top_k` など） |
-| `Failed to parse integer: <t>` | そもそも数値でない整数トークン |
+| `Invalid integer: <t>` | 10 進の整数として読めない整数トークン（小数のスコアや `top_k` など） |
 | `Invalid timestamp value: <v>` | `timestamp=` が 64 ビットに収まる符号なし 10 進数字でない |
-| `Invalid option: <t> (expected timestamp=<value>)` | スコアの後（`DEL` では ID の後）のトークンが `timestamp=` でない |
+| `Invalid EVENT option: <t>` | スコアの後（`DEL` では ID の後）のトークンが `timestamp=` でない |
 | `Context cannot be empty` ／ `ID cannot be empty` | `EVENT` のコンテキストまたはアイテム ID が空 |
 | `Context must not contain whitespace or control characters` | `EVENT`、`CTXDEL`、`REC` のコンテキストに `0x20` 以下のバイトか `0x7F` が含まれる |
 | `ID must not contain whitespace or control characters` | 同じ規則を、`EVENT` のアイテム ID、`VECSET`、`VECDEL`、`METASET`、`ITEMDEL`、`SIM` の ID、`exclude=` の各要素に適用 |
 | `VECSET requires at least 2 arguments: <id> <floats>` | `VECSET` の引数個数 |
-| `Invalid float: <t>` | 末尾に余分な文字が付いた浮動小数点トークン（16 進表記を含む）、`nan` や `inf` などの非有限の綴り、または浮動小数点の範囲を超える大きさ |
-| `Failed to parse float: <t>` | そもそも数値でない浮動小数点トークン |
+| `Invalid float: <t>` | 数値として読めない浮動小数点トークン（末尾に余分な文字が付いたもの（16 進表記を含む）、`nan` や `inf` などの非有限の綴り、浮動小数点の範囲を超える大きさ） |
 | `ID cannot be empty` | アイテム ID が空の `VECSET` |
 | `Vector cannot be empty` | 成分のない `VECSET` |
 | `Vector dimension exceeds maximum of <n>` | ストアの上限を超える `VECSET` |
@@ -1065,21 +1108,26 @@ END
 | `CTXDEL requires 1 argument: <ctx>` | `CTXDEL` の引数個数 |
 | `CTXGET requires 1 argument: <ctx>` | `CTXGET` の引数個数 |
 | `Item is deleted: <id>` | `ITEMDEL` で削除した ID への `VECSET` または `METASET` |
-| `METASET requires 2 arguments: <id> <key:value[,key:value...]>` | `METASET` の引数個数 |
-| `METASET requires at least one key:value pair` | 組の並びが空の `METASET` |
-| `METASET accepts only key:value pairs, got '<key>' with a comparison or in(...) value` | `>`、`<`、`>=`、`<=`、`!=`、`in(...)` を使った `METASET` の組 |
+| `METASET requires at least 1 argument: <id> [<key:value[,key:value...]>]` | ID のない `METASET` |
+| `METASET takes at most 2 arguments: <id> [<key:value[,key:value...]>]` | ID と組のトークン 1 個を超える `METASET`（値の中の引用符なしの空白など） |
+| `METASET accepts only key:value pairs, got <key> with a comparison or in(...) value` | `>`、`<`、`>=`、`<=`、`!=`、`in(...)` を使った `METASET` の組 |
+| `metadata contains an empty pair` | `k:1,,j:2` のように空のエントリを含む `METASET` の組の並び |
+| `Duplicate metadata key: <key>` | 同じキーを 2 回書いた `METASET` |
 | `Metadata keys must be non-empty with no whitespace, control character, ',' or filter operator (: = < > !)` | `filter=` の条件で指定できない `METASET` のキー |
 | `SIM requires at least 2 arguments: <id> <top_k>` | `SIM` の引数個数 |
-| `SIMV requires at least 2 arguments: <top_k> <floats>` | `SIMV` の引数個数 |
+| `SIMV requires at least 2 arguments: <top_k> <floats>` | `SIMV` の引数個数（`top_k` の後ろのトークンがすべてオプションだった場合を含む） |
 | `REC requires at least 2 arguments: <ctx> <top_k>` | `REC` の引数個数 |
 | `TOP requires at least 1 argument: <top_k>` | `TOP` の引数個数 |
-| `SIMV requires at least one vector float` | トークンがすべてオプションだった `SIMV` |
 | `top_k must be positive, got <n>` | `top_k` が正でない |
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` が `similarity.max_top_k` 超過（値の大きさを問わない） |
 | `Invalid mode value: <v> (must be events, vectors or fusion)` | モードが未知 |
-| `Invalid <name> value: <v> (must be on or off)` | `adaptive=`、`exclude_seen=`、`explain=` の値が `on` でも `off` でもない |
+| `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` | `adaptive=`、`exclude_seen=`、`explain=` の値が真偽値の綴りでない |
 | `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`mode=`・`adaptive=`、`REC` 以外の `max_seeds=`・`exclude_seen=`・`explore=`、`SIMV` と `TOP` の `events_norm=`・`fusion_method=`） |
-| `exclude contains an empty ID` | `a\|\|b` のように空の要素を含む `exclude=` のリスト |
+| `Duplicate SIM option: <name>` ／ `Duplicate SIMV option: <name>` ／ `Duplicate REC option: <name>` ／ `Duplicate TOP option: <name>` | 同じオプションを複数回書いた。`<name>` は小文字のオプション名 |
+| `adaptive= applies only to mode=fusion` | 実効モードが `events` または `vectors` の検索での `adaptive=` |
+| `events_norm= applies only to mode=events or mode=fusion` | 実効モードが `vectors` の検索での `events_norm=` |
+| `fusion_method= applies only to mode=fusion` | 実効モードが `events` または `vectors` の検索での `fusion_method=` |
+| `exclude contains an empty ID` | `a\|\|b` のように空の要素を含む `exclude=` のリスト、または `exclude=""` |
 | `exclude accepts at most 10000 IDs, got <n>` | 10000 件を超える `exclude=` のリスト（重複を畳む前の件数で数える） |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` に `:` がない、フィールドが空、フィールドに `,`・`:`・`=`・`<`・`>`・`!` を含む、または上限が整数でない |
 | `diversify limit <n> is out of range (1 to <m>)` | `diversify=` の上限が 1 未満、または `similarity.max_top_k` 超過 |
@@ -1092,22 +1140,28 @@ END
 | `explore max_popularity exceeds the finite float range` | `explore=` の max_popularity が float の最大値を超える |
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `SIMV` または `TOP` の `explain=` |
-| `Invalid filter condition: '<pair>'` | `filter=` の条件が不正 |
+| `Invalid filter condition: <pair>` | `filter=` の条件が不正 |
+| `filter contains an empty condition` | `a:1,,b:2` や末尾の `,` のように空の条件を含む `filter=` のリスト |
+| `in() contains an empty value` | `in(a\|\|b)` のように空の要素を含む `in(...)` または `nin(...)` |
+| `Unexpected text after quoted value` | 閉じ引用符の後ろが、トークンの終わり、`,`、`\|`、`)` のいずれでもない |
+| `Unterminated quoted value` | 行の終わりで引用符が閉じていない |
+| `Invalid escape in quoted value` | 引用符の中のバックスラッシュの後ろが `"` でも `\` でもない |
+| `Quoted value is not allowed here` | `METASET` のキーまたは `filter=` のフィールドの位置で引用符を開いた |
 | `INFO takes no arguments` | 後ろにトークンが続く `INFO` |
 | `CONFIG requires subcommand: HELP\|SHOW\|VERIFY` | `CONFIG` の引数個数 |
 | `Unknown CONFIG subcommand: <S>` | `CONFIG` のサブコマンドが未知 |
 | `CONFIG <S> takes at most 1 argument: [path]` | パスが 2 つ以上続く `CONFIG` サブコマンド |
 | `Configuration path not found: <path>` | スキーマが定義していないパスへの `CONFIG HELP` |
-| `CONFIG VERIFY requires a filepath` | 引数のない `CONFIG VERIFY` |
+| `CONFIG VERIFY requires 1 argument: <filepath>` | 引数のない `CONFIG VERIFY` |
 | `Configuration file is not accessible` | `CONFIG VERIFY` のパスが許可ルート外、存在しない、または読めない |
-| `Configuration validation failed: <reason>` | 読み込めないファイルへの `CONFIG VERIFY` |
+| `Configuration validation failed: <reason>` | 読み込めないファイルへの `CONFIG VERIFY`。スキーマの範囲を外れた値は `Invalid <key>: <v> (must be <lo> to <hi>)` または `(must be <lo> or greater)`、許される語を外れた値は `Invalid <key> value: <v> (must be a, b or c)` で、それ以外のスキーマ違反は末尾に ` (see CONFIG HELP <path> for the allowed values)` が付く |
 | `DUMP requires subcommand: SAVE\|LOAD\|VERIFY\|INFO\|STATUS` | `DUMP` の引数個数 |
 | `Unknown DUMP subcommand: <S>` | `DUMP` のサブコマンドが未知 |
 | `DUMP <S> takes at most 1 argument: <filepath>` | パスが 2 つ以上続く `DUMP` サブコマンド |
 | `DUMP STATUS takes no arguments` | 後ろにトークンが続く `DUMP STATUS` |
-| `DUMP LOAD requires a filepath` | 引数のない `DUMP LOAD` |
-| `DUMP VERIFY requires a filepath` | 引数のない `DUMP VERIFY` |
-| `DUMP INFO requires a filepath` | 引数のない `DUMP INFO` |
+| `DUMP LOAD requires 1 argument: <filepath>` | 引数のない `DUMP LOAD` |
+| `DUMP VERIFY requires 1 argument: <filepath>` | 引数のない `DUMP VERIFY` |
+| `DUMP INFO requires 1 argument: <filepath>` | 引数のない `DUMP INFO` |
 | `Invalid filepath: must not contain whitespace or control characters` | `0x20` 以下または `0x7F` のバイトを含むスナップショットパス |
 | `Invalid filepath: path traversal detected` | `..` の要素を含む、または解決すると `snapshot.dir` の外に出るスナップショットパス |
 | `Invalid filepath: names the dump directory itself, not a file` | 解決すると `snapshot.dir` そのものになるスナップショットパス |
@@ -1126,10 +1180,15 @@ END
 | `Unknown REPLICATION subcommand: <S>` | 未知の `REPLICATION` サブコマンド |
 | `REPLICATION FOLLOW requires 2-3 arguments: <host> <port> [DISCARD]` | `REPLICATION FOLLOW` の引数の数 |
 | `REPLICATION HANDOVER requires 3 arguments: <host> <port> <timeout_ms>` | `REPLICATION HANDOVER` の引数の数 |
-| `unknown option` | 余分なトークンのある `REPLICATION`、またはその位置にある `DISCARD`・`FORCE` 以外の語 |
-| `invalid host` | 空、255 バイト超、または印字可能な ASCII 以外のバイトを含む `REPLICATION FOLLOW`・`HANDOVER` のホスト |
-| `invalid port` | 1 から 65535 の 10 進数でないポート |
-| `invalid timeout_ms` | 1 から 600000 の 10 進数でない `REPLICATION HANDOVER` のタイムアウト |
+| `REPLICATION STATUS takes no arguments` | 後ろにトークンのある `REPLICATION STATUS` |
+| `REPLICATION FOLLOW takes at most 3 arguments: <host> <port> [DISCARD]` | 引数が 3 個を超える `REPLICATION FOLLOW` |
+| `REPLICATION PROMOTE takes at most 1 argument: [FORCE]` | 引数が 1 個を超える `REPLICATION PROMOTE` |
+| `REPLICATION HANDOVER takes at most 3 arguments: <host> <port> <timeout_ms>` | 引数が 3 個を超える `REPLICATION HANDOVER` |
+| `Invalid REPLICATION FOLLOW option: <t>` | ポートの後ろが `DISCARD` 以外の語 |
+| `Invalid REPLICATION PROMOTE option: <t>` | `FORCE` 以外の語 |
+| `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)` | 空、255 バイト超、または印字可能な ASCII 以外のバイトを含む `REPLICATION FOLLOW`・`HANDOVER` のホスト |
+| `Invalid port: <v> (must be 1 to 65535)` | 1 から 65535 の 10 進数でないポート |
+| `Invalid timeout_ms: <v> (must be 1 to 600000)` | 1 から 600000 の 10 進数でない `REPLICATION HANDOVER` のタイムアウト |
 | `replication is not enabled` | `wal.enabled` と `wal.include_vectors` が有効でないサーバーでの `REPLICATION` コマンド |
 | `role change in progress` | 別の `REPLICATION` コマンドの実行中に送った `REPLICATION` コマンド |
 | `cannot change role: <reason>` | 耐久性の失敗を確定している（`durability failed`）、`lock` モードで保存している（`snapshot in progress`）、プライマリとしてスナップショットを読み込んでいる（`loading`）ために拒否された `FOLLOW`・`PROMOTE`・`HANDOVER`、または状態ファイルを書けなかった `FOLLOW` |
@@ -1151,21 +1210,19 @@ END
 | `CACHE <S> takes no arguments` | 後ろにトークンが続く `CACHE` サブコマンド |
 | `Cache controller is not initialized` | キャッシュコントローラのないサーバーでの `CACHE STATS` または `CACHE CLEAR` |
 | `Runtime variable manager is not initialized` | 変数マネージャがない状態での `CACHE ENABLE` または `CACHE DISABLE` |
-| `DEBUG requires exactly one argument: ON\|OFF` | `DEBUG` の引数個数 |
-| `DEBUG requires ON or OFF, got: <A>` | `DEBUG` の引数が `ON` でも `OFF` でもない |
+| `DEBUG requires 1 argument: ON\|OFF` | `DEBUG` の引数個数 |
+| `Invalid DEBUG value: <A> (must be ON or OFF)` | `DEBUG` の引数が `ON` でも `OFF` でもない |
 | `SET requires 2 arguments: <variable_name> <value>` | `SET` の引数個数 |
 | `GET requires 1 argument: <variable_name>` | `GET` の引数個数 |
 | `SHOW requires subcommand: VARIABLES` | `SHOW` の引数個数 |
 | `Unknown SHOW subcommand: <S>` | `SHOW` の後が `VARIABLES` でない |
-| `SHOW VARIABLES accepts only: [LIKE <pattern>]` | 後ろが 1 つの `LIKE <pattern>` でない `SHOW VARIABLES` |
+| `SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]` | 後ろが 1 つの `LIKE <pattern>` でない `SHOW VARIABLES` |
 | `Unknown variable: <name>` | 実行時変数が未知 |
 | `Variable '<name>' is immutable (requires restart)` | 変更不可の変数への書き込み |
-| `Invalid boolean value (use true/false, on/off, yes/no, 1/0): <v>` | 真偽値の変数への、それ以外の綴りでの `SET` |
-| `Invalid integer value: <v>` | 整数でない値での `cache.ttl_seconds`、`replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の `SET` |
-| `<name> must be between 0 and <max>` | 範囲外の値での `replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の `SET` |
-| `Invalid double value: <v>` | 有限の数値でない値での `SET cache.min_query_cost_ms` |
-| `cache.ttl_seconds must be >= 0` ／ `cache.min_query_cost_ms must be >= 0` | どちらかへの負の値 |
-| `Invalid logging level (must be trace/debug/info/warn/error): <v>` | 未知のレベルでの `SET logging.level` |
+| `Invalid <name> value: <v> (must be true, false, on, off, yes, no, 1 or 0)` | 真偽値の変数への、それ以外の綴りでの `SET` |
+| `Invalid <name>: <v> (must be 0 to <max>)` | 整数でない値、または範囲外の値での `replication.wal_retain_mb`、`replication.max_lag_mb`、`memory.limit_mb` の `SET`。たとえば `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)` |
+| `Invalid <name>: <v> (must be 0 or greater)` | 数値でない値、または負の値での `cache.ttl_seconds`、`cache.min_query_cost_ms` の `SET` |
+| `Invalid logging.level value: <v> (must be trace, debug, info, warn or error)` | 未知のレベルでの `SET logging.level` |
 
 エラーコードはモジュールごとに区切られています。1000〜1999 は設定、2000〜2999 はイベント処理、3000〜3999 はコマンド解析、4000〜4999 はベクトルと類似度、5000〜5999 はストレージとスナップショット、6000〜6999 はネットワークとサーバー、7000〜7999 はクライアント、8000〜8999 はキャッシュです。TCP 面が報告するのはメッセージだけで、[HTTP 面](./http-api.md)はコードをステータスに対応付けます。
 

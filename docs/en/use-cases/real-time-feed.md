@@ -151,7 +151,7 @@ nvecd-cli -p 11017 REC u_alice 20 events_norm=popularity
 
 Normalized values are on a different scale from raw sums, so a `min_score` tuned on raw sums has to be chosen again. The formula, its floor and its interaction with decay and `max_neighbors_per_item` are described in [Events and co-occurrence](../events-and-co-occurrence.md#popularity-normalization).
 
-In `mode=fusion`, `fusion_method=rrf` blends the two sources by rank rather than by min-max value, so a co-occurrence list headed by one very large sum no longer pushes the rest of that list towards zero. It also makes candidates returned by only one source rank lower; [Fusion](../fusion.md#rank-based-fusion) describes when that matters. The three ranking options are independent and can be combined.
+In `mode=fusion`, `fusion_method=rrf` blends the two sources by rank rather than by min-max value, so a co-occurrence list headed by one very large sum no longer pushes the rest of that list towards zero. It also makes candidates returned by only one source rank lower; [Fusion](../fusion.md#rank-based-fusion) describes when that matters. The three ranking options are independent and can be combined in `mode=fusion`; `fusion_method=` and `adaptive=` are refused in the other modes, and `events_norm=` in `mode=vectors`.
 
 ## Exploration slots
 

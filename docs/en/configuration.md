@@ -33,6 +33,16 @@ Loading happens in three stages, and the first failure aborts startup.
 
 The schema sets `additionalProperties: false` at the root and in every section, so a misspelled key is rejected rather than silently ignored. Sections are optional; an absent section takes its defaults in full, and an empty file, or one holding only comments, loads as all defaults. A boolean key accepts `true`/`false`, `yes`/`no` and `on`/`off`, each in lower, Capitalised or UPPER case; `1` and `0` are integers here and fail the type check, although the runtime `SET` command accepts them for a boolean variable. A value that is well-formed YAML but does not fit the type it is read into is reported against its key, for example `Invalid value for events.ctx_buffer_size: '...' is out of range for this setting`.
 
+A schema failure is reported with the key's dotted path in the form `SET` uses for the same key and value, behind the prefix `Configuration validation failed: `:
+
+| Failure | Text |
+|---|---|
+| a number outside its range | `Configuration validation failed: Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`, or `(must be <lo> or greater)` when the key has no maximum |
+| a string outside its allowed words | `Configuration validation failed: Invalid logging.level value: loud (must be trace, debug, info, warn or error)` |
+| any other schema failure, such as a wrong type or an unknown key | the validator's own text, followed by ` (see CONFIG HELP <path> for the allowed values)` |
+
+A bound that is a whole number prints without a fraction (`0 to 1`, not `0.0 to 1.0`). `CONFIG VERIFY` answers the same text behind `ERROR CORRUPT` when the file it loads fails.
+
 ## `events`
 
 Event ingestion and the co-occurrence graph. See [events-and-co-occurrence.md](./events-and-co-occurrence.md).
@@ -494,7 +504,7 @@ END
 
 `GET /config` over HTTP returns a much narrower summary — bind addresses, ports, the password and the CIDR list itself are all withheld — so operational introspection belongs on the TCP surface. Both are described in [protocol.md](./protocol.md) and [http-api.md](./http-api.md).
 
-`CONFIG VERIFY <filepath>` validates another file without applying it. The path is resolved inside the directory the running configuration came from, or inside `snapshot.dir` for a server started without a configuration file, and anything outside that root is refused.
+`CONFIG VERIFY <filepath>` validates another file without applying it; with no argument it is `CONFIG VERIFY requires 1 argument: <filepath>`. The path is resolved inside the directory the running configuration came from, or inside `snapshot.dir` for a server started without a configuration file, and anything outside that root is refused.
 
 ## Changing configuration at runtime
 
@@ -526,6 +536,17 @@ cache.enabled: true (mutable)
 END
 ```
 
-Booleans accept `true`/`false`, `on`/`off`, `1`/`0` and `yes`/`no`, and are stored canonically as `true` or `false`, so a value written with an alias reads back in the canonical spelling. `SHOW VARIABLES LIKE <prefix>%` lists names with their values and mutability. The `performance.` prefix is also accepted as `perf.` on input, but introspection always reports `performance.`.
+Booleans accept `true`/`false`, `on`/`off`, `yes`/`no` and `1`/`0`, in any ASCII case, and are stored canonically as `true` or `false`, so a value written with an alias reads back in the canonical spelling.
+
+Any other spelling is refused:
+
+```text
+> SET cache.enabled maybe
+ERROR ARG Invalid cache.enabled value: maybe (must be true, false, on, off, yes, no, 1 or 0)
+```
+
+An integer variable takes decimal digits only; a value that is not an integer reads the same as one out of range, such as `Invalid memory.limit_mb: 99999999 (must be 0 to 16777216)`, and `cache.ttl_seconds` and `cache.min_query_cost_ms` read `(must be 0 or greater)`.
+
+`SHOW VARIABLES LIKE <prefix>%` lists names with their values and mutability. The `performance.` prefix is also accepted as `perf.` on input, but introspection always reports `performance.`.
 
 A runtime change is not written back to the file, so a restart returns to the configured value. `CACHE ENABLE` and `CACHE DISABLE` are shorthands for setting `cache.enabled`, and the HTTP `/cache/enable` and `/cache/disable` routes do the same.
