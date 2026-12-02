@@ -91,11 +91,29 @@ class StateStore {
   /// True once the file exists on disk.
   bool exists() const;
 
+  /**
+   * @brief Keep later changes in memory only, until PersistFromNow()
+   *
+   * For a node that cannot be observed by a replica (no listener, no file
+   * yet): its state is real but writing it would leave a file behind on a
+   * server that never takes part in replication. Call only while !exists().
+   */
+  void HoldInMemory();
+
+  /// Make the next Update() write the file, and every one after it.
+  void PersistFromNow();
+
+  /// False while changes are held in memory by HoldInMemory().
+  bool persistent() const;
+
   /// Copy of the current state.
   ReplicationState Get() const;
 
   /**
    * @brief Apply a change and persist it before returning
+   *
+   * While held in memory (see HoldInMemory()) the change is validated and
+   * applied to memory only.
    *
    * The lineage is trimmed to its newest kMaxLineageEntries entries. A host
    * longer than 255 bytes, or a lineage with a zero or decreasing first_seq,

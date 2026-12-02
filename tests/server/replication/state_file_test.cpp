@@ -348,6 +348,39 @@ TEST_F(ReplicationStateFileTest, UpdateLeavesNoTemporaryFile) {
   EXPECT_EQ(names[0], kStateFileName);
 }
 
+TEST_F(ReplicationStateFileTest, HeldInMemoryUpdatesWriteNothingUntilPersistFromNow) {
+  auto store = StateStore::Open(Dir());
+  ASSERT_TRUE(store.has_value());
+  store->HoldInMemory();
+  EXPECT_FALSE(store->persistent());
+
+  const ReplicationState want = PopulatedState();
+  ASSERT_TRUE(store->Update([&want](ReplicationState& s) { s = want; }).has_value());
+  ExpectStateEq(store->Get(), want);
+  EXPECT_FALSE(store->exists());
+  EXPECT_TRUE(DirEntries().empty());
+
+  // Validation still applies while held.
+  auto refused = store->Update([](ReplicationState& s) { s.source_host.assign(256, 'h'); });
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), ErrorCode::kInvalidArgument);
+  ExpectStateEq(store->Get(), want);
+
+  store->PersistFromNow();
+  EXPECT_TRUE(store->persistent());
+  EXPECT_TRUE(DirEntries().empty());
+  ASSERT_TRUE(store->Update([](ReplicationState& s) { s.sync_pending = !s.sync_pending; }).has_value());
+  ReplicationState next = want;
+  next.sync_pending = !want.sync_pending;
+  EXPECT_TRUE(store->exists());
+  EXPECT_EQ(ReadState(), ExpectedFile(next));
+
+  auto reopened = StateStore::Open(Dir());
+  ASSERT_TRUE(reopened.has_value());
+  EXPECT_TRUE(reopened->persistent());
+  ExpectStateEq(reopened->Get(), next);
+}
+
 TEST_F(ReplicationStateFileTest, LineageTrimmedToNewest32OnUpdate) {
   struct Case {
     size_t count;

@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <cassert>
 #include <cerrno>
 #include <cstring>
 #include <mutex>
@@ -179,6 +180,7 @@ struct StateStore::Impl {
   ReplicationState state;
   std::string dir;
   bool exists = false;
+  bool persistent = true;
 };
 
 StateStore::StateStore(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -275,6 +277,22 @@ bool StateStore::exists() const {
   return impl_->exists;
 }
 
+void StateStore::HoldInMemory() {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  assert(!impl_->exists);
+  impl_->persistent = false;
+}
+
+void StateStore::PersistFromNow() {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  impl_->persistent = true;
+}
+
+bool StateStore::persistent() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->persistent;
+}
+
 ReplicationState StateStore::Get() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->state;
@@ -298,6 +316,11 @@ utils::Expected<void, utils::Error> StateStore::Update(const std::function<void(
   if (next.lineage.size() > kMaxLineageEntries) {
     next.lineage.erase(next.lineage.begin(),
                        next.lineage.begin() + static_cast<std::ptrdiff_t>(next.lineage.size() - kMaxLineageEntries));
+  }
+
+  if (!impl_->persistent) {
+    impl_->state = std::move(next);
+    return {};
   }
 
   const std::vector<uint8_t> bytes = Serialize(next);

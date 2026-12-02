@@ -190,6 +190,7 @@ class Node {
 
   /// Open the manager (as the server does before recovery), the WAL, the listener, then Start().
   utils::Expected<void, utils::Error> Boot(bool standby = false, bool listen = true) {
+    config_.replication.listen.enable = listen;
     ManagerOptions options;
     options.standby = standby;
     options.listen_port = [this] { return listen_port_.load(); };
@@ -589,6 +590,37 @@ TEST_F(ReplicationManagerTest, NoStateFileTakesTheInitialRole) {
   ASSERT_EQ(state.lineage.size(), 1U);
   EXPECT_EQ(state.lineage[0].first_seq, 1U);
   EXPECT_EQ(primary.manager().GetStatus().replication_history_id, IdToHex(state.lineage[0].history_id));
+}
+
+TEST_F(ReplicationManagerTest, WalOnlyNodeWritesNoStateFileUntilItFollows) {
+  primary_ = std::make_unique<Node>(TempRoot("wal_only_primary"));
+  ASSERT_TRUE(primary_->vectors().SetVector("a", {1.0F, 0.0F}).has_value());
+  ASSERT_TRUE(primary_->Boot().has_value());
+  replica_ = std::make_unique<Node>(TempRoot("wal_only"));
+  ASSERT_TRUE(replica_->Boot(/*standby=*/false, /*listen=*/false).has_value());
+  const fs::path state_file = replica_->root() / "wal" / kStateFileName;
+
+  EXPECT_FALSE(fs::exists(state_file));
+  ReplicationStatus status = replica_->manager().GetStatus();
+  EXPECT_EQ(status.role, "primary");
+  EXPECT_EQ(status.replication_history_id, "");
+
+  ASSERT_TRUE(replica_->manager().OnDatasetReplaced().has_value());
+  EXPECT_FALSE(fs::exists(state_file));
+  const ControlResult promoted = replica_->manager().Promote(false);
+  EXPECT_NE(promoted.error, ControlError::kNone);
+  EXPECT_FALSE(fs::exists(state_file));
+  EXPECT_EQ(replica_->manager().GetStatus().replication_history_id, "");
+
+  const ControlResult followed = replica_->manager().Follow("127.0.0.1", primary_->port(), false);
+  ASSERT_EQ(followed.error, ControlError::kNone) << followed.detail;
+  ASSERT_TRUE(fs::exists(state_file));
+  const ReplicationState state = replica_->ReadState();
+  EXPECT_EQ(state.role, Role::kReplica);
+  EXPECT_EQ(state.source_port, primary_->port());
+  ASSERT_TRUE(WaitFor([&] { return replica_->manager().GetStatus().replication_link_state == "streaming"; }));
+  EXPECT_EQ(replica_->manager().GetStatus().replication_history_id,
+            IdToHex(primary_->ReadState().lineage.back().history_id));
 }
 
 TEST_F(ReplicationManagerTest, SyncPendingDropsSidecarsAndResetsTheWal) {

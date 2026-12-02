@@ -99,6 +99,10 @@ utils::Expected<std::unique_ptr<Manager>, utils::Error> Manager::Open(HandlerCon
   std::unique_ptr<Manager> manager(new Manager(ctx, std::move(options), std::move(*store)));
   if (!manager->store_.exists()) {
     const bool replica = ctx->config->replication.initial_role == "replica";
+    // A primary no replica can reach keeps its root history in memory until its first FOLLOW.
+    if (!replica && !ctx->config->replication.listen.enable) {
+      manager->store_.HoldInMemory();
+    }
     auto initialized = manager->store_.Update([replica](ReplicationState& state) {
       state = ReplicationState{};
       state.role = replica ? Role::kReplica : Role::kPrimary;
@@ -198,7 +202,7 @@ ReplicationStatus Manager::GetStatus() const {
   const ReplicationState state = store_.Get();
   ReplicationStatus status;
   status.role = state.role == Role::kPrimary ? "primary" : "replica";
-  if (!state.lineage.empty()) {
+  if (!state.lineage.empty() && store_.persistent()) {
     status.replication_history_id = IdToHex(state.lineage.back().history_id);
   }
   if (ctx_->wal != nullptr) {
@@ -334,6 +338,7 @@ ControlResult Manager::Follow(const std::string& host, uint16_t port, bool disca
   }
 
   source_->CloseAll();
+  store_.PersistFromNow();
   auto persisted = Persist([&](ReplicationState& next) {
     next.role = Role::kReplica;
     next.source_host = host;
