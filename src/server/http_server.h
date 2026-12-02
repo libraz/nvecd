@@ -1,10 +1,6 @@
 /**
  * @file http_server.h
  * @brief HTTP server for JSON API
- *
- * Reference: ../mygram-db/src/server/http_server.h
- * Reusability: 85% (infrastructure, health endpoints, CORS)
- * Adapted for: nvecd vector operations (EVENT, VECSET, SIM, SIMV)
  */
 
 #pragma once
@@ -18,6 +14,7 @@
 #include <httplib.h>
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -43,6 +40,7 @@
 namespace nvecd::server {
 
 struct WriteAdmission;
+enum class CommandClass : uint8_t;
 
 /**
  * @brief HTTP server configuration
@@ -224,20 +222,12 @@ class HttpServer {
   void CountWholeRequestFailure(CommandType command);
 
   /**
-   * @brief Register an endpoint that has no TCP command counterpart
+   * @brief Register a GET endpoint that has no TCP command counterpart and that
+   *        network.monitoring_allow_cidrs may reach
    *
    * Used for the health probes and the Prometheus scrape endpoint: they are
    * not protocol commands, so they are deliberately neither gated nor counted
-   * in the command statistics. The separate entry point makes that exemption
-   * an explicit declaration rather than an omission.
-   */
-  void RegisterUncountedRoute(RouteMethod method, const std::string& path, RouteHandler handler);
-
-  /**
-   * @brief Register an uncounted route that network.monitoring_allow_cidrs may reach
-   *
-   * Access is decided by monitoring_routes_, separately from the statistics
-   * exemption RegisterUncountedRoute() declares.
+   * in the command statistics. Access is decided by monitoring_routes_.
    */
   void RegisterMonitoringRoute(const std::string& path, RouteHandler handler);
 
@@ -476,6 +466,12 @@ class HttpServer {
 
   /// Send a write refusal: the headers it asks for and its status and message as the error body.
   static void SendRefusal(httplib::Response& res, const WriteAdmission& refusal);
+
+  /// Send the refusal for @p command when write admission denies it; true when the request was refused.
+  bool RefuseWrite(httplib::Response& res, CommandClass command);
+
+  /// Take search access, or answer that the server is loading; true when admitted with @p access held.
+  bool AdmitSearchOrReply(httplib::Response& res, SnapshotCoordinator::AccessGuard* access);
 
   /**
    * @brief Admit and apply a parsed store write, then answer {"status": "ok"}

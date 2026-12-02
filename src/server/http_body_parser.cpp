@@ -43,6 +43,11 @@ utils::Error FieldError(const std::string& message) {
   return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, message);
 }
 
+/// Error for a field whose JSON type is wrong; @p expected reads as "a string".
+utils::Error FieldTypeError(const char* field, const char* expected) {
+  return FieldError("Field '" + std::string(field) + "' must be " + expected);
+}
+
 /// Value of one hex digit, or -1 for any other character.
 int HexDigit(char digit) {
   if (digit >= '0' && digit <= '9') {
@@ -114,15 +119,19 @@ utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const j
     return std::optional<std::string>();
   }
   if (!it->is_string()) {
-    return utils::MakeUnexpected(FieldError("Field '" + std::string(field) + "' must be a string"));
+    return utils::MakeUnexpected(FieldTypeError(field, "a string"));
   }
   return std::optional<std::string>(it->get<std::string>());
+}
+
+utils::Error MissingFieldError(std::string_view field) {
+  return FieldError("Missing required field: " + std::string(field));
 }
 
 utils::Expected<const json*, utils::Error> RequiredField(const json& body, const char* field) {
   const auto it = body.find(field);
   if (it == body.end()) {
-    return utils::MakeUnexpected(FieldError("Missing required field: " + std::string(field)));
+    return utils::MakeUnexpected(MissingFieldError(field));
   }
   return &*it;
 }
@@ -133,7 +142,7 @@ utils::Expected<std::string, utils::Error> RequiredString(const json& body, cons
     return utils::MakeUnexpected(value.error());
   }
   if (!value->has_value()) {
-    return utils::MakeUnexpected(FieldError("Missing required field: " + std::string(field)));
+    return utils::MakeUnexpected(MissingFieldError(field));
   }
   return std::move(**value);
 }
@@ -184,7 +193,7 @@ utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const json& body
     return std::optional<bool>();
   }
   if (!it->is_boolean()) {
-    return utils::MakeUnexpected(FieldError("Field '" + std::string(field) + "' must be a boolean"));
+    return utils::MakeUnexpected(FieldTypeError(field, "a boolean"));
   }
   return std::optional<bool>(it->get<bool>());
 }
@@ -470,7 +479,7 @@ utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::s
     return utils::MakeUnexpected(FieldError("Field given more than once: " + std::string(field)));
   }
   if (named == 0) {
-    return utils::MakeUnexpected(FieldError("Missing required field: " + std::string(field)));
+    return utils::MakeUnexpected(MissingFieldError(field));
   }
   return std::optional<std::string>(std::move(pairs.front().second));
 }

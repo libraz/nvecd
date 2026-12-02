@@ -1,16 +1,10 @@
 /**
  * @file http_server.cpp
  * @brief HTTP server implementation
- *
- * Reference: ../mygram-db/src/server/http_server.cpp
- * Reusability: 80% (infrastructure, health endpoints)
- * Adapted for: nvecd vector operations
  */
 
 #include "server/http_server.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <spdlog/spdlog.h>
 #include <sys/socket.h>
 
@@ -28,23 +22,20 @@
 
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
-#include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
-#include "server/command_parser.h"
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/http_body_parser.h"
+#include "server/http_status.h"
+#include "server/replication/replica_link.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
-#include "server/wal_codec.h"
 #include "server/write_admission.h"
 #include "similarity/similarity_result.h"
-#include "storage/snapshot_fork.h"
-#include "storage/wal.h"
 #include "utils/memory_utils.h"
 #include "utils/network_utils.h"
 #include "utils/number_format.h"
@@ -59,19 +50,6 @@ using json = nlohmann::json;
 namespace nvecd::server {
 
 namespace {
-// HTTP status codes
-constexpr int kHttpOk = 200;
-constexpr int kHttpNoContent = 204;
-constexpr int kHttpBadRequest = 400;
-constexpr int kHttpUnauthorized = 401;
-constexpr int kHttpForbidden = 403;
-constexpr int kHttpTooManyRequests = 429;
-constexpr int kHttpNotFound = 404;
-constexpr int kHttpConflict = 409;
-constexpr int kHttpGone = 410;
-constexpr int kHttpUnprocessableEntity = 422;
-constexpr int kHttpInternalServerError = 500;
-constexpr int kHttpServiceUnavailable = 503;
 constexpr char kServerLoadingMessage[] = "Server is loading, please try again later";
 
 class AdmissionControlledHttpServer final : public httplib::Server {
@@ -251,8 +229,7 @@ bool WriteRefused(const HandlerContext* handler_context, CommandClass command, W
   if (handler_context == nullptr) {
     return false;
   }
-  const bool store_write = command == CommandClass::kGrowthWrite || command == CommandClass::kDeleteWrite;
-  if (store_write && handler_context->loading.load(std::memory_order_acquire)) {
+  if (ChangesStore(command) && handler_context->loading.load(std::memory_order_acquire)) {
     refusal->admitted = false;
     refusal->message = kServerLoadingMessage;
     refusal->http_status = kHttpServiceUnavailable;
@@ -308,6 +285,52 @@ bool AdmitSearch(const HandlerContext* handler_context, SnapshotCoordinator::Acc
     *access = handler_context->snapshot_coordinator.AcquireStoreAccess(StoreAccess::kSearch);
   }
   return !LoadInProgress(handler_context);
+}
+
+/// Figures /health/detail and /info both report for the event store.
+json EventStoreJson(const events::EventStoreStatistics& stats) {
+  json obj;
+  obj["contexts"] = stats.active_contexts;
+  obj["total_events"] = stats.total_events;
+  return obj;
+}
+
+/// Figures /health/detail and /info both report for the vector store.
+json VectorStoreJson(const vectors::VectorStoreStatistics& stats) {
+  json obj;
+  obj["vectors"] = stats.vector_count;
+  obj["dimension"] = stats.dimension;
+  return obj;
+}
+
+/// Figures /health/detail and /info both report for the co-occurrence index.
+json CoIndexJson(const events::CoOccurrenceIndexStatistics& stats) {
+  json obj;
+  obj["tracked_ids"] = stats.tracked_ids;
+  return obj;
+}
+
+/// Parse the body as a JSON object that carries only the @p allowed fields.
+utils::Expected<json, utils::Error> ReadBody(const httplib::Request& req,
+                                             std::initializer_list<std::string_view> allowed,
+                                             std::string_view search_command = {}, bool allow_empty = false) {
+  auto body = ParseObjectBody(req.body, allow_empty);
+  if (!body) {
+    return body;
+  }
+  if (auto fields = CheckFields(*body, allowed, search_command); !fields) {
+    return utils::MakeUnexpected(fields.error());
+  }
+  return body;
+}
+
+/// Read the `filepath` of a body that carries nothing else.
+utils::Expected<std::string, utils::Error> ReadFilepathBody(const httplib::Request& req) {
+  auto body = ReadBody(req, {"filepath"});
+  if (!body) {
+    return utils::MakeUnexpected(body.error());
+  }
+  return RequiredString(*body, "filepath");
 }
 
 }  // namespace
@@ -513,13 +536,9 @@ void HttpServer::CountWholeRequestFailure(CommandType command) {
   CommandStatsScope failed_scope(EffectiveStats(), command);
 }
 
-void HttpServer::RegisterUncountedRoute(RouteMethod method, const std::string& path, RouteHandler handler) {
-  RegisterHandler(method, path,
-                  [this, handler](const httplib::Request& req, httplib::Response& res) { (this->*handler)(req, res); });
-}
-
 void HttpServer::RegisterMonitoringRoute(const std::string& path, RouteHandler handler) {
-  RegisterUncountedRoute(RouteMethod::kGet, path, handler);
+  RegisterHandler(RouteMethod::kGet, path,
+                  [this, handler](const httplib::Request& req, httplib::Response& res) { (this->*handler)(req, res); });
   monitoring_routes_.insert(RouteKey(RouteMethodName(RouteMethod::kGet), path));
 }
 
@@ -781,6 +800,23 @@ void HttpServer::SendRefusal(httplib::Response& res, const WriteAdmission& refus
   SendError(res, refusal.http_status, refusal.message);
 }
 
+bool HttpServer::RefuseWrite(httplib::Response& res, CommandClass command) {
+  WriteAdmission refusal;
+  if (!WriteRefused(handler_context_, command, &refusal)) {
+    return false;
+  }
+  SendRefusal(res, refusal);
+  return true;
+}
+
+bool HttpServer::AdmitSearchOrReply(httplib::Response& res, SnapshotCoordinator::AccessGuard* access) {
+  if (AdmitSearch(handler_context_, access)) {
+    return true;
+  }
+  SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+  return false;
+}
+
 bool HttpServer::IsAuthorized(const httplib::Request& req) const {
   // No password configured: every request is authorized (matches TCP behavior).
   if (config_.requirepass.empty()) {
@@ -816,8 +852,6 @@ bool HttpServer::IsAuthorized(const httplib::Request& req) const {
 
 //
 // Health check handlers (MygramDB-compatible, Kubernetes-ready)
-// Reference: ../mygram-db/src/server/http_server.cpp (lines 974-1098)
-// Reusability: 95%
 //
 
 void HttpServer::HandleHealth(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -921,30 +955,22 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
 
   // Event store component
   if (handler_context_ != nullptr && handler_context_->event_store) {
-    json event_comp;
+    json event_comp = EventStoreJson(handler_context_->event_store->GetStatistics());
     event_comp["status"] = "ok";
-    auto event_stats = handler_context_->event_store->GetStatistics();
-    event_comp["contexts"] = event_stats.active_contexts;
-    event_comp["total_events"] = event_stats.total_events;
     components["event_store"] = event_comp;
   }
 
   // Vector store component
   if (handler_context_ != nullptr && handler_context_->vector_store) {
-    json vector_comp;
+    json vector_comp = VectorStoreJson(handler_context_->vector_store->GetStatistics());
     vector_comp["status"] = "ok";
-    auto vector_stats = handler_context_->vector_store->GetStatistics();
-    vector_comp["vectors"] = vector_stats.vector_count;
-    vector_comp["dimension"] = vector_stats.dimension;
     components["vector_store"] = vector_comp;
   }
 
   // Co-occurrence index component
   if (handler_context_ != nullptr && handler_context_->co_index) {
-    json co_comp;
+    json co_comp = CoIndexJson(handler_context_->co_index->GetStatistics());
     co_comp["status"] = "ok";
-    auto co_stats = handler_context_->co_index->GetStatistics();
-    co_comp["tracked_ids"] = co_stats.tracked_ids;
     components["co_index"] = co_comp;
   }
 
@@ -955,8 +981,6 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
 
 //
 // Info and Config handlers (MygramDB-compatible)
-// Reference: ../mygram-db/src/server/http_server.cpp (lines 822-972)
-// Reusability: 75% (adapted for nvecd stores)
 //
 
 void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -1040,28 +1064,19 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
   json stores_obj;
 
   if (handler_context_ != nullptr && handler_context_->event_store) {
-    auto event_stats = handler_context_->event_store->GetStatistics();
-    json event_obj;
-    event_obj["contexts"] = event_stats.active_contexts;
-    event_obj["total_events"] = event_stats.total_events;
+    const auto event_stats = handler_context_->event_store->GetStatistics();
+    json event_obj = EventStoreJson(event_stats);
     event_obj["deleted_items"] = event_stats.deleted_items;
     event_obj["deleted_item_events_dropped"] = event_stats.deleted_item_events_dropped;
     stores_obj["event_store"] = event_obj;
   }
 
   if (handler_context_ != nullptr && handler_context_->vector_store) {
-    auto vector_stats = handler_context_->vector_store->GetStatistics();
-    json vector_obj;
-    vector_obj["vectors"] = vector_stats.vector_count;
-    vector_obj["dimension"] = vector_stats.dimension;
-    stores_obj["vector_store"] = vector_obj;
+    stores_obj["vector_store"] = VectorStoreJson(handler_context_->vector_store->GetStatistics());
   }
 
   if (handler_context_ != nullptr && handler_context_->co_index) {
-    auto co_stats = handler_context_->co_index->GetStatistics();
-    json co_obj;
-    co_obj["tracked_ids"] = co_stats.tracked_ids;
-    stores_obj["co_index"] = co_obj;
+    stores_obj["co_index"] = CoIndexJson(handler_context_->co_index->GetStatistics());
   }
 
   response["stores"] = stores_obj;
@@ -1182,9 +1197,7 @@ void HttpServer::ApplyStoreWrite(httplib::Response& res, const Command& command,
 
 void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res) {
   // The event type is not known before parsing: refuse what refuses every event, then judge the parsed one.
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
-    SendRefusal(res, refusal);
+  if (RefuseWrite(res, CommandClass::kDeleteWrite)) {
     return;
   }
 
@@ -1211,10 +1224,8 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
   };
 
   // The event types are not known before parsing: refuse what refuses every event.
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
+  if (RefuseWrite(res, CommandClass::kDeleteWrite)) {
     CountWholeRequestFailure(CommandType::kEvent);
-    SendRefusal(res, refusal);
     return;
   }
 
@@ -1292,19 +1303,13 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
 }
 
 void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& res) {
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
-    SendRefusal(res, refusal);
+  if (RefuseWrite(res, CommandClass::kGrowthWrite)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
+  auto body = ReadBody(req, {"id", "vector", "metadata"});
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"id", "vector", "metadata"}); !fields) {
-    SendFailure(res, fields.error());
     return;
   }
   auto id = RequiredString(*body, "id");
@@ -1343,9 +1348,7 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
 
 void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Response& res, CommandType type,
                                    const char* field, IdentifierCheck validate, std::string Command::*target) {
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClassOf(type, events::EventType::ADD), &refusal)) {
-    SendRefusal(res, refusal);
+  if (RefuseWrite(res, CommandClassOf(type, events::EventType::ADD))) {
     return;
   }
 
@@ -1363,13 +1366,9 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
     }
     identifier = std::move(**from_query);
   } else {
-    auto body = ParseObjectBody(req.body);
+    auto body = ReadBody(req, {field});
     if (!body) {
       SendFailure(res, body.error());
-      return;
-    }
-    if (auto fields = CheckFields(*body, {field}); !fields) {
-      SendFailure(res, fields.error());
       return;
     }
     auto from_body = RequiredString(*body, field);
@@ -1410,8 +1409,7 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
   res.set_header("Cache-Control", "no-store");
 
   SnapshotCoordinator::AccessGuard snapshot_access;
-  if (!AdmitSearch(handler_context_, &snapshot_access)) {
-    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+  if (!AdmitSearchOrReply(res, &snapshot_access)) {
     return;
   }
 
@@ -1449,19 +1447,13 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
 }
 
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
-    SendRefusal(res, refusal);
+  if (RefuseWrite(res, CommandClass::kGrowthWrite)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
+  auto body = ReadBody(req, {"id", "metadata"});
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"id", "metadata"}); !fields) {
-    SendFailure(res, fields.error());
     return;
   }
   auto id = RequiredString(*body, "id");
@@ -1535,20 +1527,14 @@ json ModeSearchResponse(const SearchOutcome& outcome, std::string_view mode) {
 
 void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) {
   SnapshotCoordinator::AccessGuard snapshot_access;
-  if (!AdmitSearch(handler_context_, &snapshot_access)) {
-    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+  if (!AdmitSearchOrReply(res, &snapshot_access)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
+  auto body = ReadBody(
+      req, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain"}, "SIM");
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(
-          *body, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify", "explain"}, "SIM");
-      !fields) {
-    SendFailure(res, fields.error());
     return;
   }
 
@@ -1615,19 +1601,13 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
 
 void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res) {
   SnapshotCoordinator::AccessGuard snapshot_access;
-  if (!AdmitSearch(handler_context_, &snapshot_access)) {
-    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+  if (!AdmitSearchOrReply(res, &snapshot_access)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
+  auto body = ReadBody(req, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"}, "SIMV");
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"}, "SIMV");
-      !fields) {
-    SendFailure(res, fields.error());
     return;
   }
 
@@ -1689,22 +1669,16 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
 
 void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) {
   SnapshotCoordinator::AccessGuard snapshot_access;
-  if (!AdmitSearch(handler_context_, &snapshot_access)) {
-    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+  if (!AdmitSearchOrReply(res, &snapshot_access)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
+  auto body = ReadBody(req,
+                       {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen", "exclude",
+                        "diversify", "explain"},
+                       "REC");
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body,
-                                {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "seeds", "exclude_seen",
-                                 "exclude", "diversify", "explain"},
-                                "REC");
-      !fields) {
-    SendFailure(res, fields.error());
     return;
   }
 
@@ -1782,18 +1756,13 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
 
 void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) {
   SnapshotCoordinator::AccessGuard snapshot_access;
-  if (!AdmitSearch(handler_context_, &snapshot_access)) {
-    SendError(res, kHttpServiceUnavailable, kServerLoadingMessage);
+  if (!AdmitSearchOrReply(res, &snapshot_access)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
+  auto body = ReadBody(req, {"top_k", "filter", "exclude", "diversify"}, "TOP");
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"top_k", "filter", "exclude", "diversify"}, "TOP"); !fields) {
-    SendFailure(res, fields.error());
     return;
   }
 
@@ -1875,20 +1844,14 @@ std::string ExtractDumpPath(const std::string& response, const std::string& fall
 }  // namespace
 
 void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& res) {
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClass::kDumpSave, &refusal)) {
-    SendRefusal(res, refusal);
+  if (RefuseWrite(res, CommandClass::kDumpSave)) {
     return;
   }
 
   // The body and its filepath are optional.
-  auto body = ParseObjectBody(req.body, /*allow_empty=*/true);
+  auto body = ReadBody(req, {"filepath"}, /*search_command=*/{}, /*allow_empty=*/true);
   if (!body) {
     SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-    SendFailure(res, fields.error());
     return;
   }
   auto filepath = OptionalString(*body, "filepath");
@@ -1911,22 +1874,11 @@ void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& 
 }
 
 void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& res) {
-  WriteAdmission refusal;
-  if (WriteRefused(handler_context_, CommandClass::kDumpLoad, &refusal)) {
-    SendRefusal(res, refusal);
+  if (RefuseWrite(res, CommandClass::kDumpLoad)) {
     return;
   }
 
-  auto body = ParseObjectBody(req.body);
-  if (!body) {
-    SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-    SendFailure(res, fields.error());
-    return;
-  }
-  auto filepath = RequiredString(*body, "filepath");
+  auto filepath = ReadFilepathBody(req);
   if (!filepath) {
     SendFailure(res, filepath.error());
     return;
@@ -1945,16 +1897,7 @@ void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& 
 }
 
 void HttpServer::HandleDumpVerify(const httplib::Request& req, httplib::Response& res) {
-  auto body = ParseObjectBody(req.body);
-  if (!body) {
-    SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-    SendFailure(res, fields.error());
-    return;
-  }
-  auto filepath = RequiredString(*body, "filepath");
+  auto filepath = ReadFilepathBody(req);
   if (!filepath) {
     SendFailure(res, filepath.error());
     return;
@@ -1980,16 +1923,7 @@ void HttpServer::HandleDumpVerify(const httplib::Request& req, httplib::Response
 }
 
 void HttpServer::HandleDumpInfo(const httplib::Request& req, httplib::Response& res) {
-  auto body = ParseObjectBody(req.body);
-  if (!body) {
-    SendFailure(res, body.error());
-    return;
-  }
-  if (auto fields = CheckFields(*body, {"filepath"}); !fields) {
-    SendFailure(res, fields.error());
-    return;
-  }
-  auto filepath = RequiredString(*body, "filepath");
+  auto filepath = ReadFilepathBody(req);
   if (!filepath) {
     SendFailure(res, filepath.error());
     return;
@@ -2027,8 +1961,6 @@ void HttpServer::HandleDebugOff(const httplib::Request& /*req*/, httplib::Respon
 
 //
 // Metrics handler (Prometheus-compatible)
-// Reference: ../mygram-db/src/server/http_server.cpp:HandleMetrics()
-// Reusability: 70% (adapted for nvecd metrics)
 //
 
 void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -2167,7 +2099,7 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
                                                          : replication::ReplicationStatus{};
     metrics << "# HELP nvecd_replication_role Replication role (1 = primary, 0 = replica)\n";
     metrics << "# TYPE nvecd_replication_role gauge\n";
-    metrics << "nvecd_replication_role " << (replication.role == "replica" ? 0 : 1) << "\n\n";
+    metrics << "nvecd_replication_role " << (replication.role == replication::kRoleReplica ? 0 : 1) << "\n\n";
 
     metrics << "# HELP nvecd_wal_sequence Last sequence written to the WAL\n";
     metrics << "# TYPE nvecd_wal_sequence gauge\n";
@@ -2195,7 +2127,8 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
 
     metrics << "# HELP nvecd_replication_link_up Link to the primary is streaming (1 = yes)\n";
     metrics << "# TYPE nvecd_replication_link_up gauge\n";
-    metrics << "nvecd_replication_link_up " << (replication.replication_link_state == "streaming" ? 1 : 0) << "\n\n";
+    metrics << "nvecd_replication_link_up "
+            << (replication.replication_link_state == replication::kLinkStateStreaming ? 1 : 0) << "\n\n";
 
     metrics << "# HELP nvecd_replication_config_mismatch A replica reports a different events configuration\n";
     metrics << "# TYPE nvecd_replication_config_mismatch gauge\n";
@@ -2213,7 +2146,7 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
     metrics << "# HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)\n";
     metrics << "# TYPE nvecd_replication_handover_unresolved gauge\n";
     metrics << "nvecd_replication_handover_unresolved "
-            << (replication.replication_handover_state == "unresolved" ? 1 : 0) << "\n\n";
+            << (replication.replication_handover_state == replication::kHandoverUnresolved ? 1 : 0) << "\n\n";
 
     // Cache metrics
     const auto* metrics_cache = (handler_context_ != nullptr) ? handlers::ReportedCache(*handler_context_) : nullptr;
@@ -2277,7 +2210,7 @@ void HttpServer::HandleCacheStats(const httplib::Request& /*req*/, httplib::Resp
   response["hit_rate"] = stats.HitRate();
   response["current_entries"] = stats.current_entries;
   response["current_memory_bytes"] = stats.current_memory_bytes;
-  response["current_memory_mb"] = static_cast<double>(stats.current_memory_bytes) / (1024.0 * 1024.0);
+  response["current_memory_mb"] = static_cast<double>(stats.current_memory_bytes) / config::defaults::kBytesPerMBDouble;
   response["min_query_cost_ms"] = controller->Cache().GetMinQueryCost();
   response["ttl_seconds"] = controller->Cache().GetTtl();
   response["compression_enabled"] = controller->Cache().CompressionEnabled();
