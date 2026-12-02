@@ -218,19 +218,16 @@ class FlatU32Map {
   }
 
   void Rehash(uint32_t new_capacity) {
-    std::unique_ptr<uint32_t[]> old_keys =
-        std::move(keys_);  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-    std::unique_ptr<V[]> old_values =
-        std::move(values_);  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+    // NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+    std::unique_ptr<uint32_t[]> old_keys = std::move(keys_);
+    std::unique_ptr<V[]> old_values = std::move(values_);
     const uint32_t old_capacity = capacity_;
 
     capacity_ = new_capacity;
     size_ = 0;
     if (new_capacity != 0) {
-      keys_ = std::make_unique<uint32_t[]>(
-          new_capacity);  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-      values_ =
-          std::make_unique<V[]>(new_capacity);  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+      keys_ = std::make_unique<uint32_t[]>(new_capacity);
+      values_ = std::make_unique<V[]>(new_capacity);
       for (uint32_t slot = 0; slot < new_capacity; ++slot) {
         keys_[slot] = kEmptyKey;
       }
@@ -240,6 +237,7 @@ class FlatU32Map {
         values_[InsertNew(old_keys[slot])] = std::move(old_values[slot]);
       }
     }
+    // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
   }
 
   void Swap(FlatU32Map& other) noexcept {
