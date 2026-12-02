@@ -262,10 +262,13 @@ bool WriteRefused(const HandlerContext* handler_context, CommandClass command, W
   return !refusal->admitted;
 }
 
-/// Mark a refusal the client may retry shortly; the caller sends the error body.
-void SetRetryAfter(httplib::Response& res, const WriteAdmission& refusal) {
+/// Set the headers a write refusal asks for; the caller sends the error body.
+void SetRefusalHeaders(httplib::Response& res, const WriteAdmission& refusal) {
   if (refusal.retry_after) {
     res.set_header("Retry-After", "1");
+  }
+  if (refusal.close_connection) {
+    res.set_header("Connection", "close");
   }
 }
 
@@ -1149,7 +1152,7 @@ void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res
   // The event type is not known before parsing: refuse what refuses every event, then judge the parsed one.
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -1171,7 +1174,7 @@ void HttpServer::HandleEvent(const httplib::Request& req, httplib::Response& res
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
     if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRetryAfter(res, refusal);
+      SetRefusalHeaders(res, refusal);
       SendError(res, refusal.http_status, refusal.message);
       return;
     }
@@ -1202,7 +1205,7 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &refusal)) {
     CountWholeRequestFailure(CommandType::kEvent);
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -1289,7 +1292,7 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
 void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -1338,7 +1341,7 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
     if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRetryAfter(res, refusal);
+      SetRefusalHeaders(res, refusal);
       SendError(res, refusal.http_status, refusal.message);
       return;
     }
@@ -1365,7 +1368,7 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
                                    const char* handler_name) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClassOf(type, events::EventType::ADD), &refusal)) {
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -1415,7 +1418,7 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
     if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRetryAfter(res, refusal);
+      SetRefusalHeaders(res, refusal);
       SendError(res, refusal.http_status, refusal.message);
       return;
     }
@@ -1500,7 +1503,7 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
 void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kGrowthWrite, &refusal)) {
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -1544,7 +1547,7 @@ void HttpServer::HandleMetaset(const httplib::Request& req, httplib::Response& r
     // Taken after parsing so a slow or malformed body never holds up a snapshot.
     SnapshotCoordinator::AccessGuard snapshot_access;
     if (!AdmitWrite(handler_context_, CommandClassOf(command), &snapshot_access, &refusal)) {
-      SetRetryAfter(res, refusal);
+      SetRefusalHeaders(res, refusal);
       SendError(res, refusal.http_status, refusal.message);
       return;
     }
@@ -1978,7 +1981,7 @@ std::string ExtractDumpPath(const std::string& response, const std::string& fall
 void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDumpSave, &refusal)) {
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -2022,7 +2025,7 @@ void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& 
 void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& res) {
   WriteAdmission refusal;
   if (WriteRefused(handler_context_, CommandClass::kDumpLoad, &refusal)) {
-    SetRetryAfter(res, refusal);
+    SetRefusalHeaders(res, refusal);
     SendError(res, refusal.http_status, refusal.message);
     return;
   }
@@ -2332,7 +2335,8 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
     metrics << "# TYPE nvecd_replication_config_mismatch gauge\n";
     metrics << "nvecd_replication_config_mismatch " << replication.replication_config_mismatch << "\n\n";
 
-    metrics << "# HELP nvecd_replication_records_skipped_total Replicated records skipped as already applied\n";
+    metrics << "# HELP nvecd_replication_records_skipped_total Replicated records skipped for the same reasons startup "
+               "replay skips them\n";
     metrics << "# TYPE nvecd_replication_records_skipped_total counter\n";
     metrics << "nvecd_replication_records_skipped_total " << replication.replication_records_skipped << "\n\n";
 

@@ -53,7 +53,7 @@ struct WriteAdmission {
   int http_status = 0;
   /// HTTP refusal carries `Retry-After: 1`.
   bool retry_after = false;
-  /// TCP connection closes once the refusal is flushed.
+  /// Connection closes once the refusal is flushed (TCP, and HTTP keep-alive).
   bool close_connection = false;
   /// The replication link must stop instead of applying the record.
   bool stop_link = false;
