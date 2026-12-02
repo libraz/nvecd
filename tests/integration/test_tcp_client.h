@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <csignal>
 #include <stdexcept>
 #include <string>
@@ -47,9 +48,16 @@ class TcpClient {
     }
 
     // Set recv timeout to avoid blocking indefinitely
+    SetReceiveTimeout(kDefaultReceiveTimeout);
+  }
+
+  static constexpr std::chrono::milliseconds kDefaultReceiveTimeout{5000};
+
+  /// Bound on each blocking receive; commands that legitimately wait longer than the default raise it.
+  void SetReceiveTimeout(std::chrono::milliseconds timeout) {
     struct timeval tv {};
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
+    tv.tv_sec = static_cast<time_t>(timeout.count() / 1000);
+    tv.tv_usec = static_cast<suseconds_t>((timeout.count() % 1000) * 1000);
     setsockopt(sock_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   }
 
