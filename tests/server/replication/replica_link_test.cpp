@@ -528,6 +528,46 @@ TEST_F(ReplicaLinkTest, UnchangedLineageIsNotWrittenAgain) {
   EXPECT_EQ(manager_.updates, 0);
 }
 
+TEST_F(ReplicaLinkTest, AcceptedContinueConsumesDiscardWithTheLineage) {
+  manager_.persisted.discard_pending = true;
+  StartLink();
+  auto first = primary_.Accept();
+  ASSERT_NE(first, nullptr);
+  EXPECT_NE(first->ReadHello().flags & kHelloFlagDiscard, 0);
+  first->SendContinue(1, 2, kPrimaryLineage);
+  ASSERT_TRUE(first->Send(RecordsFor(1, 2)));
+  ASSERT_TRUE(first->AwaitAck(2));
+
+  EXPECT_EQ(manager_.updates, 1);
+  EXPECT_FALSE(manager_.Get().discard_pending);
+  ASSERT_EQ(manager_.Get().lineage.size(), 1U);
+
+  // A later divergence is refused rather than discarded: the reconnect no longer asks for DISCARD.
+  ASSERT_TRUE(first->AwaitClosed());
+  auto second = primary_.Accept();
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(second->ReadHello().flags & kHelloFlagDiscard, 0);
+}
+
+TEST_F(ReplicaLinkTest, AcceptedContinueConsumesDiscardOnAnUnchangedLineage) {
+  manager_.persisted.lineage = kPrimaryLineage;
+  manager_.persisted.discard_pending = true;
+  StartLink();
+  auto first = primary_.Accept();
+  ASSERT_NE(first, nullptr);
+  EXPECT_NE(first->ReadHello().flags & kHelloFlagDiscard, 0);
+  first->SendContinue(1, 0, kPrimaryLineage);
+  ASSERT_TRUE(AwaitState("streaming"));
+
+  EXPECT_EQ(manager_.updates, 1);
+  EXPECT_FALSE(manager_.Get().discard_pending);
+
+  ASSERT_TRUE(first->AwaitClosed());
+  auto second = primary_.Accept();
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(second->ReadHello().flags & kHelloFlagDiscard, 0);
+}
+
 TEST_F(ReplicaLinkTest, LineageWriteFailureStopsTheLinkBeforeAnyRecord) {
   manager_.fail_updates = true;
   StartLink();

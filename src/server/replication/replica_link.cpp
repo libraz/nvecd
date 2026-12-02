@@ -425,10 +425,13 @@ struct ReplicaLink::Impl {
   SessionEnd Follow(Session& link, const ReplicationState& persisted, const Decision& decision,
                     bool* reached_streaming) {
     if (decision.type == FrameType::kContinue) {
-      // The primary's lineage is adopted before the first record it describes is applied.
-      if (!SameLineage(decision.continued.lineage, persisted.lineage)) {
+      // The primary's lineage is adopted, and a pending DISCARD consumed, before the first record is applied.
+      if (!SameLineage(decision.continued.lineage, persisted.lineage) || persisted.discard_pending) {
         const auto lineage = decision.continued.lineage;
-        auto adopted = callbacks.update_state([&lineage](ReplicationState& state) { state.lineage = lineage; });
+        auto adopted = callbacks.update_state([&lineage](ReplicationState& state) {
+          state.lineage = lineage;
+          state.discard_pending = false;
+        });
         if (!adopted) {
           return FailDurability(adopted.error().message());
         }
