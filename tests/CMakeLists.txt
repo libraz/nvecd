@@ -41,6 +41,14 @@ target_link_libraries(expected_test
 )
 gtest_discover_tests(expected_test)
 
+add_executable(error_class_test
+  utils/error_class_test.cpp
+)
+target_link_libraries(error_class_test
+  gtest_main
+)
+gtest_discover_tests(error_class_test)
+
 add_executable(network_utils_test
   utils/network_utils_test.cpp
 )

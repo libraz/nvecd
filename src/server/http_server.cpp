@@ -164,58 +164,9 @@ std::optional<std::string> Base64Decode(const std::string& input) {
   return out;
 }
 
-/**
- * @brief Map a domain error code to an appropriate HTTP status code.
- *
- * Keeps HTTP status semantics aligned with the typed error returned by the
- * shared handlers, instead of sniffing POSIX error strings.
- */
+/// HTTP status of a domain error, taken from the error's class.
 int ErrorCodeToHttpStatus(utils::ErrorCode code) {
-  switch (code) {
-    case utils::ErrorCode::kVectorNotFound:
-    case utils::ErrorCode::kNotFound:
-    case utils::ErrorCode::kStorageFileNotFound:
-    case utils::ErrorCode::kConfigFileNotFound:
-      return kHttpNotFound;
-    case utils::ErrorCode::kInvalidArgument:
-    case utils::ErrorCode::kCommandInvalidArgument:
-    case utils::ErrorCode::kCommandMissingArgument:
-    case utils::ErrorCode::kCommandInvalidTopK:
-    case utils::ErrorCode::kCommandInvalidVector:
-    case utils::ErrorCode::kCommandSyntaxError:
-    case utils::ErrorCode::kCommandParseError:
-    case utils::ErrorCode::kEventInvalidScore:
-    // Raised by the identifier rules for EVENT context and item ids.
-    case utils::ErrorCode::kEventStoreError:
-    case utils::ErrorCode::kVectorDimensionMismatch:
-    case utils::ErrorCode::kVectorInvalidDimension:
-      return kHttpBadRequest;
-    case utils::ErrorCode::kPermissionDenied:
-      return kHttpForbidden;
-    case utils::ErrorCode::kSnapshotAlreadyInProgress:
-    // The node's replication role does not allow the operation.
-    case utils::ErrorCode::kReplicationRoleConflict:
-      return kHttpConflict;
-    // The id was permanently deleted; writes to it are refused for good.
-    case utils::ErrorCode::kEventItemDeleted:
-      return kHttpGone;
-    // The snapshot file itself is unusable, not the request.
-    case utils::ErrorCode::kSnapshotLoadFailed:
-    case utils::ErrorCode::kSnapshotVerifyFailed:
-    case utils::ErrorCode::kSnapshotInfoFailed:
-      return kHttpUnprocessableEntity;
-    // Durability could not accept the write. The state is unchanged and the
-    // condition is transient from the client's point of view, so it is
-    // reported as unavailable rather than as a request defect.
-    case utils::ErrorCode::kWalWriteError:
-    case utils::ErrorCode::kWalNotOpen:
-    case utils::ErrorCode::kWalRotationFailed:
-    // Snapshot admission refused because the server is shutting down.
-    case utils::ErrorCode::kCancelled:
-      return kHttpServiceUnavailable;
-    default:
-      return kHttpInternalServerError;
-  }
+  return ErrorClassHttpStatus(utils::ClassifyErrorCode(code));
 }
 
 /**

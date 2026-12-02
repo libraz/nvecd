@@ -29,49 +29,24 @@ import sys
 # about being configurable. Nothing may be added to this tuple.
 UNREAD_SCHEMA_KEYS: tuple[str, ...] = ()
 
-# Error codes that no MakeError call site constructs. They are unreachable, and
-# an unreachable code is a promise of a diagnostic the server cannot emit. This
-# tuple may only shrink -- an entry leaves it by being wired up or removed.
+# Error codes that no MakeError call site constructs yet. Each is declared for
+# a refusal or limit path that will construct it once that path carries a
+# code; an entry leaves the tuple by being wired up or removed. kSuccess is
+# exempt in the check itself, since it is not an error.
 ERROR_CODES_WITHOUT_CONSTRUCTOR = (
-    "kCacheDisabled",
-    "kCacheMiss",
-    "kClientInvalidResponse",
-    "kCommandInvalidMode",
-    "kCommandInvalidToken",
-    "kCommandMissingArgument",
+    "kAuthRequired",
+    "kAuthWrongPassword",
     "kCommandTooLong",
-    "kCommandUnexpectedToken",
-    "kConfigJsonError",
-    "kConfigMissingRequired",
-    "kConfigSchemaError",
-    "kEventCtxBufferFull",
-    "kEventCtxNotFound",
-    "kNetworkAcceptFailed",
-    "kNetworkConnectionClosed",
-    "kNetworkConnectionRefused",
+    "kMemoryLimitReached",
     "kNetworkIPNotAllowed",
-    "kNetworkInvalidRequest",
-    "kNetworkProtocolError",
     "kNetworkRateLimited",
-    "kNetworkReceiveFailed",
-    "kNetworkSendFailed",
-    "kNetworkServerNotStarted",
-    "kOutOfRange",
-    "kSimilarityComputeError",
-    "kSimilarityInvalidMode",
-    "kSimilarityNoResults",
+    "kPersistenceFailed",
+    "kServerBusy",
+    "kServerLoading",
+    "kServerShuttingDown",
     "kStorageCRCMismatch",
-    "kStorageCompressionFailed",
-    "kStorageDecompressionFailed",
-    "kStorageDocIdExhausted",
-    "kStorageFileNotFound",
-    "kStorageSnapshotBuildFailed",
     "kStorageVersionMismatch",
-    "kSuccess",
-    "kTimeout",
-    "kUnknown",
-    "kVectorStoreError",
-    "kVectorStoreFull",
+    "kWriteRefusedReadOnly",
 )
 
 # Documentation pages whose vocabulary the server must produce verbatim.
@@ -924,7 +899,22 @@ def check_error_code_reachability(source_root: Path) -> None:
     if block is None:
         fail("cannot locate the ErrorCode enumeration in src/utils/error.h")
         return
-    enumerators = [m.group(1) for m in re.finditer(r"^\s*(k\w+)\s*=", block.group(1), re.M)]
+    enumerators = [
+        m.group(1)
+        for m in re.finditer(r"^\s*(k\w+)\s*=", block.group(1), re.M)
+        if m.group(1) != "kSuccess"
+    ]
+
+    listed = re.search(
+        r"std::array<ErrorCode, (\d+)> kAllErrorCodes = \{(.*?)\};", header, re.DOTALL
+    )
+    if listed is None:
+        fail("cannot locate kAllErrorCodes in src/utils/error.h")
+    else:
+        declared = re.findall(r"^\s*(k\w+)\s*=", block.group(1), re.M)
+        entries = re.findall(r"ErrorCode::(k\w+)", listed.group(2))
+        if int(listed.group(1)) != len(declared) or entries != declared:
+            fail("kAllErrorCodes does not list every ErrorCode enumerator once, in declaration order")
 
     sources = "\n".join(
         path.read_text(encoding="utf-8", errors="ignore")

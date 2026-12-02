@@ -38,7 +38,7 @@ TEST(ExpectedTest, ErrorConstructor) {
 
 TEST(ExpectedTest, BoolConversion) {
   Expected<int, Error> success(42);
-  Expected<int, Error> failure(MakeUnexpected(MakeError(ErrorCode::kUnknown)));
+  Expected<int, Error> failure(MakeUnexpected(MakeError(ErrorCode::kInternalError)));
 
   EXPECT_TRUE(static_cast<bool>(success));
   EXPECT_FALSE(static_cast<bool>(failure));
@@ -57,16 +57,16 @@ TEST(ExpectedTest, ValueAccessThrows) {
 }
 
 TEST(ExpectedTest, ErrorAccess) {
-  auto error = MakeError(ErrorCode::kTimeout, "Operation timed out");
+  auto error = MakeError(ErrorCode::kCancelled, "Operation cancelled");
   Expected<int, Error> result(MakeUnexpected(error));
 
-  EXPECT_EQ(result.error().code(), ErrorCode::kTimeout);
-  EXPECT_EQ(result.error().message(), "Operation timed out");
+  EXPECT_EQ(result.error().code(), ErrorCode::kCancelled);
+  EXPECT_EQ(result.error().message(), "Operation cancelled");
 }
 
 TEST(ExpectedTest, ValueOr) {
   Expected<int, Error> success(42);
-  Expected<int, Error> failure(MakeUnexpected(MakeError(ErrorCode::kUnknown)));
+  Expected<int, Error> failure(MakeUnexpected(MakeError(ErrorCode::kInternalError)));
 
   EXPECT_EQ(success.value_or(0), 42);
   EXPECT_EQ(failure.value_or(99), 99);
@@ -74,7 +74,7 @@ TEST(ExpectedTest, ValueOr) {
 
 TEST(ExpectedTest, ValueOrMove) {
   Expected<std::string, Error> success("Hello");
-  Expected<std::string, Error> failure(MakeUnexpected(MakeError(ErrorCode::kUnknown)));
+  Expected<std::string, Error> failure(MakeUnexpected(MakeError(ErrorCode::kInternalError)));
 
   EXPECT_EQ(std::move(success).value_or("Default"), "Hello");
   EXPECT_EQ(std::move(failure).value_or("Default"), "Default");
@@ -98,7 +98,7 @@ TEST(ExpectedVoidTest, ValueAccess) {
   Expected<void, Error> success;
   EXPECT_NO_THROW(success.value());
 
-  Expected<void, Error> failure(MakeUnexpected(MakeError(ErrorCode::kUnknown)));
+  Expected<void, Error> failure(MakeUnexpected(MakeError(ErrorCode::kInternalError)));
   EXPECT_THROW(failure.value(), BadExpectedAccess<Error>);
 }
 
@@ -111,7 +111,7 @@ TEST(ExpectedTest, Transform) {
   EXPECT_TRUE(doubled.has_value());
   EXPECT_EQ(*doubled, 84);
 
-  Expected<int, Error> error(MakeUnexpected(MakeError(ErrorCode::kUnknown)));
+  Expected<int, Error> error(MakeUnexpected(MakeError(ErrorCode::kInternalError)));
   auto transformed = error.transform([](int x) { return x * 2; });
   EXPECT_FALSE(transformed.has_value());
 }
@@ -156,20 +156,20 @@ TEST(ExpectedTest, OrElse) {
   EXPECT_TRUE(recovered.has_value());
   EXPECT_EQ(*recovered, 0);
 
-  Expected<int, Error> other_error(MakeUnexpected(MakeError(ErrorCode::kTimeout)));
+  Expected<int, Error> other_error(MakeUnexpected(MakeError(ErrorCode::kCancelled)));
   auto not_recovered = other_error.or_else(recover);
   EXPECT_FALSE(not_recovered.has_value());
-  EXPECT_EQ(not_recovered.error().code(), ErrorCode::kTimeout);
+  EXPECT_EQ(not_recovered.error().code(), ErrorCode::kCancelled);
 }
 
 TEST(ExpectedTest, TransformError) {
   auto add_context = [](const Error& err) { return MakeError(err.code(), err.message(), "Additional context"); };
 
-  Expected<int, Error> error(MakeUnexpected(MakeError(ErrorCode::kTimeout, "Operation timed out")));
+  Expected<int, Error> error(MakeUnexpected(MakeError(ErrorCode::kCancelled, "Operation cancelled")));
   auto with_context = error.transform_error(add_context);
 
   EXPECT_FALSE(with_context.has_value());
-  EXPECT_EQ(with_context.error().code(), ErrorCode::kTimeout);
+  EXPECT_EQ(with_context.error().code(), ErrorCode::kCancelled);
   EXPECT_EQ(with_context.error().context(), "Additional context");
 }
 
@@ -300,7 +300,7 @@ TEST(ExpectedTest, MultipleErrorHandling) {
       return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Negative value"));
     }
     if (value > 100) {
-      return MakeUnexpected(MakeError(ErrorCode::kOutOfRange, "Value too large"));
+      return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, "Value too large"));
     }
     return value * 2;
   };
@@ -315,19 +315,19 @@ TEST(ExpectedTest, MultipleErrorHandling) {
 
   auto too_large = process(200);
   EXPECT_FALSE(too_large.has_value());
-  EXPECT_EQ(too_large.error().code(), ErrorCode::kOutOfRange);
+  EXPECT_EQ(too_large.error().code(), ErrorCode::kConfigInvalidValue);
 }
 
 // ========== Test BadExpectedAccess exception ==========
 
 TEST(ExpectedTest, BadExpectedAccessException) {
-  Expected<int, Error> error(MakeUnexpected(MakeError(ErrorCode::kTimeout, "Timed out")));
+  Expected<int, Error> error(MakeUnexpected(MakeError(ErrorCode::kCancelled, "Cancelled")));
 
   try {
     int value = error.value();
     FAIL() << "Expected BadExpectedAccess exception, got value: " << value;
   } catch (const BadExpectedAccess<Error>& e) {
-    EXPECT_EQ(e.error().code(), ErrorCode::kTimeout);
+    EXPECT_EQ(e.error().code(), ErrorCode::kCancelled);
     EXPECT_STREQ(e.what(), "Bad Expected access: contains error");
   }
 }

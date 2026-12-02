@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <sstream>
 #include <string>
@@ -34,47 +35,35 @@ namespace nvecd::utils {
 enum class ErrorCode : std::uint16_t {
   // ===== General Errors (0-999) =====
   kSuccess = 0,           ///< Operation succeeded (not an error)
-  kUnknown = 1,           ///< Unknown error
   kInvalidArgument = 2,   ///< Invalid argument provided
-  kOutOfRange = 3,        ///< Value out of range
   kNotImplemented = 4,    ///< Feature not implemented
   kInternalError = 5,     ///< Internal error
   kIOError = 6,           ///< I/O error (file read/write)
   kPermissionDenied = 7,  ///< Permission denied
   kNotFound = 8,          ///< Resource not found
   kAlreadyExists = 9,     ///< Resource already exists
-  kTimeout = 10,          ///< Operation timed out
   kCancelled = 11,        ///< Operation cancelled
 
   // ===== Configuration Errors (1000-1999) =====
   kConfigFileNotFound = 1000,     ///< Configuration file not found
   kConfigParseError = 1001,       ///< Failed to parse configuration file
   kConfigValidationError = 1002,  ///< Configuration validation failed
-  kConfigMissingRequired = 1003,  ///< Required configuration field missing
   kConfigInvalidValue = 1004,     ///< Invalid configuration value
-  kConfigSchemaError = 1005,      ///< JSON schema validation error
   kConfigYamlError = 1006,        ///< YAML parsing error
-  kConfigJsonError = 1007,        ///< JSON parsing error
 
   // ===== Event Processing Errors (2000-2999) =====
   kEventStoreError = 2000,         ///< General event store error
-  kEventCtxBufferFull = 2001,      ///< Context buffer full
   kEventInvalidScore = 2002,       ///< Invalid score value
-  kEventCtxNotFound = 2003,        ///< Context not found
   kEventDecayFailed = 2004,        ///< Event decay operation failed
   kEventCoOccurrenceError = 2005,  ///< Co-occurrence index error
   kEventItemDeleted = 2006,        ///< Item id was permanently deleted
 
   // ===== Command Parsing Errors (3000-3999) =====
   kCommandSyntaxError = 3000,      ///< Command syntax error
-  kCommandInvalidToken = 3001,     ///< Invalid token in command
-  kCommandUnexpectedToken = 3002,  ///< Unexpected token in command
-  kCommandMissingArgument = 3003,  ///< Missing required argument
   kCommandInvalidArgument = 3004,  ///< Invalid argument value
   kCommandTooLong = 3005,          ///< Command exceeds maximum length
   kCommandUnknown = 3006,          ///< Unknown command
   kCommandInvalidTopK = 3007,      ///< Invalid top_k value
-  kCommandInvalidMode = 3008,      ///< Invalid similarity mode
   kCommandInvalidVector = 3009,    ///< Invalid vector format
   kCommandParseError = 3010,       ///< General command parsing error
 
@@ -82,55 +71,38 @@ enum class ErrorCode : std::uint16_t {
   kVectorDimensionMismatch = 4000,  ///< Vector dimension mismatch
   kVectorNotFound = 4001,           ///< Vector not found
   kVectorInvalidDimension = 4002,   ///< Invalid vector dimension
-  kVectorStoreFull = 4003,          ///< Vector store capacity exceeded
-  kVectorStoreError = 4004,         ///< General vector store error
-  kSimilarityInvalidMode = 4011,    ///< Invalid similarity mode
-  kSimilarityNoResults = 4012,      ///< No similarity results found
-  kSimilarityComputeError = 4013,   ///< Similarity computation error
 
   // ===== Storage/Snapshot Errors (5000-5999) =====
-  kStorageFileNotFound = 5000,         ///< Snapshot file not found
-  kStorageReadError = 5001,            ///< Failed to read from storage
-  kStorageWriteError = 5002,           ///< Failed to write to storage
-  kStorageCorrupted = 5003,            ///< Storage data corrupted
-  kStorageCRCMismatch = 5004,          ///< CRC checksum mismatch
-  kStorageVersionMismatch = 5005,      ///< Storage format version mismatch
-  kStorageCompressionFailed = 5006,    ///< Compression failed
-  kStorageDecompressionFailed = 5007,  ///< Decompression failed
-  kStorageInvalidFormat = 5008,        ///< Invalid storage format
-  kStorageSnapshotBuildFailed = 5009,  ///< Snapshot build failed
-  kStorageDocIdExhausted = 5010,       ///< DocID space exhausted (uint32_t overflow)
-  kStorageDumpReadError = 5011,        ///< Failed to read from dump file
-  kStorageDumpWriteError = 5012,       ///< Failed to write to dump file
-  kSnapshotSaveFailed = 5013,          ///< Failed to save snapshot
-  kSnapshotLoadFailed = 5014,          ///< Failed to load snapshot
-  kSnapshotVerifyFailed = 5015,        ///< Snapshot verification failed
-  kSnapshotInfoFailed = 5016,          ///< Failed to read snapshot info
-  kSnapshotForkFailed = 5020,          ///< fork() system call failed
-  kSnapshotAlreadyInProgress = 5021,   ///< Background snapshot already running
-  kSnapshotChildFailed = 5022,         ///< Fork child process exited with error
-  kWalWriteError = 5030,               ///< WAL write failed
-  kWalReadError = 5031,                ///< WAL read failed
-  kWalCRCMismatch = 5032,              ///< WAL record CRC mismatch
-  kWalCorrupted = 5033,                ///< WAL file corrupted
-  kWalRotationFailed = 5034,           ///< WAL file rotation failed
-  kWalTruncateFailed = 5036,           ///< WAL truncate failed
-  kWalNotOpen = 5037,                  ///< WAL not open
-  kWalSequenceGap = 5038,              ///< WAL sequence does not continue the log
-  kReplicationStateCorrupt = 5039,     ///< Replication state file unreadable or of an unknown version
+  kStorageFileNotFound = 5000,        ///< Snapshot file not found
+  kStorageReadError = 5001,           ///< Failed to read from storage
+  kStorageWriteError = 5002,          ///< Failed to write to storage
+  kStorageCorrupted = 5003,           ///< Storage data corrupted
+  kStorageCRCMismatch = 5004,         ///< CRC checksum mismatch
+  kStorageVersionMismatch = 5005,     ///< Storage format version mismatch
+  kStorageInvalidFormat = 5008,       ///< Invalid storage format
+  kStorageDumpReadError = 5011,       ///< Failed to read from dump file
+  kStorageDumpWriteError = 5012,      ///< Failed to write to dump file
+  kSnapshotSaveFailed = 5013,         ///< Failed to save snapshot
+  kSnapshotLoadFailed = 5014,         ///< Failed to load snapshot
+  kSnapshotVerifyFailed = 5015,       ///< Snapshot verification failed
+  kSnapshotInfoFailed = 5016,         ///< Failed to read snapshot info
+  kSnapshotForkFailed = 5020,         ///< fork() system call failed
+  kSnapshotAlreadyInProgress = 5021,  ///< Background snapshot already running
+  kSnapshotChildFailed = 5022,        ///< Fork child process exited with error
+  kWalWriteError = 5030,              ///< WAL write failed
+  kWalReadError = 5031,               ///< WAL read failed
+  kWalCRCMismatch = 5032,             ///< WAL record CRC mismatch
+  kWalCorrupted = 5033,               ///< WAL file corrupted
+  kWalRotationFailed = 5034,          ///< WAL file rotation failed
+  kWalTruncateFailed = 5036,          ///< WAL truncate failed
+  kWalNotOpen = 5037,                 ///< WAL not open
+  kWalSequenceGap = 5038,             ///< WAL sequence does not continue the log
+  kReplicationStateCorrupt = 5039,    ///< Replication state file unreadable or of an unknown version
 
   // ===== Network/Server Errors (6000-6999) =====
   kNetworkBindFailed = 6000,             ///< Failed to bind to port
   kNetworkListenFailed = 6001,           ///< Failed to listen on socket
-  kNetworkAcceptFailed = 6002,           ///< Failed to accept connection
-  kNetworkConnectionRefused = 6003,      ///< Connection refused
-  kNetworkConnectionClosed = 6004,       ///< Connection closed by peer
-  kNetworkSendFailed = 6005,             ///< Failed to send data
-  kNetworkReceiveFailed = 6006,          ///< Failed to receive data
-  kNetworkInvalidRequest = 6007,         ///< Invalid request received
-  kNetworkProtocolError = 6008,          ///< Protocol error
   kNetworkIPNotAllowed = 6009,           ///< IP address not in allowed CIDRs
-  kNetworkServerNotStarted = 6010,       ///< Server not started
   kNetworkAlreadyRunning = 6011,         ///< Server already running
   kNetworkSocketCreationFailed = 6012,   ///< Failed to create socket
   kNetworkInvalidBindAddress = 6013,     ///< Invalid bind address
@@ -141,13 +113,20 @@ enum class ErrorCode : std::uint16_t {
   kReplicationLinkLost = 6019,           ///< Replication connection failed, timed out or closed
   kReplicationProtocolError = 6020,      ///< Malformed replication frame
   kReplicationRoleConflict = 6021,       ///< Operation conflicts with the node's replication role
+  kAuthRequired = 6022,                  ///< Request needs authentication first
+  kAuthWrongPassword = 6023,             ///< Authentication password is wrong
+  kServerLoading = 6024,                 ///< Server is loading a snapshot
+  kWriteRefusedReadOnly = 6025,          ///< Writes are refused for now (replica, role change, lock-mode snapshot)
+  kPersistenceFailed = 6026,             ///< Writes are refused until restart after a persistence failure
+  kMemoryLimitReached = 6027,            ///< Memory limit reached
+  kServerBusy = 6028,                    ///< Connection limit reached
+  kServerShuttingDown = 6029,            ///< Server is shutting down
 
   // ===== Client Errors (7000-7999) =====
   kClientNotConnected = 7000,      ///< Client not connected
   kClientConnectionFailed = 7001,  ///< Failed to connect to server
   kClientSendFailed = 7002,        ///< Failed to send request
   kClientReceiveFailed = 7003,     ///< Failed to receive response
-  kClientInvalidResponse = 7004,   ///< Invalid response from server
   kClientTimeout = 7005,           ///< Client operation timed out
   kClientAlreadyConnected = 7006,  ///< Already connected
   kClientConnectionClosed = 7008,  ///< Connection closed by server
@@ -157,10 +136,100 @@ enum class ErrorCode : std::uint16_t {
   kClientReadOnly = 7012,          ///< Writes stayed refused as read-only until the retry deadline
 
   // ===== Cache Errors (8000-8999) =====
-  kCacheMiss = 8000,                 ///< Cache miss (not an error, but informational)
-  kCacheDisabled = 8001,             ///< Cache is disabled
   kCacheCompressionFailed = 8002,    ///< Cache compression failed
   kCacheDecompressionFailed = 8003,  ///< Cache decompression failed
+};
+
+/// Every ErrorCode enumerator, in declaration order.
+inline constexpr std::array<ErrorCode, 88> kAllErrorCodes = {
+    ErrorCode::kSuccess,
+    ErrorCode::kInvalidArgument,
+    ErrorCode::kNotImplemented,
+    ErrorCode::kInternalError,
+    ErrorCode::kIOError,
+    ErrorCode::kPermissionDenied,
+    ErrorCode::kNotFound,
+    ErrorCode::kAlreadyExists,
+    ErrorCode::kCancelled,
+    ErrorCode::kConfigFileNotFound,
+    ErrorCode::kConfigParseError,
+    ErrorCode::kConfigValidationError,
+    ErrorCode::kConfigInvalidValue,
+    ErrorCode::kConfigYamlError,
+    ErrorCode::kEventStoreError,
+    ErrorCode::kEventInvalidScore,
+    ErrorCode::kEventDecayFailed,
+    ErrorCode::kEventCoOccurrenceError,
+    ErrorCode::kEventItemDeleted,
+    ErrorCode::kCommandSyntaxError,
+    ErrorCode::kCommandInvalidArgument,
+    ErrorCode::kCommandTooLong,
+    ErrorCode::kCommandUnknown,
+    ErrorCode::kCommandInvalidTopK,
+    ErrorCode::kCommandInvalidVector,
+    ErrorCode::kCommandParseError,
+    ErrorCode::kVectorDimensionMismatch,
+    ErrorCode::kVectorNotFound,
+    ErrorCode::kVectorInvalidDimension,
+    ErrorCode::kStorageFileNotFound,
+    ErrorCode::kStorageReadError,
+    ErrorCode::kStorageWriteError,
+    ErrorCode::kStorageCorrupted,
+    ErrorCode::kStorageCRCMismatch,
+    ErrorCode::kStorageVersionMismatch,
+    ErrorCode::kStorageInvalidFormat,
+    ErrorCode::kStorageDumpReadError,
+    ErrorCode::kStorageDumpWriteError,
+    ErrorCode::kSnapshotSaveFailed,
+    ErrorCode::kSnapshotLoadFailed,
+    ErrorCode::kSnapshotVerifyFailed,
+    ErrorCode::kSnapshotInfoFailed,
+    ErrorCode::kSnapshotForkFailed,
+    ErrorCode::kSnapshotAlreadyInProgress,
+    ErrorCode::kSnapshotChildFailed,
+    ErrorCode::kWalWriteError,
+    ErrorCode::kWalReadError,
+    ErrorCode::kWalCRCMismatch,
+    ErrorCode::kWalCorrupted,
+    ErrorCode::kWalRotationFailed,
+    ErrorCode::kWalTruncateFailed,
+    ErrorCode::kWalNotOpen,
+    ErrorCode::kWalSequenceGap,
+    ErrorCode::kReplicationStateCorrupt,
+    ErrorCode::kNetworkBindFailed,
+    ErrorCode::kNetworkListenFailed,
+    ErrorCode::kNetworkIPNotAllowed,
+    ErrorCode::kNetworkAlreadyRunning,
+    ErrorCode::kNetworkSocketCreationFailed,
+    ErrorCode::kNetworkInvalidBindAddress,
+    ErrorCode::kNetworkUnixSocketPathTooLong,
+    ErrorCode::kNetworkUnixSocketStale,
+    ErrorCode::kNetworkRateLimited,
+    ErrorCode::kNetworkAddressInUse,
+    ErrorCode::kReplicationLinkLost,
+    ErrorCode::kReplicationProtocolError,
+    ErrorCode::kReplicationRoleConflict,
+    ErrorCode::kAuthRequired,
+    ErrorCode::kAuthWrongPassword,
+    ErrorCode::kServerLoading,
+    ErrorCode::kWriteRefusedReadOnly,
+    ErrorCode::kPersistenceFailed,
+    ErrorCode::kMemoryLimitReached,
+    ErrorCode::kServerBusy,
+    ErrorCode::kServerShuttingDown,
+    ErrorCode::kClientNotConnected,
+    ErrorCode::kClientConnectionFailed,
+    ErrorCode::kClientSendFailed,
+    ErrorCode::kClientReceiveFailed,
+    ErrorCode::kClientTimeout,
+    ErrorCode::kClientAlreadyConnected,
+    ErrorCode::kClientConnectionClosed,
+    ErrorCode::kClientInvalidArgument,
+    ErrorCode::kClientServerError,
+    ErrorCode::kClientProtocolError,
+    ErrorCode::kClientReadOnly,
+    ErrorCode::kCacheCompressionFailed,
+    ErrorCode::kCacheDecompressionFailed,
 };
 
 /**
@@ -171,12 +240,8 @@ inline const char* ErrorCodeToString(ErrorCode code) {
     // General
     case ErrorCode::kSuccess:
       return "Success";
-    case ErrorCode::kUnknown:
-      return "Unknown error";
     case ErrorCode::kInvalidArgument:
       return "Invalid argument";
-    case ErrorCode::kOutOfRange:
-      return "Out of range";
     case ErrorCode::kNotImplemented:
       return "Not implemented";
     case ErrorCode::kInternalError:
@@ -189,8 +254,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Not found";
     case ErrorCode::kAlreadyExists:
       return "Already exists";
-    case ErrorCode::kTimeout:
-      return "Timeout";
     case ErrorCode::kCancelled:
       return "Cancelled";
 
@@ -201,26 +264,16 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Configuration parse error";
     case ErrorCode::kConfigValidationError:
       return "Configuration validation error";
-    case ErrorCode::kConfigMissingRequired:
-      return "Missing required configuration";
     case ErrorCode::kConfigInvalidValue:
       return "Invalid configuration value";
-    case ErrorCode::kConfigSchemaError:
-      return "JSON schema error";
     case ErrorCode::kConfigYamlError:
       return "YAML parsing error";
-    case ErrorCode::kConfigJsonError:
-      return "JSON parsing error";
 
     // Event Processing
     case ErrorCode::kEventStoreError:
       return "Event store error";
-    case ErrorCode::kEventCtxBufferFull:
-      return "Context buffer full";
     case ErrorCode::kEventInvalidScore:
       return "Invalid score value";
-    case ErrorCode::kEventCtxNotFound:
-      return "Context not found";
     case ErrorCode::kEventDecayFailed:
       return "Event decay failed";
     case ErrorCode::kEventCoOccurrenceError:
@@ -231,12 +284,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
     // Command Parsing
     case ErrorCode::kCommandSyntaxError:
       return "Command syntax error";
-    case ErrorCode::kCommandInvalidToken:
-      return "Invalid token";
-    case ErrorCode::kCommandUnexpectedToken:
-      return "Unexpected token";
-    case ErrorCode::kCommandMissingArgument:
-      return "Missing argument";
     case ErrorCode::kCommandInvalidArgument:
       return "Invalid argument";
     case ErrorCode::kCommandTooLong:
@@ -245,8 +292,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Unknown command";
     case ErrorCode::kCommandInvalidTopK:
       return "Invalid top_k";
-    case ErrorCode::kCommandInvalidMode:
-      return "Invalid mode";
     case ErrorCode::kCommandInvalidVector:
       return "Invalid vector";
     case ErrorCode::kCommandParseError:
@@ -259,16 +304,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Vector not found";
     case ErrorCode::kVectorInvalidDimension:
       return "Invalid vector dimension";
-    case ErrorCode::kVectorStoreFull:
-      return "Vector store full";
-    case ErrorCode::kVectorStoreError:
-      return "Vector store error";
-    case ErrorCode::kSimilarityInvalidMode:
-      return "Invalid similarity mode";
-    case ErrorCode::kSimilarityNoResults:
-      return "No similarity results";
-    case ErrorCode::kSimilarityComputeError:
-      return "Similarity compute error";
 
     // Storage
     case ErrorCode::kStorageFileNotFound:
@@ -283,16 +318,8 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "CRC mismatch";
     case ErrorCode::kStorageVersionMismatch:
       return "Version mismatch";
-    case ErrorCode::kStorageCompressionFailed:
-      return "Compression failed";
-    case ErrorCode::kStorageDecompressionFailed:
-      return "Decompression failed";
     case ErrorCode::kStorageInvalidFormat:
       return "Invalid format";
-    case ErrorCode::kStorageSnapshotBuildFailed:
-      return "Snapshot build failed";
-    case ErrorCode::kStorageDocIdExhausted:
-      return "DocID exhausted";
     case ErrorCode::kStorageDumpReadError:
       return "Dump read error";
     case ErrorCode::kStorageDumpWriteError:
@@ -335,24 +362,8 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Bind failed";
     case ErrorCode::kNetworkListenFailed:
       return "Listen failed";
-    case ErrorCode::kNetworkAcceptFailed:
-      return "Accept failed";
-    case ErrorCode::kNetworkConnectionRefused:
-      return "Connection refused";
-    case ErrorCode::kNetworkConnectionClosed:
-      return "Connection closed";
-    case ErrorCode::kNetworkSendFailed:
-      return "Send failed";
-    case ErrorCode::kNetworkReceiveFailed:
-      return "Receive failed";
-    case ErrorCode::kNetworkInvalidRequest:
-      return "Invalid request";
-    case ErrorCode::kNetworkProtocolError:
-      return "Protocol error";
     case ErrorCode::kNetworkIPNotAllowed:
       return "IP not allowed";
-    case ErrorCode::kNetworkServerNotStarted:
-      return "Server not started";
     case ErrorCode::kNetworkAlreadyRunning:
       return "Server already running";
     case ErrorCode::kNetworkSocketCreationFailed:
@@ -373,6 +384,22 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Replication protocol error";
     case ErrorCode::kReplicationRoleConflict:
       return "Replication role conflict";
+    case ErrorCode::kAuthRequired:
+      return "Authentication required";
+    case ErrorCode::kAuthWrongPassword:
+      return "Wrong password";
+    case ErrorCode::kServerLoading:
+      return "Server loading";
+    case ErrorCode::kWriteRefusedReadOnly:
+      return "Writes refused (read-only)";
+    case ErrorCode::kPersistenceFailed:
+      return "Persistence failed";
+    case ErrorCode::kMemoryLimitReached:
+      return "Memory limit reached";
+    case ErrorCode::kServerBusy:
+      return "Server busy";
+    case ErrorCode::kServerShuttingDown:
+      return "Server shutting down";
 
     // Client
     case ErrorCode::kClientNotConnected:
@@ -383,8 +410,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Send failed";
     case ErrorCode::kClientReceiveFailed:
       return "Receive failed";
-    case ErrorCode::kClientInvalidResponse:
-      return "Invalid response";
     case ErrorCode::kClientTimeout:
       return "Timeout";
     case ErrorCode::kClientAlreadyConnected:
@@ -401,10 +426,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Read-only";
 
     // Cache
-    case ErrorCode::kCacheMiss:
-      return "Cache miss";
-    case ErrorCode::kCacheDisabled:
-      return "Cache disabled";
     case ErrorCode::kCacheCompressionFailed:
       return "Cache compression failed";
     case ErrorCode::kCacheDecompressionFailed:

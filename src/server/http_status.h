@@ -1,9 +1,11 @@
 /**
  * @file http_status.h
- * @brief HTTP status codes the server replies with
+ * @brief HTTP status codes the server replies with, and the status of each error class
  */
 
 #pragma once
+
+#include "utils/error_class.h"
 
 namespace nvecd::server {
 
@@ -15,6 +17,7 @@ inline constexpr int kHttpForbidden = 403;
 inline constexpr int kHttpNotFound = 404;
 inline constexpr int kHttpConflict = 409;
 inline constexpr int kHttpGone = 410;
+inline constexpr int kHttpPayloadTooLarge = 413;
 inline constexpr int kHttpUnprocessableEntity = 422;
 inline constexpr int kHttpTooManyRequests = 429;
 inline constexpr int kHttpInternalServerError = 500;
@@ -22,5 +25,43 @@ inline constexpr int kHttpBadGateway = 502;
 inline constexpr int kHttpServiceUnavailable = 503;
 inline constexpr int kHttpGatewayTimeout = 504;
 inline constexpr int kHttpInsufficientStorage = 507;
+
+/// HTTP status an error class is answered with.
+constexpr int ErrorClassHttpStatus(utils::ErrorClass error_class) {
+  switch (error_class) {
+    case utils::ErrorClass::kArg:
+    case utils::ErrorClass::kSyntax:
+      return kHttpBadRequest;
+    case utils::ErrorClass::kNotFound:
+      return kHttpNotFound;
+    case utils::ErrorClass::kGone:
+      return kHttpGone;
+    case utils::ErrorClass::kNoAuth:
+    case utils::ErrorClass::kWrongPass:
+      return kHttpUnauthorized;
+    case utils::ErrorClass::kNoPerm:
+      return kHttpForbidden;
+    case utils::ErrorClass::kConflict:
+    case utils::ErrorClass::kSnapshotBusy:
+      return kHttpConflict;
+    case utils::ErrorClass::kCorrupt:
+      return kHttpUnprocessableEntity;
+    case utils::ErrorClass::kTooLarge:
+      return kHttpPayloadTooLarge;
+    case utils::ErrorClass::kRateLimit:
+      return kHttpTooManyRequests;
+    case utils::ErrorClass::kLoading:
+    case utils::ErrorClass::kReadOnly:
+    case utils::ErrorClass::kPersistence:
+    case utils::ErrorClass::kServerBusy:
+    case utils::ErrorClass::kShutdown:
+      return kHttpServiceUnavailable;
+    case utils::ErrorClass::kNoMemory:
+      return kHttpInsufficientStorage;
+    case utils::ErrorClass::kInternal:
+      return kHttpInternalServerError;
+  }
+  return kHttpInternalServerError;
+}
 
 }  // namespace nvecd::server
