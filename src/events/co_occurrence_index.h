@@ -309,7 +309,7 @@ class CoOccurrenceIndex {
   /**
    * @brief Reclaim sub-threshold entries for a bounded time
    *
-   * Continues from a bucket cursor: removes edges whose effective magnitude is
+   * Continues from an item id cursor: removes edges whose effective magnitude is
    * below the threshold (both directions) and popularity entries at or below
    * theirs. Stored values and row positions are never rewritten, so no read
    * above the threshold changes. Returns after @p budget or one full pass.
