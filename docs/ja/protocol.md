@@ -964,6 +964,7 @@ cache.ttl_seconds=600 (mutable)
 | `Another snapshot save is already in progress` | 別の `lock` モード保存かバックグラウンド保存の実行中に来た `lock` モードの `DUMP SAVE` |
 | `A snapshot save is already in progress` | `lock` モードの保存がストアを掴んでいる間の `DUMP LOAD` |
 | `Cannot load snapshot while a background save is in progress` | バックグラウンド保存の実行中の `DUMP LOAD` |
+| `Role change in progress` | `REPLICATION` コマンドか handover が役割を握っている間に primary で出した `DUMP LOAD`。何も読み込まないので、`REPLICATION STATUS` で役割の切り替えが終わったのを確かめてから再送する |
 | `Background snapshot already in progress (pid: <n>)` | バックグラウンド保存の実行中に来た `fork` モードの `DUMP SAVE` |
 | `Cannot save snapshot while a snapshot load is in progress` | 読み込み中の `DUMP SAVE` |
 | `Failed to save snapshot to <path>: <reason>` | ファイルを書き込めなかった、または公開できなかった `lock` モードの `DUMP SAVE` |

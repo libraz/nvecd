@@ -964,6 +964,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Another snapshot save is already in progress` | a lock-mode `DUMP SAVE` while another lock-mode save or a background save is running |
 | `A snapshot save is already in progress` | `DUMP LOAD` while a lock-mode save holds the store |
 | `Cannot load snapshot while a background save is in progress` | `DUMP LOAD` while a background save is running |
+| `Role change in progress` | `DUMP LOAD` on a primary while a `REPLICATION` command or a handover holds the role; nothing is loaded, so resend once `REPLICATION STATUS` shows the role change finished |
 | `Background snapshot already in progress (pid: <n>)` | a fork-mode `DUMP SAVE` while a background save is running |
 | `Cannot save snapshot while a snapshot load is in progress` | `DUMP SAVE` during a load |
 | `Failed to save snapshot to <path>: <reason>` | a lock-mode `DUMP SAVE` that could not write or publish the file |

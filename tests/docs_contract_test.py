@@ -235,6 +235,19 @@ UNLISTED_ERROR_MESSAGES = (
     # Lifecycle paths that are not requests.
     "Server already running",
     "Server is read-only; decay maintenance skipped",
+    # Startup checks: Start() returns them and the process exits before serving.
+    "--standby requires wal.enabled and wal.include_vectors to be true",
+    "Failed to create WAL directory <>: <>",
+    # Replica-side full-sync install and replicated apply: they end the
+    # replication link (link_state) and never answer a request.
+    "Cannot load a replicated snapshot: stores or WAL missing",
+    "Failed to fsync snapshot directory <>",
+    "Failed to list snapshot directory <>: <>",
+    "Failed to load replicated snapshot <>: <>",
+    "Failed to remove <>: <>",
+    "Failed to rename <> to <>: <>",
+    "Replicated record refused: not a replica or writes are stopped",
+    "WAL not initialized",
 )
 
 # A token that names something the reader can type or receive: an identifier,
