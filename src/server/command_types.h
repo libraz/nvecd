@@ -1,9 +1,6 @@
 /**
  * @file command_types.h
  * @brief Command type definitions for nvecd protocol
- *
- * Reference: ../mygram-db/src/query/query_types.h
- * Reusability: 30% (completely different command set for nvecd)
  */
 
 #pragma once

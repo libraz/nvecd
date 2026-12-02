@@ -1,9 +1,6 @@
 /**
  * @file request_dispatcher.cpp
  * @brief Implementation of RequestDispatcher
- *
- * Reference: ../mygram-db/src/server/request_dispatcher.cpp
- * Reusability: 75% (similar dispatch pattern, different handlers)
  */
 
 #include <atomic>
@@ -58,20 +55,6 @@ bool IsSearchCommand(CommandType type) {
 
 bool IsSnapshotProtectedCommand(CommandType type) {
   return IsSnapshotProtectedWrite(type) || IsSearchCommand(type) || type == CommandType::kCtxget;
-}
-
-/// Latch the fail-stop state after a durability step failed for an admitted
-/// write; writes stay refused until restart.
-void LatchDurabilityFailure(HandlerContext& ctx) {
-  ctx.durability_failed.store(true, std::memory_order_release);
-}
-
-/// Hold the write serialization gate, when one is wired.
-std::unique_lock<std::mutex> LockWriteGate(HandlerContext& ctx) {
-  if (ctx.write_serialization_gate == nullptr) {
-    return {};
-  }
-  return std::unique_lock(*ctx.write_serialization_gate);
 }
 
 /// Types the pairs of a legacy METASET record that carries them as text, with
@@ -136,7 +119,7 @@ utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Comma
   std::vector<uint8_t> payload = EncodeCommand(cmd);
   auto appended = ctx.wal->Append(WalOpForCommand(cmd), payload.data(), payload.size());
   if (!appended) {
-    LatchDurabilityFailure(ctx);
+    ctx.LatchDurabilityFailure();
     utils::StructuredLog()
         .Event("wal_append_failed")
         .Field("command", CommandTypeToString(cmd.type))
@@ -211,7 +194,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
     auto dropped =
         ctx.event_store->ApplyEvent(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp, decay_log);
     if (!dropped || !dropped->deleted_item) {
-      LatchDurabilityFailure(ctx);
+      ctx.LatchDurabilityFailure();
       return utils::MakeUnexpected(
           utils::MakeError(utils::ErrorCode::kInternalError, "Event deleted-item state changed during acceptance"));
     }
@@ -224,7 +207,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
     auto duplicate =
         ctx.event_store->ApplyEvent(cmd.ctx, cmd.id, cmd.score, cmd.event_type, prepared->event.timestamp, decay_log);
     if (!duplicate || !duplicate->deduped) {
-      LatchDurabilityFailure(ctx);
+      ctx.LatchDurabilityFailure();
       return utils::MakeUnexpected(
           utils::MakeError(utils::ErrorCode::kInternalError, "Event dedup state changed during acceptance"));
     }
@@ -245,7 +228,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyEvent(HandlerContext& ctx, cons
   auto result = ctx.event_store->ApplyEvent(cmd.ctx, cmd.id, prepared->event.score, prepared->event.type,
                                             prepared->event.timestamp, decay_log);
   if (!result || !result->transition.has_value()) {
-    LatchDurabilityFailure(ctx);
+    ctx.LatchDurabilityFailure();
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInternalError, "Event apply diverged after WAL acceptance"));
   }
@@ -283,7 +266,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
 
   auto result = ctx.vector_store->SetVector(cmd.id, cmd.vector);
   if (!result) {
-    LatchDurabilityFailure(ctx);
+    ctx.LatchDurabilityFailure();
     return utils::MakeUnexpected(result.error());
   }
   if (cmd.metadata.has_value() && ctx.metadata_store != nullptr) {
@@ -291,27 +274,23 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
   }
 
   // Notify IVF index of the new/updated vector.
-  // Copy the vector data under a brief read lock, then notify without holding any lock.
+  // Look the index up under a brief read lock, then notify without holding any lock.
   // This avoids recursive shared_mutex acquisition (undefined behavior in C++17).
   if (ctx.similarity_engine != nullptr) {
-    // Resolve the index and copy the vector data atomically under a single
-    // snapshot (read lock). Looking the index up separately from the copy
+    // Resolve the index under a snapshot (read lock); a separate lookup
     // would race with a concurrent defragment that re-indexes slots.
     std::optional<size_t> compact_idx;
-    std::vector<float> vec_copy;
     {
       auto snap = ctx.vector_store->GetCompactSnapshot();
       if (!snap.Empty()) {
         auto idx_it = snap.id_to_idx->find(cmd.id);
         if (idx_it != snap.id_to_idx->end()) {
           compact_idx = idx_it->second;
-          const float* vec_ptr = snap.matrix + idx_it->second * snap.dim;
-          vec_copy.assign(vec_ptr, vec_ptr + snap.dim);
         }
       }
     }
     if (compact_idx.has_value()) {
-      ctx.similarity_engine->NotifyVectorAdded(compact_idx.value(), vec_copy.data());
+      ctx.similarity_engine->NotifyVectorAdded(compact_idx.value());
     }
   }
 
@@ -371,7 +350,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
     return utils::MakeUnexpected(wal_result.error());
   }
   if (!RemoveVector(ctx, cmd.id)) {
-    LatchDurabilityFailure(ctx);
+    ctx.LatchDurabilityFailure();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
   }
 
@@ -512,7 +491,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
   // append. The WAL is replayed in sequence order, so allowing another writer
   // to append a dependent METASET before this VECSET is durable corrupts
   // recovery.
-  const auto write_serialization_guard = LockWriteGate(ctx);
+  const auto write_serialization_guard = ctx.LockWriteGate();
   return ApplyWriteLocked(ctx, cmd, WriteOrigin::kClient);
 }
 
@@ -523,7 +502,7 @@ utils::Expected<void, utils::Error> ApplyMaintenanceLocked(HandlerContext& ctx, 
     const auto payload = EncodeMaintenance(maintenance.alpha, maintenance.decay_time_sec);
     auto appended = ctx.wal->Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size());
     if (!appended) {
-      LatchDurabilityFailure(ctx);
+      ctx.LatchDurabilityFailure();
       return utils::MakeUnexpected(appended.error());
     }
   }
@@ -760,10 +739,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
 
   // A result the cache would refuse anyway takes no write-path lock.
   if (cache_enabled && cache_ptr->WouldAdmit(elapsed_ms, search_type)) {
-    std::unique_lock<std::mutex> generation_guard;
-    if (ctx.write_serialization_gate != nullptr) {
-      generation_guard = std::unique_lock(*ctx.write_serialization_gate);
-    }
+    const auto generation_guard = ctx.LockWriteGate();
     if (cache_ptr == ctx.cache.load(std::memory_order_acquire) && cache_ptr->IsEnabled() &&
         captured == CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata)) {
       std::vector<std::string> item_ids;
@@ -1159,7 +1135,7 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
     if (!maintenance) {
       return utils::MakeUnexpected(maintenance.error());
     }
-    const auto write_serialization_guard = LockWriteGate(ctx_);
+    const auto write_serialization_guard = ctx_.LockWriteGate();
     return ApplyMaintenanceLocked(ctx_, *maintenance, WriteOrigin::kStartupReplay);
   }
 
@@ -1185,7 +1161,7 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
   // replay origin never appends the record a second time, and EVENT records
   // skip the dedup decision the live run already made.
   if (applied) {
-    const auto write_serialization_guard = LockWriteGate(ctx_);
+    const auto write_serialization_guard = ctx_.LockWriteGate();
     applied = ApplyWriteLocked(ctx_, *decoded, WriteOrigin::kStartupReplay);
   }
 
@@ -1213,7 +1189,7 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
 utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(const storage::WalRecord& record) {
   using Stage = ReplicatedApplyError::Stage;
   const auto fail_before_append = [&](utils::Error error) {
-    LatchDurabilityFailure(ctx_);
+    ctx_.LatchDurabilityFailure();
     utils::StructuredLog()
         .Event("replication_apply_rejected")
         .Field("sequence", static_cast<int64_t>(record.sequence))
@@ -1223,7 +1199,7 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   };
 
   const auto store_access = ctx_.snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
-  const auto write_serialization_guard = LockWriteGate(ctx_);
+  const auto write_serialization_guard = ctx_.LockWriteGate();
 
   // Checked under the gate so a promotion that drains the gate sees no record applied after it.
   const WriteAdmissionState admission_state = ReadAdmissionState(ctx_);
@@ -1286,7 +1262,7 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
                         applied.error());
     return {};
   }
-  LatchDurabilityFailure(ctx_);
+  ctx_.LatchDurabilityFailure();
   utils::StructuredLog()
       .Event("replication_apply_failed")
       .Field("sequence", static_cast<int64_t>(record.sequence))

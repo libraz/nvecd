@@ -116,7 +116,7 @@ class HnswSharedMatrixTest : public ::testing::Test {
     ASSERT_TRUE(store_->SetVector(id, vec).has_value());
     const auto compact_index = store_->GetCompactIndex(id);
     ASSERT_TRUE(compact_index.has_value());
-    hnsw_->NotifyVectorAdded(*compact_index, vec.data());
+    hnsw_->NotifyVectorAdded(*compact_index);
   }
 
   void Delete(const std::string& id) {

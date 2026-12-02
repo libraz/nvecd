@@ -1,5 +1,7 @@
 #include "server/replication/resync_decision.h"
 
+#include "utils/string_utils.h"
+
 namespace nvecd::server::replication {
 
 namespace {
@@ -25,18 +27,6 @@ ResyncDecision Continue(uint64_t start_seq) {
   return d;
 }
 
-/// Compares every byte of the longer input so timing does not reveal the match length.
-bool ConstantTimeEquals(const std::string& a, const std::string& b) {
-  unsigned diff = a.size() != b.size() ? 1U : 0U;
-  const size_t n = a.size() > b.size() ? a.size() : b.size();
-  for (size_t i = 0; i < n; ++i) {
-    const unsigned ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0U;
-    const unsigned cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0U;
-    diff |= ca ^ cb;
-  }
-  return diff == 0;
-}
-
 bool Outside(uint16_t value, uint16_t lo, uint16_t hi) {
   return value < lo || value > hi;
 }
@@ -49,7 +39,7 @@ ResyncDecision DecideResync(const utils::Expected<HelloFields, utils::Error>& he
   }
   const HelloFields& hello = *hello_result;
 
-  if (!local.password.empty() && !ConstantTimeEquals(local.password, hello.password)) {
+  if (!local.password.empty() && !utils::ConstantTimeEquals(local.password, hello.password)) {
     return Refuse(RefuseCode::kAuth);
   }
   if (hello.run_id == local.run_id) {

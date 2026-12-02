@@ -103,9 +103,8 @@ float SaturatedRowScore(double score) {
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(const std::string& ctx, int top_k,
                                                                                const ContextQuery& query,
                                                                                const SearchOptions& options) {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
+  if (auto valid = ValidateTopK(top_k); !valid) {
+    return utils::MakeUnexpected(valid.error());
   }
 
   const auto context_states = event_store_->GetStates(ctx);
@@ -156,6 +155,10 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     }
   }
 
+  auto make_context_query = [&]() {
+    return QueryVector{context_vector.data.data(), context_vector.dim, context_vector.norm, query_excluded_id};
+  };
+
   auto add_seed_explanations = [&](SearchResults& results) {
     if (!options.explain || !use_events) {
       return;
@@ -184,11 +187,10 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   };
 
   if (query.mode == RecMode::kEvents) {
-    auto results = SearchSingleSource(
-        validated_top_k.value(), rec_options, options.explain, ScoreSource::kEvents, [&](int fetch_k) {
-          const size_t count = std::min(event_rows.size(), static_cast<size_t>(fetch_k));
-          return std::vector<SimilarityResult>(event_rows.begin(), event_rows.begin() + count);
-        });
+    auto results = SearchSingleSource(top_k, rec_options, options.explain, ScoreSource::kEvents, [&](int fetch_k) {
+      const size_t count = std::min(event_rows.size(), static_cast<size_t>(fetch_k));
+      return std::vector<SimilarityResult>(event_rows.begin(), event_rows.begin() + count);
+    });
     if (results) {
       add_seed_explanations(*results);
     }
@@ -199,11 +201,10 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     if (!context_vector.available) {
       return SearchResults{};
     }
-    const QueryVector vector_query{context_vector.data.data(), context_vector.dim, context_vector.norm,
-                                   query_excluded_id};
-    auto results =
-        SearchSingleSource(validated_top_k.value(), rec_options, options.explain, ScoreSource::kVectors,
-                           [&](int fetch_k) { return SearchByQuery(vector_query, fetch_k, vector_options); });
+    const QueryVector vector_query = make_context_query();
+    auto results = SearchSingleSource(top_k, rec_options, options.explain, ScoreSource::kVectors, [&](int fetch_k) {
+      return SearchByQuery(vector_query, fetch_k, vector_options);
+    });
     if (!results && results.error().code() == utils::ErrorCode::kVectorNotFound) {
       return SearchResults{};
     }
@@ -211,10 +212,9 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   }
 
   std::vector<SimilarityResult> vector_rows;
-  const int fusion_fetch_count = OversampledFetchCount(validated_top_k.value());
+  const int fusion_fetch_count = OversampledFetchCount(top_k);
   if (context_vector.available) {
-    const QueryVector vector_query{context_vector.data.data(), context_vector.dim, context_vector.norm,
-                                   query_excluded_id};
+    const QueryVector vector_query = make_context_query();
     auto rows = SearchByQuery(vector_query, fusion_fetch_count, vector_options);
     if (rows) {
       vector_rows = std::move(*rows);
@@ -248,20 +248,19 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   });
 
   auto fused = FuseCandidates(std::move(event_candidates), std::move(vector_rows), alpha, beta, options.explain);
-  auto results = SelectFusionResults(std::move(fused), validated_top_k.value(), options);
+  auto results = SelectFusionResults(std::move(fused), top_k, options);
   add_seed_explanations(results);
   return results;
 }
 
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByPopularity(int top_k,
                                                                                   const SearchOptions& options) {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
+  if (auto valid = ValidateTopK(top_k); !valid) {
+    return utils::MakeUnexpected(valid.error());
   }
 
   const size_t item_count = co_index_->GetItemScoreCount();
-  return SearchSingleSource(validated_top_k.value(), options, false, ScoreSource::kEvents, [&](int fetch_k) {
+  return SearchSingleSource(top_k, options, false, ScoreSource::kEvents, [&](int fetch_k) {
     std::vector<SimilarityResult> admitted;
     if (item_count == 0) {
       return admitted;

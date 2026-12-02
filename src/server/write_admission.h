@@ -59,6 +59,9 @@ struct WriteAdmission {
   bool stop_link = false;
 };
 
+/// True for the command classes that change a store.
+bool ChangesStore(CommandClass command);
+
 /// Read the admission flags of @p ctx.
 WriteAdmissionState ReadAdmissionState(const HandlerContext& ctx);
 

@@ -44,6 +44,11 @@ constexpr int64_t kOversamplingFactor = 3;
 /// Rows prefetched ahead of the flat scan cursor.
 constexpr size_t kPrefetchAhead = 4;
 
+utils::Unexpected<utils::Error> QueryNotFound(const std::string& item_id) {
+  return utils::MakeUnexpected(
+      utils::MakeError(utils::ErrorCode::kVectorNotFound, "Query vector not found: " + item_id));
+}
+
 }  // namespace
 
 SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOccurrenceIndex* co_index,
@@ -55,7 +60,7 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
       metadata_store_(metadata_store),
       config_(config),
       distance_func_(vectors::GetDistanceFunc(vectors_config.distance_metric)),
-      use_prenorm_(vectors_config.distance_metric.empty() || vectors_config.distance_metric == "cosine") {
+      use_prenorm_(vectors::MetricFromString(vectors_config.distance_metric) == vectors::DistanceMetric::kCosine) {
   // Config load rejects unknown names; the fallback only guards a hand-built config.
   index_type_ = vectors::AnnIndexTypeFromString(config_.index_type).value_or(vectors::AnnIndexType::kFlat);
 
@@ -270,11 +275,10 @@ std::vector<SimilarityResult> SimilarityEngine::EventCandidates(const std::strin
 
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdEvents(const std::string& item_id, int top_k,
                                                                                 const SearchOptions& options) {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
+  if (auto valid = ValidateTopK(top_k); !valid) {
+    return utils::MakeUnexpected(valid.error());
   }
-  return SearchSingleSource(validated_top_k.value(), options, options.explain, ScoreSource::kEvents,
+  return SearchSingleSource(top_k, options, options.explain, ScoreSource::kEvents,
                             [&](int fetch_k) { return EventCandidates(item_id, fetch_k, options); });
 }
 
@@ -284,22 +288,19 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdEvents(
 
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdVectors(const std::string& item_id, int top_k,
                                                                                  const SearchOptions& options) {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
+  if (auto valid = ValidateTopK(top_k); !valid) {
+    return utils::MakeUnexpected(valid.error());
   }
 
   auto snap = vector_store_->GetCompactSnapshot();
   if (snap.Empty()) {
     // Empty store: check if the query ID exists (it won't in an empty store)
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kVectorNotFound, "Query vector not found: " + item_id));
+    return QueryNotFound(item_id);
   }
 
   auto query_it = snap.id_to_idx->find(item_id);
   if (query_it == snap.id_to_idx->end()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kVectorNotFound, "Query vector not found: " + item_id));
+    return QueryNotFound(item_id);
   }
   size_t query_idx = query_it->second;
   const float* query_ptr = snap.matrix + query_idx * snap.dim;
@@ -311,7 +312,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdVectors
   snap.lock.unlock();
 
   const QueryVector query{query_copy.data(), query_copy.size(), query_norm, &item_id};
-  return SearchSingleSource(validated_top_k.value(), options, options.explain, ScoreSource::kVectors,
+  return SearchSingleSource(top_k, options, options.explain, ScoreSource::kVectors,
                             [&](int fetch_k) { return SearchByQuery(query, fetch_k, options); });
 }
 
@@ -322,13 +323,12 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdVectors
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(const std::string& item_id, int top_k,
                                                                                 std::optional<bool> adaptive,
                                                                                 const SearchOptions& options) {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
+  if (auto valid = ValidateTopK(top_k); !valid) {
+    return utils::MakeUnexpected(valid.error());
   }
 
   // Get results from both sources (request more to ensure good coverage).
-  int fetch_k = OversampledFetchCount(validated_top_k.value());
+  int fetch_k = OversampledFetchCount(top_k);
 
   auto event_results = EventCandidates(item_id, fetch_k, options);
 
@@ -378,7 +378,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
                      has_vector_candidates ? std::move(vector_results->results) : std::vector<SimilarityResult>{},
                      alpha, beta, options.explain);
 
-  return SelectFusionResults(std::move(fused), validated_top_k.value(), options);
+  return SelectFusionResults(std::move(fused), top_k, options);
 }
 
 int SimilarityEngine::OversampledFetchCount(int top_k) const {
@@ -517,9 +517,8 @@ std::pair<float, float> SimilarityEngine::ComputeAdaptiveWeights(size_t neighbor
 
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByVector(const std::vector<float>& query_vector,
                                                                               int top_k, const SearchOptions& options) {
-  auto validated_top_k = ValidateTopK(top_k);
-  if (!validated_top_k) {
-    return utils::MakeUnexpected(validated_top_k.error());
+  if (auto valid = ValidateTopK(top_k); !valid) {
+    return utils::MakeUnexpected(valid.error());
   }
 
   if (query_vector.empty()) {
@@ -553,7 +552,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByVector(co
   }
 
   const QueryVector query{query_vector.data(), query_vector.size(), query_norm, nullptr};
-  return SearchSingleSource(validated_top_k.value(), options, options.explain, ScoreSource::kVectors,
+  return SearchSingleSource(top_k, options, options.explain, ScoreSource::kVectors,
                             [&](int fetch_k) { return SearchByQuery(query, fetch_k, options); });
 }
 
@@ -638,14 +637,12 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
   if (query.excluded_id != nullptr) {
     // The caller's snapshot was released before publication, so re-resolve the
     // query by ID inside the snapshot being scanned.
-    const auto not_found =
-        utils::MakeError(utils::ErrorCode::kVectorNotFound, "Query vector not found: " + *query.excluded_id);
     if (snap.Empty()) {
-      return utils::MakeUnexpected(not_found);
+      return QueryNotFound(*query.excluded_id);
     }
     const auto query_it = snap.id_to_idx->find(*query.excluded_id);
     if (query_it == snap.id_to_idx->end()) {
-      return utils::MakeUnexpected(not_found);
+      return QueryNotFound(*query.excluded_id);
     }
     excluded_idx = query_it->second;
     query_ptr = snap.matrix + excluded_idx * snap.dim;
@@ -747,7 +744,7 @@ std::vector<size_t> SimilarityEngine::SampleIndices(size_t total, size_t sample_
 // Helper Methods
 // ============================================================================
 
-utils::Expected<int, utils::Error> SimilarityEngine::ValidateTopK(int top_k) const {
+utils::Expected<void, utils::Error> SimilarityEngine::ValidateTopK(int top_k) const {
   if (top_k <= 0) {
     auto error = utils::MakeError(utils::ErrorCode::kCommandInvalidTopK, "top_k must be positive");
     return utils::MakeUnexpected(error);
@@ -759,7 +756,7 @@ utils::Expected<int, utils::Error> SimilarityEngine::ValidateTopK(int top_k) con
     return utils::MakeUnexpected(error);
   }
 
-  return top_k;
+  return {};
 }
 
 void SimilarityEngine::NormalizeScores(std::vector<SimilarityResult>& results) {

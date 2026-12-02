@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "cache/similarity_cache_controller.h"
+#include "config/config.h"
 #include "config/runtime_variable_manager.h"
 
 namespace nvecd::server::handlers {
@@ -40,7 +41,8 @@ utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext
 
   const auto& cache = ctx.cache_controller->Cache();
   auto stats = cache.GetStatistics();
-  const double current_memory_mb = static_cast<double>(stats.current_memory_bytes) / (1024.0 * 1024.0);
+  const double current_memory_mb =
+      static_cast<double>(stats.current_memory_bytes) / config::defaults::kBytesPerMBDouble;
   oss << "cache_enabled: " << (ctx.cache_controller->IsEnabled() ? "true" : "false") << "\n";
   oss << "cache_entries: " << stats.current_entries << "\n";
   oss << "cache_memory_bytes: " << stats.current_memory_bytes << "\n";

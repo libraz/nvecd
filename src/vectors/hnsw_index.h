@@ -221,6 +221,11 @@ class HnswIndex : public AnnIndex {
   float NodeToNodeSimilarity(const RowView& rows, uint32_t lhs, uint32_t rhs) const;
 
   /**
+   * @brief Re-select a node's links on one layer when they exceed max_conn
+   */
+  void PruneLinksLocked(const RowView& rows, uint32_t node_id, uint32_t layer, uint32_t max_conn);
+
+  /**
    * @brief Get the vector data for an internal node: its stash slot, else its row
    */
   const float* GetNodeVector(const RowView& rows, uint32_t internal_id) const;

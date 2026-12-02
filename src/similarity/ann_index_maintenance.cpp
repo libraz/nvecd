@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <random>
 
 #include "similarity/similarity_engine.h"
@@ -27,18 +28,10 @@ void SimilarityEngine::EnsureAnnDimension() {
   if (real_dim != ann_dimension_) {
     // Rebind the still-empty index to the real dimension: an empty replacement
     // resets the index and adopts the new dimension without inserting.
-    ReplaceAnnContents(vectors::RowView{nullptr, nullptr, real_dim, 0}, nullptr);
+    ann_index_->Rebuild(vectors::RowView{nullptr, nullptr, real_dim, 0}, nullptr);
     ann_dimension_ = real_dim;
   }
   ann_dimension_bound_ = true;
-}
-
-void SimilarityEngine::ReplaceAnnContents(const vectors::RowView& rows, const std::vector<bool>* deleted) {
-  // The one place ANN contents are replaced wholesale. The adapters hold no
-  // train-threshold or tombstone policy of their own: rows flagged in @p deleted
-  // are left out, and an IVF index comes back untrained for the background
-  // trainer to gate on ivf_train_threshold.
-  ann_index_->Rebuild(rows, deleted);
 }
 
 void SimilarityEngine::RebuildAnnFromStore() {
@@ -65,7 +58,9 @@ void SimilarityEngine::RebuildAnnFromStore() {
     if (dim == 0) {
       rows.dim = ann_dimension_;  // An empty store keeps the bound dimension.
     }
-    ReplaceAnnContents(rows, snap.deleted);
+    // Rows flagged in snap.deleted are left out; an IVF index comes back
+    // untrained for the background trainer to gate on ivf_train_threshold.
+    ann_index_->Rebuild(rows, snap.deleted);
     ann_rebuild_count_.fetch_add(1, std::memory_order_relaxed);
     ann_generation_.store(snap.generation, std::memory_order_release);
     if (dim == 0) {
@@ -187,12 +182,11 @@ void SimilarityEngine::JoinTrainThread() {
 // IVF Index Integration
 // ============================================================================
 
-void SimilarityEngine::NotifyVectorAdded(size_t compact_index, const float* vector) {
+void SimilarityEngine::NotifyVectorAdded(size_t compact_index) {
   if (!ann_index_) {
     return;
   }
 
-  (void)vector;  // The row is read from the store snapshot taken below.
   std::unique_lock publication_lock(ann_publication_mutex_);
   auto snap = vector_store_->GetCompactSnapshot();
   if (snap.Empty() || compact_index >= snap.count || snap.IsDeleted(compact_index)) {
@@ -396,7 +390,7 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
     constexpr size_t kMaxCopyForTrain = vectors::IvfIndex::kMaxTrainingSamples;
     std::vector<size_t> train_indices;
     if (valid_indices.size() <= kMaxCopyForTrain) {
-      train_indices = valid_indices;
+      train_indices = std::move(valid_indices);
     } else {
       // Sample positions from the live-row index list so tombstones stay excluded.
       std::mt19937 rng(42);
@@ -410,12 +404,12 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
     // Copy sample vectors into a compact matrix (contiguous, re-indexed 0..N-1).
     // This read of snap.matrix happens entirely under the snapshot's read lock.
     sample_matrix = std::make_shared<std::vector<float>>(train_indices.size() * dim);
-    sample_indices.resize(train_indices.size());
     for (size_t i = 0; i < train_indices.size(); ++i) {
       size_t src_idx = train_indices[i];
       std::copy(snap.matrix + src_idx * dim, snap.matrix + (src_idx + 1) * dim, sample_matrix->data() + i * dim);
-      sample_indices[i] = i;  // Re-index to [0, N)
     }
+    sample_indices.resize(train_indices.size());
+    std::iota(sample_indices.begin(), sample_indices.end(), size_t{0});
     // snap (and its read lock) is released here, before k-means launch.
   }
 

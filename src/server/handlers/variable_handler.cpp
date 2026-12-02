@@ -1,9 +1,6 @@
 /**
  * @file variable_handler.cpp
  * @brief Handler for SET/GET/SHOW VARIABLES commands implementation
- *
- * Reference: ../mygram-db/src/server/handlers/variable_handler.cpp
- * Reusability: 80% (namespace changes, nvecd-specific variables)
  */
 
 #include "server/handlers/variable_handler.h"

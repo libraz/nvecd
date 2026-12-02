@@ -63,17 +63,37 @@ inline float L2SimilarityRaw(const float* a, const float* b, uint32_t dim) {
   return 1.0F / (1.0F + dist);
 }
 
+/// Similarity metric selected by configuration.
+enum class DistanceMetric { kCosine, kDot, kL2 };
+
+/**
+ * @brief Map a metric name to a DistanceMetric
+ * @param metric "cosine", "dot", or "l2"
+ * @return The named metric; empty or unknown names mean cosine
+ */
+inline DistanceMetric MetricFromString(const std::string& metric) {
+  if (metric == "dot") {
+    return DistanceMetric::kDot;
+  }
+  if (metric == "l2") {
+    return DistanceMetric::kL2;
+  }
+  return DistanceMetric::kCosine;
+}
+
 /**
  * @brief Get a DistanceFunc for the given metric name
  * @param metric "cosine", "dot", or "l2"
  * @return Function pointer for the requested metric (defaults to cosine)
  */
 inline DistanceFunc GetDistanceFunc(const std::string& metric) {
-  if (metric == "dot") {
-    return DotProductRaw;
-  }
-  if (metric == "l2") {
-    return L2SimilarityRaw;
+  switch (MetricFromString(metric)) {
+    case DistanceMetric::kDot:
+      return DotProductRaw;
+    case DistanceMetric::kL2:
+      return L2SimilarityRaw;
+    case DistanceMetric::kCosine:
+      break;
   }
   return CosineDistanceRaw;
 }

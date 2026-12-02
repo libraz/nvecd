@@ -214,9 +214,8 @@ class SimilarityEngine {
    * training threshold has been reached and triggers training if so.
    *
    * @param compact_index Index in compact storage
-   * @param vector Pointer to vector data
    */
-  void NotifyVectorAdded(size_t compact_index, const float* vector);
+  void NotifyVectorAdded(size_t compact_index);
 
   /**
    * @brief Notify the engine that a vector was removed
@@ -332,9 +331,9 @@ class SimilarityEngine {
   /**
    * @brief Validate top_k parameter
    * @param top_k Requested number of results
-   * @return Expected<int, Error> Validated top_k or error
+   * @return Success, or error when top_k is out of range
    */
-  utils::Expected<int, utils::Error> ValidateTopK(int top_k) const;
+  utils::Expected<void, utils::Error> ValidateTopK(int top_k) const;
 
   /**
    * @brief Normalize scores to [0, 1] range
@@ -479,16 +478,6 @@ class SimilarityEngine {
 
   /// Dimension the ANN index is currently bound to (0 = flat/no index).
   uint32_t ann_dimension_ = 0;
-
-  /**
-   * @brief Replace the ANN index contents with the given live rows
-   *
-   * Callers hold ann_publication_mutex_ exclusively.
-   *
-   * @param rows Source rows; rows.dim is the dimension the index is bound to afterwards
-   * @param deleted Per-row tombstone flags, or nullptr when every row is live
-   */
-  void ReplaceAnnContents(const vectors::RowView& rows, const std::vector<bool>* deleted);
 
   /**
    * @brief Rebuild an HNSW index from the store without blocking searches

@@ -1,10 +1,6 @@
 /**
  * @file admin_handler.cpp
  * @brief Handler for administrative commands
- *
- * Reference: ../mygram-db/src/server/handlers/admin_handler.cpp
- * Reusability: 90% (adapted for nvecd statistics and config)
- * Adapted for: nvecd configuration structure
  */
 
 #include "server/handlers/admin_handler.h"
@@ -21,6 +17,15 @@
 
 namespace nvecd::server::handlers {
 
+namespace {
+
+/// Frame @p body as a multi-line OK reply.
+std::string OkBlock(const std::string& body) {
+  return "+OK\n" + body + "END\r\n";
+}
+
+}  // namespace
+
 utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& path) {
   auto explorer_result = config::ConfigSchemaExplorer::Create();
   if (!explorer_result) {
@@ -32,7 +37,7 @@ utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& p
     // Show top-level sections
     auto paths = explorer.ListPaths("");
     std::string result = config::ConfigSchemaExplorer::FormatPathList(paths, "");
-    return std::string("+OK\n") + result + "END\r\n";
+    return OkBlock(result);
   }
 
   // Show help for specific path
@@ -43,7 +48,7 @@ utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& p
   }
 
   std::string result = config::ConfigSchemaExplorer::FormatHelp(help_info.value());
-  return std::string("+OK\n") + result + "END\r\n";
+  return OkBlock(result);
 }
 
 utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config* config, const std::string& path) {
@@ -66,7 +71,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
         .Error();
     return utils::MakeUnexpected(result.error());
   }
-  return std::string("+OK\n") + *result + "END\r\n";
+  return OkBlock(*result);
 }
 
 namespace {
@@ -158,7 +163,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
                          "Configuration validation failed: " + config_result.error().message()));
   }
 
-  config::Config test_config = *config_result;
+  const auto& test_config = *config_result;
 
   // Build summary information
   std::ostringstream summary;
@@ -175,7 +180,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
     summary << "    http: " << test_config.api.http.bind << ":" << test_config.api.http.port << "\n";
   }
 
-  return std::string("+OK\n") + summary.str() + "END\r\n";
+  return OkBlock(summary.str());
 }
 
 }  // namespace nvecd::server::handlers

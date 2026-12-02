@@ -282,6 +282,21 @@ uint32_t HnswIndex::GreedyDescend(const RowView& rows, const float* query, float
   return cur_node;
 }
 
+void HnswIndex::PruneLinksLocked(const RowView& rows, uint32_t node_id, uint32_t layer, uint32_t max_conn) {
+  auto& links = nodes_[node_id].neighbors[layer];
+  if (links.size() <= max_conn) {
+    return;
+  }
+  // Candidates carry distances from the node's own perspective.
+  std::vector<std::pair<float, uint32_t>> candidates;
+  candidates.reserve(links.size());
+  for (uint32_t nid : links) {
+    candidates.push_back({NodeToNodeSimilarity(rows, node_id, nid), nid});
+  }
+  std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  links = SelectNeighbors(rows, candidates, max_conn);
+}
+
 std::vector<uint32_t> HnswIndex::SelectNeighbors(const RowView& rows,
                                                  const std::vector<std::pair<float, uint32_t>>& candidates,
                                                  uint32_t max_count) const {
@@ -420,19 +435,7 @@ void HnswIndex::AddLocked(uint32_t compact_index, const RowView& rows) {
       }
       neighbor_links[layer].push_back(internal_id);
 
-      // Prune if too many connections
-      if (neighbor_links[layer].size() > max_conn) {
-        // Build candidate list with distances from the neighbor's perspective
-        std::vector<std::pair<float, uint32_t>> neighbor_candidates;
-        neighbor_candidates.reserve(neighbor_links[layer].size());
-        for (uint32_t nid : neighbor_links[layer]) {
-          neighbor_candidates.push_back({NodeToNodeSimilarity(rows, neighbor_id, nid), nid});
-        }
-        std::sort(neighbor_candidates.begin(), neighbor_candidates.end(),
-                  [](const auto& a, const auto& b) { return a.first > b.first; });
-        auto pruned = SelectNeighbors(rows, neighbor_candidates, max_conn);
-        neighbor_links[layer] = std::move(pruned);
-      }
+      PruneLinksLocked(rows, neighbor_id, layer, max_conn);
     }
 
     // Use best candidate as entry for next layer down

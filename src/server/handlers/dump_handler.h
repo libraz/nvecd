@@ -1,9 +1,6 @@
 /**
  * @file dump_handler.h
  * @brief DUMP command handlers (SAVE, LOAD, VERIFY, INFO)
- *
- * Reference: ../mygram-db/src/server/handlers/dump_handler.h
- * Reusability: 90%
  */
 
 #pragma once

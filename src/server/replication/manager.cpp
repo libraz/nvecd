@@ -26,13 +26,8 @@ namespace nvecd::server::replication {
 
 namespace {
 
-constexpr uint64_t kBytesPerMegabyte = 1024ULL * 1024ULL;
 /// How often a PROMOTE frame waiting for the role mutex checks that its session is still open.
 constexpr auto kRoleWaitSlice = std::chrono::milliseconds(50);
-
-std::string Endpoint(const std::string& host, uint16_t port) {
-  return host + ":" + std::to_string(port);
-}
 
 ControlResult Failure(ControlError error, std::string detail = {}) {
   ControlResult result;
@@ -157,7 +152,7 @@ utils::Expected<void, utils::Error> Manager::Start() {
 
   source_ = std::make_unique<Source>(
       ctx_, [this] { return View(); }, ctx_->config->replication.timeout_ms, options_.release_connection);
-  source_->SetMaxLagBytes(ctx_->config->replication.max_lag_mb * kBytesPerMegabyte);
+  source_->SetMaxLagBytes(ctx_->config->replication.max_lag_mb * config::defaults::kBytesPerMB);
   source_ready_.store(true, std::memory_order_release);
 
   if (state.role == Role::kPrimary) {
@@ -209,7 +204,7 @@ void Manager::SetMaxLagBytes(uint64_t bytes) {
 ReplicationStatus Manager::GetStatus() const {
   const ReplicationState state = store_.Get();
   ReplicationStatus status;
-  status.role = state.role == Role::kPrimary ? "primary" : "replica";
+  status.role = state.role == Role::kPrimary ? kRolePrimary : kRoleReplica;
   if (!state.lineage.empty() && store_.persistent()) {
     status.replication_history_id = IdToHex(state.lineage.back().history_id);
   }
@@ -239,7 +234,7 @@ ReplicationStatus Manager::GetStatus() const {
     for (const ReplicaInfo& info : source_->Replicas()) {
       ReplicaStatus replica;
       replica.addr = Endpoint(info.peer_ip, info.listen_port);
-      replica.state = info.streaming ? "streaming" : "syncing";
+      replica.state = info.streaming ? kLinkStateStreaming : kLinkStateSyncing;
       replica.acked_sequence = info.acked_seq;
       replica.lag_records =
           status.wal_durable_sequence > info.acked_seq ? status.wal_durable_sequence - info.acked_seq : 0;
@@ -251,11 +246,11 @@ ReplicationStatus Manager::GetStatus() const {
   status.replication_replicas = status.replicas.size();
   status.replication_records_skipped = ctx_->stats.replication_records_skipped.load(std::memory_order_relaxed);
   if (handover_running_.load(std::memory_order_acquire)) {
-    status.replication_handover_state = "in-progress";
+    status.replication_handover_state = kHandoverInProgress;
   } else if (state.handover_pending()) {
-    status.replication_handover_state = "unresolved";
+    status.replication_handover_state = kHandoverUnresolved;
   } else {
-    status.replication_handover_state = "none";
+    status.replication_handover_state = kHandoverNone;
   }
   {
     const std::lock_guard<std::mutex> lock(result_mutex_);
@@ -318,7 +313,7 @@ void Manager::SetDecay(bool enabled) {
 utils::Expected<uint64_t, utils::Error> Manager::SyncWalOrLatch() {
   auto synced = ctx_->wal->SyncNow();
   if (!synced) {
-    ctx_->durability_failed.store(true, std::memory_order_release);
+    ctx_->LatchDurabilityFailure();
   }
   return synced;
 }
@@ -326,7 +321,7 @@ utils::Expected<uint64_t, utils::Error> Manager::SyncWalOrLatch() {
 utils::Expected<void, utils::Error> Manager::Persist(const std::function<void(ReplicationState&)>& mutate) {
   auto updated = store_.Update(mutate);
   if (!updated) {
-    ctx_->durability_failed.store(true, std::memory_order_release);
+    ctx_->LatchDurabilityFailure();
     utils::StructuredLog().Event("replication_state_write_failed").Field("error", updated.error().message()).Error();
   }
   return updated;

@@ -5,17 +5,11 @@
 
 #include "server/write_admission.h"
 
+#include "server/http_status.h"
+
 namespace nvecd::server {
 
 namespace {
-
-constexpr int kHttpConflict = 409;
-constexpr int kHttpServiceUnavailable = 503;
-constexpr int kHttpInsufficientStorage = 507;
-
-bool IsWrite(CommandClass command) {
-  return command == CommandClass::kGrowthWrite || command == CommandClass::kDeleteWrite;
-}
 
 /// Mark @p admission refused with an HTTP status and message.
 void Refuse(WriteAdmission& admission, int http_status, const char* message) {
@@ -25,6 +19,10 @@ void Refuse(WriteAdmission& admission, int http_status, const char* message) {
 }
 
 }  // namespace
+
+bool ChangesStore(CommandClass command) {
+  return command == CommandClass::kGrowthWrite || command == CommandClass::kDeleteWrite;
+}
 
 WriteAdmissionState ReadAdmissionState(const HandlerContext& ctx) {
   WriteAdmissionState state;
@@ -55,7 +53,7 @@ WriteAdmission EvaluateWriteAdmission(CommandClass command, WriteOrigin origin, 
   if (command == CommandClass::kRead) {
     return admission;
   }
-  const bool write = IsWrite(command);
+  const bool write = ChangesStore(command);
   if (state.durability_failed && (write || command == CommandClass::kDumpLoad)) {
     Refuse(admission, kHttpServiceUnavailable, "READONLY Persistence failure; writes are refused until restart");
     return admission;
@@ -81,7 +79,6 @@ WriteAdmission EvaluateWriteAdmission(CommandClass command, WriteOrigin origin, 
   }
   if (state.memory_limited && command == CommandClass::kGrowthWrite) {
     Refuse(admission, kHttpInsufficientStorage, "NOMEMORY Memory limit reached; delete data or raise memory.limit_mb");
-    return admission;
   }
   return admission;
 }

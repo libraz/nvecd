@@ -1,9 +1,6 @@
 /**
  * @file command_parser.h
  * @brief Command parser for nvecd protocol
- *
- * Reference: ../mygram-db/src/query/query_parser.h
- * Reusability: 40% (similar parsing pattern, different syntax)
  */
 
 #pragma once

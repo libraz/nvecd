@@ -1,9 +1,6 @@
 /**
  * @file nvecd_server.h
  * @brief Main nvecd server
- *
- * Reference: ../mygram-db/src/server/tcp_server.h
- * Reusability: 70% (similar structure, simplified for nvecd)
  */
 
 #pragma once

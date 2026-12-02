@@ -1,10 +1,6 @@
 /**
  * @file admin_handler.h
  * @brief Handler for administrative commands (INFO, CONFIG)
- *
- * Reference: ../mygram-db/src/server/handlers/admin_handler.h
- * Reusability: 95% (namespace changes only)
- * Adapted for: nvecd configuration and statistics
  */
 
 #pragma once

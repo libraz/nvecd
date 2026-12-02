@@ -1,9 +1,6 @@
 /**
  * @file request_dispatcher.h
  * @brief Request dispatcher for routing commands to handlers
- *
- * Reference: ../mygram-db/src/server/request_dispatcher.h
- * Reusability: 85% (similar pattern, different command types)
  */
 
 #pragma once

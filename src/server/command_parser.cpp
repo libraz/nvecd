@@ -1,9 +1,6 @@
 /**
  * @file command_parser.cpp
  * @brief Command parser implementation
- *
- * Reference: ../mygram-db/src/query/query_parser.cpp
- * Reusability: 40% (parsing utilities reused, command syntax different)
  */
 
 #include "server/command_parser.h"
@@ -18,15 +15,13 @@
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
 #include "utils/structured_log.h"
+#include "utils/wire_limits.h"
 
 namespace nvecd::server {
 
 namespace {
 
 constexpr std::string_view kTimestampPrefix = "timestamp=";
-
-constexpr int kMinEventScore = 0;    // Minimum valid event score (inclusive)
-constexpr int kMaxEventScore = 100;  // Maximum valid event score (inclusive)
 
 /**
  * @brief Split string_view by delimiter, returning owned strings
@@ -86,7 +81,7 @@ utils::Expected<int, utils::Error> ParseEventScore(const std::string& str) {
   if (!value) {
     return utils::MakeUnexpected(value.error());
   }
-  if (*value < kMinEventScore || *value > kMaxEventScore) {
+  if (*value < utils::kMinEventScore || *value > utils::kMaxEventScore) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kEventInvalidScore, "Score must be in range [0, 100], got " + str));
   }

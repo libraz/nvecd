@@ -1,9 +1,6 @@
 /**
  * @file nvecd_server.cpp
  * @brief Implementation of NvecdServer
- *
- * Reference: ../mygram-db/src/server/tcp_server.cpp
- * Reusability: 65% (similar patterns, simplified for nvecd)
  */
 
 #include "server/nvecd_server.h"
@@ -15,20 +12,17 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
-#include <vector>
 
 #include "cache/similarity_cache.h"
 #include "server/connection_budget.h"
 #include "server/handlers/dump_handler.h"
 #include "server/http_server.h"
 #include "server/request_dispatcher.h"
-#include "server/wal_codec.h"
 #include "storage/wal_checkpoint.h"
 #include "utils/error.h"
 #include "utils/network_utils.h"
@@ -39,11 +33,24 @@ namespace nvecd::server {
 
 namespace {
 constexpr int kShutdownCheckIntervalMs = 10;
-constexpr size_t kBytesPerMegabyte = 1024 * 1024;  // Bytes in a megabyte
 /// Snapshot WAL-off decay maintenance writes inside snapshot.dir.
 constexpr const char* kMaintenanceSnapshotFilename = "maintenance.nvec";
 /// Connection slots of the replication listener, separate from the client budget.
 constexpr size_t kReplicationConnectionBudget = 16;
+
+/// Listener settings every listener shares.
+ServerConfig BaseServerConfig(const config::Config& config) {
+  ServerConfig server_config;
+  server_config.recv_buffer_size = config.perf.recv_buffer_size;
+  server_config.send_buffer_size = config.perf.send_buffer_size;
+  return server_config;
+}
+
+/// Restrict @p server_config to the configured allow-list.
+void ApplyAllowList(ServerConfig& server_config, const config::Config& config) {
+  server_config.allow_cidrs = config.network.allow_cidrs;
+  server_config.parsed_allow_cidrs = utils::ParseCidrList(config.network.allow_cidrs);
+}
 
 /// Dotted IPv4 address of @p fd's peer, or empty when it cannot be read.
 std::string PeerIpv4(int fd) {
@@ -152,16 +159,13 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(0, config_.perf.max_connections)));
 
   if (config_.api.tcp.enable) {
-    ServerConfig server_config;
+    ServerConfig server_config = BaseServerConfig(config_);
     server_config.host = config_.api.tcp.bind;
     server_config.port = static_cast<uint16_t>(config_.api.tcp.port);
     server_config.max_connections = config_.perf.max_connections;
     server_config.max_connections_per_ip = config_.perf.max_connections_per_ip;
     server_config.worker_threads = worker_threads;
-    server_config.recv_buffer_size = config_.perf.recv_buffer_size;
-    server_config.send_buffer_size = config_.perf.send_buffer_size;
-    server_config.allow_cidrs = config_.network.allow_cidrs;
-    server_config.parsed_allow_cidrs = utils::ParseCidrList(config_.network.allow_cidrs);
+    ApplyAllowList(server_config, config_);
 
     acceptor_ = std::make_unique<ConnectionAcceptor>(server_config, thread_pool_.get());
     acceptor_->SetConnectionBudget(connection_budget);
@@ -185,11 +189,9 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
   // Start Unix domain socket acceptor (if configured)
   if (!config_.api.unix_socket.path.empty()) {
-    ServerConfig uds_config;
+    ServerConfig uds_config = BaseServerConfig(config_);
     uds_config.unix_socket_path = config_.api.unix_socket.path;
     uds_config.max_connections = config_.perf.max_connections;
-    uds_config.recv_buffer_size = config_.perf.recv_buffer_size;
-    uds_config.send_buffer_size = config_.perf.send_buffer_size;
 
     unix_acceptor_ = std::make_unique<ConnectionAcceptor>(uds_config, thread_pool_.get());
     unix_acceptor_->SetConnectionBudget(connection_budget);
@@ -431,7 +433,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       config_.cache.compression_enabled, static_cast<size_t>(config_.cache.eviction_batch_size), config_.cache.enabled,
       &handler_ctx_.cache);
   spdlog::info("SimilarityCache initialized (enabled={}, max_memory={}MB, min_cost={}ms, ttl={}s)",
-               config_.cache.enabled, config_.cache.max_memory_bytes / kBytesPerMegabyte,
+               config_.cache.enabled, config_.cache.max_memory_bytes / config::defaults::kBytesPerMB,
                config_.cache.min_query_cost_ms, config_.cache.ttl_seconds);
 
   // Create RuntimeVariableManager
@@ -608,7 +610,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     fork_writer_->SetWal(&wal_);
     // Replicas that fall behind resume from the WAL kept past the checkpoint.
     if (config_.replication.listen.enable) {
-      wal_.SetRetainBytes(config_.replication.wal_retain_mb * kBytesPerMegabyte);
+      wal_.SetRetainBytes(config_.replication.wal_retain_mb * config::defaults::kBytesPerMB);
     }
     spdlog::info("WAL enabled (dir={}, current_sequence={})", config_.wal.dir, wal_.CurrentSequence());
   } else {
@@ -642,26 +644,19 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       [this](double alpha, uint64_t decay_time_sec) -> utils::Expected<void, utils::Error> {
         {
           auto snapshot_access = handler_ctx_.snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
-          std::lock_guard write_guard(write_serialization_gate_);
-          if (read_only_.load(std::memory_order_acquire) ||
-              handler_ctx_.durability_failed.load(std::memory_order_acquire) ||
-              handler_ctx_.replica_role.load(std::memory_order_acquire) ||
-              handler_ctx_.role_change.load(std::memory_order_acquire)) {
+          const auto write_guard = handler_ctx_.LockWriteGate();
+          if (!EvaluateWriteAdmission(CommandClass::kDeleteWrite, WriteOrigin::kClient,
+                                      ReadAdmissionState(handler_ctx_))
+                   .admitted) {
             return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventDecayFailed,
                                                           "Server is read-only; decay maintenance skipped"));
           }
 
-          if (handler_ctx_.wal != nullptr) {
-            const auto payload = EncodeMaintenance(alpha, decay_time_sec);
-            auto appended =
-                handler_ctx_.wal->Append(storage::WalOpType::kCoOccurrenceMaintenance, payload.data(), payload.size());
-            if (!appended) {
-              handler_ctx_.durability_failed.store(true, std::memory_order_release);
-              return utils::MakeUnexpected(appended.error());
-            }
+          auto applied = ApplyMaintenanceLocked(handler_ctx_, MaintenanceRecord{alpha, false, decay_time_sec},
+                                                WriteOrigin::kClient);
+          if (!applied) {
+            return applied;
           }
-
-          co_index_->ApplyDecay(alpha, decay_time_sec);
         }
 
         // Without a WAL, persist a decay through a fork snapshot taken outside
@@ -685,7 +680,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       });
 
   memory_guard_ = std::make_unique<MemoryGuard>(&handler_ctx_.memory_limited);
-  memory_guard_->SetLimitBytes(config_.memory.limit_mb * kBytesPerMegabyte);
+  memory_guard_->SetLimitBytes(config_.memory.limit_mb * config::defaults::kBytesPerMB);
   memory_guard_->Start();
   variable_manager_->SetChangeListener(
       [this](const std::string& name, const std::string& value) { OnVariableChanged(name, value); });
@@ -742,14 +737,11 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
   const auto& replication = config_.replication;
   // The listener is up before the manager starts so a replica's first HELLO carries the bound port.
   if (replication.listen.enable) {
-    ServerConfig listen_config;
+    ServerConfig listen_config = BaseServerConfig(config_);
     listen_config.host = replication.listen.bind;
     listen_config.port = static_cast<uint16_t>(replication.listen.port);
     listen_config.max_connections = static_cast<int>(kReplicationConnectionBudget);
-    listen_config.recv_buffer_size = config_.perf.recv_buffer_size;
-    listen_config.send_buffer_size = config_.perf.send_buffer_size;
-    listen_config.allow_cidrs = config_.network.allow_cidrs;
-    listen_config.parsed_allow_cidrs = utils::ParseCidrList(config_.network.allow_cidrs);
+    ApplyAllowList(listen_config, config_);
 
     replication_acceptor_ = std::make_unique<ConnectionAcceptor>(listen_config, /*thread_pool=*/nullptr);
     replication_acceptor_->SetConnectionBudget(std::make_shared<ConnectionBudget>(kReplicationConnectionBudget));
@@ -774,15 +766,15 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
 
 void NvecdServer::OnVariableChanged(const std::string& name, const std::string& value) {
   if (name == "memory.limit_mb") {
-    memory_guard_->SetLimitBytes(std::stoull(value) * kBytesPerMegabyte);
+    memory_guard_->SetLimitBytes(std::stoull(value) * config::defaults::kBytesPerMB);
   } else if (name == "replication.max_lag_mb") {
     if (replication_manager_) {
-      replication_manager_->SetMaxLagBytes(std::stoull(value) * kBytesPerMegabyte);
+      replication_manager_->SetMaxLagBytes(std::stoull(value) * config::defaults::kBytesPerMB);
     }
   } else if (name == "replication.wal_retain_mb") {
     // Retention is kept only for a node that serves replicas.
     if (config_.replication.listen.enable && wal_.IsOpen()) {
-      wal_.SetRetainBytes(std::stoull(value) * kBytesPerMegabyte);
+      wal_.SetRetainBytes(std::stoull(value) * config::defaults::kBytesPerMB);
     }
   }
 }
@@ -807,7 +799,7 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   }
 
   // Rate limit check
-  if (rate_limiter_ && !conn_ctx.client_ip.empty() && conn_ctx.client_ip != kUnixPeer) {
+  if (rate_limiter_ && IsIpPeer(conn_ctx.client_ip)) {
     if (!rate_limiter_->Allow(conn_ctx.client_ip)) {
       return dispatcher_->Refuse(request, "Rate limit exceeded");
     }

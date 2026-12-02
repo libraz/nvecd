@@ -525,7 +525,7 @@ void IngestCorpus(vectors::VectorStore& store, similarity::SimilarityEngine& eng
     ASSERT_TRUE(store.SetVector(id, row).has_value());
     const auto compact_index = store.GetCompactIndex(id);
     ASSERT_TRUE(compact_index.has_value());
-    engine.NotifyVectorAdded(compact_index.value(), row.data());
+    engine.NotifyVectorAdded(compact_index.value());
   }
 }
 

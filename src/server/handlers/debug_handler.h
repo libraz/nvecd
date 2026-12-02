@@ -1,9 +1,6 @@
 /**
  * @file debug_handler.h
  * @brief DEBUG command handler
- *
- * Reference: ../mygram-db/src/server/handlers/debug_handler.h
- * Reusability: 100% (identical logic)
  */
 
 #pragma once

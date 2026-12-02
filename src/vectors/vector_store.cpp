@@ -18,6 +18,17 @@
 
 namespace nvecd::vectors {
 
+namespace {
+
+/// Logs a rejected vector write and wraps the error for return.
+utils::Unexpected<utils::Error> FailVectorStore(const char* op, const std::string& vector_id, size_t size,
+                                                const utils::Error& error) {
+  utils::LogVectorStoreError(op, vector_id, static_cast<int>(size), error.message());
+  return utils::MakeUnexpected(error);
+}
+
+}  // namespace
+
 VectorStore::VectorStore(config::VectorsConfig config) : config_(std::move(config)) {}
 
 utils::Expected<void, utils::Error> VectorStore::ValidateVector(const std::string& vector_id,
@@ -34,40 +45,34 @@ utils::Expected<float, utils::Error> VectorStore::ValidateVectorAndGetNorm(const
   // Ids are written unescaped into line-framed responses, so every surface that
   // stores one shares the event layer's identifier rules.
   if (auto id_check = events::ValidateIdentifier("ID", vector_id); !id_check) {
-    auto error = utils::MakeError(utils::ErrorCode::kInvalidArgument, id_check.error().message());
-    utils::LogVectorStoreError("set_vector", vector_id, static_cast<int>(vec.size()), error.message());
-    return utils::MakeUnexpected(error);
+    return FailVectorStore("set_vector", vector_id, vec.size(),
+                           utils::MakeError(utils::ErrorCode::kInvalidArgument, id_check.error().message()));
   }
 
   if (vec.empty()) {
-    auto error = utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector cannot be empty");
-    utils::LogVectorStoreError("set_vector", vector_id, static_cast<int>(vec.size()), error.message());
-    return utils::MakeUnexpected(error);
+    return FailVectorStore("set_vector", vector_id, vec.size(),
+                           utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector cannot be empty"));
   }
   if (vec.size() > kMaxDimension) {
-    auto error = utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
-                                  "Vector dimension exceeds maximum of " + std::to_string(kMaxDimension));
-    utils::LogVectorStoreError("set_vector", vector_id, static_cast<int>(vec.size()), error.message());
-    return utils::MakeUnexpected(error);
+    return FailVectorStore("set_vector", vector_id, vec.size(),
+                           utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
+                                            "Vector dimension exceeds maximum of " + std::to_string(kMaxDimension)));
   }
   if (!std::all_of(vec.begin(), vec.end(), [](float component) { return std::isfinite(component); })) {
-    auto error = utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector components must be finite");
-    utils::LogVectorStoreError("validate_vector", vector_id, static_cast<int>(vec.size()), error.message());
-    return utils::MakeUnexpected(error);
+    return FailVectorStore("validate_vector", vector_id, vec.size(),
+                           utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector components must be finite"));
   }
   const float norm = simd::GetOptimalImpl().l2_norm(vec.data(), vec.size());
   if (!std::isfinite(norm)) {
-    auto error = utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector norm must be finite");
-    utils::LogVectorStoreError("validate_vector", vector_id, static_cast<int>(vec.size()), error.message());
-    return utils::MakeUnexpected(error);
+    return FailVectorStore("validate_vector", vector_id, vec.size(),
+                           utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector norm must be finite"));
   }
   const size_t current_dim = dimension_.load(std::memory_order_acquire);
   if (current_dim > 0 && vec.size() != current_dim) {
-    auto error = utils::MakeError(
-        utils::ErrorCode::kVectorDimensionMismatch,
-        "Vector dimension mismatch: expected " + std::to_string(current_dim) + ", got " + std::to_string(vec.size()));
-    utils::LogVectorStoreError("validate_vector", vector_id, static_cast<int>(vec.size()), error.message());
-    return utils::MakeUnexpected(error);
+    return FailVectorStore("validate_vector", vector_id, vec.size(),
+                           utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
+                                            "Vector dimension mismatch: expected " + std::to_string(current_dim) +
+                                                ", got " + std::to_string(vec.size())));
   }
   return norm;
 }
@@ -85,9 +90,8 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
   float data_norm = input_norm;
   if (normalize) {
     if (input_norm < kNormEpsilon) {
-      auto error = utils::MakeError(utils::ErrorCode::kInvalidArgument, "Cannot normalize zero vector");
-      utils::LogVectorStoreError("set_vector", vector_id, static_cast<int>(vec.size()), error.message());
-      return utils::MakeUnexpected(error);
+      return FailVectorStore("set_vector", vector_id, vec.size(),
+                             utils::MakeError(utils::ErrorCode::kInvalidArgument, "Cannot normalize zero vector"));
     }
 
     normalized_data.resize(vec.size());
@@ -112,11 +116,10 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
 
     // Validate dimension
     if (data.size() != current_dim) {
-      auto error = utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
-                                    "Vector dimension mismatch: expected " + std::to_string(current_dim) + ", got " +
-                                        std::to_string(data.size()));
-      utils::LogVectorStoreError("set_vector", vector_id, static_cast<int>(data.size()), error.message());
-      return utils::MakeUnexpected(error);
+      return FailVectorStore("set_vector", vector_id, data.size(),
+                             utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
+                                              "Vector dimension mismatch: expected " + std::to_string(current_dim) +
+                                                  ", got " + std::to_string(data.size())));
     }
 
     auto it = id_to_idx_.find(vector_id);

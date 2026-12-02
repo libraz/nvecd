@@ -19,6 +19,20 @@
 
 namespace nvecd::server::replication {
 
+/// Role names as INFO, REPLICATION STATUS and /health report them.
+constexpr const char* kRolePrimary = "primary";
+constexpr const char* kRoleReplica = "replica";
+
+/// Handover states as the status surfaces report them.
+constexpr const char* kHandoverNone = "none";
+constexpr const char* kHandoverInProgress = "in-progress";
+constexpr const char* kHandoverUnresolved = "unresolved";
+
+/// "host:port" as status and log lines spell a peer.
+inline std::string Endpoint(const std::string& host, uint16_t port) {
+  return host + ":" + std::to_string(port);
+}
+
 /// Why a role-changing operation failed.
 enum class ControlError : uint8_t {
   kNone,

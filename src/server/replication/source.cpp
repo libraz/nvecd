@@ -625,7 +625,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
     if (!started) {
       if (started.error().code() != utils::ErrorCode::kSnapshotAlreadyInProgress) {
         // The session ends as a lost link; the replica's backoff retries.
-        return LinkLost("Fresh snapshot could not be started: " + started.error().message()).message();
+        return "Fresh snapshot could not be started: " + started.error().message();
       }
       // Another snapshot session holds admission; its result may be base enough.
       if (!WaitSnapshotIdle(session)) {

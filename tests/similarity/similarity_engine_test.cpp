@@ -458,7 +458,7 @@ class SimilarityEngineAnnSyncTest : public ::testing::Test {
     ASSERT_TRUE(vector_store_->SetVector(id, vec).has_value());
     const auto compact_index = vector_store_->GetCompactIndex(id);
     ASSERT_TRUE(compact_index.has_value());
-    engine_->NotifyVectorAdded(*compact_index, vec.data());
+    engine_->NotifyVectorAdded(*compact_index);
   }
 
   void Remove(const std::string& id) {
@@ -811,7 +811,7 @@ class IvfIngestHarness {
       EXPECT_TRUE(vector_store_->SetVector(id, row).has_value());
       const auto compact_index = vector_store_->GetCompactIndex(id);
       EXPECT_TRUE(compact_index.has_value());
-      engine_->NotifyVectorAdded(compact_index.value(), row.data());
+      engine_->NotifyVectorAdded(compact_index.value());
       if (engine_->IsIvfTrained()) {
         peak_unsealed = std::max(peak_unsealed, engine_->GetIvfUnsealedCount());
       }

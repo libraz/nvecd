@@ -92,11 +92,13 @@ void ClearTier(std::vector<size_t>& indices, std::vector<float>& vectors, std::v
 }  // namespace
 
 IvfMetric IvfMetricFromString(const std::string& metric) {
-  if (metric == "dot") {
-    return IvfMetric::kDot;
-  }
-  if (metric == "l2") {
-    return IvfMetric::kL2;
+  switch (MetricFromString(metric)) {
+    case DistanceMetric::kDot:
+      return IvfMetric::kDot;
+    case DistanceMetric::kL2:
+      return IvfMetric::kL2;
+    case DistanceMetric::kCosine:
+      break;
   }
   return IvfMetric::kCosine;
 }

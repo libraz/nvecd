@@ -1,9 +1,6 @@
 /**
  * @file dump_handler.cpp
  * @brief DUMP command handler implementations
- *
- * Reference: ../mygram-db/src/server/handlers/dump_handler.cpp
- * Reusability: 90% (removed MySQL SYNC check)
  */
 
 #include "server/handlers/dump_handler.h"
@@ -63,10 +60,7 @@ std::string WithIntegrity(std::string message, const std::string& integrity_mess
 /// Swap @p staged into the live stores with writes and searches drained.
 void PublishDrained(HandlerContext& ctx, SnapshotCoordinator::Load& load, StagedStores& staged) {
   auto publication = load.Publish();
-  std::unique_lock<std::mutex> write_serialization_guard;
-  if (ctx.write_serialization_gate != nullptr) {
-    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
-  }
+  const auto write_serialization_guard = ctx.LockWriteGate();
   staged.Publish(ctx, /*rebuild_ann=*/true);
 }
 }  // namespace
@@ -176,10 +170,7 @@ utils::Expected<void, utils::Error> StartForkSnapshot(HandlerContext& ctx, const
   if (!session) {
     return utils::MakeUnexpected(session.error());
   }
-  std::unique_lock<std::mutex> write_serialization_guard;
-  if (ctx.write_serialization_gate != nullptr) {
-    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
-  }
+  const auto write_serialization_guard = ctx.LockWriteGate();
 
   return ctx.fork_snapshot_writer->StartBackgroundSave(resolved_path, *ctx.config, *ctx.event_store, *ctx.co_index,
                                                        *ctx.vector_store, ctx.metadata_store);
@@ -329,10 +320,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
   // Drain all mutations and similarity queries only for the short publication
   // phase. New requests observe loading=true and fail promptly.
   auto publication = load->Publish();
-  std::unique_lock<std::mutex> write_serialization_guard;
-  if (ctx.write_serialization_gate != nullptr) {
-    write_serialization_guard = std::unique_lock(*ctx.write_serialization_gate);
-  }
+  const auto write_serialization_guard = ctx.LockWriteGate();
 
   staged.Publish(ctx, /*rebuild_ann=*/true);
 
@@ -341,7 +329,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     // reopen the server on a state whose recovery base is uncertain. Latch the
     // fail-stop and keep loading set until an operator restarts after fixing
     // storage.
-    ctx.durability_failed.store(true, std::memory_order_release);
+    ctx.LatchDurabilityFailure();
     load->KeepLoading();
     utils::LogStorageError("dump_load_fail_stop", resolved_path, error.message());
     return utils::MakeUnexpected(error);
@@ -384,7 +372,7 @@ utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
   const auto persist = [&](const std::function<void(replication::ReplicationState&)>& mutate) {
     auto updated = callbacks.update_state(mutate);
     if (!updated) {
-      ctx.durability_failed.store(true, std::memory_order_release);
+      ctx.LatchDurabilityFailure();
     }
     return updated;
   };

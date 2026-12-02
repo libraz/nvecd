@@ -294,7 +294,7 @@ struct ReplicaLink::Impl {
 
   /// Latch the fail-stop state and end the link.
   SessionEnd FailDurability(const std::string& reason) {
-    ctx->durability_failed.store(true, std::memory_order_release);
+    ctx->LatchDurabilityFailure();
     utils::StructuredLog().Event("replication_link_failed").Field("reason", reason).Error();
     SetState(kLinkStateFailedDurability);
     return SessionEnd::kStop;

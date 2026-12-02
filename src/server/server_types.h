@@ -1,9 +1,6 @@
 /**
  * @file server_types.h
  * @brief Common server type definitions for nvecd
- *
- * Reference: ../mygram-db/src/server/server_types.h
- * Reusability: 60% (removed MySQL/Index/DocumentStore dependencies)
  */
 
 #pragma once
@@ -62,6 +59,11 @@ namespace nvecd::server {
 
 /// client_ip of a Unix-domain-socket peer, which has no IP address.
 inline constexpr std::string_view kUnixPeer = "unix";
+
+/// True when @p client_ip is an address rather than empty or the Unix-socket marker.
+constexpr bool IsIpPeer(std::string_view client_ip) {
+  return !client_ip.empty() && client_ip != kUnixPeer;
+}
 
 // Default constants
 constexpr uint16_t kDefaultPort = 11017;       // nvecd default port
@@ -239,9 +241,6 @@ struct CommandGroupStat {
 /**
  * @brief Thread-safe server statistics tracker
  *
- * Reference: ../mygram-db/src/server/server_stats.h
- * Reusability: 90% (adapted for nvecd command types)
- *
  * Uses std::atomic for thread-safe counter updates without locks.
  */
 struct ServerStats {
@@ -280,7 +279,6 @@ struct ServerStats {
 
   /**
    * @brief Get uptime in seconds
-   * Reference: ../mygram-db/src/server/server_stats.cpp:GetUptimeSeconds
    */
   uint64_t GetUptimeSeconds() const {
     return static_cast<uint64_t>(
@@ -427,6 +425,15 @@ struct HandlerContext {
   /// admitted, and never cleared until restart. Kept apart from read_only so a
   /// snapshot releasing its own flag cannot reopen writes.
   std::atomic<bool> durability_failed{false};
+
+  /// Latch the fail-stop state; writes stay refused until restart.
+  void LatchDurabilityFailure() { durability_failed.store(true, std::memory_order_release); }
+
+  /// Hold the write serialization gate, when one is wired.
+  std::unique_lock<std::mutex> LockWriteGate() {
+    return write_serialization_gate != nullptr ? std::unique_lock(*write_serialization_gate)
+                                               : std::unique_lock<std::mutex>();
+  }
 
   /// Admission and exclusion for every snapshot session; the only writer of
   /// loading and read_only.

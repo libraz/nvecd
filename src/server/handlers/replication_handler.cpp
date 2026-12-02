@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "server/http_body_parser.h"
+#include "server/http_status.h"
 
 namespace nvecd::server::handlers {
 
@@ -20,12 +21,7 @@ namespace {
 using json = nlohmann::json;
 using replication::ControlError;
 using replication::ControlResult;
-
-constexpr int kHttpOk = 200;
-constexpr int kHttpBadRequest = 400;
-constexpr int kHttpConflict = 409;
-constexpr int kHttpBadGateway = 502;
-constexpr int kHttpGatewayTimeout = 504;
+using replication::Endpoint;
 
 constexpr char kPrintableAsciiFirst = 0x21;
 constexpr char kPrintableAsciiLast = 0x7E;
@@ -76,10 +72,6 @@ ControlResult NotEnabled() {
 
 utils::Error ControlFailure(const ControlResult& result) {
   return utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, ControlErrorMessage(result));
-}
-
-std::string Endpoint(const std::string& host, uint16_t port) {
-  return host + ":" + std::to_string(port);
 }
 
 ReplicationHttpReply HttpError(int status, const std::string& message) {

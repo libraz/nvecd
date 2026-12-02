@@ -1,9 +1,6 @@
 /**
  * @file info_handler.h
  * @brief INFO command handler
- *
- * Reference: ../mygram-db/src/server/handlers/info_handler.h
- * Reusability: 90% (same INFO format, different stats)
  */
 
 #pragma once

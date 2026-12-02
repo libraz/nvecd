@@ -3,7 +3,7 @@
  * @brief Metadata filter conditions for attribute-based search filtering
  *
  * Provides FilterCondition and MetadataFilter for post-filter and
- * pre-filter operations on metadata. Phase 1 supports AND-only logic.
+ * pre-filter operations on metadata. Conditions combine with AND only.
  */
 
 #pragma once

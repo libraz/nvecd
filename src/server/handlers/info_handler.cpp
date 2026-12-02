@@ -11,10 +11,12 @@
 
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
+#include "config/config.h"
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/handlers/replication_handler.h"
+#include "server/replication/replica_link.h"
 #include "similarity/similarity_engine.h"
 #include "storage/snapshot_fork.h"
 #include "storage/wal.h"
@@ -26,16 +28,14 @@
 namespace nvecd::server::handlers {
 
 namespace {
-constexpr uint64_t kBytesPerMegabyte = 1024ULL * 1024ULL;
-
 /// memory.limit_mb as SET last left it, in bytes.
 uint64_t MemoryLimitBytes(const HandlerContext& ctx) {
   if (ctx.variable_manager != nullptr) {
     if (auto value = ctx.variable_manager->GetVariable("memory.limit_mb")) {
-      return std::stoull(*value) * kBytesPerMegabyte;
+      return std::stoull(*value) * config::defaults::kBytesPerMB;
     }
   }
-  return ctx.config != nullptr ? ctx.config->memory.limit_mb * kBytesPerMegabyte : 0;
+  return ctx.config != nullptr ? ctx.config->memory.limit_mb * config::defaults::kBytesPerMB : 0;
 }
 }  // namespace
 
@@ -106,13 +106,13 @@ replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx
     return ctx.replication->GetStatus();
   }
   replication::ReplicationStatus status;
-  status.role = "primary";
+  status.role = replication::kRolePrimary;
   if (ctx.wal != nullptr) {
     status.wal_sequence = ctx.wal->CurrentSequence();
     status.wal_durable_sequence = ctx.wal->DurableSequence();
   }
-  status.replication_link_state = "none";
-  status.replication_handover_state = "none";
+  status.replication_link_state = replication::kLinkStateNone;
+  status.replication_handover_state = replication::kHandoverNone;
   status.replication_records_skipped = ctx.stats.replication_records_skipped.load(std::memory_order_relaxed);
   return status;
 }
@@ -163,13 +163,13 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
   oss << "\n";
 
   // Memory section
-  const uint64_t used_memory_bytes = VectorMatrixBytes(ctx);
-  double used_memory_mb = static_cast<double>(used_memory_bytes) / (1024.0 * 1024.0);
+  const auto memory = GatherMemoryFigures(ctx);
+  const uint64_t used_memory_bytes = memory.vector_matrix_bytes;
+  double used_memory_mb = static_cast<double>(used_memory_bytes) / config::defaults::kBytesPerMBDouble;
   oss << "# Memory\n";
   oss << "used_memory_bytes: " << used_memory_bytes << "\n";
   oss << "used_memory_human: " << std::fixed << std::setprecision(2) << used_memory_mb << " MB\n";
   oss << "memory_health: " << utils::MemoryHealthStatusToString(utils::GetMemoryHealthStatus()) << "\n";
-  const auto memory = GatherMemoryFigures(ctx);
   oss << "ann_index_bytes: " << memory.ann_index_bytes << "\n";
   oss << "ann_stash_bytes: " << memory.ann_stash_bytes << "\n";
   oss << "memory_limit_bytes: " << memory.memory_limit_bytes << "\n";
@@ -179,32 +179,26 @@ utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx)
   oss << "\n";
   oss << "# Cache\n";
   const auto* info_cache_ptr = ReportedCache(ctx);
-  if (info_cache_ptr != nullptr) {
-    auto cache_stats = info_cache_ptr->GetStatistics();
-    oss << "cache_entries: " << cache_stats.current_entries << "\n";
-    oss << "cache_hits: " << cache_stats.cache_hits << "\n";
-    oss << "cache_misses: " << cache_stats.cache_misses << "\n";
-    oss << "cache_hit_rate: " << std::fixed << std::setprecision(4) << cache_stats.HitRate() << "\n";
-  } else {
-    oss << "cache_entries: 0\n";
-    oss << "cache_hits: 0\n";
-    oss << "cache_misses: 0\n";
-    oss << "cache_hit_rate: 0.0000\n";
-  }
+  const auto cache_stats =
+      info_cache_ptr != nullptr ? info_cache_ptr->GetStatistics() : cache::CacheStatisticsSnapshot{};
+  oss << "cache_entries: " << cache_stats.current_entries << "\n";
+  oss << "cache_hits: " << cache_stats.cache_hits << "\n";
+  oss << "cache_misses: " << cache_stats.cache_misses << "\n";
+  oss << "cache_hit_rate: " << std::fixed << std::setprecision(4) << cache_stats.HitRate() << "\n";
   oss << "\n";
 
   // Data section
   oss << "# Data\n";
   uint64_t id_count = ctx.co_index != nullptr ? ctx.co_index->GetItemCount() : 0;
-  uint64_t ctx_count = ctx.event_store != nullptr ? ctx.event_store->GetContextCount() : 0;
+  const auto event_stats =
+      ctx.event_store != nullptr ? ctx.event_store->GetStatistics() : events::EventStoreStatistics{};
+  uint64_t ctx_count = event_stats.active_contexts;
   uint64_t vector_count = ctx.vector_store != nullptr ? ctx.vector_store->GetVectorCount() : 0;
-  uint64_t event_count = ctx.event_store != nullptr ? ctx.event_store->GetTotalEventCount() : 0;
+  uint64_t event_count = event_stats.total_events;
   oss << "id_count: " << id_count << "\n";
   oss << "ctx_count: " << ctx_count << "\n";
   oss << "vector_count: " << vector_count << "\n";
   oss << "event_count: " << event_count << "\n";
-  const auto event_stats =
-      ctx.event_store != nullptr ? ctx.event_store->GetStatistics() : events::EventStoreStatistics{};
   oss << "deleted_items: " << event_stats.deleted_items << "\n";
   oss << "deleted_item_events_dropped: " << event_stats.deleted_item_events_dropped << "\n";
   oss << "\n";

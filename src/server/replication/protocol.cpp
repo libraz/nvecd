@@ -12,7 +12,7 @@ namespace {
 
 /// Longest node_version, password and REFUSE detail the length prefixes can carry.
 constexpr size_t kMaxNodeVersionBytes = 0xFF;
-constexpr size_t kMaxPasswordBytes = 0xFFFF;
+constexpr size_t kMaxPasswordFieldBytes = 0xFFFF;
 constexpr size_t kMaxDetailBytes = 0xFFFF;
 
 void PutLineage(std::vector<uint8_t>& out, const std::vector<LineageEntry>& lineage) {
@@ -114,7 +114,7 @@ utils::Expected<void, utils::Error> VerifyPayload(const FrameHeader& header, con
 
 std::vector<uint8_t> EncodeFrame(const HelloFields& f) {
   assert(f.node_version.size() <= kMaxNodeVersionBytes);
-  assert(f.password.size() <= kMaxPasswordBytes);
+  assert(f.password.size() <= kMaxPasswordFieldBytes);
   std::vector<uint8_t> p;
   PutU16(p, f.proto);
   PutId(p, f.run_id);

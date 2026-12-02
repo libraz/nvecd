@@ -1,9 +1,6 @@
 /**
  * @file variable_handler.h
  * @brief Handler for SET/GET/SHOW VARIABLES commands
- *
- * Reference: ../mygram-db/src/server/handlers/variable_handler.h
- * Reusability: 80% (namespace changes, nvecd-specific variables)
  */
 
 #pragma once

@@ -139,7 +139,7 @@ void RunStress(const std::string& index_type, bool exercise_dispatcher_path, int
       if (exercise_dispatcher_path) {
         auto idx = vector_store.GetCompactIndex("item" + std::to_string(i));
         if (idx.has_value()) {
-          engine.NotifyVectorAdded(idx.value(), vec.data());
+          engine.NotifyVectorAdded(idx.value());
         }
       }
     }
@@ -176,7 +176,7 @@ void RunStress(const std::string& index_type, bool exercise_dispatcher_path, int
           if (vector_store.SetVector(id, vec).has_value() && exercise_dispatcher_path) {
             auto idx = vector_store.GetCompactIndex(id);
             if (idx.has_value()) {
-              engine.NotifyVectorAdded(idx.value(), vec.data());
+              engine.NotifyVectorAdded(idx.value());
             }
           }
         }
@@ -291,7 +291,7 @@ void RunDimensionMismatchRace(const std::string& index_type, int cycles) {
         if (vector_store.SetVector(id, vec).has_value()) {
           auto idx = vector_store.GetCompactIndex(id);
           if (idx.has_value()) {
-            engine.NotifyVectorAdded(idx.value(), vec.data());
+            engine.NotifyVectorAdded(idx.value());
           }
         }
       }
