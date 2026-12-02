@@ -275,7 +275,7 @@ OK CTXDEL
 
 応答は、サーバーがそのコンテキストを知っていたかどうかに関係なく同じです。未知のコンテキストは WAL に書かれないので、`CTXDEL` を繰り返しても何も起きません。既知のコンテキストは適用の前に WAL に記録され、そのコンテキストが持っていたアイテムのキャッシュ済みの結果は無効になります。`CTXDEL` は書き込みコマンドで、書き込み権限が必要です。`lock` モードの保存がストアを掴んでいる間は拒否されます。
 
-引かれるのは、コンテキストの状態表がまだ保持している分です。`events.ctx_buffer_size` や `events.max_contexts` で捨てられた状態、`events.max_neighbors_per_item` や `events.min_support` で刈られたペア、負のシグナル、古い形式のスナップショットから読み込んだ値は、正確には取り消せません。該当するものは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に挙げています。コストはコンテキストの状態数の 2 乗で増え、状態が 100 件なら約 5,000 ペア、上限の 10,000 件なら約 5,000 万ペアです。実行中はほかの書き込みが待たされます。HTTP の形は `DELETE /context` です。
+引かれるのは、コンテキストの状態表がまだ保持している分です。`events.ctx_buffer_size` や `events.max_contexts` で捨てられた状態、`events.max_neighbors_per_item` や `events.min_support` で刈られたペア、負のシグナル、古い形式のスナップショットから読み込んだ値は、正確には取り消せません。該当するものは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に挙げています。コストはコンテキストの状態数の 2 乗で増え、状態が 100 件なら約 5,000 ペア、上限の 10,000 件なら約 5,000 万ペアです。実行中はほかの書き込みが待たされます。HTTP の形は `POST /ctxdel` です。
 
 ## 読み取りコマンド
 
@@ -297,7 +297,7 @@ END
 
 識別子に空白や改行は含められないので、行が `END` の行と衝突することはありません。
 
-読み取りは何も変えません。並び順は動かず、WAL には書かれず、クエリキャッシュを通らず、イベントとしても数えられません。コマンドグループは `ctxget` で、`INFO` と `/metrics` が報告します。スナップショットの読み込みの反映中は、検索コマンドと同じく `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の形は `GET /context` です。
+読み取りは何も変えません。並び順は動かず、WAL には書かれず、クエリキャッシュを通らず、イベントとしても数えられません。コマンドグループは `ctxget` で、`INFO` と `/metrics` が報告します。スナップショットの読み込みの反映中は、検索コマンドと同じく `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の形は `GET /ctxget` です。
 
 件数を見れば、コンテキストが満杯かどうかが分かります。`events.ctx_buffer_size` 件の状態を持つコンテキストは、新しいアイテムのイベントごとに状態を 1 件押し出します。
 

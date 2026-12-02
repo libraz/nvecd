@@ -376,7 +376,9 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {
-  return {kHttpOk, ReplicationStatusJson(GatherReplicationStatus(ctx))};
+  json response = OkResponse();
+  response.update(ReplicationStatusJson(GatherReplicationStatus(ctx)));
+  return {kHttpOk, response};
 }
 
 ReplicationHttpReply HandleReplicationFollowHttp(HandlerContext& ctx, const std::string& body) {

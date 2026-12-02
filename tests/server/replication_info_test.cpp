@@ -302,7 +302,10 @@ TEST_F(ReplicationControlShape, StandaloneHttpStatusEqualsInfoReplication) {
   // GET /info puts ReplicationStatusJson(GatherReplicationStatus(ctx)) under "replication"; http_info_parity_test
   // compares that member with INFO on a running HttpServer.
   const auto http = HandleReplicationStatusHttp(ctx_);
-  EXPECT_EQ(http.body, ReplicationStatusJson(GatherReplicationStatus(ctx_)));
+  EXPECT_EQ(http.body["status"], "ok");
+  json without_envelope = http.body;
+  without_envelope.erase("status");
+  EXPECT_EQ(without_envelope, ReplicationStatusJson(GatherReplicationStatus(ctx_)));
   EXPECT_EQ(http.body["replication_records_skipped"], 4);
 }
 

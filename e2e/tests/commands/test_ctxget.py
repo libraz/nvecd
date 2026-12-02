@@ -1,4 +1,4 @@
-"""Tests for CTXGET and GET /context, which list the states a context currently holds.
+"""Tests for CTXGET and GET /ctxget, which list the states a context currently holds.
 
 The suite shares one server, so every context and item is minted inside the test
 that uses it. Rows come oldest first: the head is the next state to be evicted.
@@ -128,7 +128,7 @@ class TestCtxgetHttp:
 
     def test_body_shape_and_cache_header(self, nvecd_http, scene):
         status, headers, payload = nvecd_http.request_with_headers(
-            "GET", "/context?ctx=" + scene["ctx"]
+            "GET", "/ctxget?ctx=" + scene["ctx"]
         )
         assert status == 200
         assert headers["cache-control"] == "no-store"
@@ -151,84 +151,66 @@ class TestCtxgetHttp:
     @pytest.mark.parametrize(
         ("query", "message"),
         [
-            ("", "Missing field: ctx"),
+            ("", "Missing query parameter: ctx"),
+            ("ctx=", "Missing query parameter: ctx"),
             ("other=1", "Unknown field: other"),
+            ("ctx=a&other=1&more=2", "Unknown field: other"),
             ("ctx=a&ctx=a", "Field given more than once: ctx"),
             ("ctx=a&ctx=b", "Field given more than once: ctx"),
             ("ctx=%zz", "Invalid percent-encoding in query string"),
-            ("ctx=a&trace=50%", "Invalid percent-encoding in query string"),
-            ("trace=50%", "Invalid percent-encoding in query string"),
+            ("ctx=a&trace=50%", "Unknown field: trace"),
+            ("%zz=1", "Invalid percent-encoding in query string"),
         ],
     )
     def test_malformed_query_is_400(self, nvecd_http, query, message):
-        status, payload = nvecd_http.get("/context" + (f"?{query}" if query else ""))
+        status, payload = nvecd_http.get("/ctxget" + (f"?{query}" if query else ""))
         assert (status, payload) == (400, {"error": message, "code": "SYNTAX"})
 
     def test_a_malformed_context_id_is_400(self, nvecd_http):
-        status, payload = nvecd_http.get("/context?ctx=has%20space")
+        status, payload = nvecd_http.get("/ctxget?ctx=has%20space")
         assert status == 400
         assert "error" in payload
         assert payload["code"] == "ARG"
 
 
 @pytest.mark.commands
-class TestQueryStringDelete:
-    def test_context_is_deleted_by_query(self, nvecd, nvecd_http, scene):
-        status, payload = nvecd_http.delete_by_query("/context", f"ctx={scene['ctx']}")
-        assert (status, payload) == (200, {"status": "ok"})
-        assert tcp_states(nvecd.ctxget(scene["ctx"])) == []
-
-    def test_item_is_deleted_by_query(self, nvecd, nvecd_http, scene):
+class TestDeleteRoutesOverHttp:
+    def test_item_is_deleted(self, nvecd, nvecd_http, scene):
         a = scene["items"]["a"]
-        status, payload = nvecd_http.delete_by_query("/item", f"id={a}")
-        assert (status, payload) == (200, {"status": "ok"})
+        assert nvecd_http.post("/itemdel", {"id": a}) == (200, {"status": "ok"})
         assert a not in [item for item, _, _ in tcp_states(nvecd.ctxget(scene["ctx"]))]
 
-    def test_vecset_is_deleted_by_query(self, nvecd, nvecd_http, new_item):
+    def test_vector_is_deleted(self, nvecd, nvecd_http, new_item):
         item = new_item("ctxget_vec")
         assert nvecd.vecset(item, [1.0, 0.0, 0.0]) == "OK VECSET"
-        status, payload = nvecd_http.delete_by_query("/vecset", f"id={item}")
-        assert (status, payload) == (200, {"status": "ok"})
+        assert nvecd_http.post("/vecdel", {"id": item}) == (200, {"status": "ok"})
         assert nvecd.tcp_command(f"VECDEL {item}") == "OK VECDEL"
 
-    def test_body_is_still_accepted_when_the_query_has_no_field(self, nvecd, nvecd_http, scene):
-        status, payload = nvecd_http.request(
-            "DELETE", "/context?trace=1", {"ctx": scene["ctx"]}
-        )
-        assert (status, payload) == (200, {"status": "ok"})
-        assert tcp_states(nvecd.ctxget(scene["ctx"])) == []
-
-    def test_query_and_body_together_are_400(self, nvecd_http, scene):
-        status, payload = nvecd_http.request(
-            "DELETE", f"/context?ctx={scene['ctx']}", {"ctx": scene["ctx"]}
-        )
-        assert (status, payload) == (
-            400,
-            {
-                "error": "Give ctx in the query string or in the body, not both",
-                "code": "SYNTAX",
-            },
-        )
-
     @pytest.mark.parametrize(
-        ("path", "query", "message"),
+        ("path", "query", "body"),
         [
-            ("/context", "ctx=a&other=1", "Unknown field: other"),
-            ("/context", "ctx=a&ctx=a", "Field given more than once: ctx"),
-            ("/item", "id=a&id=b", "Field given more than once: id"),
-            ("/vecset", "id=a&other=1", "Unknown field: other"),
-            ("/context", "ctx=a&trace=50%", "Invalid percent-encoding in query string"),
+            ("/ctxdel", "ctx=a", {"ctx": "a"}),
+            ("/itemdel", "id=a&id=b", {"id": "a"}),
+            ("/vecdel", "trace=1&id=a", {"id": "a"}),
         ],
     )
-    def test_malformed_query_is_400(self, nvecd_http, path, query, message):
-        status, payload = nvecd_http.delete_by_query(path, query)
-        assert (status, payload) == (400, {"error": message, "code": "SYNTAX"})
+    def test_a_query_string_is_refused(self, nvecd_http, path, query, body):
+        first_key = query.split("&")[0].split("=")[0]
+        status, payload = nvecd_http.post(f"{path}?{query}", body)
+        expected = {"error": f"Unknown field: {first_key}", "code": "SYNTAX"}
+        assert (status, payload) == (400, expected)
 
-    def test_requires_credentials(self, nvecd_http, scene):
-        status, payload = nvecd_http.delete_by_query(
-            "/context", f"ctx={scene['ctx']}", authenticated=False
-        )
-        assert (status, payload) == (
-            401,
-            {"error": "Authentication required", "code": "NOAUTH"},
-        )
+    @pytest.mark.parametrize(
+        ("method", "path", "expected"),
+        [
+            ("DELETE", "/context", (404, "NOTFOUND", None)),
+            ("GET", "/context", (404, "NOTFOUND", None)),
+            ("DELETE", "/item", (404, "NOTFOUND", None)),
+            ("DELETE", "/vecset", (405, "SYNTAX", "POST")),
+        ],
+    )
+    def test_former_routes_are_gone(self, nvecd_http, method, path, expected):
+        body = {"id": "a", "ctx": "a"}
+        status, headers, payload = nvecd_http.request_with_headers(method, path, body)
+        assert (status, payload["code"], headers.get("allow")) == expected, payload
+        assert set(payload) == {"error", "code"}

@@ -302,7 +302,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   ASSERT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "4");
 
   EXPECT_EQ(tcp.SendCommand("CTXDEL gone_tcp"), "OK CTXDEL\r\n");
-  auto removed = http.Delete("/context", R"({"ctx":"gone_http"})", "application/json");
+  auto removed = http.Post("/ctxdel", R"({"ctx":"gone_http"})", "application/json");
   ASSERT_TRUE(removed);
   ASSERT_EQ(removed->status, 200) << removed->body;
   EXPECT_EQ(nlohmann::json::parse(removed->body), nlohmann::json({{"status", "ok"}}));
@@ -319,7 +319,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
 
   // Removing a context that does not exist succeeds on both surfaces and changes nothing.
   EXPECT_EQ(tcp.SendCommand("CTXDEL gone_tcp"), "OK CTXDEL\r\n");
-  auto repeated = http.Delete("/context", R"({"ctx":"gone_http"})", "application/json");
+  auto repeated = http.Post("/ctxdel", R"({"ctx":"gone_http"})", "application/json");
   ASSERT_TRUE(repeated);
   EXPECT_EQ(repeated->status, 200);
   EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "2");
@@ -327,7 +327,7 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   // The same context id rule refuses the request on both surfaces.
   const std::string tcp_error = tcp.SendCommand("CTXDEL bad\x01id");
   ASSERT_EQ(tcp_error.rfind("ERROR ", 0), 0U) << tcp_error;
-  auto refused = http.Delete("/context", nlohmann::json({{"ctx", "bad\x01id"}}).dump(), "application/json");
+  auto refused = http.Post("/ctxdel", nlohmann::json({{"ctx", "bad\x01id"}}).dump(), "application/json");
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->status, 400);
   const auto refused_body = nlohmann::json::parse(refused->body);
@@ -359,7 +359,7 @@ TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
   const std::string block = tcp.SendCommand("CTXGET u");
   ASSERT_EQ(block, "OK CTXGET 3\r\nb 100 1001\r\nc 0 1002\r\na 50 1003\r\nEND\r\n");
 
-  auto read = http.Get("/context?ctx=u");
+  auto read = http.Get("/ctxget?ctx=u");
   ASSERT_TRUE(read);
   ASSERT_EQ(read->status, 200) << read->body;
   EXPECT_EQ(read->get_header_value("Cache-Control"), "no-store");
@@ -376,7 +376,7 @@ TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
 
   // An unknown context is an empty success on both surfaces.
   EXPECT_EQ(tcp.SendCommand("CTXGET nobody"), "OK CTXGET 0\r\nEND\r\n");
-  auto unknown = http.Get("/context?ctx=nobody");
+  auto unknown = http.Get("/ctxget?ctx=nobody");
   ASSERT_TRUE(unknown);
   ASSERT_EQ(unknown->status, 200) << unknown->body;
   EXPECT_EQ(nlohmann::json::parse(unknown->body),
@@ -385,7 +385,7 @@ TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
   // The same context id rule refuses the request on both surfaces.
   const std::string tcp_error = tcp.SendCommand("CTXGET bad\x01id");
   ASSERT_EQ(tcp_error.rfind("ERROR ", 0), 0U) << tcp_error;
-  auto refused = http.Get("/context?ctx=bad%01id");
+  auto refused = http.Get("/ctxget?ctx=bad%01id");
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->status, 400);
   const auto refused_body = nlohmann::json::parse(refused->body);
@@ -757,7 +757,7 @@ TEST_F(VocabularyE2E, VecdelOfAnUnknownIdSucceedsOnBothSurfaces) {
   Seed({"VECSET kept 1.0 0.0 0.0"});
 
   EXPECT_EQ(tcp_->SendCommand("VECDEL ghost"), "OK VECDEL\r\n");
-  auto removed = http_->Delete("/vecset?id=ghost");
+  auto removed = http_->Post("/vecdel", R"({"id":"ghost"})", "application/json");
   ASSERT_TRUE(removed);
   ASSERT_EQ(removed->status, 200) << removed->body;
   EXPECT_EQ(json::parse(removed->body), json({{"status", "ok"}}));

@@ -275,7 +275,7 @@ OK CTXDEL
 
 The reply is the same whether or not the server knew the context, and an unknown context is not written to the WAL, so a repeated `CTXDEL` does nothing. A known one is logged to the WAL before it is applied, and the cached results of every item it held are invalidated. `CTXDEL` is a write command: it needs the write privilege and is refused while a lock-mode save holds the stores.
 
-What is subtracted is what the context's state table still holds. A state that `events.ctx_buffer_size` or `events.max_contexts` already dropped, a pair trimmed by `events.max_neighbors_per_item` or `events.min_support`, a negative signal and a value loaded from a snapshot of an older format cannot be taken back exactly; [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) lists them. The cost grows with the square of the number of states in the context, about 5,000 pairs for 100 states and about 50 million at the 10,000 limit, and other writes wait while it runs. The HTTP form is `DELETE /context`.
+What is subtracted is what the context's state table still holds. A state that `events.ctx_buffer_size` or `events.max_contexts` already dropped, a pair trimmed by `events.max_neighbors_per_item` or `events.min_support`, a negative signal and a value loaded from a snapshot of an older format cannot be taken back exactly; [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) lists them. The cost grows with the square of the number of states in the context, about 5,000 pairs for 100 states and about 50 million at the 10,000 limit, and other writes wait while it runs. The HTTP form is `POST /ctxdel`.
 
 ## Read commands
 
@@ -297,7 +297,7 @@ END
 
 The identifiers cannot contain a space or a newline, so a row never collides with the `END` line.
 
-Reading changes nothing: it does not move a state in the order, is not written to the WAL, does not pass through the query cache and is not counted as an event. The command group is `ctxget`, which `INFO` and `/metrics` report. While a snapshot load is publishing, it is refused with `ERROR LOADING Snapshot load in progress`, like the search commands. The HTTP form is `GET /context`.
+Reading changes nothing: it does not move a state in the order, is not written to the WAL, does not pass through the query cache and is not counted as an event. The command group is `ctxget`, which `INFO` and `/metrics` report. While a snapshot load is publishing, it is refused with `ERROR LOADING Snapshot load in progress`, like the search commands. The HTTP form is `GET /ctxget`.
 
 The count tells an application whether a context is full: a context holding `events.ctx_buffer_size` states pushes one out on every event for a new item.
 

@@ -18,9 +18,9 @@ network:
 
 The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address; the server logs the warning `network_acl_empty` once at startup and tags each refused request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_length`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enable` is set, requests are token-bucketed per client address.
 
-All request bodies are JSON. The server does not require a `Content-Type` header, and every JSON response is served as `application/json` except `/metrics`.
+All request bodies are JSON, and a `POST` that carries a body must declare `Content-Type: application/json` (see [Content type](#content-type)). Every JSON response is served as `application/json` except `/metrics`.
 
-A request that times out on the client side may still be applied. The server handles a request once it has read it and does not undo a write because the client gave up or the connection dropped before the reply arrived, so a timeout means the outcome is unknown. `POST /event` with `SET` or `DEL` can be sent again. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`; read the context with `GET /context` before deciding. The same applies to the TCP protocol, described in [protocol.md](./protocol.md).
+A request that times out on the client side may still be applied. The server handles a request once it has read it and does not undo a write because the client gave up or the connection dropped before the reply arrived, so a timeout means the outcome is unknown. `POST /event` with `SET` or `DEL` can be sent again. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`; read the context with `GET /ctxget` before deciding. The same applies to the TCP protocol, described in [protocol.md](./protocol.md).
 
 ## Route table
 
@@ -29,11 +29,11 @@ A request that times out on the client side may still be applied. The server han
 | `POST` | `/event` | `EVENT` | write |
 | `POST` | `/events` | `EVENT`, once per item | write |
 | `POST` | `/vecset` | `VECSET` | write |
-| `DELETE` | `/vecset` | `VECDEL` | write |
+| `POST` | `/vecdel` | `VECDEL` | write |
 | `POST` | `/metaset` | `METASET` | write |
-| `DELETE` | `/item` | `ITEMDEL` | write |
-| `DELETE` | `/context` | `CTXDEL` | write |
-| `GET` | `/context` | `CTXGET` | read |
+| `POST` | `/itemdel` | `ITEMDEL` | write |
+| `POST` | `/ctxdel` | `CTXDEL` | write |
+| `GET` | `/ctxget` | `CTXGET` | read |
 | `POST` | `/sim` | `SIM` | read |
 | `POST` | `/simv` | `SIMV` | read |
 | `POST` | `/rec` | `REC` | read |
@@ -46,15 +46,13 @@ A request that times out on the client side may still be applied. The server han
 | `POST` | `/cache/disable` | `CACHE DISABLE` | write |
 | `POST` | `/dump/save` | `DUMP SAVE` | admin |
 | `POST` | `/dump/load` | `DUMP LOAD` | admin |
-| `POST` | `/dump/verify` | `DUMP VERIFY` | admin |
-| `POST` | `/dump/info` | `DUMP INFO` | admin |
+| `GET` | `/dump/verify` | `DUMP VERIFY` | admin |
+| `GET` | `/dump/info` | `DUMP INFO` | admin |
 | `GET` | `/dump/status` | `DUMP STATUS` | admin |
 | `GET` | `/replication/status` | `REPLICATION STATUS` | read |
 | `POST` | `/replication/follow` | `REPLICATION FOLLOW` | admin |
 | `POST` | `/replication/promote` | `REPLICATION PROMOTE` | admin |
 | `POST` | `/replication/handover` | `REPLICATION HANDOVER` | admin |
-| `POST` | `/debug/on` | `DEBUG ON` | read |
-| `POST` | `/debug/off` | `DEBUG OFF` | read |
 | `GET` | `/health` | — | none |
 | `GET` | `/health/live` | — | none |
 | `GET` | `/health/ready` | — | none |
@@ -62,7 +60,7 @@ A request that times out on the client side may still be applied. The server han
 | `GET` | `/health/primary` | — | none |
 | `GET` | `/metrics` | — | none |
 
-A path that is not in this table, or a registered path reached with the wrong method, is answered `404`.
+A path that is not in this table is answered `404`. A path in the table reached with another method is answered `405`; see [Methods](#methods). `DEBUG ON` and `DEBUG OFF` are properties of one connection and exist on TCP only.
 
 The replication routes, their request bodies and their reply objects are described in the [HTTP section of replication.md](./replication.md#http).
 
@@ -72,19 +70,21 @@ Each route declares the TCP command it is the HTTP form of, and that single decl
 
 When `security.requirepass` is empty, every route is open. When it is set, the write and admin routes require credentials on each request; the read routes and the probe endpoints stay open, matching the TCP privilege split.
 
-`GET /context` is a read route and is served without credentials, like `POST /rec`, whose `explain` names the seed items drawn from the same states.
+`GET /ctxget` is a read route and is served without credentials, like `POST /rec`, whose `explain` names the seed items drawn from the same states.
 
-These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `DELETE /vecset`, `POST /metaset`, `DELETE /item`, `DELETE /context`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `POST /dump/verify`, `POST /dump/info`, `GET /dump/status`, `POST /replication/follow`, `POST /replication/promote`, `POST /replication/handover`.
+These routes are gated: `POST /event`, `POST /events`, `POST /vecset`, `POST /vecdel`, `POST /metaset`, `POST /itemdel`, `POST /ctxdel`, `POST /cache/clear`, `POST /cache/enable`, `POST /cache/disable`, `POST /dump/save`, `POST /dump/load`, `GET /dump/verify`, `GET /dump/info`, `GET /dump/status`, `POST /replication/follow`, `POST /replication/promote`, `POST /replication/handover`.
 
 Two credential forms are accepted:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/vecset \
   -H 'Authorization: Bearer s3cret' \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4]}'
 
 curl -X POST http://127.0.0.1:8080/vecset \
   -u ignored:s3cret \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4]}'
 ```
 
@@ -100,19 +100,62 @@ With `Basic`, the username is ignored and only the password is compared, mirrori
 
 Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`. The check runs before the handler reads any state or assembles any body.
 
+## Request conventions
+
+### Methods
+
+`GET` routes also answer `HEAD`, with the status and headers of the `GET` and an empty body. Any other method on a path in the route table is answered `405` with an `Allow` header and the body below. This covers PUT, PATCH, DELETE, TRACE and CONNECT, `HEAD` on a `POST` route, `POST` on a `GET` route and `GET` on a `POST` route, and `OPTIONS` when CORS is disabled:
+
+```json
+{"error":"Method Not Allowed","code":"SYNTAX"}
+```
+
+| Routes | `Allow` |
+|---|---|
+| `GET` routes, including the health probes and `/metrics` | `GET, HEAD` |
+| `POST` routes | `POST` |
+
+When `api.http.enable_cors` is true, `, OPTIONS` is appended to both values. A path outside the table is `404` with `{"error":"Not Found","code":"NOTFOUND"}` whatever the method.
+
+The `network.allow_cidrs` check runs first, so a denied address gets `403` even for a wrong method. A `405` is answered without an authentication check and is not counted as a command.
+
+### Content type
+
+A `POST` command route with a non-empty body requires a `Content-Type` whose media type is `application/json`. The comparison is case-insensitive and parameters are allowed, so `application/json; charset=utf-8` and `Application/JSON` both pass. Anything else, including a missing header, is `415`:
+
+```json
+{"error":"Content-Type must be application/json","code":"SYNTAX"}
+```
+
+The check runs after authentication and before the handler, and a `415` counts as one failed command. An empty body needs no header: the body-optional routes (`/cache/clear`, `/cache/enable`, `/cache/disable`, `/dump/save`, `/replication/promote`) then run as with an empty object, and a route that requires a body is `400` with `Invalid JSON body`. `GET` routes ignore the body and the `Content-Type` entirely.
+
+### Query strings
+
+Arguments of a `GET` command route travel in the query string; a `POST` route takes its arguments in the JSON body only.
+
+- A `POST` command route refuses any query string with `400` and `Unknown field: <key>`, naming the first key in request order. The check runs after the `415` check.
+- A `GET` command route accepts only the keys it declares: `ctx` on `/ctxget`, `filepath` on `/dump/info` and `/dump/verify`. `/info`, `/config`, `/cache/stats`, `/dump/status` and `/replication/status` take none and refuse every key.
+- Keys are checked in request order. A key the route does not declare is `Unknown field: <key>`, a key given twice, even with the same value, is `Field given more than once: <key>`, and a required parameter that is absent or empty is `Missing query parameter: <name>`. All three are class `SYNTAX`.
+- Keys and values are percent-decoded. A `%` not followed by two hexadecimal digits is `Invalid percent-encoding in query string`. A `+` stays a `+` and is not turned into a space.
+- The monitoring routes (`/health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`) ignore the query string.
+
+`ctx` and `filepath` therefore appear in the request line, which access logs and every proxy on the way record. Do not put a secret in either.
+
 ## Status codes
 
 | Status | Condition |
 |---|---|
 | `200` | success |
 | `204` | CORS preflight (`OPTIONS`) |
-| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, a malformed query string on a route that reads an identifier from it, an identifier given both in the query string and in the body, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects |
+| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, an unknown, repeated or missing query parameter, a malformed query string, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects |
 | `401` | credentials missing (`NOAUTH`) or wrong (`WRONGPASS`) on a gated route, with `WWW-Authenticate: Bearer realm="nvecd"` |
 | `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
-| `404` | unknown route or method; a snapshot or configuration file not found. A search for an unknown item or context answers `200` with no results |
+| `404` | unknown route; a snapshot or configuration file not found. A search for an unknown item or context answers `200` with no results |
 | `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`, for follow, promote and handover only) |
-| `410` | `/debug/on` and `/debug/off`; a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
+| `410` | a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
+| `405` | a known path reached with a method it does not take (see [Methods](#methods)) |
 | `413` | request body larger than `performance.max_query_length` |
+| `415` | a `POST` body without `Content-Type: application/json` (see [Content type](#content-type)) |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded, with `Retry-After: 1` |
 | `500` | any other handler error |
@@ -141,7 +184,7 @@ Every error body is an object with two fields, `error` and `code`:
 {"code":"ARG","error":"Invalid mode value: zz (must be events, vectors or fusion)"}
 ```
 
-`error` is the human-readable text and never repeats the token. `code` is one of the tokens below, and a client branches on it rather than on the text. `POST /dump/verify` and `GET /health/ready` are the exceptions: a failed verification returns a full body that also carries `code`, and a not-ready probe answers `503` with its readiness object (see below).
+`error` is the human-readable text and never repeats the token. `code` is one of the tokens below, and a client branches on it rather than on the text. `GET /dump/verify` and `GET /health/ready` are the exceptions: a corrupt snapshot returns `422` with a body that also carries `filepath` and `valid`, and a not-ready probe answers `503` with its readiness object (see below).
 
 ### Error codes
 
@@ -169,7 +212,7 @@ The set of tokens is closed. The same tokens lead the `ERROR <TOKEN> <text>` lin
 | `SHUTDOWN` | `503` | the server is shutting down |
 | `INTERNAL` | `500` | anything else |
 
-A request to an unknown route is `NOTFOUND`, a malformed request or an unsupported method is `SYNTAX`, and an exception raised inside a handler is `INTERNAL`.
+A request to an unknown route is `NOTFOUND`, a malformed request or a method the route does not take is `SYNTAX`, and an exception raised inside a handler is `INTERNAL`.
 
 ### Refusals by server state
 
@@ -271,7 +314,7 @@ The rate limiter counts the request once. Statistics count each element as one `
 
 `dimension` echoes the length of the stored vector. Unlike TCP `VECSET`, this route can attach metadata in the same request.
 
-### `DELETE /vecset`
+### `POST /vecdel`
 
 ```json
 {"id": "item1"}
@@ -281,7 +324,7 @@ The rate limiter counts the request once. Statistics count each element as one `
 {"status":"ok"}
 ```
 
-The ID is read from a JSON body or from the query string (`DELETE /vecset?id=item1`); see [Identifiers on `DELETE` routes](#identifiers-on-delete-routes). A missing `id`, or one that is empty or carries whitespace or a control character, is `400`; an unknown ID answers `200` with `{"status":"ok"}` and writes nothing to the WAL, so the delete is idempotent. The item's metadata stays; `DELETE /item` removes everything.
+The ID is read from the JSON body only. A missing `id`, or one that is empty or carries whitespace or a control character, is `400`; an unknown ID answers `200` with `{"status":"ok"}` and writes nothing to the WAL, so the delete is idempotent. The item's metadata stays; `POST /itemdel` removes everything.
 
 ### `POST /metaset`
 
@@ -295,7 +338,7 @@ The ID is read from a JSON body or from the query string (`DELETE /vecset?id=ite
 
 `metadata` is a structured JSON object here, not the `key:value,key:value` string that TCP `METASET` and the client library take. `{"id":"item1","metadata":{}}` clears the item's metadata, as `METASET <id>` does over TCP. A value that is not a string, number or boolean is `Field 'metadata.<key>' must be a string, number or boolean`, and a number that is not finite is `Field 'metadata.<key>' must be a finite number`. JSON types are kept, so `"007"` is stored as a string. An `id` that is empty or carries whitespace or a control character is `400`. The item needs no vector. An `id` that `ITEMDEL` deleted is `410` with `Item is deleted: <id>`.
 
-### `DELETE /item`
+### `POST /itemdel`
 
 ```json
 {"id": "flange"}
@@ -305,9 +348,9 @@ The ID is read from a JSON body or from the query string (`DELETE /vecset?id=ite
 {"status":"ok"}
 ```
 
-Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.md](./protocol.md) lists what is removed and how each command treats the ID afterwards. The response is the same for an ID nvecd never knew and for one already deleted. As on `DELETE /vecset`, the ID is read from a JSON body or from the query string (`DELETE /item?id=flange`). A missing `id`, or one that is empty or carries whitespace or a control character, is `400`.
+Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.md](./protocol.md) lists what is removed and how each command treats the ID afterwards. The response is the same for an ID nvecd never knew and for one already deleted. As on `POST /vecdel`, the ID is read from the JSON body only. A missing `id`, or one that is empty or carries whitespace or a control character, is `400`.
 
-### `DELETE /context`
+### `POST /ctxdel`
 
 ```json
 {"ctx": "user_alice"}
@@ -317,46 +360,21 @@ Permanently deletes the item from every store, as TCP `ITEMDEL` does; [protocol.
 {"status":"ok"}
 ```
 
-Forgets a context, as TCP `CTXDEL` does: it subtracts what the context's states contributed to co-occurrence and popularity, then removes them. The response is the same for a context nvecd never knew and for one already removed, and an unknown context is not written to the WAL, so repeating the call is safe. A known context is logged to the WAL first. [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) states what the subtraction covers and what it cannot reach; the cost grows with the square of the number of states in the context. As on `DELETE /item`, the value is read from a JSON body or from the query string (`DELETE /context?ctx=user_alice`). A missing `ctx`, or one that is empty or carries whitespace or a control character, is `400`.
-
-### Identifiers on `DELETE` routes
-
-`DELETE /vecset`, `DELETE /item` and `DELETE /context` take their one identifier (`id` for the first two, `ctx` for the last) from the query string or from a JSON body. `GET /context` reads `ctx` from the query string alone.
-
-- A request whose query string has no such field reads the body, whatever else the query holds. A query field other than the identifier is ignored on that path, so a proxy's tracking parameter does not matter.
-- A request whose query string names the field reads the query and takes the body to be empty.
-
-A query is read in these steps, and the first failing step answers `400` with the message shown:
-
-1. A `%` that is not followed by two hexadecimal digits in any key or value: `Invalid percent-encoding in query string`.
-2. A key other than the identifier: `Unknown field: <key>`.
-3. The identifier given more than once, even with the same value: `Field given more than once: <field>`.
-4. The identifier absent, which only `GET /context` can reach: `Missing field: <field>`.
-5. A body that is not empty on a `DELETE` whose query names the identifier: `Give <field> in the query string or in the body, not both`.
-6. A value that is empty or carries whitespace or a control character: the same message as for a body.
-
-Keys and values are percent-decoded. A `+` stays a `+` and is not turned into a space, so `?id=a+b` names the item `a+b`; an identifier never contains a space, and a client that encodes a `+` as `%2B` names the same item. Empty segments between `&` characters are skipped, and a segment without `=` has an empty value.
-
-```bash
-curl -X DELETE 'http://127.0.0.1:8080/item?id=flange'
-curl -X DELETE 'http://127.0.0.1:8080/context?ctx=user_alice'
-```
-
-A query string is written to access logs and seen by every proxy on the way. To keep an identifier out of them, send it in the JSON body.
+Forgets a context, as TCP `CTXDEL` does: it subtracts what the context's states contributed to co-occurrence and popularity, then removes them. The response is the same for a context nvecd never knew and for one already removed, and an unknown context is not written to the WAL, so repeating the call is safe. A known context is logged to the WAL first. [events-and-co-occurrence.md](./events-and-co-occurrence.md#retraction) states what the subtraction covers and what it cannot reach; the cost grows with the square of the number of states in the context. As on `POST /itemdel`, the value is read from the JSON body only. A missing `ctx`, or one that is empty or carries whitespace or a control character, is `400`.
 
 ## Read routes
 
-### `GET /context`
+### `GET /ctxget`
 
 ```bash
-curl 'http://127.0.0.1:8080/context?ctx=user_alice'
+curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 ```
 
 ```json
 {"count":2,"ctx":"user_alice","states":[{"id":"item1","score":100,"timestamp":1730000000},{"id":"item2","score":0,"timestamp":1730000100}],"status":"ok"}
 ```
 
-The HTTP form of `CTXGET`. The context is taken from the query string only; the route has no body. A context the server does not know answers `200` with `"count":0` and `"states":[]`. `states` is ordered by the time of the last change, oldest first, and lists states at score 0. The response carries `Cache-Control: no-store`, so no cache between the server and the caller keeps a user's history. A missing or malformed `ctx` is `400`, as described under [Identifiers on `DELETE` routes](#identifiers-on-delete-routes). While a snapshot load is publishing the route answers `503`.
+The HTTP form of `CTXGET`. The context is taken from the `ctx` query parameter; the route has no body. A context the server does not know answers `200` with `"count":0` and `"states":[]`. `states` is ordered by the time of the last change, oldest first, and lists states at score 0. The response carries `Cache-Control: no-store`, so no cache between the server and the caller keeps a user's history. A missing `ctx` is `400` with `Missing query parameter: ctx`, and the other query rules are in [Query strings](#query-strings). The context travels in the request line, so it appears in access and proxy logs. While a snapshot load is publishing the route answers `503`.
 
 ## Search routes
 
@@ -636,6 +654,7 @@ This is a deliberately narrow summary: bind addresses, ports, the password and t
 
 ```json
 {
+  "status": "ok",
   "enabled": true,
   "total_queries": 10,
   "cache_hits": 0,
@@ -666,35 +685,27 @@ The field set is the same as TCP `CACHE STATS`, but five fields are named differ
 
 ### `POST /cache/clear`
 
-```json
-{"scope": "all"}
-```
-
-The body is optional, and an empty body is treated as `{"scope": "all"}`. `scope` is the only member: another member is `Unknown field: <name>`, a `scope` that is not a string is `Field 'scope' must be a string`, and a body that is not a JSON object is `Request body must be a JSON object`.
+The request takes no fields: send an empty body or `{}`. Any field is `Unknown field: <name>`, and a body that is not a JSON object is `Request body must be a JSON object`.
 
 ```json
-{"entries_removed":0,"scope":"all","status":"ok"}
+{"entries_removed":0,"status":"ok"}
 ```
 
-`entries_removed` is the entry count taken before the clear. Any scope other than `all` is `400`:
-
-```json
-{"code":"ARG","error":"Invalid scope value: zz (must be all)"}
-```
+`entries_removed` is the entry count taken before the clear.
 
 ### `POST /cache/enable` and `POST /cache/disable`
 
-Neither takes a body.
+Neither takes a field: send an empty body or `{}`. Any field is `Unknown field: <name>`.
 
 ```json
-{"message":"Cache enabled","status":"ok"}
+{"enabled":true,"status":"ok"}
 ```
 
 ```json
-{"message":"Cache disabled","status":"ok"}
+{"enabled":false,"status":"ok"}
 ```
 
-Both set the `cache.enabled` runtime variable, so the change survives until it is set again or the server restarts.
+`enable` replies `"enabled":true` and `disable` replies `"enabled":false`. Both set the `cache.enabled` runtime variable, so the change survives until it is set again or the server restarts.
 
 ## Snapshot management
 
@@ -720,7 +731,7 @@ To know that a background save has finished, call `GET /dump/status` until `snap
 {"filepath": "nvecd.nvec"}
 ```
 
-`filepath` is required and must be a non-empty string: an empty `"filepath":""` is `Missing field: filepath`, as on `/dump/verify` and `/dump/info`.
+`filepath` is required and must be a non-empty string: an empty `"filepath":""` is `Missing field: filepath`. `/dump/verify` and `/dump/info` take it as a query parameter instead.
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
@@ -728,39 +739,38 @@ To know that a background save has finished, call `GET /dump/status` until `snap
 
 A missing file is `404`, with the underlying open failure in the message. A path that escapes `snapshot.dir` is `400`.
 
-### `POST /dump/verify`
+### `GET /dump/verify`
 
-```json
-{"filepath": "nvecd.nvec"}
+```bash
+curl 'http://127.0.0.1:8080/dump/verify?filepath=nvecd.nvec' -H 'Authorization: Bearer s3cret'
 ```
 
-`filepath` is required and non-empty, as on `/dump/load`.
+`filepath` is required and non-empty, as on `/dump/load`; an absent or empty value is `Missing query parameter: filepath`. The path travels in the query string, so it appears in access and proxy logs.
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok","valid":true}
 ```
 
-A failed verification does not collapse to a bare `error` object; it reports the same shape with `valid` false, so a caller reads one field either way:
+A snapshot that exists but is corrupt or unreadable answers `422`, with the resolved path and `valid` false next to the usual error fields:
 
 ```json
 {
-  "status": "error",
-  "code": "NOTFOUND",
-  "filepath": "nope.nvec",
-  "valid": false,
-  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/nope.nvec: ..."
+  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/bad.nvec: ...",
+  "code": "CORRUPT",
+  "filepath": "/var/lib/nvecd/snapshots/bad.nvec",
+  "valid": false
 }
 ```
 
-The status is the mapped error status: `404` for a missing file, `422` for an unreadable or corrupt one.
+Every other failure (a missing file, a path outside `snapshot.dir`, a missing parameter) is a plain `{"error","code"}` object with the mapped status, such as `404` with `NOTFOUND`.
 
-### `POST /dump/info`
+### `GET /dump/info`
 
-```json
-{"filepath": "nvecd.nvec"}
+```bash
+curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Bearer s3cret'
 ```
 
-`filepath` is required and non-empty, as on `/dump/load`.
+`filepath` is required and non-empty, as on `/dump/verify`.
 
 ```json
 {
@@ -799,16 +809,6 @@ Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, wit
 ```
 
 `file_size` is a string here, like every other value. The size as a number is `snapshot_last_size_bytes` in `GET /info` and `nvecd_snapshot_last_size_bytes` in `/metrics`. `snapshot` describes the background writer, which every fork snapshot goes through: a `/dump/save` under `snapshot.mode: fork`, the snapshot scheduler's and the decay maintenance snapshot. A lock-mode save runs in the request thread and never appears here, but with `snapshot.mode: lock` the scheduler and maintenance snapshots still do, so the status is not always `idle`. The top-level `status` is `ok` whenever the request itself succeeded.
-
-## Debug routes
-
-`POST /debug/on` and `POST /debug/off` are registered so the route table matches the command set, and both refuse:
-
-```json
-{"code":"GONE","error":"HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection"}
-```
-
-with status `410`. Debug mode is a property of one connection, which a request-scoped HTTP call has no equivalent of.
 
 ## Health probes
 
@@ -1136,12 +1136,12 @@ CORS headers are emitted only when `api.http.enable_cors` is true. `api.http.cor
 $ curl -i -X OPTIONS http://127.0.0.1:8080/sim -H 'Origin: https://example.com'
 HTTP/1.1 204 No Content
 Access-Control-Allow-Origin: https://example.com
-Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS
+Access-Control-Allow-Methods: GET, POST, OPTIONS
 Access-Control-Allow-Headers: Content-Type, Authorization
 Content-Length: 0
 ```
 
-With CORS disabled, `OPTIONS` is not registered and returns `404`.
+With CORS disabled, `OPTIONS` on a known path is `405`; see [Methods](#methods).
 
 ## Worked examples
 
@@ -1149,18 +1149,22 @@ Register two items with metadata, record an event, then search:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/vecset \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4],"metadata":{"category":"books","price":12}}'
 # {"dimension":4,"status":"ok"}
 
 curl -X POST http://127.0.0.1:8080/vecset \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item2","vector":[0.1,0.2,0.3,0.5],"metadata":{"category":"books","price":30}}'
 # {"dimension":4,"status":"ok"}
 
 curl -X POST http://127.0.0.1:8080/event \
+  -H 'Content-Type: application/json' \
   -d '{"ctx":"user_alice","id":"item1","type":"ADD","score":100}'
 # {"status":"ok"}
 
 curl -X POST http://127.0.0.1:8080/sim \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","top_k":5,"mode":"vectors","filter":"price>10"}'
 # {"count":1,"mode":"vectors","results":[{"id":"item2","score":0.9940}],"status":"ok"}
 ```
@@ -1169,6 +1173,7 @@ Search by a query vector and drop weak matches:
 
 ```bash
 curl -X POST http://127.0.0.1:8080/simv \
+  -H 'Content-Type: application/json' \
   -d '{"vector":[0.1,0.2,0.3,0.4],"top_k":5,"min_score":0.99}'
 # {"count":2,"dimension":4,"results":[{"id":"item1","score":1.0},{"id":"item2","score":0.994}],"status":"ok"}
 ```
@@ -1176,7 +1181,7 @@ curl -X POST http://127.0.0.1:8080/simv \
 Take a snapshot and wait for the background writer to finish:
 
 ```bash
-curl -X POST http://127.0.0.1:8080/dump/save -H 'Authorization: Bearer s3cret' -d '{}'
+curl -X POST http://127.0.0.1:8080/dump/save -H 'Authorization: Bearer s3cret' -H 'Content-Type: application/json' -d '{}'
 # {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
 
 until curl -s -H 'Authorization: Bearer s3cret' http://127.0.0.1:8080/dump/status \

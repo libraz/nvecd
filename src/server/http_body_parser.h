@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "server/command_parser.h"
@@ -93,8 +94,23 @@ utils::Expected<vectors::Metadata, utils::Error> ParseMetadataJson(const nlohman
 /// Build an EVENT command from an object shaped like the POST /event body.
 utils::Expected<Command, utils::Error> ParseEventObject(const nlohmann::json& body);
 
-/// Identifier a request carries in its query string. `nullopt` means the query does not name `field`.
-utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::string_view target,
-                                                                          std::string_view field, bool field_required);
+/// Arguments of a query string, by decoded key.
+using QueryArguments = std::unordered_map<std::string, std::string>;
+
+/**
+ * @brief Read the query string of a request target
+ *
+ * Keys are checked in request order: the first key outside @p allowed is "Unknown field: <key>" and the
+ * first repeated one "Field given more than once: <key>". An empty @p allowed refuses any argument.
+ */
+utils::Expected<QueryArguments, utils::Error> ReadQuery(std::string_view target,
+                                                        std::initializer_list<std::string_view> allowed);
+
+/// Read a required query parameter; absent or empty is "Missing query parameter: <name>".
+utils::Expected<std::string, utils::Error> RequiredQueryParameter(const QueryArguments& arguments,
+                                                                  std::string_view name);
+
+/// True when a Content-Type header names application/json, matched case-insensitively with any parameters.
+bool IsJsonMediaType(std::string_view content_type);
 
 }  // namespace nvecd::server

@@ -68,21 +68,10 @@ struct HttpServerConfig {
 /**
  * @brief HTTP server for JSON API
  *
- * Provides RESTful JSON API:
- * - POST /event - Register co-occurrence event
- * - POST /events - Register up to 1000 events, one status per item
- * - POST /vecset - Register vector
- * - DELETE /vecset - Delete vector by JSON {"id":"..."}
- * - DELETE /item - Delete an item for good by JSON {"id":"..."}
- * - POST /sim - Similarity search by ID
- * - POST /simv - Similarity search by vector
- * - POST /rec - Recommendations for a context
- * - POST /top - Most popular items
- * - GET /info - Server information
- * - GET /health/... - Health check endpoints
- * - GET /config - Configuration summary
- * - POST /dump/... - Snapshot management
- * - POST /debug/on|off - Debug mode
+ * A command's path is its TCP name in lower case, subcommands separated by '/'. A read whose arguments are
+ * all scalars is a GET taking them from the query string; every other command is a POST with a JSON body.
+ * The health probes and /metrics are GET routes without a TCP counterpart. A known path asked with a
+ * method it was not registered under is answered 405 with an Allow header built from the route table.
  */
 class HttpServer {
  public:
@@ -161,7 +150,7 @@ class HttpServer {
   RateLimiter* rate_limiter_ = nullptr;
 
   /// HTTP verb a route is registered under.
-  enum class RouteMethod : uint8_t { kGet, kPost, kDelete };
+  enum class RouteMethod : uint8_t { kGet, kPost };
 
   /// Member handler invoked once a route has been admitted.
   using RouteHandler = void (HttpServer::*)(const httplib::Request&, httplib::Response&);
@@ -174,6 +163,16 @@ class HttpServer {
 
   /// RouteKey() of each route reachable from network.monitoring_allow_cidrs; filled before Start().
   std::unordered_set<std::string> monitoring_routes_;
+
+  /// Methods each registered path answers; filled by RegisterHandler() before Start().
+  std::unordered_map<std::string, std::vector<RouteMethod>> route_methods_;
+
+  /// Allow header value for a known path asked with a method it does not answer, or nullopt.
+  std::optional<std::string> MethodNotAllowed(const httplib::Request& req) const;
+
+  /// Refuse a command request's input before its handler runs: a non-JSON body (415) or any query argument on a
+  /// POST route (400). @return true when @p res holds the refusal
+  static bool RefuseRequestShape(RouteMethod method, const httplib::Request& req, httplib::Response& res);
 
   /// True when the request targets a monitoring route (HEAD is matched as GET, as httplib routes it).
   bool IsMonitoringRoute(const httplib::Request& req) const;
@@ -274,38 +273,34 @@ class HttpServer {
   void HandleVecset(const httplib::Request& req, httplib::Response& res);
 
   /**
-   * @brief Handle DELETE /vecset
+   * @brief Handle POST /vecdel
    */
   void HandleVecdel(const httplib::Request& req, httplib::Response& res);
 
   /**
-   * @brief Handle DELETE /item
+   * @brief Handle POST /itemdel
    */
   void HandleItemdel(const httplib::Request& req, httplib::Response& res);
 
   /**
-   * @brief Handle DELETE /context
+   * @brief Handle POST /ctxdel
    */
   void HandleCtxdel(const httplib::Request& req, httplib::Response& res);
 
   /**
-   * @brief Handle GET /context
+   * @brief Handle GET /ctxget
    *
-   * Reads `ctx` from the query string only; the response is never cached by intermediaries.
+   * Reads `ctx` from the query string; the response is never cached by intermediaries.
    */
   void HandleCtxget(const httplib::Request& req, httplib::Response& res);
 
-  /// Identifier rule applied to the one field an id-only DELETE route takes.
+  /// Identifier rule applied to the one field an id-only delete route takes.
   using IdentifierCheck = utils::Expected<void, utils::Error> (*)(const std::string&);
 
   /**
-   * @brief Shared body of the DELETE routes that take one identifier
+   * @brief Shared body of the delete routes that take one identifier in a JSON body
    *
-   * The identifier comes from the query string when the query names @p field,
-   * and then the body must be empty; otherwise it comes from the JSON body and
-   * the rest of the query is ignored.
-   *
-   * @param field Query key and JSON field holding the identifier
+   * @param field JSON field holding the identifier
    * @param validate Rule the identifier must pass
    * @param target Command member the identifier is stored in
    */
@@ -404,24 +399,16 @@ class HttpServer {
   void HandleDumpLoad(const httplib::Request& req, httplib::Response& res);
 
   /**
-   * @brief Handle POST /dump/verify
+   * @brief Handle GET /dump/verify
+   *
+   * A corrupt snapshot is a 422 that also carries the resolved filepath and "valid": false.
    */
   void HandleDumpVerify(const httplib::Request& req, httplib::Response& res);
 
   /**
-   * @brief Handle POST /dump/info
+   * @brief Handle GET /dump/info
    */
   void HandleDumpInfo(const httplib::Request& req, httplib::Response& res);
-
-  /**
-   * @brief Handle POST /debug/on
-   */
-  void HandleDebugOn(const httplib::Request& req, httplib::Response& res);
-
-  /**
-   * @brief Handle POST /debug/off
-   */
-  void HandleDebugOff(const httplib::Request& req, httplib::Response& res);
 
   /**
    * @brief Handle GET /cache/stats

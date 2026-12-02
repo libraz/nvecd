@@ -59,6 +59,19 @@ using namespace nvecd;
 
 namespace {
 
+/// Every byte of @p text as a %XX escape, so a query value reaches the server whole whatever it holds.
+std::string PercentEncodeAll(const std::string& text) {
+  static constexpr char kDigits[] = "0123456789ABCDEF";
+  std::string encoded;
+  for (const char byte : text) {
+    const auto value = static_cast<unsigned char>(byte);
+    encoded += '%';
+    encoded += kDigits[value >> 4U];
+    encoded += kDigits[value & 0x0FU];
+  }
+  return encoded;
+}
+
 // Test fixture with HTTP server and components
 class HttpServerTest : public ::testing::Test {
  protected:
@@ -152,6 +165,21 @@ class HttpServerTest : public ::testing::Test {
 
   /// Base URL of the server on the port the OS assigned.
   std::string BaseUrl() const { return "http://127.0.0.1:" + std::to_string(port_); }
+
+  /// One request whose target reaches the server unchanged; an empty body sends no Content-Type.
+  httplib::Result SendVerbatim(const std::string& method, const std::string& target, const std::string& body = "",
+                               const std::string& content_type = "application/json") {
+    httplib::Client verbatim(BaseUrl());
+    verbatim.set_path_encode(false);
+    httplib::Request request;
+    request.method = method;
+    request.path = target;
+    request.body = body;
+    if (!body.empty()) {
+      request.set_header("Content-Type", content_type);
+    }
+    return verbatim.send(request);
+  }
 
   std::unique_ptr<config::Config> config_;
   std::unique_ptr<events::EventStore> event_store_;
@@ -332,14 +360,13 @@ TEST_F(HttpServerTest, ConfigReportsWhetherTcpIsEnabled) {
   EXPECT_EQ(json::parse(disabled->body)["network"]["tcp_enabled"], false);
 }
 
-TEST_F(HttpServerTest, StatelessDebugEndpointsAreExplicitlyUnsupported) {
-  auto enabled = client_->Post("/debug/on", "", "application/json");
-  ASSERT_TRUE(enabled);
-  EXPECT_EQ(enabled->status, 410);
-
-  auto disabled = client_->Post("/debug/off", "", "application/json");
-  ASSERT_TRUE(disabled);
-  EXPECT_EQ(disabled->status, 410);
+TEST_F(HttpServerTest, DebugSwitchesAreNotHttpRoutes) {
+  for (const char* path : {"/debug/on", "/debug/off"}) {
+    auto res = client_->Post(path, "", "application/json");
+    ASSERT_TRUE(res) << path;
+    EXPECT_EQ(res->status, 404) << path;
+    EXPECT_EQ(json::parse(res->body), json({{"error", "Not Found"}, {"code", "NOTFOUND"}})) << path;
+  }
 }
 
 // Metrics test
@@ -408,13 +435,13 @@ TEST_F(HttpServerTest, VecdelKeepsMetadata) {
   ASSERT_TRUE(metaset);
   ASSERT_EQ(metaset->status, 200);
 
-  auto deleted = client_->Delete("/vecset", R"({"id":"delete_me"})", "application/json");
+  auto deleted = client_->Post("/vecdel", R"({"id":"delete_me"})", "application/json");
   ASSERT_TRUE(deleted);
   EXPECT_EQ(deleted->status, 200);
   EXPECT_FALSE(vector_store_->HasVector("delete_me"));
   EXPECT_TRUE(metadata_store_->Get("delete_me").has_value());
 
-  auto missing = client_->Delete("/vecset", R"({"id":"delete_me"})", "application/json");
+  auto missing = client_->Post("/vecdel", R"({"id":"delete_me"})", "application/json");
   ASSERT_TRUE(missing);
   EXPECT_EQ(missing->status, 200);
   EXPECT_EQ(json::parse(missing->body)["status"], "ok");
@@ -701,7 +728,7 @@ TEST_F(HttpServerTest, LookupRoutesRejectAnInvalidIdWithBadRequest) {
     ASSERT_TRUE(meta_res);
     EXPECT_EQ(meta_res->status, 400) << id;
     json vecdel = {{"id", id}};
-    auto del_res = client_->Delete("/vecset", vecdel.dump(), "application/json");
+    auto del_res = client_->Post("/vecdel", vecdel.dump(), "application/json");
     ASSERT_TRUE(del_res);
     EXPECT_EQ(del_res->status, 400) << id;
   }
@@ -815,9 +842,9 @@ TEST_F(HttpServerTest, MonitoringCidrsReachOnlyProbesAndMetrics) {
     EXPECT_EQ(rec->status, 403) << label << " POST /rec";
     EXPECT_EQ(json::parse(rec->body)["code"], "NOPERM") << label;
     EXPECT_EQ(json::parse(rec->body)["error"], "Access denied by network.allow_cidrs") << label;
-    auto context = client.Get("/context");
+    auto context = client.Get("/ctxget?ctx=u");
     ASSERT_TRUE(context) << label;
-    EXPECT_EQ(context->status, 403) << label << " GET /context";
+    EXPECT_EQ(context->status, 403) << label << " GET /ctxget";
     auto info = client.Get("/info");
     ASSERT_TRUE(info) << label;
     EXPECT_EQ(info->status, 403) << label << " GET /info";
@@ -859,10 +886,12 @@ TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
       {"POST", "/event"},
       {"POST", "/events"},
       {"POST", "/vecset"},
+      {"POST", "/vecdel"},
       {"DELETE", "/vecset"},
       {"POST", "/metaset"},
-      {"DELETE", "/item"},
-      {"DELETE", "/context"},
+      {"POST", "/itemdel"},
+      {"POST", "/ctxdel"},
+      {"GET", "/ctxget"},
       {"POST", "/sim"},
       {"POST", "/simv"},
       {"POST", "/rec"},
@@ -875,6 +904,8 @@ TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
       {"POST", "/cache/disable"},
       {"POST", "/dump/save"},
       {"POST", "/dump/load"},
+      {"GET", "/dump/verify"},
+      {"GET", "/dump/info"},
       {"POST", "/dump/verify"},
       {"POST", "/dump/info"},
       {"GET", "/dump/status"},
@@ -892,6 +923,7 @@ TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
       {"DELETE", "/health/live"},
       {"GET", "/health/ready/"},
       {"GET", "/context"},
+      {"DELETE", "/item"},
       {"GET", "/health/primary"},
       {"GET", "/replication/status"},
       {"POST", "/replication/follow"},
@@ -961,28 +993,27 @@ TEST_F(HttpServerTest, CacheStats) {
 }
 
 TEST_F(HttpServerTest, CacheClear) {
-  json req_body;
-  req_body["scope"] = "all";
-
-  auto res = client_->Post("/cache/clear", req_body.dump(), "application/json");
+  auto res = client_->Post("/cache/clear", "", "application/json");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 200);
 
   auto body = json::parse(res->body);
   EXPECT_EQ(body["status"], "ok");
-  EXPECT_EQ(body["scope"], "all");
+  EXPECT_FALSE(body.contains("scope"));
   EXPECT_TRUE(body.contains("entries_removed"));
+
+  auto empty_object = client_->Post("/cache/clear", "{}", "application/json");
+  ASSERT_TRUE(empty_object);
+  EXPECT_EQ(empty_object->status, 200);
 }
 
-TEST_F(HttpServerTest, CacheClearInvalidScope) {
-  json req_body;
-  req_body["scope"] = "invalid";
-
-  auto res = client_->Post("/cache/clear", req_body.dump(), "application/json");
-  ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body)["error"], "Invalid scope value: invalid (must be all)");
-  EXPECT_EQ(json::parse(res->body)["code"], "ARG");
+TEST_F(HttpServerTest, CacheClearRefusesTheRemovedScopeField) {
+  for (const char* body : {R"({"scope":"all"})", R"({"scope":"invalid"})", R"({"scope":42})"}) {
+    auto res = client_->Post("/cache/clear", body, "application/json");
+    ASSERT_TRUE(res) << body;
+    EXPECT_EQ(res->status, 400) << body;
+    EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: scope"}, {"code", "SYNTAX"}})) << body;
+  }
 }
 
 TEST_F(HttpServerTest, CacheClearRejectsMalformedOrWrongTypedBodyWithoutClearing) {
@@ -995,20 +1026,13 @@ TEST_F(HttpServerTest, CacheClearRejectsMalformedOrWrongTypedBodyWithoutClearing
   EXPECT_EQ(json::parse(malformed->body)["code"], "SYNTAX");
   EXPECT_EQ(cache_->GetStatistics().current_entries, entries_before);
 
-  auto wrong_type = client_->Post("/cache/clear", R"({"scope":42})", "application/json");
-  ASSERT_TRUE(wrong_type);
-  EXPECT_EQ(wrong_type->status, 400);
-  EXPECT_EQ(json::parse(wrong_type->body)["error"], "Field 'scope' must be a string");
-  EXPECT_EQ(json::parse(wrong_type->body)["code"], "ARG");
-  EXPECT_EQ(cache_->GetStatistics().current_entries, entries_before);
-
   auto not_object = client_->Post("/cache/clear", "[]", "application/json");
   ASSERT_TRUE(not_object);
   EXPECT_EQ(not_object->status, 400);
   EXPECT_EQ(json::parse(not_object->body)["error"], "Request body must be a JSON object");
   EXPECT_EQ(json::parse(not_object->body)["code"], "SYNTAX");
 
-  auto unknown = client_->Post("/cache/clear", R"({"scope":"all","extra":1})", "application/json");
+  auto unknown = client_->Post("/cache/clear", R"({"extra":1})", "application/json");
   ASSERT_TRUE(unknown);
   EXPECT_EQ(unknown->status, 400);
   EXPECT_EQ(json::parse(unknown->body)["error"], "Unknown field: extra");
@@ -1017,13 +1041,20 @@ TEST_F(HttpServerTest, CacheClearRejectsMalformedOrWrongTypedBodyWithoutClearing
 }
 
 TEST_F(HttpServerTest, DumpRoutesThatReadAFileRequireItsPath) {
-  for (const char* route : {"/dump/load", "/dump/verify", "/dump/info"}) {
-    for (const char* body : {"{}", R"({"filepath":""})"}) {
-      auto res = client_->Post(route, body, "application/json");
+  for (const char* body : {"{}", R"({"filepath":""})"}) {
+    auto res = client_->Post("/dump/load", body, "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << body;
+    EXPECT_EQ(json::parse(res->body)["error"], "Missing field: filepath") << body;
+    EXPECT_EQ(json::parse(res->body)["code"], "SYNTAX") << body;
+  }
+  for (const char* route : {"/dump/verify", "/dump/info"}) {
+    for (const char* target : {"", "?filepath=", "?filepath"}) {
+      auto res = client_->Get(std::string(route) + target);
       ASSERT_TRUE(res) << route;
-      EXPECT_EQ(res->status, 400) << route << " " << body;
-      EXPECT_EQ(json::parse(res->body)["error"], "Missing field: filepath") << route << " " << body;
-      EXPECT_EQ(json::parse(res->body)["code"], "SYNTAX") << route << " " << body;
+      EXPECT_EQ(res->status, 400) << route << target;
+      EXPECT_EQ(json::parse(res->body), json({{"error", "Missing query parameter: filepath"}, {"code", "SYNTAX"}}))
+          << route << target;
     }
   }
 }
@@ -1032,6 +1063,7 @@ TEST_F(HttpServerTest, CacheControlSurfacesShareEffectiveStateAndTuning) {
   auto disabled = client_->Post("/cache/disable", "{}", "application/json");
   ASSERT_TRUE(disabled);
   ASSERT_EQ(disabled->status, 200);
+  EXPECT_EQ(json::parse(disabled->body), json({{"status", "ok"}, {"enabled", false}}));
   EXPECT_EQ(handler_ctx_.cache.load(), nullptr);
   EXPECT_EQ(*variable_manager_->GetVariable("cache.enabled"), "false");
 
@@ -1041,6 +1073,7 @@ TEST_F(HttpServerTest, CacheControlSurfacesShareEffectiveStateAndTuning) {
   auto enabled = client_->Post("/cache/enable", "{}", "application/json");
   ASSERT_TRUE(enabled);
   ASSERT_EQ(enabled->status, 200);
+  EXPECT_EQ(json::parse(enabled->body), json({{"status", "ok"}, {"enabled", true}}));
   EXPECT_EQ(handler_ctx_.cache.load(), cache_);
   EXPECT_EQ(*variable_manager_->GetVariable("cache.enabled"), "true");
 
@@ -1412,8 +1445,8 @@ TEST_F(HttpServerTest, NonObjectBodiesAndMistypedFieldsAre400WithAPlainMessage) 
                                                                      {"/dump/save", "[]"},
                                                                      {"/dump/save", R"({"filepath":5})"},
                                                                      {"/dump/load", "[]"},
-                                                                     {"/dump/verify", R"({"filepath":[]})"},
-                                                                     {"/dump/info", "1"},
+                                                                     {"/dump/load", R"({"filepath":[]})"},
+                                                                     {"/vecdel", "[1]"},
                                                                      {"/sim", R"({"id":"x","mode":7})"}};
   for (const auto& [path, body] : requests) {
     auto res = client_->Post(path, body, "application/json");
@@ -1423,9 +1456,6 @@ TEST_F(HttpServerTest, NonObjectBodiesAndMistypedFieldsAre400WithAPlainMessage) 
     ASSERT_TRUE(parsed["error"].is_string()) << res->body;
     EXPECT_NE(parsed["error"].get<std::string>().front(), '{') << res->body;
   }
-  auto vecdel = client_->Delete("/vecset", "[1]", "application/json");
-  ASSERT_TRUE(vecdel);
-  EXPECT_EQ(vecdel->status, 400) << vecdel->body;
 }
 
 TEST_F(HttpServerTest, TopKAndMinScoreAreRejectedNotNarrowed) {
@@ -1492,12 +1522,16 @@ TEST_F(HttpServerTest, DumpResponsesReportPathsContainingWhitespaceWhole) {
   // The operator's directory may contain a space; a requested name may not.
   const std::string expected = fs::weakly_canonical(dir / "snap.nvec").string();
   json body = {{"filepath", "snap.nvec"}};
-  for (const char* route : {"/dump/save", "/dump/verify", "/dump/load"}) {
+  for (const char* route : {"/dump/save", "/dump/load"}) {
     auto res = client_->Post(route, body.dump(), "application/json");
     ASSERT_TRUE(res) << route;
     ASSERT_EQ(res->status, 200) << route << " -> " << res->body;
     EXPECT_EQ(json::parse(res->body)["filepath"], expected) << route;
   }
+  auto verify = client_->Get("/dump/verify?filepath=snap.nvec");
+  ASSERT_TRUE(verify);
+  ASSERT_EQ(verify->status, 200) << verify->body;
+  EXPECT_EQ(json::parse(verify->body)["filepath"], expected);
   handler_ctx_.dump_dir = "";
   fs::remove_all(dir);
 }
@@ -1513,10 +1547,16 @@ TEST_F(HttpServerTest, DumpPathsThatCannotBeOneProtocolTokenAreRejected) {
 
   for (const char* name : {"a\r\nEND.nvec", "with space.nvec", "tab\there.nvec", "bell\a.nvec"}) {
     json body = {{"filepath", name}};
-    for (const char* route : {"/dump/save", "/dump/verify", "/dump/load", "/dump/info"}) {
-      auto res = client_->Post(route, body.dump(), "application/json");
-      ASSERT_TRUE(res) << route;
-      EXPECT_EQ(res->status, 400) << route << " -> " << res->body;
+    std::vector<httplib::Result> replies;
+    for (const char* route : {"/dump/save", "/dump/load"}) {
+      replies.push_back(client_->Post(route, body.dump(), "application/json"));
+    }
+    for (const char* route : {"/dump/verify", "/dump/info"}) {
+      replies.push_back(SendVerbatim("GET", std::string(route) + "?filepath=" + PercentEncodeAll(name)));
+    }
+    for (const auto& res : replies) {
+      ASSERT_TRUE(res);
+      EXPECT_EQ(res->status, 400) << res->body;
       EXPECT_EQ(json::parse(res->body)["error"], "Invalid filepath: must not contain whitespace or control characters");
       EXPECT_EQ(json::parse(res->body)["code"], "ARG");
     }
@@ -1535,8 +1575,11 @@ TEST_F(HttpServerTest, ClientMistakesReturn4xxNot5xx) {
   handler_ctx_.dump_dir = dir.string();
 
   json missing = {{"filepath", "absent.nvec"}};
-  for (const char* route : {"/dump/verify", "/dump/info", "/dump/load"}) {
-    auto res = client_->Post(route, missing.dump(), "application/json");
+  std::vector<std::pair<const char*, httplib::Result>> replies;
+  replies.emplace_back("/dump/verify", client_->Get("/dump/verify?filepath=absent.nvec"));
+  replies.emplace_back("/dump/info", client_->Get("/dump/info?filepath=absent.nvec"));
+  replies.emplace_back("/dump/load", client_->Post("/dump/load", missing.dump(), "application/json"));
+  for (const auto& [route, res] : replies) {
     ASSERT_TRUE(res) << route;
     EXPECT_EQ(res->status, 404) << route << " -> " << res->body;
   }
@@ -1893,11 +1936,11 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
                  "TOP exclude");
 
   // ITEMDEL: unknown and repeated ids succeed, a deleted id refuses later writes, and the item leaves the results.
-  auto deleted = client_->Delete("/item", R"({"id":"x_a"})", "application/json");
+  auto deleted = client_->Post("/itemdel", R"({"id":"x_a"})", "application/json");
   ASSERT_TRUE(deleted);
   EXPECT_EQ(deleted->status, 200) << deleted->body;
-  EXPECT_EQ(client_->Delete("/item", R"({"id":"x_a"})", "application/json")->status, 200);
-  EXPECT_EQ(client_->Delete("/item", R"({"id":"never_existed"})", "application/json")->status, 200);
+  EXPECT_EQ(client_->Post("/itemdel", R"({"id":"x_a"})", "application/json")->status, 200);
+  EXPECT_EQ(client_->Post("/itemdel", R"({"id":"never_existed"})", "application/json")->status, 200);
   auto vecset = client_->Post("/vecset", R"({"id":"x_a","vector":[1,0,0,0]})", "application/json");
   ASSERT_TRUE(vecset);
   EXPECT_EQ(vecset->status, 410);
@@ -1912,11 +1955,11 @@ TEST_F(HttpServerTest, RecTopItemdelMirrorTcp) {
     EXPECT_NE(row.id, "x_a");
   }
 
-  auto bad_id = client_->Delete("/item", R"({"id":"bad id"})", "application/json");
+  auto bad_id = client_->Post("/itemdel", R"({"id":"bad id"})", "application/json");
   ASSERT_TRUE(bad_id);
   EXPECT_EQ(bad_id->status, 400);
   EXPECT_EQ(json::parse(bad_id->body)["error"], server::ValidateItemId("bad id").error().message());
-  auto unknown = client_->Delete("/item", R"({"id":"x","extra":1})", "application/json");
+  auto unknown = client_->Post("/itemdel", R"({"id":"x","extra":1})", "application/json");
   ASSERT_TRUE(unknown);
   EXPECT_EQ(unknown->status, 400);
   EXPECT_EQ(json::parse(unknown->body)["error"], "Unknown field: extra");
@@ -2244,7 +2287,7 @@ TEST_F(HttpServerTest, CtxdelMirrorsTcp) {
   ASSERT_EQ(dispatcher.Dispatch("CTXDEL u_tcp\r\n", conn), "OK CTXDEL\r\n");
   EXPECT_FLOAT_EQ(co_index_->GetScore("a", "b"), 212.0F);
 
-  auto removed = client_->Delete("/context", R"({"ctx":"u_http"})", "application/json");
+  auto removed = client_->Post("/ctxdel", R"({"ctx":"u_http"})", "application/json");
   ASSERT_TRUE(removed);
   ASSERT_EQ(removed->status, 200) << removed->body;
   EXPECT_EQ(json::parse(removed->body), json({{"status", "ok"}}));
@@ -2254,8 +2297,8 @@ TEST_F(HttpServerTest, CtxdelMirrorsTcp) {
 
   // A repeated and an unknown context succeed and change nothing.
   const auto generation = co_index_->GetGeneration();
-  EXPECT_EQ(client_->Delete("/context", R"({"ctx":"u_http"})", "application/json")->status, 200);
-  EXPECT_EQ(client_->Delete("/context", R"({"ctx":"never_existed"})", "application/json")->status, 200);
+  EXPECT_EQ(client_->Post("/ctxdel", R"({"ctx":"u_http"})", "application/json")->status, 200);
+  EXPECT_EQ(client_->Post("/ctxdel", R"({"ctx":"never_existed"})", "application/json")->status, 200);
   EXPECT_EQ(co_index_->GetGeneration(), generation);
 
   auto top = client_->Post("/top", R"({"top_k":3})", "application/json");
@@ -2266,11 +2309,11 @@ TEST_F(HttpServerTest, CtxdelMirrorsTcp) {
   ASSERT_EQ(tcp_top->size(), 2U);
   ExpectSameRows(tcp_top, HttpRows(json::parse(top->body)), "TOP after CTXDEL");
 
-  auto bad_ctx = client_->Delete("/context", R"({"ctx":"bad ctx"})", "application/json");
+  auto bad_ctx = client_->Post("/ctxdel", R"({"ctx":"bad ctx"})", "application/json");
   ASSERT_TRUE(bad_ctx);
   EXPECT_EQ(bad_ctx->status, 400);
   EXPECT_EQ(json::parse(bad_ctx->body)["error"], server::ValidateContextId("bad ctx").error().message());
-  auto wrong_field = client_->Delete("/context", R"({"id":"keep"})", "application/json");
+  auto wrong_field = client_->Post("/ctxdel", R"({"id":"keep"})", "application/json");
   ASSERT_TRUE(wrong_field);
   EXPECT_EQ(wrong_field->status, 400);
   EXPECT_EQ(json::parse(wrong_field->body)["error"], "Unknown field: id");
@@ -2286,7 +2329,7 @@ TEST_F(HttpServerTest, CtxgetMatchesTheTcpBlock) {
   ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD a 20 timestamp=1003\r\n", conn), "OK EVENT\r\n");
   ASSERT_EQ(dispatcher.Dispatch("CTXGET u\r\n", conn), "OK CTXGET 3\r\nb 100 1001\r\nc 0 1002\r\na 50 1003\r\nEND\r\n");
 
-  auto res = client_->Get("/context?ctx=u");
+  auto res = client_->Get("/ctxget?ctx=u");
   ASSERT_TRUE(res);
   ASSERT_EQ(res->status, 200) << res->body;
   EXPECT_EQ(res->get_header_value("Cache-Control"), "no-store");
@@ -2295,7 +2338,7 @@ TEST_F(HttpServerTest, CtxgetMatchesTheTcpBlock) {
       {"id":"c","score":0,"timestamp":1002},
       {"id":"a","score":50,"timestamp":1003}]})"));
 
-  auto unknown = client_->Get("/context?ctx=nobody");
+  auto unknown = client_->Get("/ctxget?ctx=nobody");
   ASSERT_TRUE(unknown);
   ASSERT_EQ(unknown->status, 200) << unknown->body;
   EXPECT_EQ(json::parse(unknown->body), json::parse(R"({"status":"ok","ctx":"nobody","count":0,"states":[]})"));
@@ -2316,12 +2359,12 @@ TEST_F(HttpServerTest, CtxgetIsServedWithoutCredentials) {
   server::ConnectionContext conn;
   ASSERT_EQ(dispatcher.Dispatch("EVENT u ADD a 10 timestamp=1000\r\n", conn), "OK EVENT\r\n");
 
-  auto read = client.Get("/context?ctx=u");
+  auto read = client.Get("/ctxget?ctx=u");
   ASSERT_TRUE(read);
   EXPECT_EQ(read->status, 200) << read->body;
   EXPECT_EQ(json::parse(read->body)["count"], 1);
   // Removing the same context still needs the credential.
-  auto remove = client.Delete("/context?ctx=u");
+  auto remove = client.Post("/ctxdel", R"({"ctx":"u"})", "application/json");
   ASSERT_TRUE(remove);
   EXPECT_EQ(remove->status, 401);
   EXPECT_TRUE(event_store_->HasContext("u"));
@@ -2330,17 +2373,17 @@ TEST_F(HttpServerTest, CtxgetIsServedWithoutCredentials) {
 
 TEST_F(HttpServerTest, CtxgetIsRefusedWhileASnapshotLoads) {
   loading_.store(true, std::memory_order_release);
-  auto res = client_->Get("/context?ctx=u");
+  auto res = client_->Get("/ctxget?ctx=u");
   loading_.store(false, std::memory_order_release);
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 503);
 }
 
 TEST_F(HttpServerTest, CtxgetIsCountedUnderItsOwnGroup) {
-  auto ok = client_->Get("/context?ctx=u");
+  auto ok = client_->Get("/ctxget?ctx=u");
   ASSERT_TRUE(ok);
   ASSERT_EQ(ok->status, 200);
-  auto missing = client_->Get("/context");
+  auto missing = client_->Get("/ctxget");
   ASSERT_TRUE(missing);
   ASSERT_EQ(missing->status, 400);
 
@@ -2388,25 +2431,24 @@ std::pair<int, std::string> RawExchange(int port, const std::string& request) {
 }  // namespace
 
 /**
- * @brief Where the id-only routes read their identifier: query string, JSON body, or neither
+ * @brief How the id-only routes read their identifier: JSON body for the POST routes, query string for GET /ctxget
  *
  * Context "a" holds one state, item "a" has a vector and is not deleted, so a
  * request that should succeed has something to act on and one that should not
  * can be seen to leave all three alone. Targets go out verbatim.
  */
-class HttpIdentifierSourceTest : public HttpServerTest {
+class HttpIdentifierInputTest : public HttpServerTest {
  protected:
-  enum class Route : uint8_t { kGetContext, kDeleteContext, kDeleteItem, kDeleteVecset };
-  enum class Query : uint8_t {
-    kAbsent,
-    kValid,
-    kRepeatedSame,
-    kRepeatedDiffer,
-    kWithExtraKey,
-    kForeignOnly,
-    kInvalidId
+  enum class Route : uint8_t { kVecdel, kItemdel, kCtxdel, kCtxget };
+  enum class Query : uint8_t { kNone, kValid, kRepeatedSame, kRepeatedDiffer, kWithExtraKey, kForeignOnly, kInvalidId };
+  enum class Body : uint8_t { kNone, kValidJson, kMalformed, kUnknownField, kFormContentType, kInvalidId };
+
+  /// What one row must produce; an empty message means success.
+  struct Expected {
+    int status;
+    std::string code;
+    std::string message;
   };
-  enum class Body : uint8_t { kAbsent, kValidJson, kValidJsonFormContentType, kMalformed, kUnknownField };
 
   void SetUp() override {
     HttpServerTest::SetUp();
@@ -2443,17 +2485,61 @@ class HttpIdentifierSourceTest : public HttpServerTest {
     EXPECT_FALSE(event_store_->IsItemDeleted("a")) << label;
   }
 
-  /// Sends one row of the identifier-source model and checks it against the rule table, first match wins.
-  void ExpectRow(Route route, Query query, Body body) {
-    const bool get = route == Route::kGetContext;
-    const std::string field = route == Route::kGetContext || route == Route::kDeleteContext ? "ctx" : "id";
-    const std::string path =
-        route == Route::kDeleteItem ? "/item" : (route == Route::kDeleteVecset ? "/vecset" : "/context");
-    const std::string method = get ? "GET" : "DELETE";
+  static std::string FieldOf(Route route) { return route == Route::kCtxdel || route == Route::kCtxget ? "ctx" : "id"; }
 
-    std::string target = path;
+  /// The rule table, first match wins: a form content type is refused before anything else on a POST route, then any
+  /// query key, then the body; GET /ctxget reads the query string and ignores the body.
+  static Expected Oracle(Route route, Query query, Body body) {
+    const std::string field = FieldOf(route);
+    const std::string invalid_id_message = field == "ctx" ? server::ValidateContextId("a b").error().message()
+                                                          : server::ValidateItemId("a b").error().message();
+    if (route == Route::kCtxget) {
+      switch (query) {
+        case Query::kNone:
+          return {400, "SYNTAX", "Missing query parameter: ctx"};
+        case Query::kValid:
+          return {200, "", ""};
+        case Query::kRepeatedSame:
+        case Query::kRepeatedDiffer:
+          return {400, "SYNTAX", "Field given more than once: ctx"};
+        case Query::kWithExtraKey:
+        case Query::kForeignOnly:
+          return {400, "SYNTAX", "Unknown field: x"};
+        case Query::kInvalidId:
+          return {400, "ARG", invalid_id_message};
+      }
+    }
+    if (body == Body::kFormContentType) {
+      return {415, "SYNTAX", "Content-Type must be application/json"};
+    }
+    if (query != Query::kNone) {
+      return {400, "SYNTAX", "Unknown field: " + (query == Query::kForeignOnly ? std::string("x") : field)};
+    }
+    switch (body) {
+      case Body::kNone:
+      case Body::kMalformed:
+        return {400, "SYNTAX", "Invalid JSON body"};
+      case Body::kUnknownField:
+        return {400, "SYNTAX", "Unknown field: x"};
+      case Body::kInvalidId:
+        return {400, "ARG", invalid_id_message};
+      case Body::kValidJson:
+      case Body::kFormContentType:
+        break;
+    }
+    return {200, "", ""};
+  }
+
+  /// Sends one row of the model and checks it against Oracle.
+  void ExpectRow(Route route, Query query, Body body) {
+    const std::string field = FieldOf(route);
+    const bool get = route == Route::kCtxget;
+    const char* paths[] = {"/vecdel", "/itemdel", "/ctxdel", "/ctxget"};
+    const std::string method = get ? "GET" : "POST";
+
+    std::string target = paths[static_cast<size_t>(route)];
     switch (query) {
-      case Query::kAbsent:
+      case Query::kNone:
         break;
       case Query::kValid:
         target += "?" + field + "=a";
@@ -2478,12 +2564,12 @@ class HttpIdentifierSourceTest : public HttpServerTest {
     std::string payload;
     std::string content_type = "application/json";
     switch (body) {
-      case Body::kAbsent:
+      case Body::kNone:
         break;
       case Body::kValidJson:
         payload = json({{field, "a"}}).dump();
         break;
-      case Body::kValidJsonFormContentType:
+      case Body::kFormContentType:
         payload = json({{field, "a"}}).dump();
         content_type = "application/x-www-form-urlencoded";
         break;
@@ -2493,63 +2579,41 @@ class HttpIdentifierSourceTest : public HttpServerTest {
       case Body::kUnknownField:
         payload = json({{field, "a"}, {"x", 1}}).dump();
         break;
+      case Body::kInvalidId:
+        payload = json({{field, "a b"}}).dump();
+        break;
     }
 
-    const std::string invalid_id_message = field == "ctx" ? server::ValidateContextId("a b").error().message()
-                                                          : server::ValidateItemId("a b").error().message();
-    const bool query_names_field = query != Query::kAbsent && query != Query::kForeignOnly;
-    std::optional<std::string> error;
-    std::string code = "SYNTAX";
-    if (query == Query::kWithExtraKey || (get && query == Query::kForeignOnly)) {
-      error = "Unknown field: x";
-    } else if (query == Query::kRepeatedSame || query == Query::kRepeatedDiffer) {
-      error = "Field given more than once: " + field;
-    } else if (get && query == Query::kAbsent) {
-      error = "Missing field: ctx";
-    } else if (get && query == Query::kInvalidId) {
-      error = invalid_id_message;
-      code = "ARG";
-    } else if (get) {
-      error = std::nullopt;
-    } else if (query_names_field && body != Body::kAbsent) {
-      error = "Give " + field + " in the query string or in the body, not both";
-    } else if (query == Query::kInvalidId) {
-      error = invalid_id_message;
-      code = "ARG";
-    } else if (query_names_field) {
-      error = std::nullopt;
-    } else if (body == Body::kAbsent || body == Body::kMalformed) {
-      error = "Invalid JSON body";
-    } else if (body == Body::kUnknownField) {
-      error = "Unknown field: x";
-    }
-
+    const Expected expected = Oracle(route, query, body);
     const std::string label = method + " " + target + " body=" + payload + " (" + content_type + ")";
     auto res = Send(method, target, payload, content_type);
     ASSERT_TRUE(res) << label;
-    if (error.has_value()) {
-      EXPECT_EQ(res->status, 400) << label;
-      EXPECT_EQ(json::parse(res->body), json({{"error", *error}, {"code", code}})) << label;
+    if (!expected.message.empty()) {
+      EXPECT_EQ(res->status, expected.status) << label;
+      EXPECT_EQ(json::parse(res->body), json({{"error", expected.message}, {"code", expected.code}})) << label;
       ExpectUntouched(label);
       return;
     }
     ASSERT_EQ(res->status, 200) << label << " " << res->body;
     switch (route) {
-      case Route::kGetContext:
+      case Route::kVecdel:
+        EXPECT_EQ(json::parse(res->body), json({{"status", "ok"}})) << label;
+        EXPECT_FALSE(vector_store_->HasVector("a")) << label;
+        break;
+      case Route::kItemdel:
+        EXPECT_EQ(json::parse(res->body), json({{"status", "ok"}})) << label;
+        EXPECT_TRUE(event_store_->IsItemDeleted("a")) << label;
+        break;
+      case Route::kCtxdel:
+        EXPECT_EQ(json::parse(res->body), json({{"status", "ok"}})) << label;
+        EXPECT_FALSE(event_store_->HasContext("a")) << label;
+        break;
+      case Route::kCtxget:
         EXPECT_EQ(
             json::parse(res->body),
             json::parse(R"({"status":"ok","ctx":"a","count":1,"states":[{"id":"seen","score":10,"timestamp":1000}]})"))
             << label;
         ExpectUntouched(label);
-        break;
-      case Route::kDeleteContext:
-        EXPECT_FALSE(event_store_->HasContext("a")) << label;
-        break;
-      case Route::kDeleteItem:
-        EXPECT_TRUE(event_store_->IsItemDeleted("a")) << label;
-        break;
-      case Route::kDeleteVecset:
-        EXPECT_FALSE(vector_store_->HasVector("a")) << label;
         break;
     }
   }
@@ -2557,166 +2621,197 @@ class HttpIdentifierSourceTest : public HttpServerTest {
   std::unique_ptr<httplib::Client> verbatim_;
 };
 
-TEST_F(HttpIdentifierSourceTest, GetContextRepeatedDifferFormContentType) {
-  ExpectRow(Route::kGetContext, Query::kRepeatedDiffer, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, VecdelNoQueryValidJsonBody) {
+  ExpectRow(Route::kVecdel, Query::kNone, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextWithExtraKeyFormContentType) {
-  ExpectRow(Route::kDeleteContext, Query::kWithExtraKey, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, ItemdelNoQueryValidJsonBody) {
+  ExpectRow(Route::kItemdel, Query::kNone, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextValidNoBody) {
-  ExpectRow(Route::kGetContext, Query::kValid, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, CtxdelNoQueryValidJsonBody) {
+  ExpectRow(Route::kCtxdel, Query::kNone, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemRepeatedSameValidJson) {
-  ExpectRow(Route::kDeleteItem, Query::kRepeatedSame, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, CtxgetValidQueryNoBody) {
+  ExpectRow(Route::kCtxget, Query::kValid, Body::kNone);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextInvalidIdNoBody) {
-  ExpectRow(Route::kDeleteContext, Query::kInvalidId, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, CtxgetRepeatedSameQueryInvalidIdBody) {
+  ExpectRow(Route::kCtxget, Query::kRepeatedSame, Body::kInvalidId);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetRepeatedDifferNoBody) {
-  ExpectRow(Route::kDeleteVecset, Query::kRepeatedDiffer, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, CtxdelValidQueryMalformedBody) {
+  ExpectRow(Route::kCtxdel, Query::kValid, Body::kMalformed);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextInvalidIdMalformedBody) {
-  ExpectRow(Route::kGetContext, Query::kInvalidId, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, VecdelExtraKeyQueryNoBody) {
+  ExpectRow(Route::kVecdel, Query::kWithExtraKey, Body::kNone);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextWithExtraKeyUnknownFieldBody) {
-  ExpectRow(Route::kGetContext, Query::kWithExtraKey, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, CtxgetNoQueryFormContentTypeBody) {
+  ExpectRow(Route::kCtxget, Query::kNone, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemWithExtraKeyMalformedBody) {
-  ExpectRow(Route::kDeleteItem, Query::kWithExtraKey, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, ItemdelInvalidIdQueryNoBody) {
+  ExpectRow(Route::kItemdel, Query::kInvalidId, Body::kNone);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextRepeatedDifferValidJson) {
-  ExpectRow(Route::kDeleteContext, Query::kRepeatedDiffer, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, CtxdelRepeatedDifferQueryFormContentTypeBody) {
+  ExpectRow(Route::kCtxdel, Query::kRepeatedDiffer, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetValidMalformedBody) {
-  ExpectRow(Route::kDeleteVecset, Query::kValid, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, CtxgetNoQueryMalformedBody) {
+  ExpectRow(Route::kCtxget, Query::kNone, Body::kMalformed);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextValidValidJson) {
-  ExpectRow(Route::kDeleteContext, Query::kValid, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, CtxgetForeignOnlyQueryValidJsonBody) {
+  ExpectRow(Route::kCtxget, Query::kForeignOnly, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetForeignOnlyFormContentType) {
-  ExpectRow(Route::kDeleteVecset, Query::kForeignOnly, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, VecdelRepeatedSameQueryMalformedBody) {
+  ExpectRow(Route::kVecdel, Query::kRepeatedSame, Body::kMalformed);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemRepeatedDifferMalformedBody) {
-  ExpectRow(Route::kDeleteItem, Query::kRepeatedDiffer, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, VecdelRepeatedDifferQueryUnknownFieldBody) {
+  ExpectRow(Route::kVecdel, Query::kRepeatedDiffer, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetInvalidIdValidJson) {
-  ExpectRow(Route::kDeleteVecset, Query::kInvalidId, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, ItemdelInvalidIdQueryMalformedBody) {
+  ExpectRow(Route::kItemdel, Query::kInvalidId, Body::kMalformed);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextNoQueryValidJson) {
-  ExpectRow(Route::kGetContext, Query::kAbsent, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, ItemdelRepeatedSameQueryUnknownFieldBody) {
+  ExpectRow(Route::kItemdel, Query::kRepeatedSame, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemForeignOnlyUnknownFieldBody) {
-  ExpectRow(Route::kDeleteItem, Query::kForeignOnly, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, VecdelRepeatedSameQueryFormContentTypeBody) {
+  ExpectRow(Route::kVecdel, Query::kRepeatedSame, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextNoQueryMalformedBody) {
-  ExpectRow(Route::kDeleteContext, Query::kAbsent, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, VecdelInvalidIdQueryInvalidIdBody) {
+  ExpectRow(Route::kVecdel, Query::kInvalidId, Body::kInvalidId);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextForeignOnlyMalformedBody) {
-  ExpectRow(Route::kDeleteContext, Query::kForeignOnly, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, CtxdelRepeatedSameQueryNoBody) {
+  ExpectRow(Route::kCtxdel, Query::kRepeatedSame, Body::kNone);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetNoQueryUnknownFieldBody) {
-  ExpectRow(Route::kDeleteVecset, Query::kAbsent, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, CtxdelExtraKeyQueryInvalidIdBody) {
+  ExpectRow(Route::kCtxdel, Query::kWithExtraKey, Body::kInvalidId);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextRepeatedSameNoBody) {
-  ExpectRow(Route::kGetContext, Query::kRepeatedSame, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, ItemdelExtraKeyQueryFormContentTypeBody) {
+  ExpectRow(Route::kItemdel, Query::kWithExtraKey, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemNoQueryNoBody) {
-  ExpectRow(Route::kDeleteItem, Query::kAbsent, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, CtxgetInvalidIdQueryFormContentTypeBody) {
+  ExpectRow(Route::kCtxget, Query::kInvalidId, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetWithExtraKeyNoBody) {
-  ExpectRow(Route::kDeleteVecset, Query::kWithExtraKey, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, ItemdelRepeatedDifferQueryMalformedBody) {
+  ExpectRow(Route::kItemdel, Query::kRepeatedDiffer, Body::kMalformed);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemWithExtraKeyValidJson) {
-  ExpectRow(Route::kDeleteItem, Query::kWithExtraKey, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, CtxgetRepeatedDifferQueryUnknownFieldBody) {
+  ExpectRow(Route::kCtxget, Query::kRepeatedDiffer, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextForeignOnlyNoBody) {
-  ExpectRow(Route::kGetContext, Query::kForeignOnly, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, CtxdelForeignOnlyQueryUnknownFieldBody) {
+  ExpectRow(Route::kCtxdel, Query::kForeignOnly, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemInvalidIdFormContentType) {
-  ExpectRow(Route::kDeleteItem, Query::kInvalidId, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, CtxdelInvalidIdQueryUnknownFieldBody) {
+  ExpectRow(Route::kCtxdel, Query::kInvalidId, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextNoQueryFormContentType) {
-  ExpectRow(Route::kDeleteContext, Query::kAbsent, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, VecdelForeignOnlyQueryFormContentTypeBody) {
+  ExpectRow(Route::kVecdel, Query::kForeignOnly, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemValidNoBody) {
-  ExpectRow(Route::kDeleteItem, Query::kValid, Body::kAbsent);
+TEST_F(HttpIdentifierInputTest, CtxgetNoQueryUnknownFieldBody) {
+  ExpectRow(Route::kCtxget, Query::kNone, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteItemInvalidIdUnknownFieldBody) {
-  ExpectRow(Route::kDeleteItem, Query::kInvalidId, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, CtxdelNoQueryInvalidIdBody) {
+  ExpectRow(Route::kCtxdel, Query::kNone, Body::kInvalidId);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteVecsetRepeatedSameFormContentType) {
-  ExpectRow(Route::kDeleteVecset, Query::kRepeatedSame, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, CtxdelExtraKeyQueryUnknownFieldBody) {
+  ExpectRow(Route::kCtxdel, Query::kWithExtraKey, Body::kUnknownField);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextRepeatedSameUnknownFieldBody) {
-  ExpectRow(Route::kDeleteContext, Query::kRepeatedSame, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, VecdelValidQueryFormContentTypeBody) {
+  ExpectRow(Route::kVecdel, Query::kValid, Body::kFormContentType);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextRepeatedDifferUnknownFieldBody) {
-  ExpectRow(Route::kDeleteContext, Query::kRepeatedDiffer, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, VecdelRepeatedSameQueryValidJsonBody) {
+  ExpectRow(Route::kVecdel, Query::kRepeatedSame, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, GetContextForeignOnlyValidJson) {
-  ExpectRow(Route::kGetContext, Query::kForeignOnly, Body::kValidJson);
+TEST_F(HttpIdentifierInputTest, CtxdelInvalidIdQueryValidJsonBody) {
+  ExpectRow(Route::kCtxdel, Query::kInvalidId, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextValidUnknownFieldBody) {
-  ExpectRow(Route::kDeleteContext, Query::kValid, Body::kUnknownField);
+TEST_F(HttpIdentifierInputTest, CtxdelNoQueryNoBody) {
+  ExpectRow(Route::kCtxdel, Query::kNone, Body::kNone);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextRepeatedSameMalformedBody) {
-  ExpectRow(Route::kDeleteContext, Query::kRepeatedSame, Body::kMalformed);
+TEST_F(HttpIdentifierInputTest, CtxgetExtraKeyQueryValidJsonBody) {
+  ExpectRow(Route::kCtxget, Query::kWithExtraKey, Body::kValidJson);
 }
-TEST_F(HttpIdentifierSourceTest, DeleteContextValidFormContentType) {
-  ExpectRow(Route::kDeleteContext, Query::kValid, Body::kValidJsonFormContentType);
+TEST_F(HttpIdentifierInputTest, CtxdelValidQueryValidJsonBody) {
+  ExpectRow(Route::kCtxdel, Query::kValid, Body::kValidJson);
+}
+TEST_F(HttpIdentifierInputTest, CtxgetForeignOnlyQueryNoBody) {
+  ExpectRow(Route::kCtxget, Query::kForeignOnly, Body::kNone);
+}
+TEST_F(HttpIdentifierInputTest, ItemdelForeignOnlyQueryMalformedBody) {
+  ExpectRow(Route::kItemdel, Query::kForeignOnly, Body::kMalformed);
+}
+TEST_F(HttpIdentifierInputTest, CtxdelRepeatedDifferQueryValidJsonBody) {
+  ExpectRow(Route::kCtxdel, Query::kRepeatedDiffer, Body::kValidJson);
+}
+TEST_F(HttpIdentifierInputTest, ItemdelValidQueryInvalidIdBody) {
+  ExpectRow(Route::kItemdel, Query::kValid, Body::kInvalidId);
+}
+TEST_F(HttpIdentifierInputTest, CtxgetExtraKeyQueryMalformedBody) {
+  ExpectRow(Route::kCtxget, Query::kWithExtraKey, Body::kMalformed);
+}
+TEST_F(HttpIdentifierInputTest, CtxgetRepeatedDifferQueryNoBody) {
+  ExpectRow(Route::kCtxget, Query::kRepeatedDiffer, Body::kNone);
+}
+TEST_F(HttpIdentifierInputTest, VecdelForeignOnlyQueryInvalidIdBody) {
+  ExpectRow(Route::kVecdel, Query::kForeignOnly, Body::kInvalidId);
+}
+TEST_F(HttpIdentifierInputTest, ItemdelValidQueryUnknownFieldBody) {
+  ExpectRow(Route::kItemdel, Query::kValid, Body::kUnknownField);
+}
+TEST_F(HttpIdentifierInputTest, CtxgetRepeatedDifferQueryInvalidIdBody) {
+  ExpectRow(Route::kCtxget, Query::kRepeatedDiffer, Body::kInvalidId);
 }
 
-TEST_F(HttpIdentifierSourceTest, MalformedEscapeIsRejected) {
-  const std::string message = "Invalid percent-encoding in query string";
-  for (const char* target : {"/context?ctx=%zz", "/context?ctx=a%", "/context?ctx=a%2", "/context?ctx=a&trace=50%"}) {
-    for (const char* method : {"GET", "DELETE"}) {
-      auto res = Send(method, target);
-      ASSERT_TRUE(res) << method << " " << target;
-      EXPECT_EQ(res->status, 400) << method << " " << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "SYNTAX"}})) << method << " " << target;
-    }
+TEST_F(HttpIdentifierInputTest, MalformedEscapeIsRejected) {
+  const json message = {{"error", "Invalid percent-encoding in query string"}, {"code", "SYNTAX"}};
+  for (const char* target : {"/ctxget?ctx=%zz", "/ctxget?ctx=a%", "/ctxget?ctx=a%2", "/ctxget?%zz=a"}) {
+    auto res = Send("GET", target);
+    ASSERT_TRUE(res) << target;
+    EXPECT_EQ(res->status, 400) << target;
+    EXPECT_EQ(json::parse(res->body), message) << target;
   }
-  // A key that names no field is still decoded when a query is required.
-  auto res = Send("GET", "/context?trace=50%");
-  ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "SYNTAX"}}));
+  // The value is decoded before a repeated key is noticed.
+  auto repeated = Send("GET", "/ctxget?ctx=a&ctx=%zz");
+  ASSERT_TRUE(repeated);
+  EXPECT_EQ(repeated->status, 400);
+  EXPECT_EQ(json::parse(repeated->body), message);
+  // A POST route refuses any query string, and a malformed key is refused as such.
+  auto post = Send("POST", "/ctxdel?%zz=a", R"({"ctx":"a"})");
+  ASSERT_TRUE(post);
+  EXPECT_EQ(post->status, 400);
+  EXPECT_EQ(json::parse(post->body), message);
   ExpectUntouched("malformed escapes");
 }
 
-TEST_F(HttpIdentifierSourceTest, QueryWithoutTheFieldLeavesAMalformedEscapeToTheBodyPath) {
-  auto res = Send("DELETE", "/context?trace=50%", R"({"ctx":"a"})");
-  ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 200) << res->body;
-  EXPECT_EQ(json::parse(res->body), json({{"status", "ok"}}));
-  EXPECT_FALSE(event_store_->HasContext("a"));
+TEST_F(HttpIdentifierInputTest, AKeyOutsideTheRouteIsRefusedBeforeItsValueIsDecoded) {
+  const json unknown = {{"error", "Unknown field: trace"}, {"code", "SYNTAX"}};
+  for (const char* target : {"/ctxget?trace=50%", "/ctxget?ctx=a&trace=50%"}) {
+    auto res = Send("GET", target);
+    ASSERT_TRUE(res) << target;
+    EXPECT_EQ(res->status, 400) << target;
+    EXPECT_EQ(json::parse(res->body), unknown) << target;
+  }
+  auto post = Send("POST", "/ctxdel?trace=50%", R"({"ctx":"a"})");
+  ASSERT_TRUE(post);
+  EXPECT_EQ(post->status, 400);
+  EXPECT_EQ(json::parse(post->body), unknown);
+  ExpectUntouched("unknown keys");
 }
 
-TEST_F(HttpIdentifierSourceTest, PlusIsALiteralCharacterAndMatchesItsEscape) {
+TEST_F(HttpIdentifierInputTest, PlusIsALiteralCharacterAndMatchesItsEscape) {
   server::RequestDispatcher dispatcher(handler_ctx_);
   server::ConnectionContext conn;
   ASSERT_EQ(dispatcher.Dispatch("EVENT a+b ADD item 20 timestamp=1001\r\n", conn), "OK EVENT\r\n");
   const json expected =
       json::parse(R"({"status":"ok","ctx":"a+b","count":1,"states":[{"id":"item","score":20,"timestamp":1001}]})");
 
-  for (const char* target : {"/context?ctx=a+b", "/context?ctx=a%2Bb", "/context?ctx=a%2bb"}) {
+  for (const char* target : {"/ctxget?ctx=a+b", "/ctxget?ctx=a%2Bb", "/ctxget?ctx=a%2bb"}) {
     auto res = Send("GET", target);
     ASSERT_TRUE(res) << target;
     ASSERT_EQ(res->status, 200) << target << " " << res->body;
     EXPECT_EQ(json::parse(res->body), expected) << target;
   }
-
-  auto removed = Send("DELETE", "/context?ctx=a+b");
-  ASSERT_TRUE(removed);
-  EXPECT_EQ(removed->status, 200) << removed->body;
-  EXPECT_FALSE(event_store_->HasContext("a+b"));
-  EXPECT_TRUE(event_store_->HasContext("a"));
 }
 
-TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidated) {
+TEST_F(HttpIdentifierInputTest, DecodedControlCharactersAreValidated) {
   const std::array<std::pair<const char*, char>, 3> escapes = {{{"%00", '\0'}, {"%0A", '\n'}, {"%09", '\t'}}};
   for (const auto& [escape, decoded] : escapes) {
-    auto res = Send("GET", std::string("/context?ctx=a") + escape);
+    auto res = Send("GET", std::string("/ctxget?ctx=a") + escape);
     ASSERT_TRUE(res) << escape;
     EXPECT_EQ(res->status, 400) << escape;
     const std::string message = server::ValidateContextId(std::string("a") + decoded).error().message();
@@ -2724,78 +2819,75 @@ TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidated) {
   }
 }
 
-TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidatedOnEveryDeleteRoute) {
-  const std::array<std::pair<const char*, char>, 2> escapes = {{{"%00", '\0'}, {"%0A", '\n'}}};
-  struct Route {
+TEST_F(HttpIdentifierInputTest, ControlCharactersInABodyAreValidatedOnEveryPostRoute) {
+  struct PostRoute {
     const char* path;
     const char* field;
     bool context;
   };
-  for (const Route& route :
-       {Route{"/context", "ctx", true}, Route{"/item", "id", false}, Route{"/vecset", "id", false}}) {
-    for (const auto& [escape, decoded] : escapes) {
+  for (const PostRoute& route :
+       {PostRoute{"/ctxdel", "ctx", true}, PostRoute{"/itemdel", "id", false}, PostRoute{"/vecdel", "id", false}}) {
+    for (const char decoded : {'\0', '\n'}) {
       const std::string value = std::string("a") + decoded;
       const std::string message = route.context ? server::ValidateContextId(value).error().message()
                                                 : server::ValidateItemId(value).error().message();
-      const std::string target = std::string(route.path) + "?" + route.field + "=a" + escape;
-      auto res = Send("DELETE", target);
-      ASSERT_TRUE(res) << target;
-      EXPECT_EQ(res->status, 400) << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << target;
+      auto res = Send("POST", route.path, json({{route.field, value}}).dump());
+      ASSERT_TRUE(res) << route.path;
+      EXPECT_EQ(res->status, 400) << route.path;
+      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << route.path;
     }
   }
-  ExpectUntouched("control characters on DELETE");
+  ExpectUntouched("control characters in a body");
 }
 
-TEST_F(HttpIdentifierSourceTest, NonAsciiContextMatchesTheTcpBlock) {
+TEST_F(HttpIdentifierInputTest, NonAsciiContextMatchesTheTcpBlock) {
   server::RequestDispatcher dispatcher(handler_ctx_);
   server::ConnectionContext conn;
   ASSERT_EQ(dispatcher.Dispatch("EVENT \xE3\x81\x82 ADD seen 10 timestamp=1000\r\n", conn), "OK EVENT\r\n");
   EXPECT_EQ(dispatcher.Dispatch("CTXGET \xE3\x81\x82\r\n", conn), "OK CTXGET 1\r\nseen 10 1000\r\nEND\r\n");
 
-  auto res = Send("GET", "/context?ctx=%E3%81%82");
+  auto res = Send("GET", "/ctxget?ctx=%E3%81%82");
   ASSERT_TRUE(res);
   ASSERT_EQ(res->status, 200) << res->body;
   EXPECT_EQ(json::parse(res->body), json::parse("{\"status\":\"ok\",\"ctx\":\"\xE3\x81\x82\",\"count\":1,"
                                                 "\"states\":[{\"id\":\"seen\",\"score\":10,\"timestamp\":1000}]}"));
 }
 
-TEST_F(HttpIdentifierSourceTest, EqualsSignInTheValueIsPartOfTheIdentifier) {
+TEST_F(HttpIdentifierInputTest, EqualsSignInTheValueIsPartOfTheIdentifier) {
   // The value starts after the first '='; "a=b" has no space or control byte, so ValidateContextId accepts it.
   ASSERT_TRUE(server::ValidateContextId("a=b").has_value());
-  auto res = Send("GET", "/context?ctx=a=b");
+  auto res = Send("GET", "/ctxget?ctx=a=b");
   ASSERT_TRUE(res);
   ASSERT_EQ(res->status, 200) << res->body;
   EXPECT_EQ(json::parse(res->body), json::parse(R"({"status":"ok","ctx":"a=b","count":0,"states":[]})"));
   ExpectUntouched("equals sign in value");
 }
 
-TEST_F(HttpIdentifierSourceTest, EmptyKeyIsNotTheField) {
-  auto res = Send("GET", "/context?=a");
+TEST_F(HttpIdentifierInputTest, EmptyKeyIsNotTheField) {
+  const json unknown = {{"error", "Unknown field: "}, {"code", "SYNTAX"}};
+  auto res = Send("GET", "/ctxget?=a");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: "}, {"code", "SYNTAX"}}));
-  ExpectUntouched("empty key on GET");
+  EXPECT_EQ(json::parse(res->body), unknown);
 
-  // Without the field in the query, DELETE reads its identifier from the body.
-  auto removed = Send("DELETE", "/context?=a", R"({"ctx":"a"})");
-  ASSERT_TRUE(removed);
-  EXPECT_EQ(removed->status, 200) << removed->body;
-  EXPECT_EQ(json::parse(removed->body), json({{"status", "ok"}}));
-  EXPECT_FALSE(event_store_->HasContext("a"));
+  auto post = Send("POST", "/ctxdel?=a", R"({"ctx":"a"})");
+  ASSERT_TRUE(post);
+  EXPECT_EQ(post->status, 400);
+  EXPECT_EQ(json::parse(post->body), unknown);
+  ExpectUntouched("empty key");
 }
 
-TEST_F(HttpIdentifierSourceTest, QueryWithNoPairsNamesNoField) {
+TEST_F(HttpIdentifierInputTest, QueryWithNoPairsNamesNoField) {
   // The trailing '?' and the empty segments reach the server as written.
-  for (const char* target : {"/context?", "/context?&", "/context?&&"}) {
-    const auto [status, body] =
-        RawExchange(port_, std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+  for (const char* target : {"?", "?&", "?&&"}) {
+    const auto [status, body] = RawExchange(
+        port_, std::string("GET /ctxget") + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     EXPECT_EQ(status, 400) << target;
-    EXPECT_EQ(json::parse(body), json({{"error", "Missing field: ctx"}, {"code", "SYNTAX"}})) << target;
+    EXPECT_EQ(json::parse(body), json({{"error", "Missing query parameter: ctx"}, {"code", "SYNTAX"}})) << target;
 
-    // Without the field, a DELETE takes the body path exactly as without a query.
+    // A POST route sees no query key, so it reads its body exactly as without a '?'.
     const auto [no_body_status, no_body] =
-        RawExchange(port_, std::string("DELETE ") + target +
+        RawExchange(port_, std::string("POST /ctxdel") + target +
                                " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     EXPECT_EQ(no_body_status, 400) << target;
     EXPECT_EQ(json::parse(no_body), json({{"error", "Invalid JSON body"}, {"code", "SYNTAX"}})) << target;
@@ -2803,21 +2895,18 @@ TEST_F(HttpIdentifierSourceTest, QueryWithNoPairsNamesNoField) {
   ExpectUntouched("no pairs");
 }
 
-TEST_F(HttpIdentifierSourceTest, FieldWithoutAValueIsAnEmptyIdentifier) {
-  const std::string message = server::ValidateContextId("").error().message();
-  for (const char* target : {"/context?ctx", "/context?ctx="}) {
-    for (const char* method : {"GET", "DELETE"}) {
-      auto res = Send(method, target);
-      ASSERT_TRUE(res) << method << " " << target;
-      EXPECT_EQ(res->status, 400) << method << " " << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << method << " " << target;
-    }
+TEST_F(HttpIdentifierInputTest, FieldWithoutAValueIsMissing) {
+  for (const char* target : {"/ctxget?ctx", "/ctxget?ctx="}) {
+    auto res = Send("GET", target);
+    ASSERT_TRUE(res) << target;
+    EXPECT_EQ(res->status, 400) << target;
+    EXPECT_EQ(json::parse(res->body), json({{"error", "Missing query parameter: ctx"}, {"code", "SYNTAX"}})) << target;
   }
   ExpectUntouched("valueless field");
 }
 
-TEST_F(HttpIdentifierSourceTest, EscapedKeyNamesTheField) {
-  auto res = Send("GET", "/context?%63tx=a");
+TEST_F(HttpIdentifierInputTest, EscapedKeyNamesTheField) {
+  auto res = Send("GET", "/ctxget?%63tx=a");
   ASSERT_TRUE(res);
   ASSERT_EQ(res->status, 200) << res->body;
   EXPECT_EQ(json::parse(res->body)["ctx"], "a");
@@ -3357,16 +3446,16 @@ const std::array<GatedRoute, 15> kGatedRoutes = {
     GatedRoute{"POST", "/event", R"({"ctx":"c","id":"gated","type":"ADD","score":1})"},
     GatedRoute{"POST", "/events", R"({"events":[{"ctx":"c","id":"gated","type":"ADD","score":1}]})"},
     GatedRoute{"POST", "/vecset", R"({"id":"gated","vector":[0.1,0.2,0.3,0.4]})"},
-    GatedRoute{"DELETE", "/vecset", R"({"id":"seeded"})"},
+    GatedRoute{"POST", "/vecdel", R"({"id":"seeded"})"},
     GatedRoute{"POST", "/metaset", R"({"id":"seeded","metadata":{"k":"v"}})"},
-    GatedRoute{"DELETE", "/item", R"({"id":"seeded"})"},
-    GatedRoute{"DELETE", "/context", R"({"ctx":"c"})"},
+    GatedRoute{"POST", "/itemdel", R"({"id":"seeded"})"},
+    GatedRoute{"POST", "/ctxdel", R"({"ctx":"c"})"},
     GatedRoute{"POST", "/dump/save", R"({"filepath":"gated.dmp"})"},
     GatedRoute{"POST", "/dump/load", R"({"filepath":"gated.dmp"})"},
-    GatedRoute{"POST", "/dump/verify", R"({"filepath":"gated.dmp"})"},
-    GatedRoute{"POST", "/dump/info", R"({"filepath":"gated.dmp"})"},
+    GatedRoute{"GET", "/dump/verify?filepath=gated.dmp", ""},
+    GatedRoute{"GET", "/dump/info?filepath=gated.dmp", ""},
     GatedRoute{"GET", "/dump/status", ""},
-    GatedRoute{"POST", "/cache/clear", R"({"scope":"all"})"},
+    GatedRoute{"POST", "/cache/clear", "{}"},
     GatedRoute{"POST", "/cache/enable", ""},
     GatedRoute{"POST", "/cache/disable", ""}};
 
@@ -3377,11 +3466,9 @@ TEST_F(HttpServerAuthTest, EveryGatedRouteRejectsAnAbsentCredential) {
   metadata_store_->Set("seeded", {{"k", std::string("original")}});
 
   for (const auto& route : kGatedRoutes) {
-    httplib::Result res =
-        (std::string(route.method) == "GET")
-            ? client_->Get(route.path)
-            : (std::string(route.method) == "DELETE" ? client_->Delete(route.path, route.body, "application/json")
-                                                     : client_->Post(route.path, route.body, "application/json"));
+    httplib::Result res = (std::string(route.method) == "GET")
+                              ? client_->Get(route.path)
+                              : client_->Post(route.path, route.body, "application/json");
     ASSERT_TRUE(res) << route.method << " " << route.path;
     EXPECT_EQ(res->status, 401) << route.method << " " << route.path;
   }
@@ -3402,17 +3489,15 @@ TEST_F(HttpServerAuthTest, EveryGatedRouteAcceptsTheConfiguredCredential) {
   for (const auto& route : kGatedRoutes) {
     httplib::Result res = (std::string(route.method) == "GET")
                               ? client_->Get(route.path, headers)
-                              : (std::string(route.method) == "DELETE"
-                                     ? client_->Delete(route.path, headers, route.body, "application/json")
-                                     : client_->Post(route.path, headers, route.body, "application/json"));
+                              : client_->Post(route.path, headers, route.body, "application/json");
     ASSERT_TRUE(res) << route.method << " " << route.path;
     EXPECT_NE(res->status, 401) << route.method << " " << route.path;
   }
 }
 
 TEST_F(HttpServerAuthTest, DocumentedPublicRoutesAreNeverGated) {
-  const std::array<const char*, 7> get_routes = {"/health", "/health/live", "/health/ready", "/health/detail",
-                                                 "/info",   "/config",      "/metrics"};
+  const std::array<const char*, 8> get_routes = {"/health", "/health/live", "/health/ready", "/health/detail",
+                                                 "/info",   "/config",      "/metrics",      "/ctxget?ctx=c"};
   for (const auto* path : get_routes) {
     auto res = client_->Get(path);
     ASSERT_TRUE(res) << path;
@@ -3664,7 +3749,9 @@ TEST_F(HttpServerPayloadLimitTest, ResponsesGeneratedByTheHttpLayerCarryAJsonErr
   EXPECT_EQ(unknown_route->status, 404);
   EXPECT_EQ(oversized->status, 413);
   EXPECT_EQ(json::parse(unknown_route->body)["code"], "NOTFOUND");
-  EXPECT_EQ(json::parse(unknown_method->body)["code"], "NOTFOUND");
+  EXPECT_EQ(unknown_method->status, 405);
+  EXPECT_EQ(unknown_method->get_header_value("Allow"), "POST");
+  EXPECT_EQ(json::parse(unknown_method->body), json({{"error", "Method Not Allowed"}, {"code", "SYNTAX"}}));
   EXPECT_EQ(json::parse(oversized->body)["code"], "TOOLARGE");
   for (const auto* res : {&unknown_route, &unknown_method, &oversized}) {
     EXPECT_GE((*res)->status, 400);
@@ -3764,16 +3851,30 @@ TEST_F(HttpServerCorsTest, ConfiguredOriginEmitsAcaoHeader) {
   EXPECT_EQ(res->get_header_value("Access-Control-Allow-Origin"), "https://example.com");
 }
 
-TEST_F(HttpServerCorsTest, PreflightAllowsAuthenticatedDeleteRoutes) {
+TEST_F(HttpServerCorsTest, PreflightAllowsGetPostAndAuthorizedHeaders) {
   StartServer("https://example.com");
   httplib::Headers headers = {{"Origin", "https://example.com"},
-                              {"Access-Control-Request-Method", "DELETE"},
+                              {"Access-Control-Request-Method", "POST"},
                               {"Access-Control-Request-Headers", "Authorization, Content-Type"}};
-  auto res = client_->Options("/vecset", headers);
-  ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 204);
-  EXPECT_NE(res->get_header_value("Access-Control-Allow-Methods").find("DELETE"), std::string::npos);
-  EXPECT_NE(res->get_header_value("Access-Control-Allow-Headers").find("Authorization"), std::string::npos);
+  for (const char* path : {"/vecdel", "/ctxget", "/no/such/route"}) {
+    auto res = client_->Options(path, headers);
+    ASSERT_TRUE(res) << path;
+    EXPECT_EQ(res->status, 204) << path;
+    EXPECT_EQ(res->get_header_value("Access-Control-Allow-Methods"), "GET, POST, OPTIONS") << path;
+    EXPECT_NE(res->get_header_value("Access-Control-Allow-Headers").find("Authorization"), std::string::npos) << path;
+  }
+}
+
+TEST_F(HttpServerCorsTest, MethodRefusalListsOptionsOnlyWhenCorsIsEnabled) {
+  StartServer("https://example.com");
+  auto delete_vecdel = client_->Delete("/vecdel", "{}", "application/json");
+  ASSERT_TRUE(delete_vecdel);
+  EXPECT_EQ(delete_vecdel->status, 405);
+  EXPECT_EQ(delete_vecdel->get_header_value("Allow"), "POST, OPTIONS");
+  auto post_ctxget = client_->Post("/ctxget", "", "application/json");
+  ASSERT_TRUE(post_ctxget);
+  EXPECT_EQ(post_ctxget->status, 405);
+  EXPECT_EQ(post_ctxget->get_header_value("Allow"), "GET, HEAD, OPTIONS");
 }
 
 namespace fs = std::filesystem;
@@ -3799,7 +3900,7 @@ TEST_F(HttpServerTest, UnusableSnapshotFileReturns422) {
   auto load = client_->Post("/dump/load", body.dump(), "application/json");
   ASSERT_TRUE(load);
   EXPECT_EQ(load->status, 422) << load->body;
-  auto verify = client_->Post("/dump/verify", body.dump(), "application/json");
+  auto verify = client_->Get("/dump/verify?filepath=bad.nvec");
   ASSERT_TRUE(verify);
   EXPECT_EQ(verify->status, 422) << verify->body;
 
@@ -3895,7 +3996,7 @@ TEST_F(HttpServerTest, DumpInfoReportsTheResolvedPath) {
 
   json body = {{"filepath", "info.nvec"}};
   ASSERT_EQ(client_->Post("/dump/save", body.dump(), "application/json")->status, 200);
-  auto info = client_->Post("/dump/info", body.dump(), "application/json");
+  auto info = client_->Get("/dump/info?filepath=info.nvec");
   ASSERT_TRUE(info);
   ASSERT_EQ(info->status, 200) << info->body;
   EXPECT_EQ(json::parse(info->body)["filepath"], fs::weakly_canonical(dir / "info.nvec").string());
@@ -4220,6 +4321,359 @@ TEST_F(HttpServerTest, HealthPrimaryIs200OnlyForAWritablePrimary) {
   handler_ctx_.durability_failed.store(false);
 
   check(200, "");
+}
+
+/// Keys of a JSON object, for asserting a reply carries exactly the documented members.
+std::set<std::string> KeysOf(const json& body) {
+  std::set<std::string> keys;
+  for (const auto& item : body.items()) {
+    keys.insert(item.key());
+  }
+  return keys;
+}
+
+/// One request of the envelope tables; the target carries any query string.
+struct EnvelopeRequest {
+  const char* method;
+  const char* target;
+  const char* body;
+};
+
+/// Reply shapes shared by every route: "status":"ok" on success, exactly {error, code} on failure.
+class HttpEnvelope : public HttpServerTest {
+ protected:
+  void SetUp() override {
+    HttpServerTest::SetUp();
+    ASSERT_FALSE(HasFatalFailure());
+    dump_dir_ = MakeHttpDumpDir("envelope");
+    handler_ctx_.dump_dir = dump_dir_.string();
+    config_->snapshot.mode = "lock";
+  }
+
+  void TearDown() override {
+    handler_ctx_.replication = nullptr;
+    handler_ctx_.dump_dir = "";
+    fs::remove_all(dump_dir_);
+    HttpServerTest::TearDown();
+  }
+
+  httplib::Result Do(const EnvelopeRequest& request) {
+    return SendVerbatim(request.method, request.target, request.body);
+  }
+
+  /// Expect a 400 SYNTAX reply carrying exactly @p message.
+  void ExpectSyntaxError(const httplib::Result& res, const std::string& message, const std::string& label) {
+    ASSERT_TRUE(res) << label;
+    EXPECT_EQ(res->status, 400) << label << " -> " << res->body;
+    EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "SYNTAX"}})) << label;
+  }
+
+  fs::path dump_dir_;
+};
+
+TEST_F(HttpEnvelope, EverySuccessCarriesStatusOk) {
+  ScriptedControl control;
+  handler_ctx_.replication = &control;
+
+  struct Row {
+    EnvelopeRequest request;
+    bool exempt;
+  };
+  // Order matters: later rows act on what earlier ones created.
+  const std::vector<Row> rows = {
+      {{"POST", "/event", R"({"ctx":"c","id":"v","type":"ADD","score":5})"}, false},
+      {{"POST", "/events", R"({"events":[{"ctx":"c","id":"w","type":"ADD","score":5}]})"}, false},
+      {{"POST", "/vecset", R"({"id":"v","vector":[1,0,0,0]})"}, false},
+      {{"POST", "/metaset", R"({"id":"v","metadata":{"k":"v"}})"}, false},
+      {{"POST", "/sim", R"({"id":"v","mode":"vectors","top_k":3})"}, false},
+      {{"POST", "/simv", R"({"vector":[1,0,0,0],"top_k":3})"}, false},
+      {{"POST", "/rec", R"({"ctx":"c","top_k":3})"}, false},
+      {{"POST", "/top", R"({"top_k":3})"}, false},
+      {{"GET", "/ctxget?ctx=c", ""}, false},
+      {{"GET", "/info", ""}, true},
+      {{"GET", "/config", ""}, true},
+      {{"GET", "/cache/stats", ""}, false},
+      {{"POST", "/cache/clear", ""}, false},
+      {{"POST", "/cache/disable", ""}, false},
+      {{"POST", "/cache/enable", "{}"}, false},
+      {{"GET", "/replication/status", ""}, false},
+      {{"POST", "/replication/follow", R"({"host":"db1","port":7000})"}, false},
+      {{"POST", "/replication/promote", ""}, false},
+      {{"POST", "/replication/handover", R"({"host":"db1","port":7000,"timeout_ms":1000})"}, false},
+      {{"POST", "/dump/save", R"({"filepath":"env.nvec"})"}, false},
+      {{"GET", "/dump/verify?filepath=env.nvec", ""}, false},
+      {{"GET", "/dump/info?filepath=env.nvec", ""}, false},
+      {{"GET", "/dump/status", ""}, false},
+      {{"POST", "/dump/load", R"({"filepath":"env.nvec"})"}, false},
+      {{"POST", "/vecdel", R"({"id":"v"})"}, false},
+      {{"POST", "/itemdel", R"({"id":"w"})"}, false},
+      {{"POST", "/ctxdel", R"({"ctx":"c"})"}, false},
+  };
+  for (const auto& [request, exempt] : rows) {
+    const std::string label = std::string(request.method) + " " + request.target;
+    auto res = Do(request);
+    ASSERT_TRUE(res) << label;
+    EXPECT_GE(res->status, 200) << label << " -> " << res->body;
+    EXPECT_LT(res->status, 300) << label << " -> " << res->body;
+    const auto body = json::parse(res->body, nullptr, false);
+    ASSERT_TRUE(body.is_object()) << label << " -> " << res->body;
+    if (exempt) {
+      EXPECT_FALSE(body.contains("error")) << label;
+    } else {
+      EXPECT_EQ(body.value("status", ""), "ok") << label << " -> " << res->body;
+    }
+  }
+}
+
+TEST_F(HttpEnvelope, EveryErrorIsExactlyErrorAndCode) {
+  const std::vector<EnvelopeRequest> requests = {
+      {"POST", "/event", R"({"x":1})"},
+      {"POST", "/events", "[]"},
+      {"POST", "/vecset", R"({"x":1})"},
+      {"POST", "/vecdel", R"({"x":1})"},
+      {"POST", "/metaset", R"({"x":1})"},
+      {"POST", "/itemdel", R"({"x":1})"},
+      {"POST", "/ctxdel", R"({"x":1})"},
+      {"GET", "/ctxget", ""},
+      {"POST", "/sim", R"({"x":1})"},
+      {"POST", "/simv", R"({"x":1})"},
+      {"POST", "/rec", R"({"x":1})"},
+      {"POST", "/top", R"({"x":1})"},
+      {"GET", "/info?x=1", ""},
+      {"GET", "/config?x=1", ""},
+      {"GET", "/cache/stats?x=1", ""},
+      {"POST", "/cache/clear", R"({"x":1})"},
+      {"POST", "/cache/enable", R"({"x":1})"},
+      {"POST", "/cache/disable", R"({"x":1})"},
+      {"POST", "/dump/save", R"({"x":1})"},
+      {"POST", "/dump/load", R"({"x":1})"},
+      {"GET", "/dump/verify", ""},
+      {"GET", "/dump/info", ""},
+      {"GET", "/dump/status?x=1", ""},
+      {"GET", "/replication/status?x=1", ""},
+      {"POST", "/replication/follow", R"({"x":1})"},
+      {"POST", "/replication/promote", R"({"x":1})"},
+      {"POST", "/replication/handover", R"({"x":1})"},
+  };
+  for (const auto& request : requests) {
+    const std::string label = std::string(request.method) + " " + request.target + " " + request.body;
+    auto res = Do(request);
+    ASSERT_TRUE(res) << label;
+    EXPECT_GE(res->status, 400) << label << " -> " << res->body;
+    const auto body = json::parse(res->body, nullptr, false);
+    ASSERT_TRUE(body.is_object()) << label << " -> " << res->body;
+    EXPECT_EQ(KeysOf(body), (std::set<std::string>{"code", "error"})) << label << " -> " << res->body;
+  }
+}
+
+TEST_F(HttpEnvelope, CorruptSnapshotVerifyCarriesTheResolvedPath) {
+  vector_store_->SetVector("item", {1.0F, 0.0F, 0.0F, 0.0F});
+  ASSERT_EQ(client_->Post("/dump/save", R"({"filepath":"good.nvec"})", "application/json")->status, 200);
+  {
+    std::ofstream bad(dump_dir_ / "bad.nvec", std::ios::binary);
+    bad << "this is not a snapshot";
+  }
+
+  auto good = client_->Get("/dump/verify?filepath=good.nvec");
+  ASSERT_TRUE(good);
+  ASSERT_EQ(good->status, 200) << good->body;
+  const std::string good_path = fs::weakly_canonical(dump_dir_ / "good.nvec").string();
+  EXPECT_EQ(json::parse(good->body), json({{"status", "ok"}, {"filepath", good_path}, {"valid", true}}));
+
+  auto corrupt = client_->Get("/dump/verify?filepath=bad.nvec");
+  ASSERT_TRUE(corrupt);
+  EXPECT_EQ(corrupt->status, 422) << corrupt->body;
+  const auto body = json::parse(corrupt->body);
+  EXPECT_EQ(KeysOf(body), (std::set<std::string>{"code", "error", "filepath", "valid"}));
+  EXPECT_EQ(body["code"], "CORRUPT");
+  EXPECT_EQ(body["valid"], false);
+  EXPECT_TRUE(body["error"].is_string());
+  const std::string bad_path = fs::weakly_canonical(dump_dir_ / "bad.nvec").string();
+  EXPECT_EQ(body["filepath"], bad_path);
+  EXPECT_TRUE(fs::path(bad_path).is_absolute());
+  EXPECT_EQ(fs::path(bad_path).parent_path(), fs::path(good_path).parent_path());
+
+  auto missing = client_->Get("/dump/verify?filepath=absent.nvec");
+  ASSERT_TRUE(missing);
+  EXPECT_EQ(missing->status, 404) << missing->body;
+  EXPECT_EQ(KeysOf(json::parse(missing->body)), (std::set<std::string>{"code", "error"}));
+  EXPECT_EQ(json::parse(missing->body)["code"], "NOTFOUND");
+}
+
+TEST_F(HttpEnvelope, CacheTogglesReportEnabled) {
+  for (const char* body : {"", "{}"}) {
+    auto disabled = client_->Post("/cache/disable", body, "application/json");
+    ASSERT_TRUE(disabled) << body;
+    EXPECT_EQ(disabled->status, 200) << body;
+    EXPECT_EQ(json::parse(disabled->body), json({{"status", "ok"}, {"enabled", false}})) << body;
+    EXPECT_EQ(handler_ctx_.cache.load(), nullptr);
+
+    auto enabled = client_->Post("/cache/enable", body, "application/json");
+    ASSERT_TRUE(enabled) << body;
+    EXPECT_EQ(enabled->status, 200) << body;
+    EXPECT_EQ(json::parse(enabled->body), json({{"status", "ok"}, {"enabled", true}})) << body;
+    EXPECT_EQ(handler_ctx_.cache.load(), cache_);
+  }
+  for (const char* route : {"/cache/enable", "/cache/disable"}) {
+    auto extra = client_->Post(route, R"({"mode":"x"})", "application/json");
+    ASSERT_TRUE(extra) << route;
+    ExpectSyntaxError(extra, "Unknown field: mode", route);
+  }
+}
+
+TEST_F(HttpEnvelope, CacheClearTakesNoFields) {
+  for (const char* body : {"", "{}"}) {
+    auto res = client_->Post("/cache/clear", body, "application/json");
+    ASSERT_TRUE(res) << body;
+    EXPECT_EQ(res->status, 200) << body;
+    const auto parsed = json::parse(res->body);
+    EXPECT_EQ(KeysOf(parsed), (std::set<std::string>{"entries_removed", "status"})) << body;
+    EXPECT_EQ(parsed["status"], "ok");
+    EXPECT_TRUE(parsed["entries_removed"].is_number_unsigned()) << body;
+  }
+  ExpectSyntaxError(client_->Post("/cache/clear", R"({"scope":"all"})", "application/json"), "Unknown field: scope",
+                    "scope");
+}
+
+TEST_F(HttpEnvelope, CacheStatsCarriesStatusOk) {
+  auto res = client_->Get("/cache/stats");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body["status"], "ok");
+  for (const char* key : {"enabled", "total_queries", "cache_hits", "cache_misses", "hit_rate", "current_entries",
+                          "current_memory_bytes", "ttl_expirations"}) {
+    EXPECT_TRUE(body.contains(key)) << key;
+  }
+}
+
+TEST_F(HttpEnvelope, GetRoutesReadOnlyTheQueryString) {
+  struct Route {
+    const char* path;
+    const char* parameter;
+  };
+  for (const Route& route :
+       {Route{"/ctxget", "ctx"}, Route{"/dump/info", "filepath"}, Route{"/dump/verify", "filepath"}}) {
+    const std::string path = route.path;
+    const std::string name = route.parameter;
+    const std::string missing = "Missing query parameter: " + name;
+    ExpectSyntaxError(SendVerbatim("GET", path), missing, path);
+    ExpectSyntaxError(SendVerbatim("GET", path + "?" + name + "="), missing, path + "?" + name + "=");
+    ExpectSyntaxError(SendVerbatim("GET", path + "?" + name + "=a&" + name + "=b"),
+                      "Field given more than once: " + name, path + " repeated");
+    ExpectSyntaxError(SendVerbatim("GET", path + "?" + name + "=a&z=1"), "Unknown field: z", path + " extra key");
+    ExpectSyntaxError(SendVerbatim("GET", path + "?z=1&" + name + "=a"), "Unknown field: z", path + " leading key");
+    ExpectSyntaxError(SendVerbatim("GET", path + "?%zz=1"), "Invalid percent-encoding in query string",
+                      path + " bad escape");
+    // A body is ignored, whatever it holds and however it is typed.
+    ExpectSyntaxError(SendVerbatim("GET", path, json({{name, "a"}}).dump()), missing, path + " body only");
+    ExpectSyntaxError(SendVerbatim("GET", path, "not json", "text/plain"), missing, path + " text body");
+  }
+
+  auto with_body = SendVerbatim("GET", "/ctxget?ctx=c", "{", "text/plain");
+  ASSERT_TRUE(with_body);
+  EXPECT_EQ(with_body->status, 200) << with_body->body;
+  EXPECT_EQ(json::parse(with_body->body)["ctx"], "c");
+}
+
+TEST_F(HttpEnvelope, PostRoutesRefuseAQueryString) {
+  ExpectSyntaxError(SendVerbatim("POST", "/sim?x=1", R"({"id":"a"})"), "Unknown field: x", "/sim?x=1");
+  ExpectSyntaxError(SendVerbatim("POST", "/sim?b=1&a=2", R"({"id":"a"})"), "Unknown field: b", "/sim?b=1&a=2");
+  ExpectSyntaxError(SendVerbatim("POST", "/cache/clear?x=1"), "Unknown field: x", "/cache/clear?x=1");
+  ExpectSyntaxError(SendVerbatim("POST", "/vecdel?id=a", R"({"id":"a"})"), "Unknown field: id", "/vecdel?id=a");
+
+  // The content type is checked before the query string.
+  auto form = SendVerbatim("POST", "/sim?x=1", R"({"id":"a"})", "application/x-www-form-urlencoded");
+  ASSERT_TRUE(form);
+  EXPECT_EQ(form->status, 415);
+  EXPECT_EQ(json::parse(form->body), json({{"error", "Content-Type must be application/json"}, {"code", "SYNTAX"}}));
+}
+
+TEST_F(HttpEnvelope, NoArgumentGetRoutesRefuseAnyQueryKey) {
+  ScriptedControl control;
+  handler_ctx_.replication = &control;
+  for (const char* path : {"/info", "/config", "/cache/stats", "/dump/status", "/replication/status"}) {
+    const std::string target = path;
+    ExpectSyntaxError(SendVerbatim("GET", target + "?x=1"), "Unknown field: x", target + "?x=1");
+    ExpectSyntaxError(SendVerbatim("GET", target + "?a=1&b=2"), "Unknown field: a", target + "?a=1&b=2");
+    ExpectSyntaxError(SendVerbatim("GET", target + "?ctx=a"), "Unknown field: ctx", target + "?ctx=a");
+    auto bare = SendVerbatim("GET", target + "?");
+    ASSERT_TRUE(bare) << target;
+    EXPECT_EQ(bare->status, 200) << target << " -> " << bare->body;
+  }
+}
+
+TEST_F(HttpEnvelope, MonitoringRoutesIgnoreTheQueryString) {
+  for (const char* path :
+       {"/health", "/health/live", "/health/ready", "/health/detail", "/health/primary", "/metrics"}) {
+    for (const char* query : {"?x=1", "?x=1&x=2", "?%zz=1", "?"}) {
+      auto res = SendVerbatim("GET", std::string(path) + query);
+      ASSERT_TRUE(res) << path << query;
+      EXPECT_EQ(res->status, 200) << path << query << " -> " << res->body;
+    }
+  }
+  auto head = SendVerbatim("HEAD", "/metrics?x=1");
+  ASSERT_TRUE(head);
+  EXPECT_EQ(head->status, 200);
+  EXPECT_TRUE(head->body.empty());
+}
+
+TEST_F(HttpEnvelope, MonitoringRoutesAnswerOtherMethodsWith405) {
+  const uint64_t total_before = stats_.total_commands.load();
+  for (const char* path :
+       {"/health", "/health/live", "/health/ready", "/health/detail", "/health/primary", "/metrics"}) {
+    for (const char* method : {"DELETE", "PUT", "OPTIONS"}) {
+      auto res = SendVerbatim(method, path);
+      ASSERT_TRUE(res) << method << " " << path;
+      EXPECT_EQ(res->status, 405) << method << " " << path;
+      EXPECT_EQ(res->get_header_value("Allow"), "GET, HEAD") << method << " " << path;
+      EXPECT_EQ(json::parse(res->body), json({{"error", "Method Not Allowed"}, {"code", "SYNTAX"}}))
+          << method << " " << path;
+    }
+    auto post = SendVerbatim("POST", path, "{}");
+    ASSERT_TRUE(post) << path;
+    EXPECT_EQ(post->status, 405) << path;
+    EXPECT_EQ(post->get_header_value("Allow"), "GET, HEAD") << path;
+  }
+  EXPECT_EQ(stats_.total_commands.load(), total_before);
+}
+
+TEST_F(HttpEnvelope, RemovedRoutesAreNotFoundOrNotAllowed) {
+  const uint64_t total_before = stats_.total_commands.load();
+  const json not_found = {{"error", "Not Found"}, {"code", "NOTFOUND"}};
+  const json not_allowed = {{"error", "Method Not Allowed"}, {"code", "SYNTAX"}};
+
+  struct Case {
+    const char* method;
+    const char* target;
+    int status;
+    const char* allow;
+  };
+  const std::vector<Case> cases = {
+      {"POST", "/debug/on", 404, ""},
+      {"POST", "/debug/off", 404, ""},
+      {"DELETE", "/vecset", 405, "POST"},
+      {"DELETE", "/item", 404, ""},
+      {"DELETE", "/context", 404, ""},
+      {"GET", "/context?ctx=a", 404, ""},
+      {"GET", "/context", 404, ""},
+      {"POST", "/dump/info", 405, "GET, HEAD"},
+      {"POST", "/dump/verify", 405, "GET, HEAD"},
+      {"GET", "/vecdel", 405, "POST"},
+      {"HEAD", "/sim", 405, "POST"},
+      {"POST", "/ctxget", 405, "GET, HEAD"},
+  };
+  for (const auto& c : cases) {
+    const std::string label = std::string(c.method) + " " + c.target;
+    auto res = SendVerbatim(c.method, c.target, std::string(c.method) == "POST" ? "{}" : "");
+    ASSERT_TRUE(res) << label;
+    EXPECT_EQ(res->status, c.status) << label;
+    EXPECT_EQ(res->get_header_value("Allow"), c.allow) << label;
+    if (std::string(c.method) != "HEAD") {
+      EXPECT_EQ(json::parse(res->body), c.status == 404 ? not_found : not_allowed) << label;
+    }
+  }
+  EXPECT_EQ(stats_.total_commands.load(), total_before);
 }
 
 TEST(HttpServerWithoutContextTest, HealthProbesAnswerWithoutAHandlerContext) {

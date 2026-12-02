@@ -83,8 +83,8 @@ held before deleting it, read the context with `CTXGET`.
 ordered by the time of the last change with the oldest first. The first state is the one the
 next new item pushes out. Reading does not change that order, does not use the query cache
 and is not written to the write-ahead log. A context the server does not know answers with
-zero states. The HTTP form is `GET /context?ctx=<ctx>`. Both forms are described in
-[protocol.md](./protocol.md#ctxget) and [http-api.md](./http-api.md#get-context).
+zero states. The HTTP form is `GET /ctxget?ctx=<ctx>`. Both forms are described in
+[protocol.md](./protocol.md#ctxget) and [http-api.md](./http-api.md#get-ctxget).
 
 ### Events that change nothing
 
@@ -399,7 +399,7 @@ item to 0 and setting it back to its value in a loop leaves no trace in the inde
 
 `CTXDEL <ctx>` takes back an entire context: it subtracts the contribution of every
 state the context holds, then removes the context and its states. The HTTP form
-is `DELETE /context` with `{"ctx": "<ctx>"}` or `DELETE /context?ctx=<ctx>`. Both are written to the write-ahead
+is `POST /ctxdel` with `{"ctx": "<ctx>"}`. Both forms are written to the write-ahead
 log and answer success, `OK CTXDEL` over TCP, whether or not the context
 existed, so a repeated `CTXDEL` does nothing. Cached search results that involve
 the context's items are invalidated.

@@ -42,6 +42,7 @@
 #include "utils/memory_utils.h"
 #include "utils/network_utils.h"
 #include "utils/number_format.h"
+#include "utils/path_utils.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
@@ -318,6 +319,15 @@ utils::Expected<json, utils::Error> ReadBody(const httplib::Request& req,
   return body;
 }
 
+/// Read the `filepath` of a query string that carries nothing else; an empty one counts as missing, as on TCP.
+utils::Expected<std::string, utils::Error> ReadFilepathQuery(const httplib::Request& req) {
+  auto query = ReadQuery(req.target, {"filepath"});
+  if (!query) {
+    return utils::MakeUnexpected(query.error());
+  }
+  return RequiredQueryParameter(*query, "filepath");
+}
+
 /// Read the `filepath` of a body that carries nothing else; an empty one counts as missing, as on TCP.
 utils::Expected<std::string, utils::Error> ReadFilepathBody(const httplib::Request& req) {
   auto body = ReadBody(req, {"filepath"});
@@ -403,9 +413,17 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
 
   // httplib answers unknown routes, unsupported methods and oversized bodies
   // itself; give those the {"error": ...} body every other failure carries.
-  server_->set_error_handler([](const httplib::Request& /*req*/, httplib::Response& res) {
+  // httplib has no 405: a known path it could not route under the request's
+  // method comes back as 404 (or 400 for a method it keeps no table for).
+  server_->set_error_handler([this](const httplib::Request& req, httplib::Response& res) {
     if (!res.body.empty()) {
       return httplib::Server::HandlerResponse::Unhandled;
+    }
+    if (res.status == kHttpNotFound || res.status == kHttpBadRequest) {
+      if (auto allow = MethodNotAllowed(req)) {
+        res.status = kHttpMethodNotAllowed;
+        res.set_header("Allow", *allow);
+      }
     }
     SendError(res, res.status, TransportErrorClass(res.status), httplib::status_message(res.status));
     return httplib::Server::HandlerResponse::Handled;
@@ -441,13 +459,12 @@ std::string_view HttpServer::RouteMethodName(RouteMethod method) {
       return "GET";
     case RouteMethod::kPost:
       return "POST";
-    case RouteMethod::kDelete:
-      return "DELETE";
   }
   return "";
 }
 
 void HttpServer::RegisterHandler(RouteMethod method, const std::string& path, httplib::Server::Handler handler) {
+  route_methods_[path].push_back(method);
   switch (method) {
     case RouteMethod::kGet:
       server_->Get(path, std::move(handler));
@@ -455,10 +472,50 @@ void HttpServer::RegisterHandler(RouteMethod method, const std::string& path, ht
     case RouteMethod::kPost:
       server_->Post(path, std::move(handler));
       return;
-    case RouteMethod::kDelete:
-      server_->Delete(path, std::move(handler));
-      return;
   }
+}
+
+std::optional<std::string> HttpServer::MethodNotAllowed(const httplib::Request& req) const {
+  const auto found = route_methods_.find(req.path);
+  if (found == route_methods_.end()) {
+    return std::nullopt;
+  }
+  std::string allow;
+  for (const RouteMethod method : found->second) {
+    const std::string_view name = RouteMethodName(method);
+    // httplib routes HEAD through the GET table.
+    if (req.method == name || (method == RouteMethod::kGet && req.method == "HEAD")) {
+      return std::nullopt;
+    }
+    if (!allow.empty()) {
+      allow += ", ";
+    }
+    allow += name;
+    if (method == RouteMethod::kGet) {
+      allow += ", HEAD";
+    }
+  }
+  if (config_.enable_cors) {
+    allow += ", OPTIONS";
+  }
+  return allow;
+}
+
+bool HttpServer::RefuseRequestShape(RouteMethod method, const httplib::Request& req, httplib::Response& res) {
+  // A GET route reads its query string and ignores any body.
+  if (method != RouteMethod::kPost) {
+    return false;
+  }
+  // An empty body needs no header, so a route whose body is optional can be called bare.
+  if (!req.body.empty() && !IsJsonMediaType(req.get_header_value("Content-Type"))) {
+    SendError(res, kHttpUnsupportedMediaType, utils::ErrorClass::kSyntax, "Content-Type must be application/json");
+    return true;
+  }
+  if (auto query = ReadQuery(req.target, {}); !query) {
+    SendFailure(res, query.error());
+    return true;
+  }
+  return false;
 }
 
 std::string HttpServer::RouteKey(std::string_view method, std::string_view path) {
@@ -494,8 +551,8 @@ void HttpServer::InvokeHandler(RouteHandler handler, const char* guard_name, con
 void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
                                const char* guard_name) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
-  auto invoke = [this, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
-    // Accounted on every exit path, including the rejection below.
+  auto invoke = [this, method, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
+    // Accounted on every exit path, including the rejections below.
     CommandStatsScope stats_scope(EffectiveStats(), command);
 
     // Credentials are checked here rather than inside each handler, so a route
@@ -507,6 +564,9 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
         SendFailure(res, *refused);
         return;
       }
+    }
+    if (RefuseRequestShape(method, req, res)) {
+      return;
     }
 
     InvokeHandler(handler, guard_name, req, res);
@@ -521,13 +581,17 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
 void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command,
                                     RouteHandler handler, const char* guard_name) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
-  auto invoke = [this, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
+  auto invoke = [this, method, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
     if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
       if (auto refused = Unauthorized(req)) {
         CountWholeRequestFailure(command);
         SendFailure(res, *refused);
         return;
       }
+    }
+    if (RefuseRequestShape(method, req, res)) {
+      CountWholeRequestFailure(command);
+      return;
     }
     InvokeHandler(handler, guard_name, req, res);
   };
@@ -559,11 +623,11 @@ void HttpServer::SetupRoutes() {
   RegisterRoute(RouteMethod::kPost, "/event", CommandType::kEvent, &HttpServer::HandleEvent, "HandleEvent");
   RegisterBatchRoute(RouteMethod::kPost, "/events", CommandType::kEvent, &HttpServer::HandleEvents, "HandleEvents");
   RegisterRoute(RouteMethod::kPost, "/vecset", CommandType::kVecset, &HttpServer::HandleVecset, "HandleVecset");
-  RegisterRoute(RouteMethod::kDelete, "/vecset", CommandType::kVecdel, &HttpServer::HandleVecdel, "HandleVecdel");
+  RegisterRoute(RouteMethod::kPost, "/vecdel", CommandType::kVecdel, &HttpServer::HandleVecdel, "HandleVecdel");
   RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset, "HandleMetaset");
-  RegisterRoute(RouteMethod::kDelete, "/item", CommandType::kItemdel, &HttpServer::HandleItemdel, "HandleItemdel");
-  RegisterRoute(RouteMethod::kDelete, "/context", CommandType::kCtxdel, &HttpServer::HandleCtxdel, "HandleCtxdel");
-  RegisterRoute(RouteMethod::kGet, "/context", CommandType::kCtxget, &HttpServer::HandleCtxget, "HandleCtxget");
+  RegisterRoute(RouteMethod::kPost, "/itemdel", CommandType::kItemdel, &HttpServer::HandleItemdel, "HandleItemdel");
+  RegisterRoute(RouteMethod::kPost, "/ctxdel", CommandType::kCtxdel, &HttpServer::HandleCtxdel, "HandleCtxdel");
+  RegisterRoute(RouteMethod::kGet, "/ctxget", CommandType::kCtxget, &HttpServer::HandleCtxget, "HandleCtxget");
   RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim, "HandleSim");
   RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv, "HandleSimv");
   RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec, "HandleRec");
@@ -588,10 +652,9 @@ void HttpServer::SetupRoutes() {
                 "HandleDumpSave");
   RegisterRoute(RouteMethod::kPost, "/dump/load", CommandType::kDumpLoad, &HttpServer::HandleDumpLoad,
                 "HandleDumpLoad");
-  RegisterRoute(RouteMethod::kPost, "/dump/verify", CommandType::kDumpVerify, &HttpServer::HandleDumpVerify,
+  RegisterRoute(RouteMethod::kGet, "/dump/verify", CommandType::kDumpVerify, &HttpServer::HandleDumpVerify,
                 "HandleDumpVerify");
-  RegisterRoute(RouteMethod::kPost, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo,
-                "HandleDumpInfo");
+  RegisterRoute(RouteMethod::kGet, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo, "HandleDumpInfo");
   RegisterRoute(RouteMethod::kGet, "/dump/status", CommandType::kDumpStatus, &HttpServer::HandleDumpStatus,
                 "HandleDumpStatus");
 
@@ -604,10 +667,6 @@ void HttpServer::SetupRoutes() {
                 &HttpServer::HandleReplicationPromote, "a replication route");
   RegisterRoute(RouteMethod::kPost, "/replication/handover", CommandType::kReplicationHandover,
                 &HttpServer::HandleReplicationHandover, "a replication route");
-
-  // Debug mode
-  RegisterRoute(RouteMethod::kPost, "/debug/on", CommandType::kDebugOn, &HttpServer::HandleDebugOn);
-  RegisterRoute(RouteMethod::kPost, "/debug/off", CommandType::kDebugOff, &HttpServer::HandleDebugOff);
 
   // Endpoints without a TCP counterpart: liveness/readiness probes and the
   // metrics scrape are transport concerns, not protocol commands, so they are
@@ -672,7 +731,7 @@ void HttpServer::SetupCors() {
     if (has_origin) {
       res.set_header("Access-Control-Allow-Origin", allow_origin);
     }
-    res.set_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+    res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization");
     res.status = kHttpNoContent;
   });
@@ -927,7 +986,11 @@ void HttpServer::SendReplicationReply(httplib::Response& res,
   SendJson(res, reply.status, reply.body);
 }
 
-void HttpServer::HandleReplicationStatus(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleReplicationStatus(const httplib::Request& req, httplib::Response& res) {
+  if (auto query = ReadQuery(req.target, {}); !query) {
+    SendFailure(res, query.error());
+    return;
+  }
   SendReplicationReply(res, [this] { return handlers::HandleReplicationStatusHttp(*handler_context_); });
 }
 
@@ -994,7 +1057,12 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
 // Info and Config handlers (MygramDB-compatible)
 //
 
-void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleInfo(const httplib::Request& req, httplib::Response& res) {
+  if (auto query = ReadQuery(req.target, {}); !query) {
+    SendFailure(res, query.error());
+    return;
+  }
+
   json response;
 
   // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
@@ -1135,7 +1203,11 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
   SendJson(res, kHttpOk, response);
 }
 
-void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleConfig(const httplib::Request& req, httplib::Response& res) {
+  if (auto query = ReadQuery(req.target, {}); !query) {
+    SendFailure(res, query.error());
+    return;
+  }
   if (full_config_ == nullptr) {
     SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Configuration not available");
     return;
@@ -1364,33 +1436,17 @@ void HttpServer::HandleIdOnlyWrite(const httplib::Request& req, httplib::Respons
     return;
   }
 
-  auto from_query = QueryIdentifier(req.target, field, /*field_required=*/false);
-  if (!from_query) {
-    SendFailure(res, from_query.error());
+  auto body = ReadBody(req, {field});
+  if (!body) {
+    SendFailure(res, body.error());
     return;
   }
-
-  std::string identifier;
-  if (from_query->has_value()) {
-    if (!req.body.empty()) {
-      SendError(res, kHttpBadRequest, utils::ErrorClass::kSyntax,
-                std::string("Give ") + field + " in the query string or in the body, not both");
-      return;
-    }
-    identifier = std::move(**from_query);
-  } else {
-    auto body = ReadBody(req, {field});
-    if (!body) {
-      SendFailure(res, body.error());
-      return;
-    }
-    auto from_body = RequiredString(*body, field);
-    if (!from_body) {
-      SendFailure(res, from_body.error());
-      return;
-    }
-    identifier = std::move(*from_body);
+  auto from_body = RequiredString(*body, field);
+  if (!from_body) {
+    SendFailure(res, from_body.error());
+    return;
   }
+  std::string identifier = std::move(*from_body);
 
   if (auto identifier_check = validate(identifier); !identifier_check) {
     SendFailure(res, identifier_check.error());
@@ -1426,12 +1482,17 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
     return;
   }
 
-  auto ctx = QueryIdentifier(req.target, "ctx", /*field_required=*/true);
+  auto query = ReadQuery(req.target, {"ctx"});
+  if (!query) {
+    SendFailure(res, query.error());
+    return;
+  }
+  auto ctx = RequiredQueryParameter(*query, "ctx");
   if (!ctx) {
     SendFailure(res, ctx.error());
     return;
   }
-  const std::string& context_id = **ctx;
+  const std::string& context_id = *ctx;
   if (auto ctx_check = ValidateContextId(context_id); !ctx_check) {
     SendFailure(res, ctx_check.error());
     return;
@@ -1938,34 +1999,43 @@ void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& 
 }
 
 void HttpServer::HandleDumpVerify(const httplib::Request& req, httplib::Response& res) {
-  auto filepath = ReadFilepathBody(req);
+  auto filepath = ReadFilepathQuery(req);
   if (!filepath) {
     SendFailure(res, filepath.error());
+    return;
+  }
+  // Resolved here as well so a corrupt snapshot is reported under the path that was checked.
+  auto resolved = utils::ValidateDumpPath(*filepath, handler_context_->dump_dir);
+  if (!resolved) {
+    SendFailure(res, resolved.error());
     return;
   }
 
   auto result = handlers::HandleDumpVerify(handler_context_->dump_dir, *filepath);
   if (!result) {
-    // Verification failed: report a concrete, non-success response.
+    const utils::ErrorClass error_class = utils::ClassifyErrorCode(result.error().code());
+    if (error_class != utils::ErrorClass::kCorrupt) {
+      SendFailure(res, result.error());
+      return;
+    }
     json response;
-    response["status"] = "error";
-    response["filepath"] = *filepath;
-    response["valid"] = false;
     response["error"] = result.error().message();
-    response["code"] = utils::ErrorClassToken(utils::ClassifyErrorCode(result.error().code()));
+    response["code"] = utils::ErrorClassToken(error_class);
+    response["filepath"] = *resolved;
+    response["valid"] = false;
     SendJson(res, ErrorCodeToHttpStatus(result.error().code()), response);
     return;
   }
 
   json response;
   response["status"] = "ok";
-  response["filepath"] = ExtractDumpPath(*result, *filepath);
+  response["filepath"] = ExtractDumpPath(*result, *resolved);
   response["valid"] = true;
   SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleDumpInfo(const httplib::Request& req, httplib::Response& res) {
-  auto filepath = ReadFilepathBody(req);
+  auto filepath = ReadFilepathQuery(req);
   if (!filepath) {
     SendFailure(res, filepath.error());
     return;
@@ -1986,21 +2056,6 @@ void HttpServer::HandleDumpInfo(const httplib::Request& req, httplib::Response& 
   response["filepath"] = ExtractDumpPath(*result, *filepath);
   response["info"] = info;
   SendJson(res, kHttpOk, response);
-}
-
-//
-// Debug mode handlers
-// Note: HTTP debug mode is per-connection concept from TCP, but we provide endpoints for consistency
-//
-
-void HttpServer::HandleDebugOn(const httplib::Request& /*req*/, httplib::Response& res) {
-  SendError(res, kHttpGone, utils::ErrorClass::kGone,
-            "HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection");
-}
-
-void HttpServer::HandleDebugOff(const httplib::Request& /*req*/, httplib::Response& res) {
-  SendError(res, kHttpGone, utils::ErrorClass::kGone,
-            "HTTP debug mode is not supported; use DEBUG OFF on a persistent TCP connection");
 }
 
 //
@@ -2235,7 +2290,11 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
 // Cache management handlers
 //
 
-void HttpServer::HandleCacheStats(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleCacheStats(const httplib::Request& req, httplib::Response& res) {
+  if (auto query = ReadQuery(req.target, {}); !query) {
+    SendFailure(res, query.error());
+    return;
+  }
   auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
   if (controller == nullptr) {
     SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Cache controller not initialized");
@@ -2245,6 +2304,7 @@ void HttpServer::HandleCacheStats(const httplib::Request& /*req*/, httplib::Resp
   auto stats = controller->Cache().GetStatistics();
 
   json response;
+  response["status"] = "ok";
   response["enabled"] = controller->IsEnabled();
   response["total_queries"] = stats.total_queries;
   response["cache_hits"] = stats.cache_hits;
@@ -2275,21 +2335,9 @@ void HttpServer::HandleCacheClear(const httplib::Request& req, httplib::Response
     return;
   }
 
-  // The body and its scope are optional; "all" is the only scope.
-  auto body = ReadBody(req, {"scope"}, /*allow_empty=*/true);
-  if (!body) {
+  // The route takes no arguments; an empty object body is accepted.
+  if (auto body = ReadBody(req, {}, /*allow_empty=*/true); !body) {
     SendFailure(res, body.error());
-    return;
-  }
-  auto requested_scope = OptionalString(*body, "scope");
-  if (!requested_scope) {
-    SendFailure(res, requested_scope.error());
-    return;
-  }
-  const std::string scope = requested_scope->value_or("all");
-  if (scope != "all") {
-    SendFailure(res, utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                                      config::InvalidEnumText("scope", scope, {"all"})));
     return;
   }
 
@@ -2304,13 +2352,18 @@ void HttpServer::HandleCacheClear(const httplib::Request& req, httplib::Response
 
   json response;
   response["status"] = "ok";
-  response["scope"] = scope;
   response["entries_removed"] = entries_before;
 
   SendJson(res, kHttpOk, response);
 }
 
-void HttpServer::HandleCacheEnable(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleCacheEnable(const httplib::Request& req, httplib::Response& res) {
+  // The route takes no arguments; an empty object body is accepted.
+  if (auto body = ReadBody(req, {}, /*allow_empty=*/true); !body) {
+    SendFailure(res, body.error());
+    return;
+  }
+
   auto enable_result = handlers::HandleCacheEnable(*handler_context_);
   if (!enable_result) {
     SendFailure(res, enable_result.error());
@@ -2319,11 +2372,17 @@ void HttpServer::HandleCacheEnable(const httplib::Request& /*req*/, httplib::Res
 
   json response;
   response["status"] = "ok";
-  response["message"] = "Cache enabled";
+  response["enabled"] = true;
   SendJson(res, kHttpOk, response);
 }
 
-void HttpServer::HandleCacheDisable(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleCacheDisable(const httplib::Request& req, httplib::Response& res) {
+  // The route takes no arguments; an empty object body is accepted.
+  if (auto body = ReadBody(req, {}, /*allow_empty=*/true); !body) {
+    SendFailure(res, body.error());
+    return;
+  }
+
   auto disable_result = handlers::HandleCacheDisable(*handler_context_);
   if (!disable_result) {
     SendFailure(res, disable_result.error());
@@ -2332,11 +2391,15 @@ void HttpServer::HandleCacheDisable(const httplib::Request& /*req*/, httplib::Re
 
   json response;
   response["status"] = "ok";
-  response["message"] = "Cache disabled";
+  response["enabled"] = false;
   SendJson(res, kHttpOk, response);
 }
 
-void HttpServer::HandleDumpStatus(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleDumpStatus(const httplib::Request& req, httplib::Response& res) {
+  if (auto query = ReadQuery(req.target, {}); !query) {
+    SendFailure(res, query.error());
+    return;
+  }
   auto result = handlers::HandleDumpStatus(*handler_context_);
   if (!result) {
     SendFailure(res, result.error());

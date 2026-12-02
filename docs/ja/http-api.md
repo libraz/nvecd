@@ -18,9 +18,9 @@ network:
 
 リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_length` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enable` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
 
-リクエストボディはすべて JSON です。サーバーは `Content-Type` ヘッダを要求せず、`/metrics` を除くすべての JSON 応答を `application/json` として返します。
+リクエストボディはすべて JSON で、ボディを持つ `POST` は `Content-Type: application/json` を宣言する必要があります（[Content-Type](#content-type)を参照）。`/metrics` を除くすべての JSON 応答は `application/json` として返します。
 
-クライアント側でタイムアウトしたリクエストは、適用されていることがあります。サーバーはリクエストを読み終えた時点で処理し、クライアントが待つのをやめた場合や、応答が届く前に接続が切れた場合でも、書き込みを取り消しません。したがってタイムアウトは、結果が不明であることを意味します。`SET` や `DEL` の `POST /event` は送り直せます。`ADD` を送り直すと、最初の 1 件が `events.dedup_window_sec` の時間窓の中にある場合を除き、二重に数えられます。判断する前に `GET /context` でコンテキストを読んでください。TCP プロトコルでも同じで、[protocol.md](./protocol.md) に記載しています。
+クライアント側でタイムアウトしたリクエストは、適用されていることがあります。サーバーはリクエストを読み終えた時点で処理し、クライアントが待つのをやめた場合や、応答が届く前に接続が切れた場合でも、書き込みを取り消しません。したがってタイムアウトは、結果が不明であることを意味します。`SET` や `DEL` の `POST /event` は送り直せます。`ADD` を送り直すと、最初の 1 件が `events.dedup_window_sec` の時間窓の中にある場合を除き、二重に数えられます。判断する前に `GET /ctxget` でコンテキストを読んでください。TCP プロトコルでも同じで、[protocol.md](./protocol.md) に記載しています。
 
 ## ルート一覧
 
@@ -29,11 +29,11 @@ network:
 | `POST` | `/event` | `EVENT` | 書き込み |
 | `POST` | `/events` | `EVENT`（要素ごとに 1 回） | 書き込み |
 | `POST` | `/vecset` | `VECSET` | 書き込み |
-| `DELETE` | `/vecset` | `VECDEL` | 書き込み |
+| `POST` | `/vecdel` | `VECDEL` | 書き込み |
 | `POST` | `/metaset` | `METASET` | 書き込み |
-| `DELETE` | `/item` | `ITEMDEL` | 書き込み |
-| `DELETE` | `/context` | `CTXDEL` | 書き込み |
-| `GET` | `/context` | `CTXGET` | 読み取り |
+| `POST` | `/itemdel` | `ITEMDEL` | 書き込み |
+| `POST` | `/ctxdel` | `CTXDEL` | 書き込み |
+| `GET` | `/ctxget` | `CTXGET` | 読み取り |
 | `POST` | `/sim` | `SIM` | 読み取り |
 | `POST` | `/simv` | `SIMV` | 読み取り |
 | `POST` | `/rec` | `REC` | 読み取り |
@@ -46,15 +46,13 @@ network:
 | `POST` | `/cache/disable` | `CACHE DISABLE` | 書き込み |
 | `POST` | `/dump/save` | `DUMP SAVE` | 管理 |
 | `POST` | `/dump/load` | `DUMP LOAD` | 管理 |
-| `POST` | `/dump/verify` | `DUMP VERIFY` | 管理 |
-| `POST` | `/dump/info` | `DUMP INFO` | 管理 |
+| `GET` | `/dump/verify` | `DUMP VERIFY` | 管理 |
+| `GET` | `/dump/info` | `DUMP INFO` | 管理 |
 | `GET` | `/dump/status` | `DUMP STATUS` | 管理 |
 | `GET` | `/replication/status` | `REPLICATION STATUS` | 読み取り |
 | `POST` | `/replication/follow` | `REPLICATION FOLLOW` | 管理 |
 | `POST` | `/replication/promote` | `REPLICATION PROMOTE` | 管理 |
 | `POST` | `/replication/handover` | `REPLICATION HANDOVER` | 管理 |
-| `POST` | `/debug/on` | `DEBUG ON` | 読み取り |
-| `POST` | `/debug/off` | `DEBUG OFF` | 読み取り |
 | `GET` | `/health` | — | なし |
 | `GET` | `/health/live` | — | なし |
 | `GET` | `/health/ready` | — | なし |
@@ -62,7 +60,7 @@ network:
 | `GET` | `/health/primary` | — | なし |
 | `GET` | `/metrics` | — | なし |
 
-この表にないパス、および登録済みのパスに誤ったメソッドで到達した場合は `404` を返します。
+この表にないパスは `404` を返します。表にあるパスに別のメソッドで到達した場合は `405` を返します（[メソッド](#メソッド)を参照）。`DEBUG ON` と `DEBUG OFF` は 1 本の接続の性質なので、TCP だけにあります。
 
 レプリケーションのルートのリクエストボディと応答オブジェクトは、[replication.md の HTTP の節](./replication.md#http)で説明します。
 
@@ -72,19 +70,21 @@ network:
 
 `security.requirepass` が空の場合、すべてのルートが開放されています。設定した場合、書き込みルートと管理ルートはリクエストごとに資格情報を要求し、読み取りルートとヘルスチェックは開放されたままです。これは TCP の権限区分と一致します。
 
-`GET /context` は読み取りルートなので、`POST /rec` と同じく資格情報なしで利用できます。`POST /rec` の `explain` は、同じ状態から選ばれたシードのアイテムを示します。
+`GET /ctxget` は読み取りルートなので、`POST /rec` と同じく資格情報なしで利用できます。`POST /rec` の `explain` は、同じ状態から選ばれたシードのアイテムを示します。
 
-対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`DELETE /vecset`、`POST /metaset`、`DELETE /item`、`DELETE /context`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`POST /dump/verify`、`POST /dump/info`、`GET /dump/status`、`POST /replication/follow`、`POST /replication/promote`、`POST /replication/handover` です。
+対象となるのは `POST /event`、`POST /events`、`POST /vecset`、`POST /vecdel`、`POST /metaset`、`POST /itemdel`、`POST /ctxdel`、`POST /cache/clear`、`POST /cache/enable`、`POST /cache/disable`、`POST /dump/save`、`POST /dump/load`、`GET /dump/verify`、`GET /dump/info`、`GET /dump/status`、`POST /replication/follow`、`POST /replication/promote`、`POST /replication/handover` です。
 
 資格情報の形は 2 つ受け付けます。
 
 ```bash
 curl -X POST http://127.0.0.1:8080/vecset \
   -H 'Authorization: Bearer s3cret' \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4]}'
 
 curl -X POST http://127.0.0.1:8080/vecset \
   -u ignored:s3cret \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4]}'
 ```
 
@@ -102,19 +102,62 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 どちらもステータスは `401` で、ヘッダ `WWW-Authenticate: Bearer realm="nvecd"` が付きます。この検査はハンドラが状態を読む前、応答本文を組み立てる前に走ります。
 
+## リクエストの規約
+
+### メソッド
+
+`GET` ルートは `HEAD` にも応答し、`GET` と同じステータスとヘッダを、空のボディで返します。ルート一覧にあるパスへのそれ以外のメソッドは、`Allow` ヘッダと次のボディを付けて `405` を返します。対象は PUT、PATCH、DELETE、TRACE、CONNECT、`POST` ルートへの `HEAD`、`GET` ルートへの `POST`、`POST` ルートへの `GET`、そして CORS が無効のときの `OPTIONS` です。
+
+```json
+{"error":"Method Not Allowed","code":"SYNTAX"}
+```
+
+| ルート | `Allow` |
+|---|---|
+| ヘルスチェックと `/metrics` を含む `GET` ルート | `GET, HEAD` |
+| `POST` ルート | `POST` |
+
+`api.http.enable_cors` が true のときは、どちらの値にも `, OPTIONS` が追加されます。表にないパスは、メソッドにかかわらず `{"error":"Not Found","code":"NOTFOUND"}` で `404` です。
+
+`network.allow_cidrs` の検査が最初に走るため、拒否されたアドレスはメソッドが誤っていても `403` になります。`405` は認証の検査なしで返され、コマンドとしては計上されません。
+
+### Content-Type
+
+ボディが空でない `POST` のコマンドルートは、メディアタイプが `application/json` の `Content-Type` を要求します。比較は大文字小文字を区別せず、パラメータも付けられるので、`application/json; charset=utf-8` も `Application/JSON` も通ります。ヘッダがない場合を含め、それ以外は `415` です。
+
+```json
+{"error":"Content-Type must be application/json","code":"SYNTAX"}
+```
+
+検査は認証のあと、ハンドラの前に走り、`415` は失敗したコマンド 1 件として計上されます。ボディが空ならヘッダは不要です。ボディが省略できるルート（`/cache/clear`、`/cache/enable`、`/cache/disable`、`/dump/save`、`/replication/promote`）は空のオブジェクトを送ったときと同じように処理され、ボディが必須のルートは `Invalid JSON body` で `400` です。`GET` ルートはボディと `Content-Type` をまったく見ません。
+
+### クエリ文字列
+
+`GET` のコマンドルートの引数はクエリ文字列で渡します。`POST` ルートの引数は JSON ボディだけで渡します。
+
+- `POST` のコマンドルートは、クエリ文字列があると `400` と `Unknown field: <key>` で拒否します。名指しされるのはリクエスト内で最初のキーです。検査は `415` の検査のあとに走ります。
+- `GET` のコマンドルートが受け付けるのは、宣言したキーだけです。`/ctxget` は `ctx`、`/dump/info` と `/dump/verify` は `filepath` です。`/info`、`/config`、`/cache/stats`、`/dump/status`、`/replication/status` はキーを持たず、どのキーも拒否します。
+- キーはリクエストの順に検査します。ルートが宣言していないキーは `Unknown field: <key>`、同じ値でも 2 回現れたキーは `Field given more than once: <key>`、必須のパラメータがない、または空なら `Missing query parameter: <name>` です。3 つとも `SYNTAX` クラスです。
+- キーと値はパーセントデコードされます。`%` の後ろに 16 進数 2 桁が続かないと `Invalid percent-encoding in query string` です。`+` は `+` のままで、空白にはなりません。
+- 監視用のルート（`/health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics`）はクエリ文字列を無視します。
+
+そのため `ctx` と `filepath` はリクエスト行に載り、アクセスログと経路上のすべての中継に記録されます。どちらにも秘密の値を入れないでください。
+
 ## ステータスコード
 
 | ステータス | 条件 |
 |---|---|
 | `200` | 成功 |
 | `204` | CORS プリフライト（`OPTIONS`） |
-| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、識別子をクエリ文字列から読むルートでのクエリ文字列の不正、識別子をクエリ文字列とボディの両方で指定した場合、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、未対応のキャッシュスコープ、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値 |
+| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、未知・重複・欠落したクエリパラメータ、クエリ文字列の不正、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値 |
 | `401` | 対象ルートで資格情報がない（`NOAUTH`）、または誤っている（`WRONGPASS`）。`WWW-Authenticate: Bearer realm="nvecd"` が付く |
 | `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
-| `404` | 未知のルートまたはメソッド、スナップショットや設定ファイルが見つからない。未知のアイテムやコンテキストの検索は `200` と空の結果を返します |
+| `404` | 未知のルート、スナップショットや設定ファイルが見つからない。未知のアイテムやコンテキストの検索は `200` と空の結果を返します |
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`。follow、promote、handover のみ） |
-| `410` | `/debug/on` と `/debug/off`、`ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
+| `410` | `ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
+| `405` | 表にあるパスに、そのルートが受け付けないメソッドで到達した（[メソッド](#メソッド)を参照） |
 | `413` | リクエストボディが `performance.max_query_length` より大きい |
+| `415` | `Content-Type: application/json` のない `POST` のボディ（[Content-Type](#content-type)を参照） |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過。`Retry-After: 1` が付く |
 | `500` | その他のハンドラエラー |
@@ -143,7 +186,7 @@ JSON として不正なボディは `Invalid JSON body`、JSON としては正�
 {"code":"ARG","error":"Invalid mode value: zz (must be events, vectors or fusion)"}
 ```
 
-`error` は人が読むためのテキストで、トークンを繰り返すことはありません。`code` は下記のトークンのいずれかで、クライアントはテキストではなくこちらで分岐します。例外は `POST /dump/verify` と `GET /health/ready` です。検証に失敗した場合は完全な本文を返し、そこにも `code` が含まれます。準備のできていないプローブは準備状態のオブジェクトを付けて `503` を返します（後述）。
+`error` は人が読むためのテキストで、トークンを繰り返すことはありません。`code` は下記のトークンのいずれかで、クライアントはテキストではなくこちらで分岐します。例外は `GET /dump/verify` と `GET /health/ready` です。壊れたスナップショットには `422` を返し、本文に `filepath` と `valid` も含まれます。準備のできていないプローブは準備状態のオブジェクトを付けて `503` を返します（後述）。
 
 ### エラーコード
 
@@ -171,7 +214,7 @@ JSON として不正なボディは `Invalid JSON body`、JSON としては正�
 | `SHUTDOWN` | `503` | サーバーがシャットダウン中 |
 | `INTERNAL` | `500` | それ以外 |
 
-未知のルートは `NOTFOUND`、不正な形式のリクエストや未対応のメソッドは `SYNTAX`、ハンドラ内で例外が発生した場合は `INTERNAL` です。
+未知のルートは `NOTFOUND`、不正な形式のリクエストやルートが受け付けないメソッドは `SYNTAX`、ハンドラ内で例外が発生した場合は `INTERNAL` です。
 
 ### サーバーの状態ごとの拒否
 
@@ -273,7 +316,7 @@ Connection: close
 
 `dimension` は保存されたベクトルの長さをそのまま返します。TCP の `VECSET` と違い、このルートは同じリクエストでメタデータを付けられます。
 
-### `DELETE /vecset`
+### `POST /vecdel`
 
 ```json
 {"id": "item1"}
@@ -283,7 +326,7 @@ Connection: close
 {"status":"ok"}
 ```
 
-ID は JSON ボディまたはクエリ文字列（`DELETE /vecset?id=item1`）から読みます。[`DELETE` ルートの識別子](#delete-ルートの識別子)を参照してください。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400`、未知の ID の場合は `200` と `{"status":"ok"}` を返し、WAL には何も書きません。そのため削除は冪等です。アイテムのメタデータは残ります。すべてを削除するのは `DELETE /item` です。
+ID は JSON ボディだけから読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400`、未知の ID の場合は `200` と `{"status":"ok"}` を返し、WAL には何も書きません。そのため削除は冪等です。アイテムのメタデータは残ります。すべてを削除するのは `POST /itemdel` です。
 
 ### `POST /metaset`
 
@@ -297,7 +340,7 @@ ID は JSON ボディまたはクエリ文字列（`DELETE /vecset?id=item1`）�
 
 ここでの `metadata` は構造化された JSON オブジェクトであり、TCP の `METASET` やクライアントライブラリが取る `key:value,key:value` 文字列ではありません。`{"id":"item1","metadata":{}}` は、TCP の `METASET <id>` と同じくアイテムのメタデータを消去します。値が文字列、数値、真偽値のいずれでもなければ `Field 'metadata.<key>' must be a string, number or boolean`、有限でない数値は `Field 'metadata.<key>' must be a finite number` です。JSON の型は保たれるので、`"007"` は文字列として保存されます。`id` が空または空白や制御文字を含む場合は `400` です。アイテムにベクトルは要りません。`ITEMDEL` で削除した `id` は `410` で `Item is deleted: <id>` を返します。
 
-### `DELETE /item`
+### `POST /itemdel`
 
 ```json
 {"id": "flange"}
@@ -307,9 +350,9 @@ ID は JSON ボディまたはクエリ文字列（`DELETE /vecset?id=item1`）�
 {"status":"ok"}
 ```
 
-TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒久的に削除します。何が消え、削除後に各コマンドがその ID をどう扱うかは [protocol.md](./protocol.md) に記載しています。応答は、nvecd が知らなかった ID でも、すでに削除済みの ID でも同じです。`DELETE /vecset` と同じく ID は JSON ボディまたはクエリ文字列（`DELETE /item?id=flange`）から読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
+TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒久的に削除します。何が消え、削除後に各コマンドがその ID をどう扱うかは [protocol.md](./protocol.md) に記載しています。応答は、nvecd が知らなかった ID でも、すでに削除済みの ID でも同じです。`POST /vecdel` と同じく ID は JSON ボディだけから読みます。`id` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
 
-### `DELETE /context`
+### `POST /ctxdel`
 
 ```json
 {"ctx": "user_alice"}
@@ -319,46 +362,21 @@ TCP の `ITEMDEL` と同じく、アイテムをすべてのストアから恒�
 {"status":"ok"}
 ```
 
-TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキストの状態が共起と人気に与えた寄与を引き、そのあと状態を消します。応答は、nvecd が知らなかったコンテキストでも、すでに消したコンテキストでも同じです。未知のコンテキストは WAL に書かれないので、繰り返し呼んでも安全です。既知のコンテキストは先に WAL に記録されます。引き算が何を対象にし、何に届かないかは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に記載しています。コストはコンテキストの状態数の 2 乗で増えます。`DELETE /item` と同じく、値は JSON ボディまたはクエリ文字列（`DELETE /context?ctx=user_alice`）から読みます。`ctx` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
-
-### `DELETE` ルートの識別子
-
-`DELETE /vecset`、`DELETE /item`、`DELETE /context` は、1 つだけの識別子（前の 2 つは `id`、最後は `ctx`）をクエリ文字列または JSON ボディから受け取ります。`GET /context` は `ctx` をクエリ文字列からだけ読みます。
-
-- クエリ文字列にその欄がないリクエストは、クエリのほかの内容にかかわらずボディを読みます。識別子以外のクエリの欄はこの経路では無視されるので、中継が付ける追跡用のパラメータは影響しません。
-- クエリ文字列がその欄を含むリクエストは、クエリを読み、ボディは空であるものとして扱います。
-
-クエリは次の順に読み、最初に失敗した段階が、示したメッセージで `400` になります。
-
-1. キーまたは値の中に、16 進 2 桁が続かない `%` がある: `Invalid percent-encoding in query string`。
-2. 識別子以外のキーがある: `Unknown field: <key>`。
-3. 識別子が 2 回以上ある（値が同じでも）: `Field given more than once: <field>`。
-4. 識別子がない（`GET /context` だけで起こります）: `Missing field: <field>`。
-5. クエリが識別子を含む `DELETE` で、ボディが空でない: `Give <field> in the query string or in the body, not both`。
-6. 値が空、または空白や制御文字を含む: ボディの場合と同じメッセージ。
-
-キーと値は `%XX` を復号します。`+` はそのままの文字で、空白にはなりません。`?id=a+b` はアイテム `a+b` を指します。識別子は空白を含まないので、`+` を `%2B` と符号化して送るクライアントも同じアイテムを指します。`&` の間の空の区切りは捨てられ、`=` のない区切りの値は空です。
-
-```bash
-curl -X DELETE 'http://127.0.0.1:8080/item?id=flange'
-curl -X DELETE 'http://127.0.0.1:8080/context?ctx=user_alice'
-```
-
-クエリ文字列はアクセスログに残り、経路上のすべての中継に見えます。識別子をログに残したくない場合は、JSON ボディで送ってください。
+TCP の `CTXDEL` と同じく、コンテキストを忘れます。コンテキストの状態が共起と人気に与えた寄与を引き、そのあと状態を消します。応答は、nvecd が知らなかったコンテキストでも、すでに消したコンテキストでも同じです。未知のコンテキストは WAL に書かれないので、繰り返し呼んでも安全です。既知のコンテキストは先に WAL に記録されます。引き算が何を対象にし、何に届かないかは [events-and-co-occurrence.md](./events-and-co-occurrence.md#取り消し) に記載しています。コストはコンテキストの状態数の 2 乗で増えます。`POST /itemdel` と同じく、値は JSON ボディだけから読みます。`ctx` が欠落している場合、または空や空白・制御文字を含む場合は `400` です。
 
 ## 読み取りルート
 
-### `GET /context`
+### `GET /ctxget`
 
 ```bash
-curl 'http://127.0.0.1:8080/context?ctx=user_alice'
+curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 ```
 
 ```json
 {"count":2,"ctx":"user_alice","states":[{"id":"item1","score":100,"timestamp":1730000000},{"id":"item2","score":0,"timestamp":1730000100}],"status":"ok"}
 ```
 
-`CTXGET` の HTTP の形です。コンテキストはクエリ文字列からだけ読み、このルートにボディはありません。サーバーが知らないコンテキストには `200` で `"count":0` と `"states":[]` を返します。`states` は最後に変更された順で、古いものが先です。スコア 0 の状態も載ります。応答には `Cache-Control: no-store` が付くので、サーバーと呼び出し元の間のキャッシュが利用者の履歴を保持することはありません。`ctx` の欠落や不正は `400` で、[`DELETE` ルートの識別子](#delete-ルートの識別子)に記載したとおりです。スナップショットの読み込みの反映中は `503` を返します。
+`CTXGET` の HTTP の形です。コンテキストはクエリパラメータ `ctx` から読み、このルートにボディはありません。サーバーが知らないコンテキストには `200` で `"count":0` と `"states":[]` を返します。`states` は最後に変更された順で、古いものが先です。スコア 0 の状態も載ります。応答には `Cache-Control: no-store` が付くので、サーバーと呼び出し元の間のキャッシュが利用者の履歴を保持することはありません。`ctx` がなければ `Missing query parameter: ctx` で `400` になり、そのほかのクエリの規則は[クエリ文字列](#クエリ文字列)にあります。コンテキストはリクエスト行に載るので、アクセスログや中継のログに残ります。スナップショットの読み込みの反映中は `503` を返します。
 
 ## 検索ルート
 
@@ -638,6 +656,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 
 ```json
 {
+  "status": "ok",
   "enabled": true,
   "total_queries": 10,
   "cache_hits": 0,
@@ -668,35 +687,27 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 
 ### `POST /cache/clear`
 
-```json
-{"scope": "all"}
-```
-
-ボディは省略でき、空のボディは `{"scope": "all"}` として扱われます。`scope` が唯一のメンバーで、ほかのメンバーは `Unknown field: <name>`、文字列でない `scope` は `Field 'scope' must be a string`、JSON オブジェクトでないボディは `Request body must be a JSON object` です。
+リクエストにフィールドはありません。空のボディか `{}` を送ります。どのフィールドも `Unknown field: <name>` で、JSON オブジェクトでないボディは `Request body must be a JSON object` です。
 
 ```json
-{"entries_removed":0,"scope":"all","status":"ok"}
+{"entries_removed":0,"status":"ok"}
 ```
 
-`entries_removed` は消去前に取得したエントリ数です。`all` 以外のスコープは `400` になります。
-
-```json
-{"code":"ARG","error":"Invalid scope value: zz (must be all)"}
-```
+`entries_removed` は消去前に取得したエントリ数です。
 
 ### `POST /cache/enable` と `POST /cache/disable`
 
-どちらもボディを取りません。
+どちらもフィールドはありません。空のボディか `{}` を送ります。どのフィールドも `Unknown field: <name>` です。
 
 ```json
-{"message":"Cache enabled","status":"ok"}
+{"enabled":true,"status":"ok"}
 ```
 
 ```json
-{"message":"Cache disabled","status":"ok"}
+{"enabled":false,"status":"ok"}
 ```
 
-どちらも実行時変数 `cache.enabled` を設定するため、変更は次に設定し直すか再起動するまで残ります。
+`enable` は `"enabled":true`、`disable` は `"enabled":false` を返します。どちらも実行時変数 `cache.enabled` を設定するため、変更は再度設定するかサーバーを再起動するまで続きます。
 
 ## スナップショット管理
 
@@ -722,7 +733,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 {"filepath": "nvecd.nvec"}
 ```
 
-`filepath` は必須で、空でない文字列でなければなりません。空の `"filepath":""` は `/dump/verify` や `/dump/info` と同じく `Missing field: filepath` です。
+`filepath` は必須で、空でない文字列でなければなりません。空の `"filepath":""` は `Missing field: filepath` です。`/dump/verify` と `/dump/info` は代わりにクエリパラメータで受け取ります。
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
@@ -730,39 +741,38 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 
 ファイルが存在しない場合は `404` で、メッセージに元の open 失敗が入ります。`snapshot.dir` から逃げるパスは `400` です。
 
-### `POST /dump/verify`
+### `GET /dump/verify`
 
-```json
-{"filepath": "nvecd.nvec"}
+```bash
+curl 'http://127.0.0.1:8080/dump/verify?filepath=nvecd.nvec' -H 'Authorization: Bearer s3cret'
 ```
 
-`filepath` は `/dump/load` と同じく必須で、空であってはなりません。
+`filepath` は `/dump/load` と同じく必須で、空であってはなりません。ない場合や空の場合は `Missing query parameter: filepath` です。パスはクエリ文字列で渡すので、アクセスログや中継のログに残ります。
 
 ```json
 {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok","valid":true}
 ```
 
-検証に失敗しても `error` だけのオブジェクトには縮退せず、`valid` を false にした同じ形を返します。呼び出し側はどちらの場合も同じフィールドを読めます。
+存在するが壊れている、または読めないスナップショットには `422` を返し、通常のエラーフィールドに加えて、解決済みのパスと false の `valid` が付きます。
 
 ```json
 {
-  "status": "error",
-  "code": "NOTFOUND",
-  "filepath": "nope.nvec",
-  "valid": false,
-  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/nope.nvec: ..."
+  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/bad.nvec: ...",
+  "code": "CORRUPT",
+  "filepath": "/var/lib/nvecd/snapshots/bad.nvec",
+  "valid": false
 }
 ```
 
-ステータスは対応付けられたエラーステータスで、存在しないファイルは `404`、読めないファイルや壊れたファイルは `422` です。
+それ以外の失敗（存在しないファイル、`snapshot.dir` の外のパス、パラメータの欠落）は、対応付けられたステータスで、素の `{"error","code"}` オブジェクトを返します。たとえば `NOTFOUND` の `404` です。
 
-### `POST /dump/info`
+### `GET /dump/info`
 
-```json
-{"filepath": "nvecd.nvec"}
+```bash
+curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Bearer s3cret'
 ```
 
-`filepath` は `/dump/load` と同じく必須で、空であってはなりません。
+`filepath` は `/dump/verify` と同じく必須で、空であってはなりません。
 
 ```json
 {
@@ -801,16 +811,6 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 ```
 
 `file_size` はほかの値と同じく文字列です。数値のサイズは、`GET /info` の `snapshot_last_size_bytes` と `/metrics` の `nvecd_snapshot_last_size_bytes` にあります。`snapshot` はバックグラウンドの書き込みプロセスを表し、fork によるスナップショットはすべてここを通ります。`snapshot.mode: fork` での `/dump/save`、スナップショットスケジューラ、減衰保守のスナップショットがそれです。lock モードの保存はリクエストのスレッドで実行されるため表示されませんが、`snapshot.mode: lock` でもスケジューラと保守のスナップショットは表示されるので、常に `idle` になるわけではありません。最上位の `status` は、リクエスト自体が成功していれば常に `ok` です。
-
-## デバッグルート
-
-`POST /debug/on` と `POST /debug/off` はルート一覧をコマンド集合に一致させるために登録されており、どちらも次のように拒否します。
-
-```json
-{"code":"GONE","error":"HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection"}
-```
-
-ステータスは `410` です。デバッグモードはひとつの接続の性質であり、リクエスト単位で完結する HTTP の呼び出しにはそれに相当するものがありません。
 
 ## ヘルスチェック
 
@@ -1138,12 +1138,12 @@ CORS ヘッダは `api.http.enable_cors` が true のときだけ出力されま
 $ curl -i -X OPTIONS http://127.0.0.1:8080/sim -H 'Origin: https://example.com'
 HTTP/1.1 204 No Content
 Access-Control-Allow-Origin: https://example.com
-Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS
+Access-Control-Allow-Methods: GET, POST, OPTIONS
 Access-Control-Allow-Headers: Content-Type, Authorization
 Content-Length: 0
 ```
 
-CORS が無効の場合、`OPTIONS` は登録されず `404` を返します。
+CORS が無効の場合、既知のパスへの `OPTIONS` は `405` です。[メソッド](#メソッド)を参照してください。
 
 ## 実例
 
@@ -1151,18 +1151,22 @@ CORS が無効の場合、`OPTIONS` は登録されず `404` を返します。
 
 ```bash
 curl -X POST http://127.0.0.1:8080/vecset \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","vector":[0.1,0.2,0.3,0.4],"metadata":{"category":"books","price":12}}'
 # {"dimension":4,"status":"ok"}
 
 curl -X POST http://127.0.0.1:8080/vecset \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item2","vector":[0.1,0.2,0.3,0.5],"metadata":{"category":"books","price":30}}'
 # {"dimension":4,"status":"ok"}
 
 curl -X POST http://127.0.0.1:8080/event \
+  -H 'Content-Type: application/json' \
   -d '{"ctx":"user_alice","id":"item1","type":"ADD","score":100}'
 # {"status":"ok"}
 
 curl -X POST http://127.0.0.1:8080/sim \
+  -H 'Content-Type: application/json' \
   -d '{"id":"item1","top_k":5,"mode":"vectors","filter":"price>10"}'
 # {"count":1,"mode":"vectors","results":[{"id":"item2","score":0.9940}],"status":"ok"}
 ```
@@ -1171,6 +1175,7 @@ curl -X POST http://127.0.0.1:8080/sim \
 
 ```bash
 curl -X POST http://127.0.0.1:8080/simv \
+  -H 'Content-Type: application/json' \
   -d '{"vector":[0.1,0.2,0.3,0.4],"top_k":5,"min_score":0.99}'
 # {"count":2,"dimension":4,"results":[{"id":"item1","score":1.0},{"id":"item2","score":0.994}],"status":"ok"}
 ```
@@ -1178,7 +1183,7 @@ curl -X POST http://127.0.0.1:8080/simv \
 スナップショットを取り、バックグラウンドの書き込みが終わるまで待ちます。
 
 ```bash
-curl -X POST http://127.0.0.1:8080/dump/save -H 'Authorization: Bearer s3cret' -d '{}'
+curl -X POST http://127.0.0.1:8080/dump/save -H 'Authorization: Bearer s3cret' -H 'Content-Type: application/json' -d '{}'
 # {"filepath":"/var/lib/nvecd/snapshots/nvecd.nvec","status":"ok"}
 
 until curl -s -H 'Authorization: Bearer s3cret' http://127.0.0.1:8080/dump/status \

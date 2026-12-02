@@ -300,7 +300,7 @@ TEST_F(HttpInfoParityTest, InfoReportsWalReplayGapAndCommandStats) {
 }
 
 TEST_F(HttpInfoParityTest, RecTopItemdelAndEventsBatchAreCountedUnderTheirOwnGroups) {
-  ASSERT_EQ(client_->Delete("/item", R"({"id":"gone"})", "application/json")->status, 200);
+  ASSERT_EQ(client_->Post("/itemdel", R"({"id":"gone"})", "application/json")->status, 200);
   ASSERT_TRUE(client_->Post("/rec", R"({"ctx":"c"})", "application/json"));
   ASSERT_TRUE(client_->Post("/top", R"({})", "application/json"));
   ASSERT_EQ(client_->Post("/top", R"({"min_score":1})", "application/json")->status, 400);

@@ -270,6 +270,27 @@ gtest_discover_tests(error_class_e2e_test
     LABELS integration
 )
 
+# HTTP Method and Content-Type End-to-End Tests
+
+add_executable(http_method_e2e_test
+  http_method_e2e_test.cpp
+)
+
+target_link_libraries(http_method_e2e_test
+  nvecd_server
+  nvecd_storage
+  gtest_main
+)
+
+gtest_discover_tests(http_method_e2e_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port
+    TIMEOUT 300
+    LABELS integration
+)
+
 # Strict Input End-to-End Tests
 
 add_executable(strict_input_e2e_test

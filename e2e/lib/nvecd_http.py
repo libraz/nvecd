@@ -56,9 +56,6 @@ class NvecdHttp:
     def post(self, path: str, body: dict[str, Any], **kwargs: Any) -> tuple[int, Any]:
         return self.request("POST", path, body, **kwargs)
 
-    def delete(self, path: str, body: dict[str, Any], **kwargs: Any) -> tuple[int, Any]:
-        return self.request("DELETE", path, body, **kwargs)
-
     def sim(self, item: str, top_k: int, **fields: Any) -> tuple[int, Any]:
         """POST /sim; keyword fields (``mode``, ``events_norm``, ``fusion_method``, ...) go in the body."""
         return self.post("/sim", {"id": item, "top_k": top_k, **fields})
@@ -73,11 +70,7 @@ class NvecdHttp:
         return self.post("/rec", body)
 
     def ctxdel(self, ctx: str) -> tuple[int, Any]:
-        return self.delete("/context", {"ctx": ctx})
+        return self.post("/ctxdel", {"ctx": ctx})
 
     def ctxget(self, ctx: str, **kwargs: Any) -> tuple[int, Any]:
-        return self.get("/context?ctx=" + urllib.parse.quote(ctx, safe=""), **kwargs)
-
-    def delete_by_query(self, path: str, query: str, **kwargs: Any) -> tuple[int, Any]:
-        """DELETE with the identifier in the query string and no body."""
-        return self.request("DELETE", f"{path}?{query}", None, **kwargs)
+        return self.get("/ctxget?ctx=" + urllib.parse.quote(ctx, safe=""), **kwargs)

@@ -6,6 +6,7 @@
 #include "server/http_body_parser.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <unordered_set>
@@ -668,12 +669,12 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
   return command;
 }
 
-utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::string_view target,
-                                                                          std::string_view field, bool field_required) {
+utils::Expected<QueryArguments, utils::Error> ReadQuery(std::string_view target,
+                                                        std::initializer_list<std::string_view> allowed) {
   const size_t question = target.find('?');
   const std::string_view query = question == std::string_view::npos ? std::string_view{} : target.substr(question + 1);
 
-  std::vector<std::pair<std::string_view, std::string_view>> raw_pairs;
+  QueryArguments arguments;
   size_t start = 0;
   while (start < query.size()) {
     size_t end = query.find('&', start);
@@ -686,47 +687,45 @@ utils::Expected<std::optional<std::string>, utils::Error> QueryIdentifier(std::s
       continue;
     }
     const size_t equals = segment.find('=');
-    raw_pairs.emplace_back(segment.substr(0, equals),
-                           equals == std::string_view::npos ? std::string_view{} : segment.substr(equals + 1));
-  }
-
-  // A query that does not name the field leaves the request on the body path, malformed escapes included.
-  const bool names_field = std::any_of(raw_pairs.begin(), raw_pairs.end(), [field](const auto& raw) {
-    const auto key = PercentDecode(raw.first);
-    return key && *key == field;
-  });
-  if (!names_field && !field_required) {
-    return std::optional<std::string>();
-  }
-
-  std::vector<std::pair<std::string, std::string>> pairs;
-  pairs.reserve(raw_pairs.size());
-  for (const auto& [raw_key, raw_value] : raw_pairs) {
-    auto key = PercentDecode(raw_key);
+    auto key = PercentDecode(segment.substr(0, equals));
     if (!key) {
       return utils::MakeUnexpected(key.error());
     }
-    auto value = PercentDecode(raw_value);
+    if (std::find(allowed.begin(), allowed.end(), *key) == allowed.end()) {
+      return utils::MakeUnexpected(ShapeError("Unknown field: " + *key));
+    }
+    auto value = PercentDecode(equals == std::string_view::npos ? std::string_view{} : segment.substr(equals + 1));
     if (!value) {
       return utils::MakeUnexpected(value.error());
     }
-    pairs.emplace_back(std::move(*key), std::move(*value));
-  }
-
-  const auto named =
-      std::count_if(pairs.begin(), pairs.end(), [field](const auto& pair) { return pair.first == field; });
-  for (const auto& pair : pairs) {
-    if (pair.first != field) {
-      return utils::MakeUnexpected(ShapeError("Unknown field: " + pair.first));
+    if (arguments.count(*key) != 0) {
+      return utils::MakeUnexpected(ShapeError("Field given more than once: " + *key));
     }
+    arguments.emplace(std::move(*key), std::move(*value));
   }
-  if (named > 1) {
-    return utils::MakeUnexpected(ShapeError("Field given more than once: " + std::string(field)));
+  return arguments;
+}
+
+utils::Expected<std::string, utils::Error> RequiredQueryParameter(const QueryArguments& arguments,
+                                                                  std::string_view name) {
+  const auto found = arguments.find(std::string(name));
+  if (found == arguments.end() || found->second.empty()) {
+    return utils::MakeUnexpected(ShapeError("Missing query parameter: " + std::string(name)));
   }
-  if (named == 0) {
-    return utils::MakeUnexpected(MissingFieldError(field));
+  return found->second;
+}
+
+bool IsJsonMediaType(std::string_view content_type) {
+  static constexpr std::string_view kJson = "application/json";
+  std::string_view media_type = content_type.substr(0, content_type.find(';'));
+  const size_t first = media_type.find_first_not_of(" \t");
+  if (first == std::string_view::npos) {
+    return false;
   }
-  return std::optional<std::string>(std::move(pairs.front().second));
+  media_type = media_type.substr(first, media_type.find_last_not_of(" \t") - first + 1);
+  return media_type.size() == kJson.size() &&
+         std::equal(media_type.begin(), media_type.end(), kJson.begin(),
+                    [](char lhs, char rhs) { return std::tolower(static_cast<unsigned char>(lhs)) == rhs; });
 }
 
 }  // namespace nvecd::server
