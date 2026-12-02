@@ -31,6 +31,8 @@
 
 // NOLINTBEGIN(modernize-use-using,cppcoreguidelines-macro-usage) - C API: typedef and #define constants
 
+#include "client/export.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -350,33 +352,36 @@ typedef struct NvecdMetadataPair_C {
   int is_string;
 } NvecdMetadataPair_C;
 
+/// Version text of the loaded library, in the form of NVECDCLIENT_VERSION_STRING.
+NVECDCLIENT_API const char* nvecdclient_version(void);
+
 /// Fill @p config with struct_size and the defaults.
-void nvecdclient_config_init(NvecdClientConfig_C* config);
+NVECDCLIENT_API void nvecdclient_config_init(NvecdClientConfig_C* config);
 
 /**
  * @brief Create a client handle (not yet connected)
  * @return Handle, or NULL when @p config is NULL or its struct_size is invalid
  */
-NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config);
+NVECDCLIENT_API NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config);
 
 /// Destroy a handle, closing its connection and freeing every thread's error slot.
-void nvecdclient_destroy(NvecdClient_C* client);
+NVECDCLIENT_API void nvecdclient_destroy(NvecdClient_C* client);
 
-int nvecdclient_connect(NvecdClient_C* client);
-void nvecdclient_disconnect(NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_connect(NvecdClient_C* client);
+NVECDCLIENT_API void nvecdclient_disconnect(NvecdClient_C* client);
 
 /// @return 1 when connected, 0 otherwise
-int nvecdclient_is_connected(const NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_is_connected(const NvecdClient_C* client);
 
 //
 // Option initializers: struct_size and every field unset.
 //
 
-void nvecdclient_event_options_init(NvecdEventOptions_C* options);
-void nvecdclient_filter_options_init(NvecdFilterOptions_C* options);
-void nvecdclient_simv_options_init(NvecdSimvOptions_C* options);
-void nvecdclient_sim_options_init(NvecdSimOptions_C* options);
-void nvecdclient_rec_options_init(NvecdRecOptions_C* options);
+NVECDCLIENT_API void nvecdclient_event_options_init(NvecdEventOptions_C* options);
+NVECDCLIENT_API void nvecdclient_filter_options_init(NvecdFilterOptions_C* options);
+NVECDCLIENT_API void nvecdclient_simv_options_init(NvecdSimvOptions_C* options);
+NVECDCLIENT_API void nvecdclient_sim_options_init(NvecdSimOptions_C* options);
+NVECDCLIENT_API void nvecdclient_rec_options_init(NvecdRecOptions_C* options);
 
 //
 // nvecd-specific commands
@@ -388,51 +393,52 @@ void nvecdclient_rec_options_init(NvecdRecOptions_C* options);
  * @param type ADD and SET send @p score; DEL takes no score and @p score must be 0
  * @param options Optional event time; NULL for none
  */
-int nvecdclient_event(NvecdClient_C* client, const char* ctx, NvecdEventType_C type, const char* id, int score,
-                      const NvecdEventOptions_C* options);
+NVECDCLIENT_API int nvecdclient_event(NvecdClient_C* client, const char* ctx, NvecdEventType_C type, const char* id,
+                                      int score, const NvecdEventOptions_C* options);
 
-int nvecdclient_vecset(NvecdClient_C* client, const char* id, const float* vector, size_t dimension);
-int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
-int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
-int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
+NVECDCLIENT_API int nvecdclient_vecset(NvecdClient_C* client, const char* id, const float* vector, size_t dimension);
+NVECDCLIENT_API int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
+NVECDCLIENT_API int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
+NVECDCLIENT_API int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 
 /// @param result Output states; free with nvecdclient_free_context_states()
-int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result);
+NVECDCLIENT_API int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextStates_C** result);
 
 /**
  * @brief Replace an item's metadata map (METASET command)
  *
  * NULL @p pairs with @p count 0 clears the item's metadata.
  */
-int nvecdclient_metaset(NvecdClient_C* client, const char* id, const NvecdMetadataPair_C* pairs, size_t count);
+NVECDCLIENT_API int nvecdclient_metaset(NvecdClient_C* client, const char* id, const NvecdMetadataPair_C* pairs,
+                                        size_t count);
 
 /// SIM; @p options may be NULL; free @p result with nvecdclient_free_search_response().
-int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k, NvecdSearchMode_C mode,
-                    const NvecdSimOptions_C* options, NvecdSearchResponse_C** result);
+NVECDCLIENT_API int nvecdclient_sim(NvecdClient_C* client, const char* id, uint32_t top_k, NvecdSearchMode_C mode,
+                                    const NvecdSimOptions_C* options, NvecdSearchResponse_C** result);
 
 /// SIMV; @p options may be NULL; free @p result with nvecdclient_free_search_response().
-int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k,
-                     const NvecdSimvOptions_C* options, NvecdSearchResponse_C** result);
+NVECDCLIENT_API int nvecdclient_simv(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k,
+                                     const NvecdSimvOptions_C* options, NvecdSearchResponse_C** result);
 
 /// REC; @p options may be NULL; free @p result with nvecdclient_free_search_response().
-int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, NvecdSearchMode_C mode,
-                    const NvecdRecOptions_C* options, NvecdSearchResponse_C** result);
+NVECDCLIENT_API int nvecdclient_rec(NvecdClient_C* client, const char* ctx, uint32_t top_k, NvecdSearchMode_C mode,
+                                    const NvecdRecOptions_C* options, NvecdSearchResponse_C** result);
 
 /// TOP; @p options may be NULL; free @p result with nvecdclient_free_search_response().
-int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdFilterOptions_C* options,
-                    NvecdSearchResponse_C** result);
+NVECDCLIENT_API int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const NvecdFilterOptions_C* options,
+                                    NvecdSearchResponse_C** result);
 
 //
 // MygramDB-compatible commands
 //
 
-int nvecdclient_auth(NvecdClient_C* client, const char* password);
+NVECDCLIENT_API int nvecdclient_auth(NvecdClient_C* client, const char* password);
 
 /// @param info Output; free with nvecdclient_free_server_info()
-int nvecdclient_info(NvecdClient_C* client, NvecdServerInfo_C** info);
+NVECDCLIENT_API int nvecdclient_info(NvecdClient_C* client, NvecdServerInfo_C** info);
 
 /// CONFIG SHOW as the raw reply body; free @p config_str with nvecdclient_free_string().
-int nvecdclient_get_config(NvecdClient_C* client, char** config_str);
+NVECDCLIENT_API int nvecdclient_get_config(NvecdClient_C* client, char** config_str);
 
 /**
  * @brief DUMP SAVE
@@ -442,62 +448,62 @@ int nvecdclient_get_config(NvecdClient_C* client, char** config_str);
  * @param completed Output: 1 when the file is complete and loadable (lock mode),
  *        0 when a writer process is still running (fork mode)
  */
-int nvecdclient_save(NvecdClient_C* client, const char* filepath, char** saved_path, int* completed);
+NVECDCLIENT_API int nvecdclient_save(NvecdClient_C* client, const char* filepath, char** saved_path, int* completed);
 
 /// DUMP LOAD; free @p loaded_path with nvecdclient_free_string().
-int nvecdclient_load(NvecdClient_C* client, const char* filepath, char** loaded_path);
+NVECDCLIENT_API int nvecdclient_load(NvecdClient_C* client, const char* filepath, char** loaded_path);
 
 /// DUMP VERIFY; -1 with NVECDCLIENT_ERR_CORRUPT when the file is unusable.
-int nvecdclient_dump_verify(NvecdClient_C* client, const char* filepath);
+NVECDCLIENT_API int nvecdclient_dump_verify(NvecdClient_C* client, const char* filepath);
 
 /// DUMP INFO as the raw reply body; free @p info_str with nvecdclient_free_string().
-int nvecdclient_dump_info(NvecdClient_C* client, const char* filepath, char** info_str);
+NVECDCLIENT_API int nvecdclient_dump_info(NvecdClient_C* client, const char* filepath, char** info_str);
 
 /// DUMP STATUS as the raw reply body; nvecdclient_get_dump_status() parses it.
-int nvecdclient_dump_status(NvecdClient_C* client, char** status_str);
+NVECDCLIENT_API int nvecdclient_dump_status(NvecdClient_C* client, char** status_str);
 
 /// DUMP STATUS; free @p status with nvecdclient_free_dump_status().
-int nvecdclient_get_dump_status(NvecdClient_C* client, NvecdDumpStatus_C** status);
+NVECDCLIENT_API int nvecdclient_get_dump_status(NvecdClient_C* client, NvecdDumpStatus_C** status);
 
 /// CACHE STATS as the raw reply body; nvecdclient_get_cache_statistics() parses it.
-int nvecdclient_cache_stats(NvecdClient_C* client, char** stats_str);
+NVECDCLIENT_API int nvecdclient_cache_stats(NvecdClient_C* client, char** stats_str);
 
 /// CACHE STATS; free @p statistics with nvecdclient_free_cache_statistics().
-int nvecdclient_get_cache_statistics(NvecdClient_C* client, NvecdCacheStatistics_C** statistics);
+NVECDCLIENT_API int nvecdclient_get_cache_statistics(NvecdClient_C* client, NvecdCacheStatistics_C** statistics);
 
-int nvecdclient_cache_clear(NvecdClient_C* client);
-int nvecdclient_cache_enable(NvecdClient_C* client);
-int nvecdclient_cache_disable(NvecdClient_C* client);
-int nvecdclient_debug_on(NvecdClient_C* client);
-int nvecdclient_debug_off(NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_cache_clear(NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_cache_enable(NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_cache_disable(NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_debug_on(NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_debug_off(NvecdClient_C* client);
 
 /**
  * @brief Send a raw command
  *
  * An ERROR reply fails like any other command. Free @p reply with nvecdclient_free_string().
  */
-int nvecdclient_send_command(NvecdClient_C* client, const char* command, char** reply);
+NVECDCLIENT_API int nvecdclient_send_command(NvecdClient_C* client, const char* command, char** reply);
 
 //
 // Errors
 //
 
 /// Message of the calling thread's last call on @p client; "" after a success. Valid until that thread's next call.
-const char* nvecdclient_get_last_error(const NvecdClient_C* client);
+NVECDCLIENT_API const char* nvecdclient_get_last_error(const NvecdClient_C* client);
 
 /// Code of the calling thread's last call on @p client: NVECDCLIENT_OK or an NVECDCLIENT_ERR_* value.
-int nvecdclient_get_last_error_code(const NvecdClient_C* client);
+NVECDCLIENT_API int nvecdclient_get_last_error_code(const NvecdClient_C* client);
 
 //
 // Freeing results (each accepts NULL)
 //
 
-void nvecdclient_free_search_response(NvecdSearchResponse_C* result);
-void nvecdclient_free_context_states(NvecdContextStates_C* result);
-void nvecdclient_free_server_info(NvecdServerInfo_C* info);
-void nvecdclient_free_dump_status(NvecdDumpStatus_C* status);
-void nvecdclient_free_cache_statistics(NvecdCacheStatistics_C* statistics);
-void nvecdclient_free_string(char* str);
+NVECDCLIENT_API void nvecdclient_free_search_response(NvecdSearchResponse_C* result);
+NVECDCLIENT_API void nvecdclient_free_context_states(NvecdContextStates_C* result);
+NVECDCLIENT_API void nvecdclient_free_server_info(NvecdServerInfo_C* info);
+NVECDCLIENT_API void nvecdclient_free_dump_status(NvecdDumpStatus_C* status);
+NVECDCLIENT_API void nvecdclient_free_cache_statistics(NvecdCacheStatistics_C* statistics);
+NVECDCLIENT_API void nvecdclient_free_string(char* str);
 
 #ifdef __cplusplus
 }

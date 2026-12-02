@@ -7,16 +7,18 @@
 
 #include <sstream>
 
+#include "utils/response_words.h"
+
 namespace nvecd::server::handlers {
 
 utils::Expected<std::string, utils::Error> HandleDebugOn(ConnectionContext& ctx) {
   ctx.debug_mode = true;
-  return std::string("OK DEBUG_ON\r\n");
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyDebugOn) + "\r\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleDebugOff(ConnectionContext& ctx) {
   ctx.debug_mode = false;
-  return std::string("OK DEBUG_OFF\r\n");
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyDebugOff) + "\r\n";
 }
 
 std::string FormatSimDebugBlock(const std::string& mode, double query_time_ms, int candidate_count, int result_count) {

@@ -119,8 +119,8 @@ nvecd-cli -p 11017 SIM lamp 5 mode=events
 
 ```text
 (2 results)
-1) bulb (score: 14500)
-2) desk (score: 6000)
+1) bulb (score: 14500.0000)
+2) desk (score: 6000.0000)
 ```
 
 内容から見ると次のとおりです。
@@ -132,8 +132,8 @@ nvecd-cli -p 11017 SIM lamp 5 mode=vectors
 ```text
 (3 results)
 1) bulb (score: 0.9978)
-2) shade (score: 0.975)
-3) desk (score: 0.315)
+2) shade (score: 0.9750)
+3) desk (score: 0.3150)
 ```
 
 行動は `shade` を知りませんが、内容は 2 位に置きます。適応的な統合を有効にした統合検索では次のようになります。
@@ -144,9 +144,9 @@ nvecd-cli -p 11017 SIM lamp 5 mode=fusion
 
 ```text
 (3 results)
-1) bulb (score: 1)
+1) bulb (score: 1.0000)
 2) shade (score: 0.8429)
-3) desk (score: 0)
+3) desk (score: 0.0000)
 ```
 
 `lamp` の共起隣接は 2 件で、成熟のしきい値は 50 なので、比は `0.04` になり `vector_weight` は `0.872` に落ち着きます。同じ検索を固定の重みで走らせると、その効果がわかります。
@@ -157,9 +157,9 @@ nvecd-cli -p 11017 SIM lamp 5 mode=fusion adaptive=off
 
 ```text
 (3 results)
-1) bulb (score: 1)
-2) shade (score: 0.58)
-3) desk (score: 0)
+1) bulb (score: 1.0000)
+2) shade (score: 0.5800)
+3) desk (score: 0.0000)
 ```
 
 `shade` は固定の `0.6 / 0.4` では `0.58`、適応的な配分では `0.8429` です。適応的な重みが `lamp` のイベント側の薄さを見て取り、代わりにベクトルへ寄りかかったからです。
@@ -173,7 +173,7 @@ nvecd-cli -p 11017 SIM shade 5 mode=fusion
 ```text
 (3 results)
 1) bulb (score: 0.9865)
-2) lamp (score: 0.975)
+2) lamp (score: 0.9750)
 3) desk (score: 0.4486)
 ```
 

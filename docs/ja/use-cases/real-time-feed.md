@@ -106,7 +106,7 @@ nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 
 ```text
 (1 results)
-1) clip_reef (score: 8550)
+1) clip_reef (score: 8550.0000)
 ```
 
 2 つの関与が同じタイムスタンプなので、時間による目減りのない `90 × 95` です。
@@ -121,8 +121,8 @@ nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 
 ```text
 (2 results)
-1) clip_reef (score: 8550)
-2) clip_forest (score: 4275)
+1) clip_reef (score: 8550.0000)
+2) clip_forest (score: 4275.0000)
 ```
 
 積は同じ `90 × 95` ですが、半減期 1 つ分の隔たりで `4275` に半減しています。これが時間減衰の働きそのもので、これがなければ 2 つの組は区別できません。
@@ -136,7 +136,7 @@ nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 
 ```text
 (1 results)
-1) clip_forest (score: 4275)
+1) clip_forest (score: 4275.0000)
 ```
 
 `DEL` は、alice の 2 本のクリップが寄与した `8550` を取り消し、そのあと `negative_signals` が辺から `90 × 0.5 = 45` を引いて、辺は `-45` になりました。結果に載る下限を下回ります。同じ `DEL` を繰り返しても何も変わりません。そのコンテキストでアイテムのスコアがすでに `0` だからです。

@@ -201,6 +201,15 @@ target_link_libraries(command_parser_test
 )
 gtest_discover_tests(command_parser_test)
 
+add_executable(command_table_test
+  server/command_table_test.cpp
+)
+target_link_libraries(command_table_test
+  nvecd_server
+  gtest_main
+)
+gtest_discover_tests(command_table_test)
+
 add_executable(argument_validation_test
   server/argument_validation_test.cpp
 )
@@ -1112,8 +1121,9 @@ gtest_discover_tests(nvecdclient_test
 add_executable(nvecdclient_shape_test
   client/nvecdclient_shape_test.cpp
 )
+# detail::FormatMetasetCommand is not exported from the shipped library.
 target_link_libraries(nvecdclient_shape_test
-  nvecdclient
+  nvecdclient_testing
   nvecd_server
   nvecd_config
   nvecd_similarity

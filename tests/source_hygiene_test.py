@@ -12,8 +12,8 @@
   string literal in src/ starts with "ERROR ", except the client transport's
   parser of that prefix.
 * Client response framing never reads a search option: no string literal in
-  src/client/protocol_transport.h is a search option name from the parser's
-  option table, alone or followed by "=".
+  src/client/protocol_transport.h is a search option name from the command
+  table's option list, alone or followed by "=".
 """
 
 from collections import defaultdict
@@ -41,10 +41,10 @@ MEGABYTE_OWNER = Path("src/config/config.h")
 ERROR_LINE_LITERAL = re.compile(r'(?<![\\\w])"' + "ERROR" + " ")
 ERROR_LINE_OWNERS = {Path("src/server/error_reply.h"), Path("src/client/protocol_transport.h")}
 
-COMMAND_PARSER = Path("src/server/command_parser.cpp")
+COMMAND_TABLE = Path("src/server/command_table.h")
 CLIENT_TRANSPORT = Path("src/client/protocol_transport.h")
-# One {"<name>", kOpt...} row of the parser's search option table.
-OPTION_ROW = re.compile(r'\{"(\w+)",\s*kOpt\w+\}')
+# One {"<name>", kOpt..., ...} row of the search option table.
+OPTION_ROW = re.compile(r'\{"(\w+)",\s*kOpt\w+\b')
 STRING_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 
 
@@ -110,9 +110,9 @@ def check_error_line_owner(root: Path) -> None:
 
 
 def check_transport_reads_no_option(root: Path) -> None:
-    options = set(OPTION_ROW.findall((root / COMMAND_PARSER).read_text(encoding="utf-8")))
+    options = set(OPTION_ROW.findall((root / COMMAND_TABLE).read_text(encoding="utf-8")))
     if not options:
-        fail(f"{COMMAND_PARSER}: search option table not found")
+        fail(f"{COMMAND_TABLE}: search option table not found")
         return
     code = strip_comments((root / CLIENT_TRANSPORT).read_text(encoding="utf-8"))
     for match in STRING_LITERAL.finditer(code):

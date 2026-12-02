@@ -140,9 +140,13 @@ inline bool HasResponsePrefixToken(std::string_view response, std::string_view p
  * not change response framing.
  */
 inline void UpdateDebugMode(std::string_view response, bool& debug_mode) {
-  if (response == "OK DEBUG_ON") {
+  const std::string_view word = utils::ReplyWord(response);
+  if (response.size() != utils::kOkPrefix.size() + word.size()) {
+    return;
+  }
+  if (word == utils::kReplyDebugOn) {
     debug_mode = true;
-  } else if (response == "OK DEBUG_OFF") {
+  } else if (word == utils::kReplyDebugOff) {
     debug_mode = false;
   }
 }

@@ -1275,21 +1275,60 @@ END
 `nvecd-cli` は同じプロトコルを話す REPL であり、単発コマンドの実行環境でもあります。接続は TCP のほか、`-s` で Unix ドメインソケットでも行えます。TCP リスナーを無効にした配備では、`-s` が入口になります。
 
 ```text
-Usage: nvecd-cli [OPTIONS] [COMMAND]
+Usage: nvecd-cli [OPTIONS] [--] [COMMAND]
 ```
 
 | フラグ | 意味 |
 |---|---|
-| `-h HOST` | サーバーのホスト名または IPv4 アドレス（既定値 `127.0.0.1`） |
-| `-p PORT` | サーバーのポート（既定値 `11017`） |
-| `-s SOCKET` | サーバーの Unix ドメインソケットのパス（`api.unix_socket.path`）。`-h`、`-p` とは併用できない |
+| `-h`, `--host HOST` | サーバーのホスト名または IPv4 アドレス（既定値 `127.0.0.1`） |
+| `-p`, `--port PORT` | サーバーのポート。1 から 65535（既定値 `11017`） |
+| `-s`, `--socket PATH` | サーバーの Unix ドメインソケットのパス（`api.unix_socket.path`）。`-h`、`-p` とは併用できない |
 | `--retry N` | 接続を拒否されたとき N 回再試行する（既定値 `0`） |
 | `--wait-ready` | サーバーが受け付けるまで最大 100 回再試行する |
 | `--password-file FILE` | `AUTH` のパスワードを専用ファイルから読む |
 | `--password-env NAME` | `AUTH` のパスワードを環境変数から読む |
+| `--raw` | 応答をサーバーが送ったとおりに表示する |
 | `--help` | 使い方を表示して終了する |
+| `--version` | `nvecd-cli <version>` を表示して終了する |
+| `--` | オプションの終わり。以降はすべてコマンド |
 
-既知のフラグでない最初の引数からコマンドが始まります。そこから先はすべて半角空白 1 個で連結されて 1 つのコマンドとして送られ、プロセスは終了します。コマンドを与えない場合は対話モードに入り、`help` でコマンド一覧を表示し、`quit` または `exit` で抜けます。
+未知のフラグは拒否されます。フラグでない最初の引数からコマンドが始まります。そこから先はすべて半角空白 1 個で連結されて 1 つのコマンドとして送られ、プロセスは終了します。コマンドを与えない場合は対話モードに入り、`help` ですべてのコマンドとその全オプションを表示し、`quit` または `exit` で抜けます（どちらも大文字小文字を区別しません）。ヘルプとタブ補完はサーバーのコマンド表から生成されます。`AUTH` の行は readline の履歴に入りません。
+
+`<`、`>`、`|`、`(`、`)` を含む引数は引用符で囲んでください。`nvecd-cli SIM item1 10 'filter=price>10' 'exclude=a|b'`。`--retry N` は試行の間に 3 秒待ちます。`--wait-ready` は `--retry 100`（約 5 分）と同じで、両方を指定した場合は後に書いたほうが有効です。
+
+### 終了ステータス
+
+| ステータス | 意味 |
+|---|---|
+| `0` | 成功。対話モードでは `quit`、`exit`、入力の終端も含む |
+| `1` | サーバーが `ERROR` 応答を返した |
+| `2` | 使い方の誤り。未知のフラグ、不正な値、矛盾するオプション、空の引数 |
+| `3` | 接続または転送の失敗。対話モードでは、接続が切れて再接続にも失敗した場合 |
+
+エラーはすべて stderr に出力され、stdout には応答だけが出ます。サーバーのエラーは `(error) <TOKEN> <text>` と表示され、使い方の誤りには `nvecd-cli:` が前置されます。
+
+```bash
+$ nvecd-cli VECSET item42 0.1 0.2 0.3 0.4
+(error) GONE Item is deleted: item42
+$ nvecd-cli --port2 7
+nvecd-cli: unknown option '--port2' (see nvecd-cli --help)
+$ nvecd-cli -p 0 INFO
+nvecd-cli: -p: Invalid port: 0 (must be 1 to 65535)
+$ nvecd-cli --password-file a --password-env B INFO
+nvecd-cli: --password-file and --password-env are mutually exclusive
+```
+
+### 出力
+
+応答は読みやすい形に整形されます。検索の応答は `(N results)` に続けて `1) <id> (score: <score>)` の行を表示し、スコアはワイヤで送られた値のまま（小数 4 桁）です。`GET <var>` は値だけを表示し、`OK <WORD>` のステータス応答は `OK ` を除いた語を表示します。ただし `OK DEBUG_ON` と `OK DEBUG_OFF` は `Debug mode enabled` と `Debug mode disabled` を表示します。`--raw` は整形せず、応答を受信したとおりに表示します。エラーは stderr にワイヤの形のまま出ます。
+
+```bash
+$ nvecd-cli --raw SIM item1 2
+OK RESULTS 2
+item7 1.0000
+item3 0.0000
+END
+```
 
 ```bash
 $ nvecd-cli -p 11017 INFO
@@ -1324,8 +1363,8 @@ readline が利用できる環境でビルドした場合、対話モードに�
 ```bash
 $ nvecd-cli -p 11017 REC carol 4 mode=events explore=0.5:0
 (1 results)
-1) flange (score: 4750)
+1) flange (score: 4750.0000)
 # EXPLORE 2
-1) cold1 (score: 0.61)
-2) cold2 (score: 0.58)
+1) cold1 (score: 0.6100)
+2) cold2 (score: 0.5800)
 ```

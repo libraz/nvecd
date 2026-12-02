@@ -49,8 +49,8 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 
 ```text
 (2 results)
-1) flange (score: 9500)
-2) gasket (score: 8000)
+1) flange (score: 9500.0000)
+2) gasket (score: 8000.0000)
 ```
 
 `widget` は `flange` と 1 回（`bob`、重み 100 と 95）、`gasket` と 1 回（`alice`、重み 100 と 80）同じコンテキストに現れました。コンテキストごとに 2 つの重みの積が加算され、合計が 9500 と 8000 になります。共起スコアは上限のない累積和で、[0, 1] の類似度ではありません。異なるクエリアイテム同士でスコアを比べても意味はありません。スコアの計算規則、減衰、枝刈りは [イベントと共起](./events-and-co-occurrence.md) で扱います。
@@ -112,9 +112,9 @@ END\r\n
 
 ```text
 (3 results)
-1) bolt (score: 0.6)
+1) bolt (score: 0.6000)
 2) gasket (score: 0.5967)
-3) flange (score: 0.4)
+3) flange (score: 0.4000)
 ```
 
 変わった点は 3 つあります。候補集合は両方の検索の和集合なので、ベクトルだけの `bolt` と、イベントに強くベクトルに弱い `flange` の双方が残ります。統合の前に、各ソースのスコアはそのソース自身の候補一覧の中で min-max 正規化されます。コサイン類似度と共起の累積和という比較できない 2 つの尺度を、同じ範囲に揃えるためです。正規化したスコアは設定した配分で足し合わされ、ベクトル側が `similarity.fusion_vector_weight` の 0.6、イベント側が `similarity.fusion_event_weight` の 0.4 です。
@@ -144,9 +144,9 @@ END\r\n
 
 ```text
 (3 results)
-1) bolt (score: 0.872)
+1) bolt (score: 0.8720)
 2) gasket (score: 0.8672)
-3) flange (score: 0.128)
+3) flange (score: 0.1280)
 ```
 
 `widget` の共起の隣接は 2 件で、`adaptive_maturity_threshold` の 50 に対して新しいアイテムとみなされるため、ベクトル側の重みが 0.872 まで上がります。隣接数が閾値へ近づくにつれて、この重みは `adaptive_min_vector_weight` へ下がっていきます。配分と正規化の詳細は [統合検索](./fusion.md) で扱います。

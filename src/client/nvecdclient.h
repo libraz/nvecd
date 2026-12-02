@@ -21,46 +21,9 @@
 #include <vector>
 
 #include "client/error.h"
+#include "client/export.h"
 
 namespace nvecd::client {
-
-namespace detail {
-
-/**
- * @brief Determine whether a received response is complete (framing).
- *
- * The nvecd wire protocol uses line-delimited text responses. The first line
- * decides the framing: "OK <WORD> ..." with WORD in utils::kMultiLineReplyWords,
- * or a bare "+OK", opens a reply that runs up to the first line that is exactly
- * "END"; every other reply is that one line. A search reply, for example:
- *
- * @code
- *   OK RESULTS <count>\r\n
- *   <id1> <score1>\r\n
- *   ...
- *   <idN> <scoreN>\r\n
- *   END\r\n
- * @endcode
- *
- * A single recv() may return only part of a response or several responses at
- * once. The returned length covers exactly the first complete response so
- * trailing bytes remain available for the next command.
- *
- * @param buffer Accumulated bytes received so far.
- * @return true if @p buffer contains at least one complete response.
- */
-bool IsResponseComplete(const std::string& buffer);
-
-/**
- * @brief Return the byte length of the first complete response in @p buffer.
- *
- * A receive can contain a complete response followed by bytes from the next
- * response. Callers use this length to preserve trailing bytes for the next
- * command instead of letting them contaminate the current response.
- */
-std::optional<size_t> CompleteResponseLength(const std::string& buffer);
-
-}  // namespace detail
 
 /// Ranking source of a SIM or REC search (mode=).
 enum class SearchMode : std::uint8_t {
@@ -379,7 +342,7 @@ struct ClientConfig {
  *   }
  * @endcode
  */
-class NvecdClient {
+class NVECDCLIENT_API NvecdClient {
  public:
   /**
    * @brief Construct client with configuration
@@ -643,7 +606,7 @@ class NvecdClient {
   [[nodiscard]] Expected<std::string> SendCommand(const std::string& command) const;
 
  private:
-  class Impl;  // Forward declaration for PIMPL
+  class NVECDCLIENT_LOCAL Impl;  // Forward declaration for PIMPL
   // Null only after this object has been moved from. Every public method has
   // to tolerate that state; see the moved-from contract above.
   mutable std::unique_ptr<Impl> impl_;

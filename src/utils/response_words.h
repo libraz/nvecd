@@ -38,6 +38,22 @@ inline constexpr std::string_view kReplyReplicationStatus = "REPLICATION_STATUS"
 inline constexpr std::string_view kReplyDumpSaved = "DUMP_SAVED";
 inline constexpr std::string_view kReplyDumpSaveStarted = "DUMP_SAVE_STARTED";
 
+/// One-line DEBUG ON / DEBUG OFF replies.
+inline constexpr std::string_view kReplyDebugOn = "DEBUG_ON";
+inline constexpr std::string_view kReplyDebugOff = "DEBUG_OFF";
+
+/// What a human-facing client shows for an "OK <WORD>" reply.
+struct ReplyWordText {
+  std::string_view word;
+  std::string_view text;
+};
+
+/// The client-side wording of reply words; a word without a row is shown as itself.
+inline constexpr std::array<ReplyWordText, 2> kReplyWordTexts = {{
+    {kReplyDebugOn, "Debug mode enabled"},
+    {kReplyDebugOff, "Debug mode disabled"},
+}};
+
 /// Words whose "OK <WORD>" first line opens a reply that ends at kEndLine.
 inline constexpr std::array<std::string_view, 8> kMultiLineReplyWords = {
     kReplyResults, kReplyVariables, kReplyCtxget,     kReplyCacheStats,

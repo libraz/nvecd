@@ -22,11 +22,33 @@ else()
     string(REGEX REPLACE "^v" "" PROJECT_VERSION_FROM_GIT "${GIT_TAG}")
     message(STATUS "Version from git tag: ${PROJECT_VERSION_FROM_GIT}")
   else()
-    set(PROJECT_VERSION_FROM_GIT "0.7.0")
+    set(PROJECT_VERSION_FROM_GIT "0.8.0")
     message(STATUS "No git tag found, using default version: ${PROJECT_VERSION_FROM_GIT}")
   endif()
 
   project(nvecd VERSION ${PROJECT_VERSION_FROM_GIT} LANGUAGES CXX C)
+endif()
+
+# The client header carries its own version number; a tag newer than the header
+# means the header was not bumped for the release.
+file(STRINGS "${CMAKE_SOURCE_DIR}/src/client/export.h" NVECDCLIENT_VERSION_LINE
+  REGEX "^#define NVECDCLIENT_VERSION_NUMBER 0x[0-9A-Fa-f]+")
+if(NOT NVECDCLIENT_VERSION_LINE MATCHES "NVECDCLIENT_VERSION_NUMBER (0x[0-9A-Fa-f]+)")
+  message(FATAL_ERROR "NVECDCLIENT_VERSION_NUMBER not found in src/client/export.h")
+endif()
+set(NVECDCLIENT_HEADER_HEX "${CMAKE_MATCH_1}")
+math(EXPR NVECDCLIENT_HEADER_VERSION "${NVECDCLIENT_HEADER_HEX}")
+set(NVECDCLIENT_PATCH "${PROJECT_VERSION_PATCH}")
+if(NVECDCLIENT_PATCH STREQUAL "")
+  set(NVECDCLIENT_PATCH 0)
+endif()
+math(EXPR NVECDCLIENT_PROJECT_VERSION
+  "(${PROJECT_VERSION_MAJOR} << 16) | (${PROJECT_VERSION_MINOR} << 8) | ${NVECDCLIENT_PATCH}")
+if(NVECDCLIENT_HEADER_VERSION LESS NVECDCLIENT_PROJECT_VERSION)
+  message(FATAL_ERROR
+    "src/client/export.h has NVECDCLIENT_VERSION_NUMBER ${NVECDCLIENT_HEADER_HEX}, older than project version ${PROJECT_VERSION}")
+elseif(NVECDCLIENT_HEADER_VERSION GREATER NVECDCLIENT_PROJECT_VERSION)
+  message(STATUS "Client header version is ahead of project version ${PROJECT_VERSION}")
 endif()
 
 # C++ Standard
@@ -151,13 +173,20 @@ configure_package_config_file(
 write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/nvecdConfigVersion.cmake
   VERSION ${PROJECT_VERSION}
-  COMPATIBILITY SameMajorVersion
+  COMPATIBILITY SameMinorVersion
 )
 install(FILES
   ${CMAKE_CURRENT_BINARY_DIR}/nvecdConfig.cmake
   ${CMAKE_CURRENT_BINARY_DIR}/nvecdConfigVersion.cmake
   DESTINATION lib/cmake/nvecd
 )
+
+configure_file(
+  ${CMAKE_SOURCE_DIR}/cmake/nvecdclient.pc.in
+  ${CMAKE_CURRENT_BINARY_DIR}/nvecdclient.pc
+  @ONLY
+)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/nvecdclient.pc DESTINATION lib/pkgconfig)
 
 # Tests
 if(BUILD_TESTS)

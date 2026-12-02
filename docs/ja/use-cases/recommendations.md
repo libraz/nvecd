@@ -86,8 +86,8 @@ nvecd-cli -p 11017 SIM widget 10 mode=events
 
 ```text
 (2 results)
-1) flange (score: 9500)
-2) gasket (score: 8000)
+1) flange (score: 9500.0000)
+2) gasket (score: 8000.0000)
 ```
 
 `flange` が `9500` なのは、bob が `widget` と並べて買ったからです（`100 × 95`）。`gasket` の `8000` は alice の `100 × 80` です。carol の組は `gasket`–`flange` の辺に効いていて、`widget` の隣接には関係しません。
@@ -121,8 +121,8 @@ nvecd-cli -p 11017 SIM widget 10
 
 ```text
 (2 results)
-1) flange (score: 9500)
-2) gasket (score: 8000)
+1) flange (score: 9500.0000)
+2) gasket (score: 8000.0000)
 ```
 
 最小最大正規化が働くのは両側に候補があるときだけなので、ストアにベクトルを加えると、このクエリの尺度は生の合計から `[0, 1]` に変わります。その時点で、この数値に合わせた下限は意味を失います。共起検索に素の下限を付けるほうが、どちらの場合も読みやすい絞り込みです。

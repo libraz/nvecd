@@ -1275,21 +1275,60 @@ A connection refused at accept gets its line written once, without waiting, and 
 `nvecd-cli` is a REPL and a one-shot command runner over the same protocol. It connects over TCP, or over a Unix domain socket with `-s`, which is the way in for a deployment that has disabled the TCP listener.
 
 ```text
-Usage: nvecd-cli [OPTIONS] [COMMAND]
+Usage: nvecd-cli [OPTIONS] [--] [COMMAND]
 ```
 
 | Flag | Meaning |
 |---|---|
-| `-h HOST` | server hostname or IPv4 address (default `127.0.0.1`) |
-| `-p PORT` | server port (default `11017`) |
-| `-s SOCKET` | path of the server's Unix domain socket (`api.unix_socket.path`); cannot be combined with `-h` or `-p` |
+| `-h`, `--host HOST` | server hostname or IPv4 address (default `127.0.0.1`) |
+| `-p`, `--port PORT` | server port, 1 to 65535 (default `11017`) |
+| `-s`, `--socket PATH` | path of the server's Unix domain socket (`api.unix_socket.path`); cannot be combined with `-h` or `-p` |
 | `--retry N` | retry the connection N times when it is refused (default `0`) |
 | `--wait-ready` | keep retrying until the server accepts, up to 100 attempts |
 | `--password-file FILE` | read the `AUTH` password from a private file |
 | `--password-env NAME` | read the `AUTH` password from an environment variable |
+| `--raw` | print replies exactly as the server sent them |
 | `--help` | print usage and exit |
+| `--version` | print `nvecd-cli <version>` and exit |
+| `--` | end of options; everything after it is the command |
 
-The first argument that is not a recognised flag starts the command; everything from there on is joined with single spaces and sent as one command, and the process exits. With no command, the CLI enters interactive mode, where `help` prints the command summary and `quit` or `exit` leaves.
+An unknown flag is refused. The first argument that is not a flag starts the command; everything from there on is joined with single spaces and sent as one command, and the process exits. With no command, the CLI enters interactive mode, where `help` prints every command with its full option set and `quit` or `exit` leaves (both are case-insensitive). The help text and tab completion are generated from the server's command table. `AUTH` lines never enter the readline history.
+
+Quote any argument containing `<`, `>`, `|`, `(` or `)`: `nvecd-cli SIM item1 10 'filter=price>10' 'exclude=a|b'`. `--retry N` waits 3 seconds between attempts; `--wait-ready` is `--retry 100` (about 5 minutes); when both are given the later one applies.
+
+### Exit status
+
+| Status | Meaning |
+|---|---|
+| `0` | success; in interactive mode also `quit`, `exit` or end of input |
+| `1` | the server answered with an `ERROR` reply |
+| `2` | usage error: an unknown flag, a bad value, conflicting options, or an empty argument |
+| `3` | connection or transport failure; in interactive mode, a lost connection whose reconnect fails |
+
+Every error goes to stderr and nothing but replies goes to stdout. A server error renders as `(error) <TOKEN> <text>`; a usage error is prefixed with `nvecd-cli:`.
+
+```bash
+$ nvecd-cli VECSET item42 0.1 0.2 0.3 0.4
+(error) GONE Item is deleted: item42
+$ nvecd-cli --port2 7
+nvecd-cli: unknown option '--port2' (see nvecd-cli --help)
+$ nvecd-cli -p 0 INFO
+nvecd-cli: -p: Invalid port: 0 (must be 1 to 65535)
+$ nvecd-cli --password-file a --password-env B INFO
+nvecd-cli: --password-file and --password-env are mutually exclusive
+```
+
+### Output
+
+Replies are rendered for reading: a search reply prints `(N results)` followed by `1) <id> (score: <score>)` lines, with the score exactly as the wire sends it (four decimals); `GET <var>` prints the value alone; an `OK <WORD>` status reply prints the word without `OK `, except `OK DEBUG_ON` and `OK DEBUG_OFF`, which print `Debug mode enabled` and `Debug mode disabled`. `--raw` skips the rendering and prints the reply exactly as received, and errors keep their wire form on stderr.
+
+```bash
+$ nvecd-cli --raw SIM item1 2
+OK RESULTS 2
+item7 1.0000
+item3 0.0000
+END
+```
 
 ```bash
 $ nvecd-cli -p 11017 INFO
@@ -1324,8 +1363,8 @@ Search replies are printed as a count and numbered rows. A `# EXPLAIN` or `# DEB
 ```bash
 $ nvecd-cli -p 11017 REC carol 4 mode=events explore=0.5:0
 (1 results)
-1) flange (score: 4750)
+1) flange (score: 4750.0000)
 # EXPLORE 2
-1) cold1 (score: 0.61)
-2) cold2 (score: 0.58)
+1) cold1 (score: 0.6100)
+2) cold2 (score: 0.5800)
 ```

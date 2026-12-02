@@ -1200,6 +1200,10 @@ void record_c_api_exception(NvecdClient_C* client, bool out_of_memory) noexcept 
     }                                                    \
   }
 
+const char* nvecdclient_version(void) {
+  return NVECDCLIENT_VERSION_STRING;
+}
+
 NVECD_C_VOID_BARRIER(nvecdclient_config_init, (NvecdClientConfig_C * config), (config))
 
 NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config) {

@@ -28,8 +28,8 @@
 
 ./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=events
 # (2 results)
-# 1) flange (score: 9500)
-# 2) gasket (score: 8000)
+# 1) flange (score: 9500.0000)
+# 2) gasket (score: 8000.0000)
 
 # 同じアイテムにベクトルを与えると、内容による類似も使えるようになる。
 ./build/bin/nvecd-cli -p 11017 VECSET widget 0.10 0.20 0.30 0.40
@@ -38,7 +38,7 @@
 ./build/bin/nvecd-cli -p 11017 SIM widget 10 mode=fusion
 # (2 results)
 # 1) gasket (score: 0.5972)
-# 2) flange (score: 0.4)
+# 2) flange (score: 0.4000)
 
 ./build/bin/nvecd-cli -p 11017 SIMV 10 0.5 0.3 0.2 0.1          # クエリベクトルに近いもの
 # (2 results)

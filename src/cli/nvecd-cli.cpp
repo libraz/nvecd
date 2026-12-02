@@ -1,6 +1,13 @@
 /**
  * @file nvecd-cli.cpp
  * @brief Command-line client for nvecd (redis-cli style)
+ *
+ * Exit status: 0 success, 1 the server answered ERROR, 2 usage error, 3 the
+ * connection failed or was lost. Errors go to stderr. --raw writes each reply's
+ * bytes exactly as received, CR LF line endings included; the default rendering
+ * numbers search results, prints a GET value alone, shows an "OK <WORD>" line
+ * through utils::kReplyWordTexts and every other line as it is. Help and
+ * completion come from server/command_table.h.
  */
 
 #include <fcntl.h>
@@ -25,8 +32,10 @@
 
 #include "client/nvecdclient.h"
 #include "client/protocol_transport.h"
+#include "server/command_table.h"
 #include "utils/fd_guard.h"
 #include "utils/response_words.h"
+#include "version.h"
 
 // Try to use readline if available
 #ifdef HAVE_READLINE
@@ -38,11 +47,21 @@
 
 namespace {
 
+namespace command_table = nvecd::server::command_table;
+namespace transport = nvecd::client::transport;
+
 // Buffer and string prefix size constants
 constexpr size_t kReceiveBufferSize = 65536;  // Receive buffer size (64KB)
-constexpr size_t kOkPrefixLength = 3;         // "OK " length
 constexpr int kMaxWaitReadyRetries = 100;     // Maximum retries for --wait-ready (~5 minutes)
 constexpr uint32_t kCliTimeoutMs = 5000;      // Interactive send/receive deadline
+
+constexpr std::string_view kProgramName = "nvecd-cli";
+
+/// Process exit status.
+constexpr int kExitOk = 0;
+constexpr int kExitServerError = 1;
+constexpr int kExitUsage = 2;
+constexpr int kExitTransport = 3;
 
 void PrintBlockLines(std::string_view block) {
   std::istringstream stream{std::string(block)};
@@ -55,11 +74,99 @@ void PrintBlockLines(std::string_view block) {
   }
 }
 
-/// Prints search rows as "<n>) <id> (score: <score>)", numbered from 1.
-void PrintResultRows(const std::vector<nvecd::client::transport::ParsedSearchResult>& rows) {
-  for (size_t i = 0; i < rows.size(); ++i) {
-    std::cout << (i + 1) << ") " << rows[i].id << " (score: " << rows[i].score << ")\n";
+/**
+ * @brief Prints a status reply: an "OK <WORD> ..." first line through utils::kReplyWordTexts, the rest verbatim
+ *
+ * A word with a row shows the row's text, followed by any arguments after the word; any other "OK " line shows
+ * without the "OK ". Every other first line is printed as it is.
+ */
+void PrintStatusReply(std::string_view reply) {
+  std::string_view first_line;
+  size_t next = 0;
+  (void)transport::ReadResponseLine(reply, 0, first_line, next);
+  const std::string_view word = nvecd::utils::ReplyWord(first_line);
+  if (word.empty()) {
+    std::cout << first_line << '\n';
+  } else {
+    std::string_view rest = first_line.substr(nvecd::utils::kOkPrefix.size());
+    for (const auto& entry : nvecd::utils::kReplyWordTexts) {
+      if (entry.word == word) {
+        std::cout << entry.text;
+        rest.remove_prefix(word.size());
+        break;
+      }
+    }
+    std::cout << rest << '\n';
   }
+  PrintBlockLines(reply.substr(next));
+}
+
+/// Prints @p count "<id> <score>" rows from @p cursor as "<n>) <id> (score: <score>)"; returns the offset after them.
+size_t PrintResultRows(std::string_view reply, size_t cursor, size_t count) {
+  std::string_view line;
+  size_t next = cursor;
+  for (size_t i = 0; i < count && transport::ReadResponseLine(reply, cursor, line, next); ++i) {
+    const std::string_view id = transport::NextToken(line);
+    const std::string_view score = transport::NextToken(line);
+    std::cout << (i + 1) << ") " << id << " (score: " << score << ")\n";
+    cursor = next;
+  }
+  return cursor;
+}
+
+/// Renders a RESULTS reply with the scores as the server wrote them; false when the reply is malformed.
+bool PrintSearchReply(std::string_view reply) {
+  const auto parsed = transport::ParseSearchResponse(reply);
+  if (!parsed) {
+    return false;
+  }
+  std::string_view line;
+  size_t next = 0;
+  (void)transport::ReadResponseLine(reply, 0, line, next);
+  std::cout << "(" << parsed->results.size() << " results)" << '\n';
+  size_t cursor = PrintResultRows(reply, next, parsed->results.size());
+  PrintBlockLines(parsed->explain_block);
+  cursor += parsed->explain_block.size();
+  if (parsed->explore_block) {
+    (void)transport::ReadResponseLine(reply, cursor, line, next);
+    std::cout << line << '\n';
+    PrintResultRows(reply, next, parsed->explored.size());
+  }
+  PrintBlockLines(parsed->debug_block);
+  return true;
+}
+
+/// The value of a one-row VARIABLES reply to GET, or nullopt for any other command or reply.
+std::optional<std::string_view> GetScalar(std::string_view command, std::string_view reply) {
+  if (!transport::EqualsAsciiIgnoreCase(transport::NextToken(command), "GET")) {
+    return std::nullopt;
+  }
+  std::string_view header;
+  std::string_view row;
+  std::string_view end;
+  size_t next = 0;
+  if (!transport::ReadResponseLine(reply, 0, header, next) ||
+      nvecd::utils::ReplyWord(header) != nvecd::utils::kReplyVariables ||
+      !transport::ReadResponseLine(reply, next, row, next) || !transport::ReadResponseLine(reply, next, end, next) ||
+      end != nvecd::utils::kEndLine || next != reply.size()) {
+    return std::nullopt;
+  }
+  header.remove_prefix(nvecd::utils::kOkPrefix.size() + nvecd::utils::kReplyVariables.size());
+  if (transport::NextToken(header) != "1" || !transport::NextToken(header).empty()) {
+    return std::nullopt;
+  }
+  const size_t separator = row.find(": ");
+  if (separator == std::string_view::npos) {
+    return std::nullopt;
+  }
+  std::string_view value = row.substr(separator + 2);
+  for (const std::string_view suffix : {std::string_view(" (mutable)"), std::string_view(" (immutable)")}) {
+    if (value.size() >= suffix.size() && value.substr(value.size() - suffix.size()) == suffix) {
+      value.remove_suffix(suffix.size());
+      return value;
+    }
+  }
+  return std::nullopt;
 }
 
 bool ValidatePassword(std::string* password, std::string* error) {
@@ -67,11 +174,11 @@ bool ValidatePassword(std::string* password, std::string* error) {
     *error = "password is empty";
     return false;
   }
-  if (password->size() > nvecd::client::transport::kMaxPasswordBytes) {
-    *error = "password exceeds " + std::to_string(nvecd::client::transport::kMaxPasswordBytes) + " bytes";
+  if (password->size() > transport::kMaxPasswordBytes) {
+    *error = "password exceeds " + std::to_string(transport::kMaxPasswordBytes) + " bytes";
     return false;
   }
-  if (auto invalid = nvecd::client::transport::ValidateNoFramingBytes(*password, "password")) {
+  if (auto invalid = transport::ValidateNoFramingBytes(*password, "password")) {
     *error = *invalid;
     return false;
   }
@@ -87,12 +194,19 @@ void TrimWhitespace(std::string& line) {
   }
 }
 
-/// Parses @p text as a decimal integer in [0, @p max]; nullopt on any other input.
-std::optional<long> ParseBoundedInt(const char* text, long max) {
+/**
+ * @brief Parses @p text as a decimal integer in [@p min, @p max]
+ *
+ * @param name What the value is, for "Invalid <name>: <text> (must be <min> to <max>)" in @p error
+ * @return The value, or nullopt with @p error set for any other input
+ */
+std::optional<long> ParseBoundedInt(const char* text, std::string_view name, long min, long max, std::string* error) {
   char* end = nullptr;
   errno = 0;
   const long value = std::strtol(text, &end, 10);
-  if (errno != 0 || end == text || *end != '\0' || value < 0 || value > max) {
+  if (errno != 0 || end == text || *end != '\0' || value < min || value > max) {
+    *error = "Invalid " + std::string(name) + ": " + text + " (must be " + std::to_string(min) + " to " +
+             std::to_string(max) + ")";
     return std::nullopt;
   }
   return value;
@@ -118,7 +232,7 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
   }
 
   std::string password;
-  password.resize(nvecd::client::transport::kMaxPasswordBytes + 2);
+  password.resize(transport::kMaxPasswordBytes + 2);
   const ssize_t count = ::read(fd, password.data(), password.size());
   const int read_error = errno;
   ::close(fd);
@@ -139,35 +253,68 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
   return password;
 }
 
-#ifdef USE_READLINE
-// Command list for tab completion
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays,cppcoreguidelines-avoid-non-const-global-variables)
-const char* command_list[] = {"EVENT", "VECSET",      "VECDEL", "ITEMDEL", "CTXDEL", "CTXGET", "METASET", "SIM",
-                              "SIMV",  "REC",         "TOP",    "INFO",    "CONFIG", "CACHE",  "DUMP",    "DEBUG",
-                              "AUTH",  "REPLICATION", "quit",   "exit",    "help",   nullptr};
-
 /**
- * @brief Command name generator for readline completion
+ * @brief Help text of one command form: verb, subcommand, positional arguments and every option it accepts
+ *
+ * The options take the place of command_table::kOptionsSlot in the synopsis, or follow it when it has none.
  */
-char* CommandGenerator(const char* text, int state) {
-  static int list_index;
-  static int len;
-  const char* name = nullptr;
-
-  if (state == 0) {
-    list_index = 0;
-    len = static_cast<int>(strlen(text));
-  }
-
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-constant-array-index)
-  while ((name = command_list[list_index++]) != nullptr) {
-    if (strncasecmp(name, text, len) == 0) {
-      // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
-      return strdup(name);
+std::string CommandHelpLine(const command_table::CommandSpec& spec) {
+  std::string options;
+  for (const auto& option : command_table::kSearchOptions) {
+    if ((spec.search_options & option.bit) != 0) {
+      options.append(" [").append(option.name).append("=").append(option.value_hint).append("]");
     }
   }
+  std::string_view extra = spec.extra_options;
+  for (std::string_view name = transport::NextToken(extra); !name.empty(); name = transport::NextToken(extra)) {
+    options.append(" [").append(name).append("=<value>]");
+  }
 
-  return nullptr;
+  std::string synopsis(spec.synopsis);
+  if (const size_t slot = synopsis.find(command_table::kOptionsSlot); slot != std::string::npos) {
+    // Each rendered option carries its own leading space, which replaces the slot's.
+    size_t start = slot;
+    size_t end = slot + command_table::kOptionsSlot.size();
+    if (slot > 0 && synopsis[slot - 1] == ' ') {
+      --start;
+    } else if (!options.empty()) {
+      options.erase(0, 1);
+    } else if (end < synopsis.size() && synopsis[end] == ' ') {
+      ++end;
+    }
+    synopsis.replace(start, end - start, options);
+    options.clear();
+  }
+  std::string text(spec.verb);
+  for (const std::string_view part : {spec.subcommand, std::string_view(synopsis)}) {
+    if (!part.empty()) {
+      text.append(" ").append(part);
+    }
+  }
+  return text + options;
+}
+
+void PrintCommandList() {
+  std::cout << "Commands:" << '\n';
+  for (const auto& spec : command_table::kCommands) {
+    std::cout << "  " << CommandHelpLine(spec) << '\n';
+  }
+}
+
+#ifdef USE_READLINE
+/// Whether kCommands[index] is the first row of its verb.
+bool FirstRowOfVerb(size_t index) {
+  for (size_t earlier = 0; earlier < index; ++earlier) {
+    if (command_table::kCommands[earlier].verb == command_table::kCommands[index].verb) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether @p line begins with the AUTH verb, in any letter case.
+bool IsAuthLine(std::string_view line) {
+  return transport::EqualsAsciiIgnoreCase(line.substr(0, 4), "AUTH");
 }
 
 /**
@@ -215,157 +362,75 @@ char* KeywordGeneratorWrapper(const char* text, int state) {
 
 /// Offer @p keywords as the completions for the word being typed.
 char** Complete(const char* text, std::vector<std::string> keywords) {
+  if (keywords.empty()) {
+    return nullptr;
+  }
   current_keywords = std::move(keywords);
   return rl_completion_matches(text, KeywordGeneratorWrapper);
 }
 
-std::string ToUpper(std::string value) {
-  for (char& character : value) {
-    character = static_cast<char>(toupper(character));
+/// Option names, as "name=", that the command form @p spec accepts.
+std::vector<std::string> OptionCompletions(const command_table::CommandSpec& spec) {
+  std::vector<std::string> names;
+  for (const auto& option : command_table::kSearchOptions) {
+    if ((spec.search_options & option.bit) != 0) {
+      names.push_back(std::string(option.name) + "=");
+    }
   }
-  return value;
+  std::string_view extra = spec.extra_options;
+  for (std::string_view name = transport::NextToken(extra); !name.empty(); name = transport::NextToken(extra)) {
+    names.push_back(std::string(name) + "=");
+  }
+  return names;
 }
 
 /**
- * @brief Completion function for readline
+ * @brief Completion function for readline: verbs, then subcommands, then option names
  */
 char** CommandCompletion(const char* text, int start, int /* end */) {
   // Disable default filename completion
   rl_attempted_completion_over = 1;
 
-  // Get the full line buffer up to the cursor
-  std::string line(rl_line_buffer, start);
-  std::vector<std::string> tokens = ParseTokens(line);
-
-  // First word: complete command name
+  const std::vector<std::string> tokens = ParseTokens(std::string(rl_line_buffer, start));
   if (tokens.empty()) {
-    return rl_completion_matches(text, CommandGenerator);
-  }
-
-  const std::string command = ToUpper(tokens[0]);
-  const size_t token_count = tokens.size();
-
-  // EVENT <ctx> ADD|SET|DEL <id> [<score>]
-  if (command == "EVENT") {
-    if (token_count == 1) {
-      return Complete(text, {"<context_id>"});
-    }
-    if (token_count == 2) {
-      return Complete(text, {"ADD", "SET", "DEL"});
-    }
-    if (token_count == 3) {
-      return Complete(text, {"<item_id>"});
-    }
-    if (token_count == 4) {
-      // Score is required for ADD/SET, omitted for DEL.
-      if (ToUpper(tokens[2]) == "DEL") {
-        return nullptr;
-      }
-      return Complete(text, {"<score>"});
-    }
-    return nullptr;
-  }
-
-  // VECSET <id> <f1> <f2> ... <fN>
-  if (command == "VECSET") {
-    return Complete(text, {token_count == 1 ? "<item_id>" : "<vector_values>"});
-  }
-
-  // VECDEL <id> | ITEMDEL <id>
-  if (command == "VECDEL" || command == "ITEMDEL") {
-    return token_count == 1 ? Complete(text, {"<item_id>"}) : nullptr;
-  }
-
-  // CTXDEL <ctx> | CTXGET <ctx>
-  if (command == "CTXDEL" || command == "CTXGET") {
-    return token_count == 1 ? Complete(text, {"<ctx>"}) : nullptr;
-  }
-
-  // METASET <id> <key:value[,key:value...]>
-  if (command == "METASET") {
-    return Complete(text, {token_count == 1 ? "<item_id>" : "<key:value[,key:value...]>"});
-  }
-
-  // SIM <id> <top_k> [mode=<mode>] [options] | REC <ctx> <top_k> [mode=<mode>] [options]
-  if (command == "SIM" || command == "REC") {
-    if (token_count == 1) {
-      return Complete(text, {command == "SIM" ? "<item_id>" : "<ctx>"});
-    }
-    if (token_count == 2) {
-      return Complete(text, {"<top_k>"});
-    }
-    return Complete(text,
-                    {"mode=vectors", "mode=events", "mode=fusion", "events_norm=popularity", "fusion_method=rrf"});
-  }
-
-  // TOP <top_k>
-  if (command == "TOP") {
-    return token_count == 1 ? Complete(text, {"<top_k>"}) : nullptr;
-  }
-
-  // SIMV <top_k> <f1> <f2> ... <fN>
-  if (command == "SIMV") {
-    return Complete(text, {token_count == 1 ? "<top_k>" : "<vector_values>"});
-  }
-
-  // CACHE STATS|CLEAR|ENABLE|DISABLE
-  if (command == "CACHE") {
-    return token_count == 1 ? Complete(text, {"STATS", "CLEAR", "ENABLE", "DISABLE"}) : nullptr;
-  }
-
-  // DUMP SAVE [filepath] | LOAD|VERIFY|INFO <filepath> | DUMP STATUS
-  if (command == "DUMP") {
-    if (token_count == 1) {
-      return Complete(text, {"SAVE", "LOAD", "VERIFY", "INFO", "STATUS"});
-    }
-    // Enable filename completion for DUMP commands
-    rl_attempted_completion_over = 0;
-    return nullptr;
-  }
-
-  // DEBUG ON|OFF
-  if (command == "DEBUG") {
-    return token_count == 1 ? Complete(text, {"ON", "OFF"}) : nullptr;
-  }
-
-  // REPLICATION STATUS | FOLLOW <host> <port> [DISCARD] | PROMOTE [FORCE] | HANDOVER <host> <port> <timeout_ms>
-  if (command == "REPLICATION") {
-    if (token_count == 1) {
-      return Complete(text, {"STATUS", "FOLLOW", "PROMOTE", "HANDOVER"});
-    }
-    const std::string subcommand = ToUpper(tokens[1]);
-    if (subcommand == "FOLLOW" && token_count == 4) {
-      return Complete(text, {"DISCARD"});
-    }
-    if (subcommand == "PROMOTE" && token_count == 2) {
-      return Complete(text, {"FORCE"});
-    }
-    return nullptr;
-  }
-
-  // INFO has no arguments.
-  if (command == "INFO") {
-    return nullptr;
-  }
-
-  // CONFIG SHOW [path] | HELP [path] | VERIFY <filepath>
-  if (command == "CONFIG") {
-    if (token_count == 1) {
-      return Complete(text, {"SHOW", "HELP", "VERIFY"});
-    }
-    if (token_count == 2) {
-      const std::string subcommand = ToUpper(tokens[1]);
-      if (subcommand == "SHOW" || subcommand == "HELP") {
-        return Complete(text, {"<path>"});
-      }
-      if (subcommand == "VERIFY") {
-        rl_attempted_completion_over = 0;
+    std::vector<std::string> verbs;
+    for (size_t i = 0; i < command_table::kCommands.size(); ++i) {
+      if (FirstRowOfVerb(i)) {
+        verbs.emplace_back(command_table::kCommands[i].verb);
       }
     }
-    return nullptr;
+    verbs.insert(verbs.end(), {"quit", "exit", "help"});
+    return Complete(text, std::move(verbs));
   }
 
-  return nullptr;
+  std::vector<std::string> subcommands;
+  const command_table::CommandSpec* form = nullptr;
+  for (const auto& spec : command_table::kCommands) {
+    if (!transport::EqualsAsciiIgnoreCase(spec.verb, tokens[0])) {
+      continue;
+    }
+    if (spec.subcommand.empty()) {
+      form = &spec;
+    } else if (tokens.size() == 1) {
+      subcommands.emplace_back(spec.subcommand);
+    } else if (transport::EqualsAsciiIgnoreCase(spec.subcommand, tokens[1])) {
+      form = &spec;
+    }
+  }
+  if (!subcommands.empty()) {
+    return Complete(text, std::move(subcommands));
+  }
+  if (form == nullptr) {
+    return nullptr;
+  }
+  std::vector<std::string> options = OptionCompletions(*form);
+  if (options.empty()) {
+    // A file path argument falls back to readline's filename completion.
+    rl_attempted_completion_over = form->synopsis.find("filepath") == std::string_view::npos ? 1 : 0;
+    return nullptr;
+  }
+  rl_completion_append_character = '\0';
+  return Complete(text, std::move(options));
 }
 #endif
 
@@ -374,9 +439,21 @@ struct Config {
   uint16_t port = nvecd::client::kDefaultPort;
   std::string socket_path;  // Unix domain socket path (empty = use TCP)
   bool interactive = true;
+  bool raw = false;        // Print reply bytes verbatim
   int retry_count = 0;     // Number of retries (0 = no retry)
   int retry_interval = 3;  // Seconds between retries
   std::optional<std::string> password;
+};
+
+/// Outcome of sending one command.
+struct Reply {
+  enum class Kind {
+    kReply,           ///< text holds the reply frame as received
+    kRefused,         ///< The command was not sent; text says why
+    kTransportError,  ///< The connection failed; text says how
+  };
+  Kind kind = Kind::kReply;
+  std::string text;
 };
 
 class NvecdClient {
@@ -410,12 +487,12 @@ class NvecdClient {
       bool connected = false;
       int saved_errno = 0;
       if (!config_.socket_path.empty()) {
-        sock_ = nvecd::utils::FDGuard{nvecd::client::transport::ConnectUnixSocket(config_.socket_path, kCliTimeoutMs)};
+        sock_ = nvecd::utils::FDGuard{transport::ConnectUnixSocket(config_.socket_path, kCliTimeoutMs)};
         connected = sock_.Get() >= 0;
         saved_errno = connected ? 0 : errno;
       } else {
         struct addrinfo* candidates = nullptr;
-        if (auto resolve_error = nvecd::client::transport::ResolveHostV4(config_.host, config_.port, &candidates)) {
+        if (auto resolve_error = transport::ResolveHostV4(config_.host, config_.port, &candidates)) {
           std::cerr << *resolve_error << '\n';
           sock_ = nvecd::utils::FDGuard{};
           return false;  // A name that does not resolve will not resolve on a retry
@@ -430,9 +507,9 @@ class NvecdClient {
             std::cerr << "Failed to create socket: " << strerror(errno) << '\n';
             continue;
           }
-          (void)nvecd::client::transport::ConfigureNoSigpipe(sock_.Get());
+          (void)transport::ConfigureNoSigpipe(sock_.Get());
 
-          nvecd::client::transport::ApplySocketTimeouts(sock_.Get(), kCliTimeoutMs);
+          transport::ApplySocketTimeouts(sock_.Get(), kCliTimeoutMs);
 
           if (connect(sock_.Get(), candidate->ai_addr, candidate->ai_addrlen) == 0) {
             connected = true;
@@ -499,93 +576,86 @@ class NvecdClient {
 
   [[nodiscard]] bool IsConnected() const { return sock_.Get() >= 0; }
 
-  [[nodiscard]] std::string SendCommand(const std::string& command) const {
+  [[nodiscard]] Reply SendCommand(const std::string& command) const {
     // One call is exactly one command line: an embedded CR/LF would put a second
     // command on the wire and desynchronize every reply after it.
-    if (auto invalid = nvecd::client::transport::ValidateNoFramingBytes(command, "command")) {
-      return "(error) " + *invalid;
+    if (auto invalid = transport::ValidateNoFramingBytes(command, "command")) {
+      return {Reply::Kind::kRefused, *invalid};
     }
     if (!IsConnected()) {
-      return "(error) Not connected";
+      return {Reply::Kind::kTransportError, "Not connected"};
     }
 
     // Send command with \n
     std::string msg = command + "\n";
     int io_error = 0;
-    if (!nvecd::client::transport::SendAll(sock_.Get(), msg, &io_error)) {
+    if (!transport::SendAll(sock_.Get(), msg, &io_error)) {
       const int saved_errno = io_error;
       Disconnect();
       if (saved_errno == EPIPE || saved_errno == ECONNRESET) {
-        return "(error) SERVER_DISCONNECTED: Connection lost while sending command. The server may have crashed or "
-               "been shut down.";
+        return {Reply::Kind::kTransportError,
+                "SERVER_DISCONNECTED: Connection lost while sending command. The server may have crashed or been "
+                "shut down."};
       }
-      return "(error) Failed to send command: " + std::string(strerror(saved_errno));
+      return {Reply::Kind::kTransportError, "Failed to send command: " + std::string(strerror(saved_errno))};
     }
 
     // Receive response. A single recv() may return only part of a multi-line
     // SIM/SIMV response, so loop until length-aware framing reports completion.
-    std::string response;
     // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
     char buffer[kReceiveBufferSize];
 
-    const bool long_running = nvecd::client::transport::IsLongRunningCommand(command);
-    nvecd::client::transport::ResponseScanner scanner;
+    const bool long_running = transport::IsLongRunningCommand(command);
+    transport::ResponseScanner scanner;
     // Snapshot save/load/verify can legitimately outlast the interactive deadline.
     if (long_running) {
-      nvecd::client::transport::SetReceiveTimeout(sock_.Get(),
-                                                  nvecd::client::transport::AdminReceiveTimeoutMs(kCliTimeoutMs));
+      transport::SetReceiveTimeout(sock_.Get(), transport::AdminReceiveTimeoutMs(kCliTimeoutMs));
     }
     const nvecd::utils::ScopeGuard restore_timeout([this, long_running]() {
       if (long_running && IsConnected()) {
-        nvecd::client::transport::SetReceiveTimeout(sock_.Get(), kCliTimeoutMs);
+        transport::SetReceiveTimeout(sock_.Get(), kCliTimeoutMs);
       }
     });
     while (true) {
-      if (const auto response_length = nvecd::client::transport::ScanResponseLength(response_buffer_, scanner)) {
-        response.assign(response_buffer_.data(), *response_length);
+      if (const auto response_length = transport::ScanResponseLength(response_buffer_, scanner)) {
+        Reply reply{Reply::Kind::kReply, response_buffer_.substr(0, *response_length)};
         response_buffer_.erase(0, *response_length);
-        break;
+        return reply;
       }
       // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-      const ssize_t received =
-          nvecd::client::transport::ReceiveRetryingEintr(sock_.Get(), buffer, sizeof(buffer), &io_error);
+      const ssize_t received = transport::ReceiveRetryingEintr(sock_.Get(), buffer, sizeof(buffer), &io_error);
       if (received <= 0) {
         const bool has_incomplete_response = !response_buffer_.empty();
         Disconnect();
         if (received == 0) {
           if (has_incomplete_response) {
-            return "(error) Protocol response ended before its frame was complete";
+            return {Reply::Kind::kTransportError, "Protocol response ended before its frame was complete"};
           }
-          return "(error) SERVER_DISCONNECTED: Server closed the connection. This usually means:\n"
-                 "  1. Server was shut down gracefully\n"
-                 "  2. Server crashed or encountered a fatal error\n"
-                 "  3. Server restarted and dropped all connections\n"
-                 "\nTry reconnecting to check if the server is still running.";
+          return {Reply::Kind::kTransportError,
+                  "SERVER_DISCONNECTED: Server closed the connection. This usually means:\n"
+                  "  1. Server was shut down gracefully\n"
+                  "  2. Server crashed or encountered a fatal error\n"
+                  "  3. Server restarted and dropped all connections"};
         }
         const int saved_errno = io_error;
         if (saved_errno == ECONNRESET) {
-          return "(error) SERVER_DISCONNECTED: Connection reset by server. The server may have crashed.";
+          return {Reply::Kind::kTransportError,
+                  "SERVER_DISCONNECTED: Connection reset by server. The server may have crashed."};
         }
-        if (nvecd::client::transport::IsReceiveTimeout(saved_errno)) {
-          return "(error) SERVER_TIMEOUT: Server did not respond in time. It may be under heavy load or frozen.";
+        if (transport::IsReceiveTimeout(saved_errno)) {
+          return {Reply::Kind::kTransportError,
+                  "SERVER_TIMEOUT: Server did not respond in time. It may be under heavy load or frozen."};
         }
-        return "(error) Failed to receive response: " + std::string(strerror(saved_errno));
+        return {Reply::Kind::kTransportError, "Failed to receive response: " + std::string(strerror(saved_errno))};
       }
 
       // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
       response_buffer_.append(buffer, static_cast<size_t>(received));
-      if (response_buffer_.size() > nvecd::client::transport::kMaxBufferedResponseBytes) {
+      if (response_buffer_.size() > transport::kMaxBufferedResponseBytes) {
         Disconnect();
-        return "(error) Protocol response exceeds 64 MiB limit";
+        return {Reply::Kind::kTransportError, "Protocol response exceeds 64 MiB limit"};
       }
     }
-
-    // Remove trailing \r\n
-    while (!response.empty() && (response.back() == '\n' || response.back() == '\r')) {
-      response.pop_back();
-    }
-
-    return response;
   }
 
   /// Server address shown to the user: the socket path, or host:port.
@@ -593,13 +663,16 @@ class NvecdClient {
     return config_.socket_path.empty() ? config_.host + ":" + std::to_string(config_.port) : config_.socket_path;
   }
 
-  void RunInteractive() const {
+  /**
+   * @brief Read commands until quit, exit or end of input
+   *
+   * @return 0 when the session ends normally, 3 when the connection was lost and reconnecting failed
+   */
+  [[nodiscard]] int RunInteractive() {
     std::cout << "nvecd-cli " << Endpoint() << '\n';
+    std::cout << "Type 'quit' or 'exit' to exit, 'help' for help" << '\n';
 #ifdef USE_READLINE
-    std::cout << "Type 'quit' or 'exit' to exit, 'help' for help" << '\n';
     std::cout << "Use TAB for context-aware command completion" << '\n';
-#else
-    std::cout << "Type 'quit' or 'exit' to exit, 'help' for help" << '\n';
 #endif
     std::cout << '\n';
 
@@ -632,8 +705,8 @@ class NvecdClient {
 
       TrimWhitespace(line);
 
-      // Add to history if non-empty
-      if (!line.empty()) {
+      // A password must never reach the history.
+      if (!line.empty() && !IsAuthLine(line)) {
         add_history(input.get());
       }
       // input is automatically freed by unique_ptr destructor
@@ -653,155 +726,94 @@ class NvecdClient {
         continue;
       }
 
-      // Check for exit commands
-      if (line == "quit" || line == "exit") {
+      if (transport::EqualsAsciiIgnoreCase(line, "quit") || transport::EqualsAsciiIgnoreCase(line, "exit")) {
         std::cout << "Bye!" << '\n';
         break;
       }
 
-      // Check for help
-      if (line == "help") {
+      if (transport::EqualsAsciiIgnoreCase(line, "help")) {
         PrintHelp();
         continue;
       }
 
-      // Send command and print response
-      std::string response = SendCommand(line);
+      (void)PrintReply(line, SendCommand(line));
 
-      // Every failure that drops the socket ends the session; no later command could succeed.
+      // A dropped socket gets one reconnect; the command that lost it is not sent again.
       if (!IsConnected()) {
-        PrintResponse(response);
-        std::cout << "\nConnection to server lost. Exiting...\n";
-        break;
+        std::cerr << "Connection to server lost. Reconnecting to " << Endpoint() << "...\n";
+        if (!Connect() || (config_.password.has_value() && Authenticate(*config_.password) != kExitOk)) {
+          Disconnect();
+          std::cerr << "Reconnect failed. Exiting.\n";
+          return kExitTransport;
+        }
+        std::cerr << "Reconnected. The interrupted command may or may not have run.\n";
       }
-
-      PrintResponse(response);
     }
+    return kExitOk;
   }
 
-  /**
-   * @brief Execute a single command and return a process exit code.
-   *
-   * Returns 0 when the server replied with success and non-zero when it
-   * returned an error (or the connection failed), so the CLI is usable in
-   * scripts and CI pipelines.
-   *
-   * @param command Command line to send.
-   * @return 0 on success, 1 on an error response.
-   */
+  /// Send one command, print its reply and return the process exit status for it.
   [[nodiscard]] int RunSingleCommand(const std::string& command) const {
-    std::string response = SendCommand(command);
-    const bool valid_response = PrintResponse(response);
-    return !valid_response || nvecd::client::transport::IsErrorResponse(response) ? 1 : 0;
+    return PrintReply(command, SendCommand(command));
   }
 
-  [[nodiscard]] bool Authenticate(const std::string& password) const {
-    const std::string response = SendCommand("AUTH " + password);
-    if (nvecd::client::transport::IsErrorResponse(response)) {
-      PrintResponse(response);
-      return false;
+  /// AUTH with @p password; prints nothing on success, the error otherwise. Returns an exit status.
+  [[nodiscard]] int Authenticate(const std::string& password) const {
+    const Reply reply = SendCommand("AUTH " + password);
+    if (reply.kind == Reply::Kind::kReply && !transport::IsErrorResponse(reply.text)) {
+      return kExitOk;
     }
-    return true;
+    return PrintReply("AUTH", reply);
   }
 
  private:
   static void PrintHelp() {
-    std::cout << "Available commands:" << '\n';
-    std::cout << "  EVENT <ctx> ADD <id> <score>      - Track user behavior event" << '\n';
-    std::cout << "  VECSET <id> <f1> <f2> ... <fN>    - Register or update vector" << '\n';
-    std::cout << "  VECDEL <id>                       - Delete vector" << '\n';
-    std::cout << "  ITEMDEL <id>                      - Permanently delete an item" << '\n';
-    std::cout << "  CTXDEL <ctx>                      - Delete a context and retract its contribution" << '\n';
-    std::cout << "  CTXGET <ctx>                      - Show a context's item states" << '\n';
-    std::cout << "  METASET <id> <key:value[,..]>      - Register or update item metadata" << '\n';
-    std::cout << "  SIM <id> <top_k> [mode=<mode>]    - Search similar items by ID" << '\n';
-    std::cout << "      [events_norm=none|popularity] [fusion_method=linear|rrf]" << '\n';
-    std::cout << "  SIMV <top_k> <f1> <f2> ... <fN>   - Search similar items by vector" << '\n';
-    std::cout << "  REC <ctx> <top_k> [mode=<mode>]   - Recommend items for a context" << '\n';
-    std::cout << "      [max_seeds=<n>] [events_norm=none|popularity] [fusion_method=linear|rrf]" << '\n';
-    std::cout << "      [explore=<ratio>:<max_popularity>]" << '\n';
-    std::cout << "  TOP <top_k>                       - Search popular items" << '\n';
-    std::cout << "  INFO                               - Show server statistics" << '\n';
-    std::cout << "  CONFIG SHOW [path]                 - Show current configuration" << '\n';
-    std::cout << "  CONFIG HELP [path]                 - Show configuration help" << '\n';
-    std::cout << "  CONFIG VERIFY <filepath>           - Validate a configuration file" << '\n';
-    std::cout << "  CACHE STATS                        - Show cache statistics" << '\n';
-    std::cout << "  CACHE CLEAR                        - Clear all cache entries" << '\n';
-    std::cout << "  CACHE ENABLE                       - Enable the similarity cache" << '\n';
-    std::cout << "  CACHE DISABLE                      - Disable the similarity cache" << '\n';
-    std::cout << "  DUMP SAVE [filepath]               - Save snapshot to disk" << '\n';
-    std::cout << "  DUMP LOAD <filepath>               - Load snapshot from disk" << '\n';
-    std::cout << "  DUMP VERIFY <filepath>             - Verify snapshot integrity" << '\n';
-    std::cout << "  DUMP INFO <filepath>               - Show snapshot metadata" << '\n';
-    std::cout << "  DUMP STATUS                        - Show snapshot save progress" << '\n';
-    std::cout << "  REPLICATION STATUS                 - Show role, lag and connected replicas" << '\n';
-    std::cout << "  REPLICATION FOLLOW <host> <port> [DISCARD] - Become a replica of a primary" << '\n';
-    std::cout << "  REPLICATION PROMOTE [FORCE]        - Become a primary" << '\n';
-    std::cout << "  REPLICATION HANDOVER <host> <port> <timeout_ms> - Hand the primary role to a replica" << '\n';
-    std::cout << "  AUTH <password>                    - Authenticate (see --password-file/--password-env)" << '\n';
-    std::cout << "  DEBUG ON                           - Enable debug mode" << '\n';
-    std::cout << "  DEBUG OFF                          - Disable debug mode" << '\n';
+    PrintCommandList();
     std::cout << '\n';
-    std::cout << "Search modes (mode= for SIM and REC):" << '\n';
-    std::cout << "  mode=vectors  - Content-based similarity" << '\n';
-    std::cout << "  mode=events   - Behavior-based similarity (co-occurrence)" << '\n';
-    std::cout << "  mode=fusion   - Hybrid: vectors + events" << '\n';
-    std::cout << '\n';
-    std::cout << "Examples:" << '\n';
-    std::cout << "  EVENT user_alice ADD product123 100          # Track purchase" << '\n';
-    std::cout << "  VECSET product123 0.1 0.2 0.3 0.4            # Register 4-dim vector" << '\n';
-    std::cout << "  METASET product123 category:electronics      # Register metadata" << '\n';
-    std::cout << "  SIM product123 10 mode=vectors               # Top-10 content similar" << '\n';
-    std::cout << "  SIM product123 10 mode=fusion                # Top-10 hybrid" << '\n';
-    std::cout << "  SIMV 10 0.5 0.3 0.2 0.1                      # Search by query vector" << '\n';
-    std::cout << '\n';
-    std::cout << "Other commands:" << '\n';
-    std::cout << "  quit/exit - Exit the client" << '\n';
-    std::cout << "  help      - Show this help" << '\n';
+    std::cout << "Client commands:" << '\n';
+    std::cout << "  quit, exit  Leave the session" << '\n';
+    std::cout << "  help        Show this help" << '\n';
   }
 
-  static bool PrintResponse(const std::string& response) {
-    const std::string_view first_line = std::string_view(response).substr(0, response.find_first_of("\r\n"));
-    if (nvecd::utils::ReplyWord(first_line) == nvecd::utils::kReplyResults) {
-      // Search response: OK RESULTS <count>, <count> "<id> <score>" lines, optional blocks, END.
-      // EXPLAIN and DEBUG blocks are printed line by line; EXPLORE rows are numbered like results.
-      const auto parsed = nvecd::client::transport::ParseSearchResponse(response);
-      if (!parsed) {
-        std::cout << "(error) Invalid search response" << '\n' << std::flush;
-        return false;
-      }
-
-      std::cout << "(" << parsed->results.size() << " results)" << '\n';
-      PrintResultRows(parsed->results);
-      PrintBlockLines(parsed->explain_block);
-      if (parsed->explore_block) {
-        std::cout << nvecd::client::transport::kExplorePrefix << parsed->explored.size() << '\n';
-        PrintResultRows(parsed->explored);
-      }
-      PrintBlockLines(parsed->debug_block);
-    } else if (response == "OK DEBUG_ON") {
-      std::cout << "Debug mode enabled" << '\n';
-    } else if (response == "OK DEBUG_OFF") {
-      std::cout << "Debug mode disabled" << '\n';
-    } else if (response.find("OK") == 0) {
-      // Generic OK response - print everything after "OK "
-      if (response.length() > kOkPrefixLength) {
-        std::cout << response.substr(kOkPrefixLength) << '\n';
+  /// Print @p reply to @p command on stdout, or its error on stderr; returns the exit status it maps to.
+  [[nodiscard]] int PrintReply(std::string_view command, const Reply& reply) const {
+    int status = kExitOk;
+    if (reply.kind == Reply::Kind::kRefused) {
+      std::cerr << "(error) " << reply.text << '\n';
+      status = kExitUsage;
+    } else if (reply.kind == Reply::Kind::kTransportError) {
+      std::cerr << "(error) " << reply.text << '\n';
+      status = kExitTransport;
+    } else if (transport::IsErrorResponse(reply.text)) {
+      if (config_.raw) {
+        std::cerr << reply.text;
       } else {
-        std::cout << "OK" << '\n';
+        std::string_view line = reply.text;
+        line = line.substr(0, line.find_first_of("\r\n"));
+        std::cerr << (line.rfind("ERROR", 0) == 0 ? "(error) " : "") << transport::ErrorBody(line) << '\n';
       }
-    } else if (response.find("ERROR") == 0) {
-      // Error response
-      std::cout << "(error) " << nvecd::client::transport::ErrorBody(response) << '\n';
+      status = kExitServerError;
+    } else if (config_.raw) {
+      std::cout << reply.text;
+    } else if (const std::string_view first_line =
+                   std::string_view(reply.text).substr(0, reply.text.find_first_of("\r\n"));
+               nvecd::utils::ReplyWord(first_line) == nvecd::utils::kReplyResults) {
+      // A RESULTS reply renders as a search whichever command produced it.
+      if (!PrintSearchReply(reply.text)) {
+        std::cerr << "(error) Invalid search response" << '\n';
+        status = kExitTransport;
+      }
+    } else if (const auto value = GetScalar(command, reply.text)) {
+      std::cout << *value << '\n';
     } else {
-      // Unknown response
-      std::cout << response << '\n';
+      PrintStatusReply(reply.text);
     }
 
     // CRITICAL: Explicit flush required for popen() to capture output
     // Short responses like "OK\n" may not trigger automatic flush before process exit
     std::cout << std::flush;
-    return true;
+    std::cerr << std::flush;
+    return status;
   }
 
   Config config_;
@@ -810,18 +822,25 @@ class NvecdClient {
 };
 
 void PrintUsage(const char* program_name) {
-  std::cout << "Usage: " << program_name << " [OPTIONS] [COMMAND]" << '\n';
+  std::cout << "Usage: " << program_name << " [OPTIONS] [--] [COMMAND]" << '\n';
   std::cout << '\n';
   std::cout << "Options:" << '\n';
-  std::cout << "  -h HOST         Server hostname or IPv4 address (default: " << nvecd::client::kDefaultHost << ")"
-            << '\n';
-  std::cout << "  -p PORT         Server port (default: " << nvecd::client::kDefaultPort << ")" << '\n';
-  std::cout << "  -s SOCKET       Unix domain socket path (cannot be combined with -h/-p)" << '\n';
-  std::cout << "  --retry N       Retry connection N times if refused (default: 0)" << '\n';
-  std::cout << "  --wait-ready    Keep retrying until server is ready (max 100 attempts)" << '\n';
+  std::cout << "  -h, --host HOST       Server hostname or IPv4 address (default: " << nvecd::client::kDefaultHost
+            << ")" << '\n';
+  std::cout << "  -p, --port PORT       Server port (default: " << nvecd::client::kDefaultPort << ")" << '\n';
+  std::cout << "  -s, --socket PATH     Unix domain socket path (cannot be combined with -h/-p)" << '\n';
+  std::cout << "  --retry N             Retry connection N times if refused (default: 0)" << '\n';
+  std::cout << "  --wait-ready          Keep retrying until server is ready (max 100 attempts)" << '\n';
   std::cout << "  --password-file FILE  Read AUTH password from a private file" << '\n';
   std::cout << "  --password-env NAME   Read AUTH password from an environment variable" << '\n';
-  std::cout << "  --help          Show this help" << '\n';
+  std::cout << "  --raw                 Print replies exactly as the server sent them" << '\n';
+  std::cout << "  --help                Show this help" << '\n';
+  std::cout << "  --version             Show the version" << '\n';
+  std::cout << "  --                    End of options; the rest is the command" << '\n';
+  std::cout << '\n';
+  std::cout << "Exit status: 0 success, 1 server error reply, 2 usage error, 3 connection failure" << '\n';
+  std::cout << '\n';
+  PrintCommandList();
   std::cout << '\n';
   std::cout << "Examples:" << '\n';
   std::cout << "  " << program_name << "                           # Interactive mode" << '\n';
@@ -831,6 +850,12 @@ void PrintUsage(const char* program_name) {
   std::cout << "  " << program_name << " --retry 5 INFO            # Retry 5 times if server not ready" << '\n';
   std::cout << "  " << program_name << " --wait-ready INFO         # Wait until server is ready" << '\n';
   std::cout << "  " << program_name << " SIM product123 10         # Execute single command" << '\n';
+}
+
+/// Print "nvecd-cli: <text>" to stderr and return the usage exit status.
+int UsageError(const std::string& text) {
+  std::cerr << kProgramName << ": " << text << '\n';
+  return kExitUsage;
 }
 
 }  // namespace
@@ -843,140 +868,131 @@ int main(int argc, char* argv[]) {
   Config config;
   std::vector<std::string> command_args;
   bool tcp_endpoint_given = false;  // -h or -p present
+  std::optional<std::string> password_file;
+  std::optional<std::string> password_env;
 
   // Parse arguments
-  for (int i = 1; i < argc; ++i) {
+  int i = 1;
+  for (; i < argc; ++i) {
     // Standard C main() argv access requires pointer arithmetic
-    std::string arg(argv[i]);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-
-    if (arg == "--help") {
-      PrintUsage(argv[0]);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      return 0;
-    }
-    if (arg == "-h") {
-      if (i + 1 < argc) {
-        config.host = argv[++i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        tcp_endpoint_given = true;
-      } else {
-        std::cerr << "Error: -h requires an argument" << '\n';
-        return 1;
-      }
-    } else if (arg == "-p") {
-      if (i + 1 < argc) {
-        ++i;
-        const auto port_val = ParseBoundedInt(argv[i],  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                              std::numeric_limits<uint16_t>::max());
-        if (!port_val) {
-          std::cerr << "Error: Invalid port number" << '\n';
-          return 1;
-        }
-        config.port = static_cast<uint16_t>(*port_val);
-        tcp_endpoint_given = true;
-      } else {
-        std::cerr << "Error: -p requires an argument" << '\n';
-        return 1;
-      }
-    } else if (arg == "-s") {
-      if (i + 1 < argc && argv[i + 1][0] != '\0') {  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        config.socket_path = argv[++i];              // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      } else {
-        std::cerr << "Error: -s requires an argument" << '\n';
-        return 1;
-      }
-    } else if (arg == "--retry") {
-      if (i + 1 < argc) {
-        ++i;
-        const auto retry_val = ParseBoundedInt(argv[i],  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                               INT_MAX);
-        if (!retry_val) {
-          std::cerr << "Error: Invalid retry count" << '\n';
-          return 1;
-        }
-        config.retry_count = static_cast<int>(*retry_val);
-      } else {
-        std::cerr << "Error: --retry requires an argument" << '\n';
-        return 1;
-      }
-    } else if (arg == "--wait-ready") {
-      config.retry_count = kMaxWaitReadyRetries;  // Max retries for --wait-ready (~5 minutes)
-    } else if (arg == "--password-file") {
-      if (i + 1 >= argc || config.password.has_value()) {
-        std::cerr << "Error: --password-file requires one exclusive secret source" << '\n';
-        return 1;
-      }
-      std::string error;
-      auto password = ReadPasswordFile(argv[++i],  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-                                       &error);
-      if (!password.has_value()) {
-        std::cerr << "Error: " << error << '\n';
-        return 1;
-      }
-      config.password = std::move(*password);
-    } else if (arg == "--password-env") {
-      if (i + 1 >= argc || config.password.has_value()) {
-        std::cerr << "Error: --password-env requires one exclusive secret source" << '\n';
-        return 1;
-      }
-      const char* variable_name = argv[++i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      const char* value = std::getenv(variable_name);
-      if (value == nullptr) {
-        std::cerr << "Error: environment variable is not set" << '\n';
-        return 1;
-      }
-      std::string password(value);
-      std::string error;
-      if (!ValidatePassword(&password, &error)) {
-        std::cerr << "Error: " << error << '\n';
-        return 1;
-      }
-      config.password = std::move(password);
-    } else {
-      // Assume remaining args are a command
-      for (int j = i; j < argc; ++j) {
-        command_args.emplace_back(argv[j]);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-      }
-      config.interactive = false;
+    const std::string arg(argv[i]);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    if (arg.empty() || arg[0] != '-') {
       break;
     }
+    if (arg == "--") {
+      ++i;
+      break;
+    }
+    if (arg == "--help") {
+      PrintUsage(argv[0]);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+      return kExitOk;
+    }
+    if (arg == "--version") {
+      std::cout << kProgramName << " " << nvecd::Version::String() << '\n';
+      return kExitOk;
+    }
+    if (arg == "--raw") {
+      config.raw = true;
+      continue;
+    }
+    if (arg == "--wait-ready") {
+      config.retry_count = kMaxWaitReadyRetries;  // Max retries for --wait-ready (~5 minutes)
+      continue;
+    }
+    const bool takes_value = arg == "-h" || arg == "--host" || arg == "-p" || arg == "--port" || arg == "-s" ||
+                             arg == "--socket" || arg == "--retry" || arg == "--password-file" ||
+                             arg == "--password-env";
+    if (!takes_value) {
+      return UsageError("unknown option '" + arg + "' (see " + std::string(kProgramName) + " --help)");
+    }
+    if (i + 1 >= argc) {
+      return UsageError(arg + " requires a value");
+    }
+    const char* value = argv[++i];  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    std::string error;
+    if (arg == "-h" || arg == "--host") {
+      config.host = value;
+      tcp_endpoint_given = true;
+    } else if (arg == "-p" || arg == "--port") {
+      const auto port = ParseBoundedInt(value, "port", 1, std::numeric_limits<uint16_t>::max(), &error);
+      if (!port) {
+        return UsageError(arg + ": " + error);
+      }
+      config.port = static_cast<uint16_t>(*port);
+      tcp_endpoint_given = true;
+    } else if (arg == "-s" || arg == "--socket") {
+      if (value[0] == '\0') {
+        return UsageError(arg + " requires a value");
+      }
+      config.socket_path = value;
+    } else if (arg == "--retry") {
+      const auto retry = ParseBoundedInt(value, "retry count", 0, INT_MAX, &error);
+      if (!retry) {
+        return UsageError(arg + ": " + error);
+      }
+      config.retry_count = static_cast<int>(*retry);
+    } else if (arg == "--password-file") {
+      password_file = value;
+    } else {
+      password_env = value;
+    }
   }
+  for (; i < argc; ++i) {
+    command_args.emplace_back(argv[i]);  // NOLINT(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+  }
+  config.interactive = command_args.empty();
 
   if (!config.socket_path.empty() && tcp_endpoint_given) {
-    std::cerr << "Error: -s cannot be combined with -h or -p" << '\n';
-    return 1;
+    return UsageError("-s cannot be combined with -h or -p");
+  }
+  if (password_file && password_env) {
+    return UsageError("--password-file and --password-env are mutually exclusive");
+  }
+  if (password_file) {
+    std::string error;
+    auto password = ReadPasswordFile(*password_file, &error);
+    if (!password) {
+      return UsageError("--password-file: " + error);
+    }
+    config.password = std::move(*password);
+  } else if (password_env) {
+    const char* value = std::getenv(password_env->c_str());
+    if (value == nullptr) {
+      return UsageError("--password-env: environment variable is not set");
+    }
+    std::string password(value);
+    std::string error;
+    if (!ValidatePassword(&password, &error)) {
+      return UsageError("--password-env: " + error);
+    }
+    config.password = std::move(password);
   }
 
   // An empty argument would vanish from the joined command line and shift the
   // arguments after it onto the wrong fields.
+  std::string command;
   for (const std::string& arg : command_args) {
     if (arg.empty()) {
-      std::cerr << "Error: empty command argument" << '\n';
-      return 1;
+      return UsageError("empty command argument");
     }
+    command += command.empty() ? arg : " " + arg;
+  }
+  if (auto invalid = transport::ValidateNoFramingBytes(command, "command")) {
+    return UsageError(*invalid);
   }
 
-  // Create client and connect
   NvecdClient client(config);
   if (!client.Connect()) {
-    return 1;
+    return kExitTransport;
   }
-  if (config.password.has_value() && !client.Authenticate(*config.password)) {
-    return 1;
-  }
-
-  // Run interactive or single command mode
-  if (config.interactive) {
-    client.RunInteractive();
-    return 0;
-  }
-
-  // Build command from args
-  std::ostringstream command;
-  for (size_t i = 0; i < command_args.size(); ++i) {
-    if (i > 0) {
-      command << " ";
+  if (config.password.has_value()) {
+    if (const int status = client.Authenticate(*config.password); status != kExitOk) {
+      return status;
     }
-    command << command_args[i];
   }
-  // Propagate an error response as a non-zero exit code for scripting/CI.
-  return client.RunSingleCommand(command.str());
+
+  if (config.interactive) {
+    return client.RunInteractive();
+  }
+  return client.RunSingleCommand(command);
 }

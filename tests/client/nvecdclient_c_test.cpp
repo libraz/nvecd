@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -188,6 +189,16 @@ TEST(NvecdClientCConnectTest, UnresolvableHostReportsTheResolutionFailure) {
   EXPECT_EQ(nvecdclient_is_connected(client), 0);
 
   nvecdclient_destroy(client);
+}
+
+TEST(NvecdClientCVersionTest, VersionFunctionMatchesTheMacro) {
+  EXPECT_STREQ(nvecdclient_version(), NVECDCLIENT_VERSION_STRING);
+
+  unsigned major = 0;
+  unsigned minor = 0;
+  unsigned patch = 0;
+  ASSERT_EQ(std::sscanf(nvecdclient_version(), "%u.%u.%u", &major, &minor, &patch), 3);
+  EXPECT_EQ((major << 16) | (minor << 8) | patch, static_cast<unsigned>(NVECDCLIENT_VERSION_NUMBER));
 }
 
 TEST(NvecdClientCConfigTest, InitFillsTheCppClientDefaults) {

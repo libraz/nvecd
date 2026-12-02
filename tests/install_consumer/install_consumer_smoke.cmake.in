@@ -1,6 +1,7 @@
 set(smoke_root "@CMAKE_CURRENT_BINARY_DIR@/install-consumer-smoke")
 set(prefix "${smoke_root}/prefix")
 set(consumer_build "${smoke_root}/build")
+set(consumer_src "@CMAKE_CURRENT_SOURCE_DIR@/install_consumer")
 file(REMOVE_RECURSE "${smoke_root}")
 
 execute_process(
@@ -13,9 +14,11 @@ if(NOT install_result EQUAL 0)
   message(FATAL_ERROR "install failed: ${install_output}${install_error}")
 endif()
 
+# CMake package: major.minor tracks the project version, so SameMinorVersion is what is exercised.
 execute_process(
-  COMMAND "@CMAKE_COMMAND@" -S "@CMAKE_CURRENT_SOURCE_DIR@/install_consumer" -B "${consumer_build}"
+  COMMAND "@CMAKE_COMMAND@" -S "${consumer_src}" -B "${consumer_build}"
           -G "@CMAKE_GENERATOR@" -DCMAKE_PREFIX_PATH=${prefix}
+          -DNVECD_CONSUMER_VERSION=@PROJECT_VERSION_MAJOR@.@PROJECT_VERSION_MINOR@
   RESULT_VARIABLE configure_result
   OUTPUT_VARIABLE configure_output
   ERROR_VARIABLE configure_error
@@ -39,3 +42,75 @@ execute_process(COMMAND "${consumer_build}/nvecd_c_consumer" RESULT_VARIABLE c_r
 if(NOT cpp_result EQUAL 0 OR NOT c_result EQUAL 0)
   message(FATAL_ERROR "installed consumers failed: C++=${cpp_result}, C=${c_result}")
 endif()
+
+# pkg-config: compile the C consumer from nothing but the .pc output.
+find_program(pkg_config NAMES pkg-config pkgconf)
+if(NOT pkg_config)
+  message(FATAL_ERROR "pkg-config (or pkgconf) is required for the install smoke test")
+endif()
+execute_process(
+  COMMAND "@CMAKE_COMMAND@" -E env PKG_CONFIG_PATH=${prefix}/lib/pkgconfig
+          "${pkg_config}" --cflags --libs nvecdclient
+  RESULT_VARIABLE pc_result
+  OUTPUT_VARIABLE pc_flags
+  ERROR_VARIABLE pc_error
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+if(NOT pc_result EQUAL 0)
+  message(FATAL_ERROR "pkg-config nvecdclient failed: ${pc_error}")
+endif()
+separate_arguments(pc_flag_list UNIX_COMMAND "${pc_flags}")
+execute_process(
+  COMMAND "@CMAKE_C_COMPILER@" -std=c99 -pedantic-errors "${consumer_src}/main.c" ${pc_flag_list}
+          "-Wl,-rpath,${prefix}/lib" -o "${smoke_root}/pc_consumer"
+  RESULT_VARIABLE pc_build_result
+  OUTPUT_VARIABLE pc_build_output
+  ERROR_VARIABLE pc_build_error
+)
+if(NOT pc_build_result EQUAL 0)
+  message(FATAL_ERROR "pkg-config consumer build failed (${pc_flags}): ${pc_build_output}${pc_build_error}")
+endif()
+execute_process(COMMAND "${smoke_root}/pc_consumer" RESULT_VARIABLE pc_run_result)
+if(NOT pc_run_result EQUAL 0)
+  message(FATAL_ERROR "pkg-config consumer failed: ${pc_run_result}")
+endif()
+
+# Exported symbols: the declared API only. Coverage builds add gcov symbols, so no exact list is required.
+find_program(nm_tool nm)
+if(NOT nm_tool)
+  message(FATAL_ERROR "nm is required for the install smoke test")
+endif()
+set(installed_library "${prefix}/lib/@CMAKE_SHARED_LIBRARY_PREFIX@nvecdclient@CMAKE_SHARED_LIBRARY_SUFFIX@")
+if("@APPLE@")
+  set(nm_flags -gU)
+else()
+  set(nm_flags -D --defined-only)
+endif()
+execute_process(
+  COMMAND "${nm_tool}" ${nm_flags} "${installed_library}"
+  RESULT_VARIABLE nm_result
+  OUTPUT_VARIABLE nm_output
+  ERROR_VARIABLE nm_error
+)
+if(NOT nm_result EQUAL 0)
+  message(FATAL_ERROR "nm failed on ${installed_library}: ${nm_error}")
+endif()
+string(REPLACE "\n" ";" symbol_lines "${nm_output}")
+foreach(required nvecdclient_connect nvecdclient_version)
+  set(found FALSE)
+  foreach(line IN LISTS symbol_lines)
+    if(line MATCHES "[ _]${required}$")
+      set(found TRUE)
+    endif()
+  endforeach()
+  if(NOT found)
+    message(FATAL_ERROR "${required} is not exported by ${installed_library}")
+  endif()
+endforeach()
+# nvecd's own internals only (mangled): client::detail, the C *_impl bodies, utils, server, the PIMPL class.
+# Standard-library instantiations (e.g. std::__variant_detail) are not ours and may be exported.
+foreach(line IN LISTS symbol_lines)
+  if(line MATCHES "N5nvecd6client6detail|nvecdclient_[A-Za-z0-9_]*_impl|N5nvecd5utils|N5nvecd6server|NvecdClient4Impl")
+    message(FATAL_ERROR "internal symbol exported by ${installed_library}: ${line}")
+  endif()
+endforeach()

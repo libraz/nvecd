@@ -11,39 +11,50 @@
 <prefix>/include/nvecd/nvecdclient.h
 <prefix>/include/nvecd/nvecdclient_c.h
 <prefix>/include/nvecd/client/error.h
-<prefix>/include/nvecd/utils/error.h
+<prefix>/include/nvecd/client/export.h
 <prefix>/include/nvecd/utils/expected.h
 <prefix>/lib/cmake/nvecd/nvecdConfig.cmake
 <prefix>/lib/cmake/nvecd/nvecdTargets.cmake
+<prefix>/lib/pkgconfig/nvecdclient.pc
 ```
 
 共有ライブラリの ABI の版（`SOVERSION`）は 2 で、リンカは依存先として `libnvecdclient.so.2`（macOS では `libnvecdclient.2.dylib`）を記録します。`SOVERSION` は、公開している C の構造体か `nvecdclient.h` の C++ の型の形が変わったとき、または宣言された関数のシグネチャが変わったときに上がり、古いヘッダでビルドしたプログラムは再コンパイルが必要です。
 
-`nvecdclient.h` は `client/error.h` と `utils/expected.h` をインクルードディレクトリからの相対で取り込むため、追加すべきインクルードディレクトリは `<prefix>/include/nvecd` であり、クライアントのヘッダは名前だけで指定します。
+ヘッダ同士は `<prefix>/include/nvecd` からの相対で互いを取り込むため、追加すべきインクルードディレクトリは `<prefix>/include` だけで、プログラムは `<nvecd/nvecdclient.h>` または `<nvecd/nvecdclient_c.h>` をインクルードします。
+
+ライブラリはシンボルの可視性を hidden にしてビルドされており、エクスポートされるのは宣言された API、つまり C の関数、`nvecd::client::NvecdClient`、ヘッダのインライン型だけです。マクロ `NVECDCLIENT_VERSION_NUMBER`（`0xMMmmpp` 形式で、`0x000800` は 0.8.0 です）と `NVECDCLIENT_VERSION_STRING` は `nvecd/client/export.h` で定義されます。`nvecdclient_version()` はロードされたライブラリ自身のバージョン文字列を返すため、コンパイル時のヘッダの値と比べられます。
 
 ## ライブラリに対してビルドする
 
 CMake であれば、エクスポートされたターゲットが両方を担います。
 
 ```cmake
-find_package(nvecd CONFIG REQUIRED)
+find_package(nvecd 0.8 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE nvecd::client)
 ```
 
-`nvecd::client` は `nvecdclient` ターゲットの別名で、インクルードディレクトリも持っているため、`target_include_directories` は不要です。
+`nvecd::client` は `nvecdclient` ターゲットの別名で、インクルードディレクトリも持っているため、`target_include_directories` は不要です。パッケージのバージョンファイルは同じマイナーバージョンだけを受け付ける（`SameMinorVersion`）ので、`0.8` は 0.8.x のどれにも一致します。
+
+pkg-config を使う場合は次のとおりです。
+
+```bash
+c++ -std=c++17 main.cpp $(pkg-config --cflags --libs nvecdclient) -Wl,-rpath,/usr/local/lib -o app
+```
+
+プレフィックスが pkg-config の既定の検索先にない場合は、`PKG_CONFIG_PATH` に `<prefix>/lib/pkgconfig` を指定してください。
 
 手動でビルドする場合は次のようにします。
 
 ```bash
-c++ -std=c++17 -I /usr/local/include/nvecd main.cpp -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
+c++ -std=c++17 -I /usr/local/include main.cpp -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
 ```
 
 C のプログラムに必要なのは C のヘッダだけで、C++ 標準ライブラリ用のフラグは要りません。
 
 ```bash
-cc -I /usr/local/include/nvecd main.c -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
+cc -I /usr/local/include main.c -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
 ```
 
 ライブラリのビルドには C++17 が必要です。C API を使う側は通常の共有ライブラリとしてリンクするだけで、C++17 は要りません。
@@ -332,7 +343,7 @@ for (const auto& item : result->results) {
 #include <iostream>
 #include <vector>
 
-#include <nvecdclient.h>
+#include <nvecd/nvecdclient.h>
 
 int main() {
   using namespace nvecd::client;
@@ -551,7 +562,7 @@ const char* nvecdclient_get_last_error(const NvecdClient_C* client);
 
 ```c
 #include <stdio.h>
-#include <nvecdclient_c.h>
+#include <nvecd/nvecdclient_c.h>
 
 int main(void) {
   NvecdClientConfig_C config;

@@ -49,8 +49,8 @@ Each one answers `EVENT`. The score is an integer weight in the range 0 to 100; 
 
 ```text
 (2 results)
-1) flange (score: 9500)
-2) gasket (score: 8000)
+1) flange (score: 9500.0000)
+2) gasket (score: 8000.0000)
 ```
 
 `widget` shared a context with `flange` once (`bob`, weights 100 and 95) and with `gasket` once (`alice`, weights 100 and 80). Each shared context contributes the product of the two event weights, and the contributions add up: 9500 and 8000. Co-occurrence scores are unbounded sums, not similarities in [0, 1] — comparing them across two different query items is meaningless. [Events and co-occurrence](./events-and-co-occurrence.md) covers the scoring rule, decay and pruning.
@@ -112,9 +112,9 @@ The metric is `vectors.distance_metric`, cosine by default, so the score is a co
 
 ```text
 (3 results)
-1) bolt (score: 0.6)
+1) bolt (score: 0.6000)
 2) gasket (score: 0.5967)
-3) flange (score: 0.4)
+3) flange (score: 0.4000)
 ```
 
 Three things changed. The candidate set is the union of both searches, so `bolt` (vector only) and `flange` (strong on events, weak on vectors) both survive. Each source's scores are min–max normalized across its own candidate list before the blend, which puts the two incomparable scales — a cosine similarity and a co-occurrence sum — onto the same range. The normalized scores are then combined with the configured weights, `similarity.fusion_vector_weight` 0.6 for vectors and `similarity.fusion_event_weight` 0.4 for events.
@@ -144,9 +144,9 @@ Adding `adaptive=on` makes the weight follow the query item's own data density i
 
 ```text
 (3 results)
-1) bolt (score: 0.872)
+1) bolt (score: 0.8720)
 2) gasket (score: 0.8672)
-3) flange (score: 0.128)
+3) flange (score: 0.1280)
 ```
 
 `widget` has two co-occurrence neighbours against an `adaptive_maturity_threshold` of 50, so it counts as a new item and the vector weight rises to 0.872. As its neighbour count grows towards the threshold, that weight falls towards `adaptive_min_vector_weight`. [Fusion](./fusion.md) covers the weights and the normalization in full.

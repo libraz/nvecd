@@ -123,39 +123,44 @@ class NvecdClientTest : public ::testing::Test {
 }  // namespace
 
 //
-// Response framing tests (detail::IsResponseComplete)
+// Response framing tests (transport::CompleteResponseLength)
 //
 // These exercise the length-aware framing that fixes truncated multi-line
 // SIM/SIMV responses delivered across multiple TCP segments. They are pure
 // function tests and do not require a running server.
 //
 
+namespace {
+bool IsComplete(const std::string& buffer) {
+  return transport::CompleteResponseLength(buffer).has_value();
+}
+}  // namespace
+
 TEST(NvecdClientFramingTest, SingleLineOkCompleteOnNewline) {
-  EXPECT_FALSE(detail::IsResponseComplete("OK"));
-  EXPECT_TRUE(detail::IsResponseComplete("OK\r\n"));
-  EXPECT_TRUE(detail::IsResponseComplete("OK\n"));
+  EXPECT_FALSE(IsComplete("OK"));
+  EXPECT_TRUE(IsComplete("OK\r\n"));
+  EXPECT_TRUE(IsComplete("OK\n"));
 }
 
 TEST(NvecdClientFramingTest, SingleLineErrorCompleteOnNewline) {
-  EXPECT_FALSE(detail::IsResponseComplete("ERROR Item not found"));
-  EXPECT_TRUE(detail::IsResponseComplete("ERROR Item not found\r\n"));
+  EXPECT_FALSE(IsComplete("ERROR Item not found"));
+  EXPECT_TRUE(IsComplete("ERROR Item not found\r\n"));
 }
 
 TEST(NvecdClientFramingTest, ResultsHeaderAloneIsIncomplete) {
   // The header arrived (and ends in \r\n) but neither rows nor END have been read yet.
-  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\n"));
+  EXPECT_FALSE(IsComplete("OK RESULTS 3\r\n"));
 }
 
 TEST(NvecdClientFramingTest, ResultsWithoutEndAreIncomplete) {
-  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\n"));
-  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\n"));
+  EXPECT_FALSE(IsComplete("OK RESULTS 3\r\nitem789 0.9245\r\n"));
+  EXPECT_FALSE(IsComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\n"));
 }
 
 TEST(NvecdClientFramingTest, ResultsAreCompleteAtTheEndLine) {
-  EXPECT_TRUE(
-      detail::IsResponseComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\nEND\r\n"));
-  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS 0\r\nEND\r\n"));
-  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS 0\r\n"));
+  EXPECT_TRUE(IsComplete("OK RESULTS 3\r\nitem789 0.9245\r\nitem101 0.8932\r\nitem202 0.8567\r\nEND\r\n"));
+  EXPECT_TRUE(IsComplete("OK RESULTS 0\r\nEND\r\n"));
+  EXPECT_FALSE(IsComplete("OK RESULTS 0\r\n"));
 }
 
 TEST(NvecdClientFramingTest, ChunkedFeedCompletesOnlyWhenEndArrives) {
@@ -167,20 +172,20 @@ TEST(NvecdClientFramingTest, ChunkedFeedCompletesOnlyWhenEndArrives) {
   for (size_t i = 0; i < chunks.size(); ++i) {
     buffer += chunks[i];
     bool is_last = (i + 1 == chunks.size());
-    EXPECT_EQ(detail::IsResponseComplete(buffer), is_last) << "after chunk " << i;
+    EXPECT_EQ(IsComplete(buffer), is_last) << "after chunk " << i;
   }
 }
 
 TEST(NvecdClientFramingTest, MalformedCountStillWaitsForEnd) {
   // The row count plays no part in framing: the header word opens the block and only END closes it.
-  EXPECT_FALSE(detail::IsResponseComplete("OK RESULTS abc\r\n"));
-  EXPECT_TRUE(detail::IsResponseComplete("OK RESULTS abc\r\nEND\r\n"));
+  EXPECT_FALSE(IsComplete("OK RESULTS abc\r\n"));
+  EXPECT_TRUE(IsComplete("OK RESULTS abc\r\nEND\r\n"));
 }
 
 TEST(NvecdClientFramingTest, CompleteResponseLengthPreservesCoalescedNextResponse) {
   const std::string first = "OK RESULTS 1\r\nitem789 0.9245\r\nEND\r\n";
   const std::string second = "OK VECSET\r\n";
-  const auto length = detail::CompleteResponseLength(first + second);
+  const auto length = transport::CompleteResponseLength(first + second);
   ASSERT_TRUE(length.has_value());
   EXPECT_EQ(*length, first.size());
 }

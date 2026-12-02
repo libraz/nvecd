@@ -11,39 +11,50 @@
 <prefix>/include/nvecd/nvecdclient.h
 <prefix>/include/nvecd/nvecdclient_c.h
 <prefix>/include/nvecd/client/error.h
-<prefix>/include/nvecd/utils/error.h
+<prefix>/include/nvecd/client/export.h
 <prefix>/include/nvecd/utils/expected.h
 <prefix>/lib/cmake/nvecd/nvecdConfig.cmake
 <prefix>/lib/cmake/nvecd/nvecdTargets.cmake
+<prefix>/lib/pkgconfig/nvecdclient.pc
 ```
 
 The shared library's ABI version (`SOVERSION`) is 2: the linker records `libnvecdclient.so.2` (`libnvecdclient.2.dylib` on macOS) as the dependency. `SOVERSION` is raised whenever a public C struct or a C++ type in `nvecdclient.h` changes shape, or a declared function's signature changes, and a program built against an older header has to be recompiled.
 
-`nvecdclient.h` includes `client/error.h` and `utils/expected.h` relative to the include directory, so the directory to add is `<prefix>/include/nvecd`, and the client headers are included by their bare names.
+The headers include each other relative to `<prefix>/include/nvecd`, so the only directory to add is `<prefix>/include`, and a program includes `<nvecd/nvecdclient.h>` or `<nvecd/nvecdclient_c.h>`.
+
+The library is built with hidden symbol visibility: only the declared API is exported, namely the C functions, `nvecd::client::NvecdClient` and the headers' inline types. The macros `NVECDCLIENT_VERSION_NUMBER` (`0xMMmmpp`, so `0x000800` is 0.8.0) and `NVECDCLIENT_VERSION_STRING` come from `nvecd/client/export.h`; `nvecdclient_version()` returns the version text of the loaded library, so a program can compare it with the header it was compiled against.
 
 ## Building against it
 
 With CMake, the exported target does both:
 
 ```cmake
-find_package(nvecd CONFIG REQUIRED)
+find_package(nvecd 0.8 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_link_libraries(app PRIVATE nvecd::client)
 ```
 
-`nvecd::client` is an alias for the `nvecdclient` target, and it carries the include directory, so no `target_include_directories` is needed.
+`nvecd::client` is an alias for the `nvecdclient` target, and it carries the include directory, so no `target_include_directories` is needed. The package version file accepts the same minor version only (`SameMinorVersion`), so `0.8` matches any 0.8.x.
+
+With pkg-config:
+
+```bash
+c++ -std=c++17 main.cpp $(pkg-config --cflags --libs nvecdclient) -Wl,-rpath,/usr/local/lib -o app
+```
+
+Point `PKG_CONFIG_PATH` at `<prefix>/lib/pkgconfig` when the prefix is not one pkg-config already searches.
 
 By hand:
 
 ```bash
-c++ -std=c++17 -I /usr/local/include/nvecd main.cpp -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
+c++ -std=c++17 -I /usr/local/include main.cpp -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
 ```
 
 For a C program, only the C header is needed and no C++ standard library flag:
 
 ```bash
-cc -I /usr/local/include/nvecd main.c -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
+cc -I /usr/local/include main.c -L /usr/local/lib -Wl,-rpath,/usr/local/lib -lnvecdclient -o app
 ```
 
 The library requires C++17 to build; a consumer of the C API links it as an ordinary shared library and does not.
@@ -332,7 +343,7 @@ A server-side error keeps the connection usable; a transport error does not, and
 #include <iostream>
 #include <vector>
 
-#include <nvecdclient.h>
+#include <nvecd/nvecdclient.h>
 
 int main() {
   using namespace nvecd::client;
@@ -551,7 +562,7 @@ The error slot is kept per handle and per calling thread: a failure on one threa
 
 ```c
 #include <stdio.h>
-#include <nvecdclient_c.h>
+#include <nvecd/nvecdclient_c.h>
 
 int main(void) {
   NvecdClientConfig_C config;

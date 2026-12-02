@@ -15,12 +15,12 @@ CTXGET 0
 END
 > SIM item1 10 mode=events
 (1 results)
-1) item2 (score: 7150)
+1) item2 (score: 7150.0000)
 > SIM item1 10 mode=vectors
 (0 results)
 > SIM item2 10 mode=events
 (1 results)
-1) item1 (score: 7150)
+1) item1 (score: 7150.0000)
 > SIM item2 10 mode=vectors
 (1 results)
 1) item3 (score: 0.9049)
@@ -35,10 +35,10 @@ END
 (0 results)
 > TOP 10
 (2 results)
-1) item1 (score: 130)
-2) item2 (score: 115)
+1) item1 (score: 130.0000)
+2) item2 (score: 115.0000)
 > INFO (counts)
-id_count: 2
-ctx_count: 2
-vector_count: 2
-event_count: 13
+tracked_ids: 2
+contexts: 2
+vectors: 2
+total_events: 13

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -66,6 +67,7 @@ class CannedResponseServer {
       return;
     }
     listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    ::fcntl(listener_, F_SETFD, FD_CLOEXEC);  // not inherited by a forked client
     if (listener_ < 0) {
       return;
     }
@@ -133,6 +135,7 @@ class CannedResponseServer {
     std::memcpy(address.sun_path, unix_socket_path_.c_str(), unix_socket_path_.size() + 1);
     ::unlink(unix_socket_path_.c_str());
     listener_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    ::fcntl(listener_, F_SETFD, FD_CLOEXEC);  // not inherited by a forked client
     if (listener_ < 0) {
       return;
     }

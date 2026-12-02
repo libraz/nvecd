@@ -151,8 +151,9 @@ sudo make install
 |---|---|
 | `bin/nvecd`、`bin/nvecd-cli` | サーバーと CLI |
 | `lib/libnvecdclient.*` | 共有クライアントライブラリ |
-| `include/nvecd/` | `nvecdclient.h`、`nvecdclient_c.h`、および `client/error.h`、`utils/error.h`、`utils/expected.h` |
+| `include/nvecd/` | `nvecdclient.h`、`nvecdclient_c.h`、および `client/error.h`、`client/export.h`、`utils/expected.h` |
 | `lib/cmake/nvecd/` | `nvecd::client` ターゲットをエクスポートする CMake パッケージ |
+| `lib/pkgconfig/nvecdclient.pc` | クライアントライブラリの pkg-config ファイル |
 | `etc/nvecd/config.yaml.example` | 注釈付きの設定例（サンプルとしてインストールされます） |
 | `etc/nvecd/config-schema.json` | サーバーが設定を検証するスキーマ |
 | `share/doc/nvecd/` | `README.md` と `docs/` ツリー（`en`、`ja`、`images`）。相対リンクが解決できる配置です |
@@ -167,7 +168,7 @@ sudo cp /usr/local/etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
 CMake プロジェクトからは次のようにインストール済みのクライアントライブラリを使います。
 
 ```cmake
-find_package(nvecd CONFIG REQUIRED)
+find_package(nvecd 0.8 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE nvecd::client)
 ```
 

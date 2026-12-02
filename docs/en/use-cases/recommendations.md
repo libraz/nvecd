@@ -86,8 +86,8 @@ nvecd-cli -p 11017 SIM widget 10 mode=events
 
 ```text
 (2 results)
-1) flange (score: 9500)
-2) gasket (score: 8000)
+1) flange (score: 9500.0000)
+2) gasket (score: 8000.0000)
 ```
 
 `flange` scores `9500` because bob bought it alongside `widget` at `100 × 95`. `gasket` scores `8000` from alice's `100 × 80`. Carol's pair contributed to the `gasket`–`flange` edge, not to either of `widget`'s.
@@ -121,8 +121,8 @@ nvecd-cli -p 11017 SIM widget 10
 
 ```text
 (2 results)
-1) flange (score: 9500)
-2) gasket (score: 8000)
+1) flange (score: 9500.0000)
+2) gasket (score: 8000.0000)
 ```
 
 Min-max normalisation applies only when both sides return candidates, so adding vectors to the store changes the scale of this query from raw sums to `[0, 1]`. A cutoff tuned against these numbers stops meaning anything at that point; an events-mode query with a raw cutoff stays predictable either way:

@@ -119,8 +119,8 @@ nvecd-cli -p 11017 SIM lamp 5 mode=events
 
 ```text
 (2 results)
-1) bulb (score: 14500)
-2) desk (score: 6000)
+1) bulb (score: 14500.0000)
+2) desk (score: 6000.0000)
 ```
 
 Content:
@@ -132,8 +132,8 @@ nvecd-cli -p 11017 SIM lamp 5 mode=vectors
 ```text
 (3 results)
 1) bulb (score: 0.9978)
-2) shade (score: 0.975)
-3) desk (score: 0.315)
+2) shade (score: 0.9750)
+3) desk (score: 0.3150)
 ```
 
 Behaviour knows nothing about `shade`; content ranks it second. Fusion, with adaptive weighting on:
@@ -144,9 +144,9 @@ nvecd-cli -p 11017 SIM lamp 5 mode=fusion
 
 ```text
 (3 results)
-1) bulb (score: 1)
+1) bulb (score: 1.0000)
 2) shade (score: 0.8429)
-3) desk (score: 0)
+3) desk (score: 0.0000)
 ```
 
 `lamp` has two co-occurrence neighbours against a maturity threshold of 50, so the ratio is `0.04` and `vector_weight` lands at `0.872`. The same query with the fixed weights shows what that bought:
@@ -157,9 +157,9 @@ nvecd-cli -p 11017 SIM lamp 5 mode=fusion adaptive=off
 
 ```text
 (3 results)
-1) bulb (score: 1)
-2) shade (score: 0.58)
-3) desk (score: 0)
+1) bulb (score: 1.0000)
+2) shade (score: 0.5800)
+3) desk (score: 0.0000)
 ```
 
 `shade` scores `0.58` under the fixed `0.6 / 0.4` split and `0.8429` under the adaptive one, because the adaptive weights recognise that `lamp`'s event signal is thin and lean on its vector instead.
@@ -173,7 +173,7 @@ nvecd-cli -p 11017 SIM shade 5 mode=fusion
 ```text
 (3 results)
 1) bulb (score: 0.9865)
-2) lamp (score: 0.975)
+2) lamp (score: 0.9750)
 3) desk (score: 0.4486)
 ```
 

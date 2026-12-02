@@ -211,7 +211,7 @@ add_library(nvecdclient SHARED ${NVECD_CLIENT_SOURCES})
 add_library(nvecd::client ALIAS nvecdclient)
 target_include_directories(nvecdclient PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
-  $<INSTALL_INTERFACE:include/nvecd>
+  $<INSTALL_INTERFACE:include>
 )
 target_compile_features(nvecdclient PUBLIC cxx_std_17)
 target_link_libraries(nvecdclient PRIVATE
@@ -222,11 +222,14 @@ set_target_properties(nvecdclient PROPERTIES
   EXPORT_NAME client
   VERSION ${PROJECT_VERSION}
   SOVERSION 2
-  PUBLIC_HEADER "client/nvecdclient.h;client/nvecdclient_c.h"
+  # Only declarations marked NVECDCLIENT_API are exported.
+  C_VISIBILITY_PRESET hidden
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
 )
 
-# The same sources with the failure-injection hooks compiled in. Never
-# installed or exported, so the shipped library carries no test entry points.
+# The same sources with the failure-injection hooks compiled in and default
+# visibility, so tests can reach private seams. Never installed or exported.
 if(BUILD_TESTS)
   add_library(nvecdclient_testing SHARED ${NVECD_CLIENT_SOURCES})
   target_include_directories(nvecdclient_testing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -253,6 +256,8 @@ install(TARGETS nvecd
 add_executable(nvecd-cli
   cli/nvecd-cli.cpp
 )
+# Generated version.h lives in this directory's binary dir.
+target_include_directories(nvecd-cli PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(nvecd-cli PRIVATE
   Threads::Threads
 )
@@ -278,16 +283,20 @@ install(TARGETS nvecdclient
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin
-  PUBLIC_HEADER DESTINATION include/nvecd
 )
 install(FILES
-  utils/error.h
-  utils/expected.h
-  DESTINATION include/nvecd/utils
+  client/nvecdclient.h
+  client/nvecdclient_c.h
+  DESTINATION include/nvecd
 )
 install(FILES
   client/error.h
+  client/export.h
   DESTINATION include/nvecd/client
+)
+install(FILES
+  utils/expected.h
+  DESTINATION include/nvecd/utils
 )
 install(EXPORT nvecdTargets
   FILE nvecdTargets.cmake

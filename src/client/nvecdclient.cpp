@@ -755,14 +755,6 @@ utils::Expected<detail::MetadataToken, Error> ToMetadataToken(const std::string&
 
 namespace detail {
 
-std::optional<size_t> CompleteResponseLength(const std::string& buffer) {
-  return transport::CompleteResponseLength(buffer);
-}
-
-bool IsResponseComplete(const std::string& buffer) {
-  return CompleteResponseLength(buffer).has_value();
-}
-
 Expected<std::string> FormatMetasetCommand(const std::string& id, const std::vector<MetadataToken>& pairs) {
   if (auto error = ValidateId(id, kItemLabel)) {
     return InvalidArgument(*error);

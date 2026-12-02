@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "server/argument_validation.h"
+#include "server/command_table.h"
 #include "server/filter_parser.h"
 #include "utils/quoted_value.h"
 #include "utils/structured_log.h"
@@ -21,6 +22,8 @@
 namespace nvecd::server {
 
 namespace {
+
+using namespace command_table;
 
 constexpr std::string_view kTimestampPrefix = "timestamp=";
 constexpr std::string_view kFilterOptionPrefix = "filter=";
@@ -243,49 +246,11 @@ utils::Expected<void, utils::Error> ParseFilterOption(std::string_view value, Co
   return {};
 }
 
-/// Search options a command may carry; a command's allow-set is a bitwise or of these.
-enum SearchOptionBit : unsigned {
-  kOptMode = 1U << 0,
-  kOptAdaptive = 1U << 1,
-  kOptFilter = 1U << 2,
-  kOptMinScore = 1U << 3,
-  kOptMaxSeeds = 1U << 4,
-  kOptExcludeSeen = 1U << 5,
-  kOptExclude = 1U << 6,
-  kOptDiversify = 1U << 7,
-  kOptExplain = 1U << 8,
-  kOptEventsNorm = 1U << 9,
-  kOptFusionMethod = 1U << 10,
-  kOptExplore = 1U << 11,
-};
-
-constexpr unsigned kSimOptions = kOptMode | kOptAdaptive | kOptFilter | kOptMinScore | kOptExclude | kOptDiversify |
-                                 kOptExplain | kOptEventsNorm | kOptFusionMethod;
-constexpr unsigned kSimvOptions = kOptFilter | kOptMinScore | kOptExclude | kOptDiversify;
-constexpr unsigned kRecOptions = kSimOptions | kOptMaxSeeds | kOptExcludeSeen | kOptExplore;
-constexpr unsigned kTopOptions = kOptFilter | kOptExclude | kOptDiversify;
-
-/// Search option names in their canonical lower-case spelling, with their bits.
-constexpr std::array<std::pair<std::string_view, unsigned>, 12> kSearchOptions = {{
-    {"mode", kOptMode},
-    {"adaptive", kOptAdaptive},
-    {"filter", kOptFilter},
-    {"min_score", kOptMinScore},
-    {"max_seeds", kOptMaxSeeds},
-    {"exclude_seen", kOptExcludeSeen},
-    {"exclude", kOptExclude},
-    {"diversify", kOptDiversify},
-    {"explain", kOptExplain},
-    {"events_norm", kOptEventsNorm},
-    {"fusion_method", kOptFusionMethod},
-    {"explore", kOptExplore},
-}};
-
 /// Option bit for a name in any letter case, 0 when the name is not a search option.
 unsigned SearchOptionOf(std::string_view name) {
-  for (const auto& [option_name, bit] : kSearchOptions) {
-    if (EqualsIgnoreCase(option_name, name)) {
-      return bit;
+  for (const auto& option : kSearchOptions) {
+    if (EqualsIgnoreCase(option.name, name)) {
+      return option.bit;
     }
   }
   return 0;
@@ -293,9 +258,9 @@ unsigned SearchOptionOf(std::string_view name) {
 
 /// Canonical name of a search option bit.
 std::string_view SearchOptionName(unsigned bit) {
-  for (const auto& [option_name, option_bit] : kSearchOptions) {
-    if (option_bit == bit) {
-      return option_name;
+  for (const auto& option : kSearchOptions) {
+    if (option.bit == bit) {
+      return option.name;
     }
   }
   return {};
@@ -1024,34 +989,6 @@ CommandType ClassifyRequest(const std::string& request) {
     return CommandType::kUnknown;
   }
   const std::string verb = ToUpper(tokens[0]);
-  struct VerbType {
-    std::string_view verb;
-    CommandType type;
-  };
-  // Subcommand verbs map to one member of their family; only the group is used.
-  static constexpr std::array<VerbType, 21> kVerbs = {{
-      {"EVENT", CommandType::kEvent},
-      {"VECSET", CommandType::kVecset},
-      {"VECDEL", CommandType::kVecdel},
-      {"METASET", CommandType::kMetaset},
-      {"ITEMDEL", CommandType::kItemdel},
-      {"CTXDEL", CommandType::kCtxdel},
-      {"CTXGET", CommandType::kCtxget},
-      {"SIM", CommandType::kSim},
-      {"SIMV", CommandType::kSimv},
-      {"REC", CommandType::kRec},
-      {"TOP", CommandType::kTop},
-      {"INFO", CommandType::kInfo},
-      {"CONFIG", CommandType::kConfigShow},
-      {"DUMP", CommandType::kDumpStatus},
-      {"CACHE", CommandType::kCacheStats},
-      {"DEBUG", CommandType::kDebugOn},
-      {"REPLICATION", CommandType::kReplicationStatus},
-      {"SET", CommandType::kSet},
-      {"GET", CommandType::kGet},
-      {"SHOW", CommandType::kShowVariables},
-      {"AUTH", CommandType::kAuth},
-  }};
   for (const auto& entry : kVerbs) {
     if (entry.verb == verb) {
       return entry.type;

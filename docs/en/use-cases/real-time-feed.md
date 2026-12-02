@@ -106,7 +106,7 @@ nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 
 ```text
 (1 results)
-1) clip_reef (score: 8550)
+1) clip_reef (score: 8550.0000)
 ```
 
 `90 × 95` with no temporal penalty, because the two engagements share a timestamp.
@@ -121,8 +121,8 @@ nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 
 ```text
 (2 results)
-1) clip_reef (score: 8550)
-2) clip_forest (score: 4275)
+1) clip_reef (score: 8550.0000)
+2) clip_forest (score: 4275.0000)
 ```
 
 The same `90 × 95` product, halved to `4275` by one half-life of separation. That is temporal decay doing the whole job: without it the two pairs would be indistinguishable.
@@ -136,7 +136,7 @@ nvecd-cli -p 11017 SIM clip_sunset 5 mode=events
 
 ```text
 (1 results)
-1) clip_forest (score: 4275)
+1) clip_forest (score: 4275.0000)
 ```
 
 The `DEL` took back the `8550` that Alice's two clips had contributed, and `negative_signals` then subtracted `90 × 0.5 = 45` from the edge, which leaves it at `-45`, below the results cut-off. Repeating the same `DEL` changes nothing, because the item already has score `0` in that context.
