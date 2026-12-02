@@ -35,7 +35,8 @@ std::string ErrnoText(int error) {
 }
 
 int PollTimeoutMs(Clock::time_point deadline) {
-  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+  // Rounded up: a truncated sub-millisecond remainder would expire before the deadline.
+  const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
   return static_cast<int>(std::clamp<int64_t>(remaining, 0, std::numeric_limits<int>::max()));
 }
 
