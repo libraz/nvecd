@@ -98,9 +98,10 @@ class StateStore {
    * @brief Apply a change and persist it before returning
    *
    * The lineage is trimmed to its newest kMaxLineageEntries entries. A host
-   * longer than 255 bytes fails with kInvalidArgument and changes nothing. A
-   * write failure leaves the in-memory copy unchanged; the file is unchanged
-   * too unless only the final directory fsync failed.
+   * longer than 255 bytes, or a lineage with a zero or decreasing first_seq,
+   * fails with kInvalidArgument and changes nothing. A write failure before
+   * the rename changes nothing; a failed directory fsync after it returns an
+   * error with memory already matching the replaced file.
    */
   utils::Expected<void, utils::Error> Update(const std::function<void(ReplicationState&)>& mutate);
 

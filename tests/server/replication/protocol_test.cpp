@@ -584,9 +584,10 @@ TEST(ReplicationProtocolTest, LineageFirstSeqRules) {
   const std::vector<Case> cases = {
       {"one entry at 1", {1}, true},
       {"strictly increasing", {1, 2, 1000}, true},
+      {"equal neighbours after a quiet switch", {1, 11, 11}, true},
       {"zero first entry", {0}, false},
       {"zero later entry", {1, 0}, false},
-      {"equal neighbours", {5, 5}, false},
+      {"equal neighbours", {5, 5}, true},
       {"decreasing", {9, 3}, false},
       {"increase then drop", {1, 10, 4}, false},
       {"max value", {1, std::numeric_limits<uint64_t>::max()}, true},

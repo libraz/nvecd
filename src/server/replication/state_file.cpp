@@ -158,7 +158,8 @@ bool ParseBody(const uint8_t* data, size_t size, ReplicationState& state) {
     LineageEntry entry{};
     entry.history_id = r.Id();
     entry.first_seq = r.U64();
-    if (!r.ok() || entry.first_seq == 0) {
+    const uint64_t prev = state.lineage.empty() ? 0 : state.lineage.back().first_seq;
+    if (!r.ok() || entry.first_seq == 0 || entry.first_seq < prev) {
       return false;
     }
     state.lineage.push_back(entry);
@@ -288,6 +289,12 @@ utils::Expected<void, utils::Error> StateStore::Update(const std::function<void(
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInvalidArgument, "Replication host exceeds 255 bytes"));
   }
+  for (size_t i = 0; i < next.lineage.size(); ++i) {
+    if (next.lineage[i].first_seq == 0 || (i > 0 && next.lineage[i].first_seq < next.lineage[i - 1].first_seq)) {
+      return utils::MakeUnexpected(utils::MakeError(
+          utils::ErrorCode::kInvalidArgument, "Replication lineage first_seq must be non-zero and non-decreasing"));
+    }
+  }
   if (next.lineage.size() > kMaxLineageEntries) {
     next.lineage.erase(next.lineage.begin(),
                        next.lineage.begin() + static_cast<std::ptrdiff_t>(next.lineage.size() - kMaxLineageEntries));
@@ -320,12 +327,12 @@ utils::Expected<void, utils::Error> StateStore::Update(const std::function<void(
     errno = saved;
     return WriteFailure("rename onto " + path);
   }
+  // The file now holds the new state, so memory follows it even if the directory fsync fails.
+  impl_->state = std::move(next);
+  impl_->exists = true;
   if (!storage::fd_io::FsyncDirectory(impl_->dir)) {
     return WriteFailure("fsync directory " + impl_->dir);
   }
-
-  impl_->state = std::move(next);
-  impl_->exists = true;
   return {};
 }
 

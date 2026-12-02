@@ -861,5 +861,42 @@ TEST(ResyncDecisionTest, LineageOutcomesByHistoryPositionAndSegment) {
   }
 }
 
+TEST(ResyncDecisionTest, AncestorWithEmptyRangeAcceptsOnlyItsStartPosition) {
+  // Promotion and handover with no write between them: B and C both start at 11, so B spans [10, 10].
+  const Id kA = MakeId(0x40);
+  const Id kB = MakeId(0x50);
+  const Id kC = MakeId(0x60);
+  ResyncLocal local = BaseLocal();
+  local.lineage = {LineageEntry{kA, 1}, LineageEntry{kB, 11}, LineageEntry{kC, 11}};
+  local.current_seq = 20;
+  local.durable_seq = 20;
+
+  HelloFields hello = BaseHello();
+  hello.flags = kHelloFlagHasLocalData;
+  hello.lineage = {LineageEntry{kA, 1}, LineageEntry{kB, 11}};
+
+  hello.applied_seq = 10;
+  ExpectContinue(Decide(hello, local), 11);
+  local.is_retained = [](uint64_t) { return false; };
+  ExpectFullSync(Decide(hello, local));
+  local.is_retained = [](uint64_t) { return true; };
+
+  for (const uint64_t position : {uint64_t{9}, uint64_t{11}, uint64_t{20}}) {
+    SCOPED_TRACE(position);
+    hello.applied_seq = position;
+    ExpectRefuse(Decide(hello, local), RefuseCode::kDiverged);
+    hello.flags = kHelloFlagHasLocalData | kHelloFlagDiscard;
+    ExpectFullSync(Decide(hello, local));
+    hello.flags = kHelloFlagHasLocalData;
+  }
+
+  // The first history ends where B starts.
+  hello.lineage = {LineageEntry{kA, 1}};
+  hello.applied_seq = 10;
+  ExpectContinue(Decide(hello, local), 11);
+  hello.applied_seq = 11;
+  ExpectRefuse(Decide(hello, local), RefuseCode::kDiverged);
+}
+
 }  // namespace
 }  // namespace nvecd::server::replication

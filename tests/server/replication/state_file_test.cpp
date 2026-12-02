@@ -730,5 +730,78 @@ TEST_F(ReplicationStateFileTest, StoreIsMovable) {
   EXPECT_TRUE(moved.exists());
 }
 
+TEST_F(ReplicationStateFileTest, EqualFirstSeqLineageRoundTrips) {
+  // A promotion and a handover with no write between them start histories at the same sequence.
+  const std::vector<LineageEntry> lineage = {LineageEntry{MakeId(0xA0), 1}, LineageEntry{MakeId(0xB0), 11},
+                                             LineageEntry{MakeId(0xC0), 11}};
+  auto store = StateStore::Open(Dir());
+  ASSERT_TRUE(store.has_value());
+  ASSERT_TRUE(store->Update([&lineage](ReplicationState& s) { s.lineage = lineage; }).has_value());
+
+  ReplicationState want;
+  want.lineage = lineage;
+  EXPECT_EQ(ReadState(), ExpectedFile(want));
+
+  auto reopened = StateStore::Open(Dir());
+  ASSERT_TRUE(reopened.has_value());
+  const auto got = reopened->Get().lineage;
+  ASSERT_EQ(got.size(), lineage.size());
+  for (size_t i = 0; i < lineage.size(); ++i) {
+    EXPECT_EQ(got[i].history_id, lineage[i].history_id);
+    EXPECT_EQ(got[i].first_seq, lineage[i].first_seq);
+  }
+}
+
+TEST_F(ReplicationStateFileTest, CorruptDecreasingLineage) {
+  BodySpec spec = SpecOf(PopulatedState());
+  spec.lineage = {LineageEntry{MakeId(0xA0), 1}, LineageEntry{MakeId(0xB0), 11}, LineageEntry{MakeId(0xC0), 10}};
+  ExpectCorrupt(FileBytes(BodyBytes(spec)));
+}
+
+TEST_F(ReplicationStateFileTest, UpdateRejectsZeroOrDecreasingLineage) {
+  auto store = StateStore::Open(Dir());
+  ASSERT_TRUE(store.has_value());
+  ASSERT_TRUE(store->Update([](ReplicationState& s) { s.lineage = {LineageEntry{MakeId(0xA0), 1}}; }).has_value());
+  const Bytes before = ReadState();
+
+  const std::vector<std::vector<LineageEntry>> bad = {
+      {LineageEntry{MakeId(0xA0), 1}, LineageEntry{MakeId(0xB0), 11}, LineageEntry{MakeId(0xC0), 10}},
+      {LineageEntry{MakeId(0xA0), 0}},
+  };
+  for (const auto& lineage : bad) {
+    auto result = store->Update([&lineage](ReplicationState& s) { s.lineage = lineage; });
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kInvalidArgument);
+    EXPECT_EQ(store->Get().lineage.size(), 1U);
+    EXPECT_EQ(ReadState(), before);
+  }
+}
+
+TEST_F(ReplicationStateFileTest, FailedDirectoryFsyncLeavesMemoryMatchingTheFile) {
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root ignores directory permissions";
+  }
+  auto store = StateStore::Open(Dir());
+  ASSERT_TRUE(store.has_value());
+  // Write and search permission let the rename through; without read permission the directory cannot be opened to
+  // fsync.
+  fs::permissions(dir_, fs::perms::owner_write | fs::perms::owner_exec, fs::perm_options::replace);
+  auto result = store->Update([](ReplicationState& s) {
+    s.role = Role::kReplica;
+    s.sync_pending = true;
+  });
+  fs::permissions(dir_, fs::perms::owner_all, fs::perm_options::replace);
+
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), utils::ErrorCode::kStorageWriteError);
+  ReplicationState want;
+  want.role = Role::kReplica;
+  want.sync_pending = true;
+  EXPECT_EQ(ReadState(), ExpectedFile(want));
+  EXPECT_TRUE(store->exists());
+  EXPECT_EQ(store->Get().role, Role::kReplica);
+  EXPECT_TRUE(store->Get().sync_pending);
+}
+
 }  // namespace
 }  // namespace nvecd::server::replication

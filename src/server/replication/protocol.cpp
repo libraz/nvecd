@@ -115,7 +115,7 @@ class Reader {
     return v;
   }
 
-  /// Reads count u8 + entries; false on a bad count, zero or non-increasing first_seq.
+  /// Reads count u8 + entries; false on a bad count, a zero first_seq or a decreasing one.
   bool Lineage(std::vector<LineageEntry>& out) {
     const uint8_t count = U8();
     if (!ok_ || count > kMaxLineageEntries || !Need(static_cast<size_t>(count) * kLineageEntrySize)) {
@@ -127,7 +127,7 @@ class Reader {
       LineageEntry entry{};
       entry.history_id = Id();
       entry.first_seq = U64();
-      if (entry.first_seq == 0 || entry.first_seq <= prev) {
+      if (entry.first_seq == 0 || entry.first_seq < prev) {
         return false;
       }
       prev = entry.first_seq;
