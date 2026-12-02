@@ -128,7 +128,7 @@ END
 
 Four readings decide whether the cache earns its memory.
 
-`total_time_saved_ms` against `current_memory_mb` is the direct answer: it is the latency the cache has actually removed, in exchange for that much resident memory. A cache saving little while holding its full budget is not paying for itself.
+`total_time_saved_ms` against `cache_memory_mb` is the direct answer: it is the latency the cache has actually removed, in exchange for that much resident memory. A cache saving little while holding its full budget is not paying for itself.
 
 `cache_hit_rate` alone can mislead. `total_queries` always equals `cache_hits + cache_misses`, so it cannot separate the two causes. A low rate with `evictions` flat means the budget is not what loses entries — the misses are first-time queries, writes or TTL expiry — and more memory will not help; a low rate with `evictions` climbing means the budget is too small for the working set.
 

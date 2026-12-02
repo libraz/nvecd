@@ -973,8 +973,7 @@ class NvecdClient::Impl {
     std::string response;
     const bool long_running = transport::IsLongRunningCommand(command);
     transport::ResponseScanner scanner;
-    // Snapshot save/load/verify can legitimately outlast the configured deadline;
-    // wait at least an hour, longer when timeout_ms asks for more.
+    // Long-running commands wait at least an hour, longer when timeout_ms asks for more.
     if (long_running) {
       transport::SetReceiveTimeout(sock_, transport::AdminReceiveTimeoutMs(config_.timeout_ms));
     }

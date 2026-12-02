@@ -607,7 +607,7 @@ class NvecdClient {
 
     const bool long_running = transport::IsLongRunningCommand(command);
     transport::ResponseScanner scanner;
-    // Snapshot save/load/verify can legitimately outlast the interactive deadline.
+    // Long-running commands can legitimately outlast the interactive deadline.
     if (long_running) {
       transport::SetReceiveTimeout(sock_.Get(), transport::AdminReceiveTimeoutMs(kCliTimeoutMs));
     }

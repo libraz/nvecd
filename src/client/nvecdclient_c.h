@@ -117,10 +117,13 @@ typedef enum NvecdDumpState_C {
  * @brief Client configuration; initialize with nvecdclient_config_init()
  */
 typedef struct NvecdClientConfig_C {
-  size_t struct_size;            ///< Set by nvecdclient_config_init()
-  const char* host;              ///< Server hostname or IPv4 address (default "127.0.0.1")
-  uint16_t port;                 ///< Server port (default 11017)
-  uint32_t timeout_ms;           ///< Send and receive timeout in milliseconds; 0 = default (5000)
+  size_t struct_size;  ///< Set by nvecdclient_config_init()
+  const char* host;    ///< Server hostname or IPv4 address (default "127.0.0.1")
+  uint16_t port;       ///< Server port (default 11017)
+  /// Send and receive deadline of each command in milliseconds; 0 = default (5000). DUMP SAVE, DUMP LOAD, DUMP VERIFY
+  /// and every REPLICATION subcommand except STATUS wait for their reply for one hour, or for timeout_ms when it is
+  /// longer.
+  uint32_t timeout_ms;
   uint32_t recv_buffer_bytes;    ///< Receive buffer size in bytes; 0 = default (65536)
   const char* unix_socket_path;  ///< Unix socket path; NULL or "" = use TCP
   uint32_t readonly_retry_ms;    ///< How long READONLY refusals are retried; 0 = not retried
@@ -170,7 +173,7 @@ typedef struct NvecdSearchResponse_C {
 /// One item state of a context (CTXGET row).
 typedef struct NvecdContextState_C {
   char* id;            ///< Item ID
-  int score;           ///< State score, 0-100
+  int score;           ///< State score, 0-100; 0 is an item seen without a signal, as a DEL leaves it
   uint64_t timestamp;  ///< Time of the last change, seconds
 } NvecdContextState_C;
 
@@ -188,18 +191,18 @@ typedef struct NvecdContextStates_C {
  */
 typedef struct NvecdServerInfo_C {
   size_t struct_size;                    ///< Size of this struct as the library built it
-  char* version;                         ///< version
-  uint64_t uptime_seconds;               ///< uptime_seconds
-  uint64_t total_commands_processed;     ///< total_commands_processed
-  uint64_t failed_commands;              ///< failed_commands
-  uint64_t total_connections_received;   ///< total_connections_received
-  uint64_t active_connections;           ///< active_connections
-  uint64_t total_events;                 ///< total_events
-  uint64_t vectors;                      ///< vectors
-  uint64_t tracked_ids;                  ///< tracked_ids
-  uint64_t contexts;                     ///< contexts
-  uint64_t deleted_items;                ///< deleted_items
-  uint64_t deleted_item_events_dropped;  ///< deleted_item_events_dropped
+  char* version;                         ///< Server version
+  uint64_t uptime_seconds;               ///< Seconds since the server started
+  uint64_t total_commands_processed;     ///< Commands processed since start, refused ones included
+  uint64_t failed_commands;              ///< Commands answered with ERROR since start
+  uint64_t total_connections_received;   ///< Connections accepted since start
+  uint64_t active_connections;           ///< Connections open now
+  uint64_t total_events;                 ///< Events that changed a context's state since start
+  uint64_t vectors;                      ///< Vectors stored
+  uint64_t tracked_ids;                  ///< Distinct co-occurrence IDs
+  uint64_t contexts;                     ///< Distinct event contexts
+  uint64_t deleted_items;                ///< IDs on the deleted list
+  uint64_t deleted_item_events_dropped;  ///< Events dropped for deleted items
 } NvecdServerInfo_C;
 
 /**
@@ -321,10 +324,12 @@ typedef struct NvecdRecOptions_C {
   int has_events_norm;
   NvecdFusionMethod_C fusion_method;
   int has_fusion_method;
-  uint32_t max_seeds;            ///< Context items used as seeds (used when has_max_seeds != 0)
-  int has_max_seeds;             ///< Non-zero to send max_seeds=
-  int exclude_seen;              ///< Non-zero leaves out items already in the context
-  int has_exclude_seen;          ///< Non-zero to send exclude_seen=
+  /// Seeds: at most this many context items with a positive score, newest first (used when has_max_seeds != 0)
+  uint32_t max_seeds;
+  int has_max_seeds;  ///< Non-zero to send max_seeds=; zero uses every such item (server default)
+  /// Non-zero leaves out every item the context holds, score 0 included (used when has_exclude_seen != 0)
+  int exclude_seen;
+  int has_exclude_seen;          ///< Non-zero to send exclude_seen=; zero leaves the server default, on
   float explore_ratio;           ///< Share of results given to exploration, 0 to 1
   float explore_max_popularity;  ///< Items above this popularity are not explored
   int has_explore;               ///< Non-zero to send explore=
@@ -364,10 +369,18 @@ NVECDCLIENT_API void nvecdclient_config_init(NvecdClientConfig_C* config);
  */
 NVECDCLIENT_API NvecdClient_C* nvecdclient_create(const NvecdClientConfig_C* config);
 
-/// Destroy a handle, closing its connection and freeing every thread's error slot.
+/// Destroy a handle, closing its connection and freeing every thread's error slot; NULL is a no-op.
 NVECDCLIENT_API void nvecdclient_destroy(NvecdClient_C* client);
 
 NVECDCLIENT_API int nvecdclient_connect(NvecdClient_C* client);
+
+/**
+ * @brief Close the connection
+ *
+ * Serialized like a command: it waits for the call in flight to finish (up to
+ * one hour for DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except STATUS, up to
+ * readonly_retry_ms during a read-only retry) and cannot abort it. NULL is a no-op.
+ */
 NVECDCLIENT_API void nvecdclient_disconnect(NvecdClient_C* client);
 
 /// @return 1 when connected, 0 otherwise
@@ -397,8 +410,12 @@ NVECDCLIENT_API int nvecdclient_event(NvecdClient_C* client, const char* ctx, Nv
                                       int score, const NvecdEventOptions_C* options);
 
 NVECDCLIENT_API int nvecdclient_vecset(NvecdClient_C* client, const char* id, const float* vector, size_t dimension);
+
+/// VECDEL: removes the vector and its ANN entry; the item's metadata and events stay. Idempotent.
 NVECDCLIENT_API int nvecdclient_vecdel(NvecdClient_C* client, const char* id);
 NVECDCLIENT_API int nvecdclient_itemdel(NvecdClient_C* client, const char* id);
+
+/// CTXDEL: removes the context and retracts its contribution; the cost grows with the square of its state count.
 NVECDCLIENT_API int nvecdclient_ctxdel(NvecdClient_C* client, const char* ctx);
 
 /// @param result Output states; free with nvecdclient_free_context_states()
@@ -481,6 +498,8 @@ NVECDCLIENT_API int nvecdclient_debug_off(NvecdClient_C* client);
  * @brief Send a raw command
  *
  * An ERROR reply fails like any other command. Free @p reply with nvecdclient_free_string().
+ * DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except STATUS wait for their reply for one hour,
+ * or for timeout_ms when it is longer.
  */
 NVECDCLIENT_API int nvecdclient_send_command(NvecdClient_C* client, const char* command, char** reply);
 

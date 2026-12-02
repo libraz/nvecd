@@ -84,7 +84,7 @@ config.recv_buffer_bytes = 65536;
 
 `timeout_ms` または `recv_buffer_bytes` が 0 なら「未指定」を意味し、既定値に置き換わります。C++ クライアントと C API のどちらも同じです。
 
-`timeout_ms` は `Save`、`Load`、`DumpVerify` を除くすべてのコマンドの期限です。大きなストアのスナップショットは、クエリよりはるかに書き込みにも読み込みにも時間がかかることがあるため、この 3 つは応答を少なくとも 1 時間、`timeout_ms` のほうが長ければその時間だけ待ちます。`nvecd-cli` も `DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY` に同じ 1 時間の待ちを適用します。
+`timeout_ms` は、長時間かかるコマンドを除くすべてのコマンドの期限です。大きなストアのスナップショットや役割の変更はクエリよりはるかに時間がかかることがあるため、`DUMP SAVE`、`DUMP LOAD`、`DUMP VERIFY` と、`STATUS` を除くすべての `REPLICATION` サブコマンドは、応答を 1 時間、`timeout_ms` のほうが長ければその時間だけ待ちます。型付きメソッド（`Save`、`Load`、`DumpVerify`）、`SendCommand` や `nvecdclient_send_command`、`nvecd-cli` のどれで送っても同じです。
 
 `unix_socket_path` を設定すると通信路が切り替わります。クライアントはそのソケットに接続し、`host` と `port` は無視されます。
 
@@ -121,6 +121,8 @@ Replica; writes go to the primary (retried for 2000 ms)
 | `bool IsConnected() const` | ソケットが開いているか |
 
 デストラクタは切断します。
+
+`Disconnect()` と `nvecdclient_disconnect()` はコマンドと同じく直列化されます。実行中の呼び出しが終わるまで待ち、その呼び出しを中断できません。待つ時間は、上の長時間かかるコマンドなら最大 1 時間、読み取り専用の再試行中なら最大 `readonly_retry_ms` です。
 
 ### イベントとメタデータ
 
@@ -159,16 +161,18 @@ client.Metaset("item1", {});  // clear
 
 このマップは、TCP の `METASET` の形であり、HTTP の `/metaset` ルートが受け取る `metadata` オブジェクトの形でもあります。
 
+`Vecdel` は `VECDEL` を送り、ベクトルとその ANN エントリを削除します。アイテムのメタデータとイベントは残り、ベクトルのないアイテムでも成功します。
+
 `Itemdel` は `ITEMDEL` を送り、アイテムをすべてのストアから恒久的に削除します。以後、サーバはその ID への `Vecset` と `Metaset` を拒否し、そのイベントを捨てます。コマンドの説明は [protocol.md](./protocol.md) にあります。
 
-`Ctxdel` は `CTXDEL` を送り、コンテキストのアイテムごとの状態を取り除いて、共起と人気度に加えた分を差し引きます。サーバがそのコンテキストを知っていたかどうかにかかわらず成功します。
+`Ctxdel` は `CTXDEL` を送り、コンテキストのアイテムごとの状態を取り除いて、共起と人気度に加えた分を差し引きます。サーバがそのコンテキストを知っていたかどうかにかかわらず成功します。コストはコンテキストの状態数の 2 乗に比例して増えます。
 
 `Ctxget` は `CTXGET` を送り、コンテキストが持つアイテムごとに `ContextState` をひとつ、変化が古い順に返します。未知のコンテキストは空のベクタになります。
 
 ```cpp
 struct ContextState {
   std::string id;         // item ID
-  int score;              // state score, 0-100
+  int score;              // state score, 0-100; 0 = seen without a signal, as a DEL leaves it
   uint64_t timestamp;     // time of the last change, seconds
 };
 ```
@@ -195,7 +199,7 @@ struct ContextState {
 | `SimOptions`（`SimvOptions` を拡張） | `adaptive`、`explain`、`events_norm`、`fusion_method` | `Sim` と、以下すべて |
 | `RecOptions`（`SimOptions` を拡張） | `max_seeds`、`exclude_seen`、`explore` | `Rec` |
 
-`filter` はメタデータのフィルタ式で、書いたとおりに送られるため、中の値の引用は自分で行ってください。文法は [protocol.md](./protocol.md) にあります。`exclude` の各要素はアイテム ID で、引用が必要なときはクライアントが引用します。`diversify` は `Diversify{field, limit}` で、`field` の値ごとに残す結果を制限します。`min_score` は、それを下回るスコアの行を落とします。`explain` は行ごとのスコアの内訳を要求します。`events_norm` は `EventsNorm::kNone` か `kPopularity`、`fusion_method` は `FusionMethod::kLinear` か `kRrf` を取ります。値の意味は[フュージョン](./fusion.md)と[イベントと共起](./events-and-co-occurrence.md)にあります。`explore` は `Explore{ratio, max_popularity}` です。未設定の省略可能な欄はコマンドから省かれ、サーバの既定値が有効なままになります。
+`filter` はメタデータのフィルタ式で、書いたとおりに送られるため、中の値の引用は自分で行ってください。文法は [protocol.md](./protocol.md) にあります。`exclude` の各要素はアイテム ID で、引用が必要なときはクライアントが引用します。`diversify` は `Diversify{field, limit}` で、`field` の値ごとに残す結果を制限します。`min_score` は、それを下回るスコアの行を落とします。`explain` は行ごとのスコアの内訳を要求します。`events_norm` は `EventsNorm::kNone` か `kPopularity`、`fusion_method` は `FusionMethod::kLinear` か `kRrf` を取ります。値の意味は[フュージョン](./fusion.md)と[イベントと共起](./events-and-co-occurrence.md)にあります。`explore` は `Explore{ratio, max_popularity}` です。未設定の省略可能な欄はコマンドから省かれ、サーバの既定値が有効なままになります。`max_seeds` は、スコアが正のコンテキストのアイテムを新しい順に取り、その数だけをシードにします。未設定ならすべてを使います。`exclude_seen` は、コンテキストが持つアイテムをスコア 0 のものも含めてすべて結果から除きます。未設定ならオンです。
 
 `adaptive` と `fusion_method` が効くのは `SearchMode::kFusion` のときだけで、`events_norm` が効くのは `kEvents` か `kFusion` のときだけです。それ以外の組み合わせは、`kInvalidClientArgument` とサーバの文面でローカルに拒否されます。文面は `adaptive= applies only to mode=fusion`、`events_norm= applies only to mode=events or mode=fusion`、`fusion_method= applies only to mode=fusion` です。
 
@@ -461,7 +465,7 @@ int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextState
 ```c
 typedef struct NvecdContextState_C {
   char* id;            /* item ID */
-  int score;           /* state score, 0-100 */
+  int score;           /* state score, 0-100; 0 = seen without a signal, as a DEL leaves it */
   uint64_t timestamp;  /* time of the last change, seconds */
 } NvecdContextState_C;
 

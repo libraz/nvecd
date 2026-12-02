@@ -3,8 +3,9 @@
  * @brief C++ Client library for nvecd
  *
  * This library provides a high-level C++ interface for connecting to and
- * querying nvecd servers. It supports all nvecd protocol commands including
- * EVENT, VECSET, SIM, SIMV, REC, TOP, ITEMDEL, CTXDEL, CTXGET, INFO, DUMP, and DEBUG.
+ * querying nvecd servers. Typed methods cover the data, search and
+ * administration commands; SendCommand() sends any other command, such as
+ * REPLICATION, as written.
  */
 
 #pragma once
@@ -96,9 +97,11 @@ struct SimOptions : SimvOptions {
 
 /// REC options.
 struct RecOptions : SimOptions {
-  std::optional<uint32_t> max_seeds;  ///< Context items used as seeds
-  std::optional<bool> exclude_seen;   ///< Leave out items already in the context
-  std::optional<Explore> explore;     ///< Exploration slots
+  /// Seeds: at most this many context items with a positive score, newest first; unset = all of them (server default)
+  std::optional<uint32_t> max_seeds;
+  /// Leave out every item the context holds, score 0 included; unset = on (server default)
+  std::optional<bool> exclude_seen;
+  std::optional<Explore> explore;  ///< Exploration slots
 };
 
 /// EVENT options.
@@ -182,7 +185,7 @@ struct SearchResponse {
  */
 struct ContextState {
   std::string id;         ///< Item ID
-  int score{0};           ///< State score, 0-100
+  int score{0};           ///< State score, 0-100; 0 is an item seen without a signal, as a DEL leaves it
   uint64_t timestamp{0};  ///< Time of the last change, seconds
 };
 
@@ -248,12 +251,12 @@ struct CacheStatistics {
  * Members are the INFO keys they hold.
  */
 struct ServerInfo {
-  std::string version;
-  uint64_t uptime_seconds = 0;
-  uint64_t total_commands_processed = 0;
-  uint64_t failed_commands = 0;
-  uint64_t total_connections_received = 0;
-  uint64_t active_connections = 0;
+  std::string version;                      ///< Server version
+  uint64_t uptime_seconds = 0;              ///< Seconds since the server started
+  uint64_t total_commands_processed = 0;    ///< Commands processed since start, refused ones included
+  uint64_t failed_commands = 0;             ///< Commands answered with ERROR since start
+  uint64_t total_connections_received = 0;  ///< Connections accepted since start
+  uint64_t active_connections = 0;          ///< Connections open now
   /// Events that changed a context's state since start, deduplicated and no-op events excluded
   uint64_t total_events = 0;
   uint64_t vectors = 0;                      ///< Vectors stored
@@ -272,9 +275,11 @@ inline constexpr uint16_t kDefaultPort = 11017;                ///< Default port
  * @brief Client configuration
  */
 struct ClientConfig {
-  std::string host{kDefaultHost};      ///< Server hostname or IPv4 address
-  uint16_t port = kDefaultPort;        ///< Server port
-  uint32_t timeout_ms = 5000;          ///< Send and receive timeout in milliseconds; 0 = default
+  std::string host{kDefaultHost};  ///< Server hostname or IPv4 address
+  uint16_t port = kDefaultPort;    ///< Server port
+  /// Send and receive deadline of each command in milliseconds; 0 = default. DUMP SAVE, DUMP LOAD, DUMP VERIFY and
+  /// every REPLICATION subcommand except STATUS wait for their reply for one hour, or for timeout_ms when it is longer.
+  uint32_t timeout_ms = 5000;
   uint32_t recv_buffer_bytes = 65536;  ///< Receive buffer size in bytes; 0 = default
   std::string unix_socket_path;        ///< Unix socket path (empty = use TCP)
   /**
@@ -289,7 +294,8 @@ struct ClientConfig {
    * with ErrorCode::kReadOnly, whose message ends with " (retried for <n> ms)", and
    * the client is left disconnected. Every other class (`LOADING`,
    * `PERSISTENCE`, ...) and a transport failure after the resend are returned
-   * as they are. Changing it needs a new client.
+   * as they are. Changing it needs a new client. Disconnect() waits for a retry
+   * in progress, its backoff included.
    */
   uint32_t readonly_retry_ms = 0;
 };
@@ -370,6 +376,10 @@ class NVECDCLIENT_API NvecdClient {
 
   /**
    * @brief Disconnect from server
+   *
+   * Serialized like a command: it waits for the call in flight to finish (up to
+   * one hour for DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except STATUS, up to
+   * readonly_retry_ms during a read-only retry) and cannot abort it.
    */
   void Disconnect();
 
@@ -408,13 +418,16 @@ class NVECDCLIENT_API NvecdClient {
   /**
    * @brief Register vector (VECSET command)
    *
-   * @param id Vector ID
+   * @param id Item ID
    * @param vector Vector data (dimension must match server config)
    */
   [[nodiscard]] Expected<void> Vecset(const std::string& id, const std::vector<float>& vector) const;
 
   /**
    * @brief Delete a vector (VECDEL command)
+   *
+   * Removes the vector and its ANN entry; the item's metadata and events stay.
+   * Idempotent: an item without a vector also succeeds.
    */
   [[nodiscard]] Expected<void> Vecdel(const std::string& id) const;
 
@@ -430,6 +443,7 @@ class NVECDCLIENT_API NvecdClient {
    *
    * The server removes the context's per-item state and subtracts what it added to
    * co-occurrence and popularity. Idempotent: an unknown context also succeeds.
+   * The cost grows with the square of the context's state count.
    */
   [[nodiscard]] Expected<void> Ctxdel(const std::string& ctx) const;
 
@@ -598,7 +612,8 @@ class NVECDCLIENT_API NvecdClient {
    * @brief Send raw command to server
    *
    * A low-level interface for commands without a typed method. An ERROR reply
-   * is returned as an Error like any other.
+   * is returned as an Error like any other. DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except
+   * STATUS wait for their reply for one hour, or for timeout_ms when it is longer.
    *
    * @param command Command string (without \r\n terminator)
    * @return The raw reply

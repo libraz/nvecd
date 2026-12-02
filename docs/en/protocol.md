@@ -1294,7 +1294,7 @@ Usage: nvecd-cli [OPTIONS] [--] [COMMAND]
 
 An unknown flag is refused. The first argument that is not a flag starts the command; everything from there on is joined with single spaces and sent as one command, and the process exits. With no command, the CLI enters interactive mode, where `help` prints every command with its full option set and `quit` or `exit` leaves (both are case-insensitive). The help text and tab completion are generated from the server's command table. `AUTH` lines never enter the readline history.
 
-Quote any argument containing `<`, `>`, `|`, `(` or `)`: `nvecd-cli SIM item1 10 'filter=price>10' 'exclude=a|b'`. `--retry N` waits 3 seconds between attempts; `--wait-ready` is `--retry 100` (about 5 minutes); when both are given the later one applies.
+Quote any argument containing `<`, `>`, `|`, `(` or `)`: `nvecd-cli SIM item1 10 'filter=price>10' 'exclude=a|b'`. `--retry N` waits 3 seconds between attempts; `--wait-ready` is `--retry 100` (about 5 minutes); when both are given the later one applies. Each reply is awaited for 5 seconds, except that `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY` and every `REPLICATION` subcommand except `STATUS` wait up to one hour.
 
 ### Exit status
 

@@ -84,7 +84,7 @@ config.recv_buffer_bytes = 65536;
 
 A zero `timeout_ms` or `recv_buffer_bytes` means "unset" and is replaced by the default, in the C++ client and the C API alike.
 
-`timeout_ms` is the deadline for every command except `Save`, `Load` and `DumpVerify`. A snapshot of a large store can take far longer than a query to write or read, so those three wait for their reply for at least one hour, or for `timeout_ms` when it is longer. `nvecd-cli` applies the same one-hour wait to `DUMP SAVE`, `DUMP LOAD` and `DUMP VERIFY`.
+`timeout_ms` is the deadline for every command except the long-running ones. `DUMP SAVE`, `DUMP LOAD`, `DUMP VERIFY` and every `REPLICATION` subcommand except `STATUS` wait for their reply for one hour, or for `timeout_ms` when it is longer, because a snapshot of a large store or a role change can take far longer than a query. The wait is the same whether the command goes through a typed method (`Save`, `Load`, `DumpVerify`), through `SendCommand` or `nvecdclient_send_command`, or through `nvecd-cli`.
 
 Setting `unix_socket_path` switches the transport: the client connects to that socket and ignores `host` and `port`.
 
@@ -121,6 +121,8 @@ Every command returns `Expected<T>`, an alias for `nvecd::utils::Expected<T, Err
 | `bool IsConnected() const` | whether a socket is open |
 
 The destructor disconnects.
+
+`Disconnect()` and `nvecdclient_disconnect()` are serialized like a command: they wait for the call in flight to finish, up to one hour for the long-running commands above and up to `readonly_retry_ms` during a read-only retry, and cannot abort it.
 
 ### Events and metadata
 
@@ -159,16 +161,18 @@ client.Metaset("item1", {});  // clear
 
 The map is the shape of TCP `METASET` and of the HTTP `/metaset` route's `metadata` object.
 
+`Vecdel` sends `VECDEL`, which removes the vector and its ANN entry. The item's metadata and events stay, and an item without a vector also succeeds.
+
 `Itemdel` sends `ITEMDEL`, which permanently deletes the item from every store; afterwards the server refuses `Vecset` and `Metaset` for that ID and drops its events. [protocol.md](./protocol.md) describes the command.
 
-`Ctxdel` sends `CTXDEL`, which removes the context's per-item state and subtracts its contribution from co-occurrence and popularity. It succeeds whether or not the server knew the context.
+`Ctxdel` sends `CTXDEL`, which removes the context's per-item state and subtracts its contribution from co-occurrence and popularity. It succeeds whether or not the server knew the context. Its cost grows with the square of the context's state count.
 
 `Ctxget` sends `CTXGET` and returns one `ContextState` per item the context holds, oldest change first. An unknown context yields an empty vector.
 
 ```cpp
 struct ContextState {
   std::string id;         // item ID
-  int score;              // state score, 0-100
+  int score;              // state score, 0-100; 0 = seen without a signal, as a DEL leaves it
   uint64_t timestamp;     // time of the last change, seconds
 };
 ```
@@ -195,7 +199,7 @@ The option types extend one another, so a field exists only on the commands the 
 | `SimOptions` (extends `SimvOptions`) | `adaptive`, `explain`, `events_norm`, `fusion_method` | `Sim`, and everything below |
 | `RecOptions` (extends `SimOptions`) | `max_seeds`, `exclude_seen`, `explore` | `Rec` |
 
-`filter` is a metadata filter expression, sent as written, so quote values inside it yourself; its grammar is in [protocol.md](./protocol.md). Each `exclude` element is an item ID, and the client quotes it when it needs quoting. `diversify` is `Diversify{field, limit}` and caps the results kept per value of `field`. `min_score` drops rows scoring below it. `explain` requests the per-row score breakdown. `events_norm` takes `EventsNorm::kNone` or `kPopularity`, and `fusion_method` takes `FusionMethod::kLinear` or `kRrf`; [Fusion](./fusion.md) and [events and co-occurrence](./events-and-co-occurrence.md) describe what the values do. `explore` is `Explore{ratio, max_popularity}`. An unset optional field is omitted from the command, which leaves the server's default in force.
+`filter` is a metadata filter expression, sent as written, so quote values inside it yourself; its grammar is in [protocol.md](./protocol.md). Each `exclude` element is an item ID, and the client quotes it when it needs quoting. `diversify` is `Diversify{field, limit}` and caps the results kept per value of `field`. `min_score` drops rows scoring below it. `explain` requests the per-row score breakdown. `events_norm` takes `EventsNorm::kNone` or `kPopularity`, and `fusion_method` takes `FusionMethod::kLinear` or `kRrf`; [Fusion](./fusion.md) and [events and co-occurrence](./events-and-co-occurrence.md) describe what the values do. `explore` is `Explore{ratio, max_popularity}`. An unset optional field is omitted from the command, which leaves the server's default in force. `max_seeds` keeps that many seeds, the context's items with a positive score taken newest first; unset uses all of them. `exclude_seen` leaves out every item the context holds, score 0 included, and is on when unset.
 
 `adaptive` and `fusion_method` take effect only with `SearchMode::kFusion`, and `events_norm` only with `kEvents` or `kFusion`. Any other combination is refused locally with `kInvalidClientArgument` and the server's text: `adaptive= applies only to mode=fusion`, `events_norm= applies only to mode=events or mode=fusion`, `fusion_method= applies only to mode=fusion`.
 
@@ -461,7 +465,7 @@ int nvecdclient_ctxget(NvecdClient_C* client, const char* ctx, NvecdContextState
 ```c
 typedef struct NvecdContextState_C {
   char* id;            /* item ID */
-  int score;           /* state score, 0-100 */
+  int score;           /* state score, 0-100; 0 = seen without a signal, as a DEL leaves it */
   uint64_t timestamp;  /* time of the last change, seconds */
 } NvecdContextState_C;
 

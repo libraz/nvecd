@@ -76,8 +76,8 @@ struct ParsedSearchResponse {
 // drift apart.
 constexpr size_t kMaxBufferedResponseBytes = 64U * 1024U * 1024U;
 
-// Receive deadline for snapshot save/load/verify and REPLICATION role changes,
-// which can legitimately outlast a query by far (IsLongRunningCommand).
+// Receive deadline for DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except STATUS, which can
+// outlast a query by far; typed methods, SendCommand and nvecd-cli alike (IsLongRunningCommand).
 constexpr uint32_t kAdminTimeoutMs = 3600U * 1000U;
 
 /// Receive deadline for a long-running command: never shorter than the configured timeout.
@@ -181,7 +181,7 @@ inline std::string_view ErrorBody(std::string_view response) {
 /**
  * @brief Whether the server may take far longer than a query to answer @p command.
  *
- * Snapshot save/load/verify and REPLICATION role changes qualify; the verb
+ * DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except STATUS qualify; the verb
  * tokens decide, case-insensitively and regardless of extra whitespace.
  */
 inline bool IsLongRunningCommand(std::string_view command) {
