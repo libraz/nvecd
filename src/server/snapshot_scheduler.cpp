@@ -161,16 +161,19 @@ void SnapshotScheduler::Tick() {
   }
 }
 
+std::string SnapshotScheduler::AutoSnapshotFileName(std::chrono::system_clock::time_point now) {
+  const std::time_t timestamp = std::chrono::system_clock::to_time_t(now);
+  std::tm tm_buf{};
+  localtime_r(&timestamp, &tm_buf);
+  std::ostringstream filename;
+  filename << "auto_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << ".nvec";
+  return filename.str();
+}
+
 bool SnapshotScheduler::TakeSnapshot() {
   try {
-    // Generate timestamp-based filename
-    auto timestamp = std::time(nullptr);
-    std::tm tm_buf{};
-    localtime_r(&timestamp, &tm_buf);  // Thread-safe version of localtime
-    std::ostringstream filename;
-    filename << "auto_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << ".nvec";
-
-    std::filesystem::path snapshot_path = std::filesystem::path(config_.dir) / filename.str();
+    std::filesystem::path snapshot_path =
+        std::filesystem::path(config_.dir) / AutoSnapshotFileName(std::chrono::system_clock::now());
 
     utils::StructuredLog().Event("snapshot_taking").Field("path", snapshot_path.string()).Info();
 

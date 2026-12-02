@@ -90,6 +90,14 @@ class SnapshotScheduler {
    */
   bool IsRunning() const { return running_; }
 
+  /**
+   * @brief File name of an auto-snapshot taken at @p now: `auto_%Y%m%d_%H%M%S.nvec` in local time
+   *
+   * Retention manages exactly the `.nvec` files with the `auto_` prefix, so a
+   * snapshot written under this name is kept and pruned like a scheduled one.
+   */
+  static std::string AutoSnapshotFileName(std::chrono::system_clock::time_point now);
+
  private:
   /**
    * @brief One scheduler tick (runs on the worker thread every second)

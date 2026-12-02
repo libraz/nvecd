@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -130,12 +131,28 @@ TEST_F(SnapshotSchedulerTest, DestructorStopsScheduler) {
   // If we get here without hanging, the destructor properly stopped the thread
 }
 
+TEST_F(SnapshotSchedulerTest, AutoSnapshotFileNameIsTheLocalTimestampWithThePrefixAndExtension) {
+  std::tm local{};
+  local.tm_year = 2026 - 1900;
+  local.tm_mon = 2;
+  local.tm_mday = 4;
+  local.tm_hour = 5;
+  local.tm_min = 6;
+  local.tm_sec = 7;
+  local.tm_isdst = -1;
+  const auto at = std::chrono::system_clock::from_time_t(std::mktime(&local));
+  EXPECT_EQ(SnapshotScheduler::AutoSnapshotFileName(at), "auto_20260304_050607.nvec");
+  EXPECT_EQ(SnapshotScheduler::AutoSnapshotFileName(at + std::chrono::milliseconds(999)), "auto_20260304_050607.nvec");
+}
+
 TEST_F(SnapshotSchedulerTest, CleanupKeepsExactlyTheNewestAutoSnapshotsAndTheirSidecars) {
   namespace fs = std::filesystem;
   const auto now = fs::file_time_type::clock::now();
+  const auto wall_now = std::chrono::system_clock::now();
   std::vector<fs::path> fakes;
   for (int i = 0; i < 5; ++i) {
-    const fs::path path = temp_dir_ / ("auto_20260101_00000" + std::to_string(i) + ".nvec");
+    // Named by the helper every auto-snapshot writer uses, so retention is shown to accept those names.
+    const fs::path path = temp_dir_ / SnapshotScheduler::AutoSnapshotFileName(wall_now - std::chrono::minutes(10 - i));
     std::ofstream(path) << "test data " << i;
     std::ofstream(path.string() + storage::kWalCheckpointSuffix) << "sidecar " << i;
     // Older index means older snapshot; every fake predates the real one.
