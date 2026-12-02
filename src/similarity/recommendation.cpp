@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 
 #include "similarity/seed_selection.h"
@@ -91,6 +93,9 @@ ContextQueryVector BuildContextQueryVector(vectors::VectorStore* vector_store,
   return query;
 }
 
+/// Factor an exploration fetch grows by when too few cold candidates survived.
+constexpr int64_t kExploreFetchGrowth = 4;
+
 /// Converts a double result score to the row's float; order is decided on the double, so a score
 /// beyond float range reports float max.
 float SaturatedRowScore(double score) {
@@ -153,7 +158,13 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
         }
       }
     }
+  } else if (query.explore.has_value()) {
+    context_vector = BuildContextQueryVector(vector_store_, seeds, use_prenorm_);
   }
+
+  // Exploration excludes every seed by ID, so its query carries no excluded row.
+  const QueryVector explore_query{context_vector.data.data(), context_vector.dim, context_vector.norm, nullptr};
+  const QueryVector* explore_vector = context_vector.available ? &explore_query : nullptr;
 
   auto make_context_query = [&]() {
     return QueryVector{context_vector.data.data(), context_vector.dim, context_vector.norm, query_excluded_id};
@@ -193,6 +204,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     });
     if (results) {
       add_seed_explanations(*results);
+      ApplyExploration(*results, query, rec_options, seeds, explore_vector, top_k, ctx);
     }
     return results;
   }
@@ -207,6 +219,9 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     });
     if (!results && results.error().code() == utils::ErrorCode::kVectorNotFound) {
       return SearchResults{};
+    }
+    if (results) {
+      ApplyExploration(*results, query, rec_options, seeds, explore_vector, top_k, ctx);
     }
     return results;
   }
@@ -251,7 +266,93 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
       FuseCandidates(std::move(event_candidates), std::move(vector_rows), alpha, beta, options.explain, options.fusion);
   auto results = SelectFusionResults(std::move(fused), top_k, options);
   add_seed_explanations(results);
+  ApplyExploration(results, query, rec_options, seeds, explore_vector, top_k, ctx);
   return results;
+}
+
+void SimilarityEngine::ApplyExploration(SearchResults& results, const ContextQuery& query, const SearchOptions& options,
+                                        const std::vector<events::SeedWeight>& seeds, const QueryVector* query_vector,
+                                        int top_k, const std::string& ctx) {
+  if (!query.explore.has_value()) {
+    return;
+  }
+  const ExploreSpec& explore = *query.explore;
+  const auto slots = static_cast<size_t>(
+      std::min(static_cast<double>(top_k), std::floor(static_cast<double>(top_k) * explore.ratio + 0.5)));
+  if (slots == 0 || query_vector == nullptr) {
+    return;
+  }
+
+  SearchOptions explore_options;
+  explore_options.filter = options.filter;
+  explore_options.excluded_ids = options.excluded_ids;
+  for (const auto& seed : seeds) {
+    explore_options.excluded_ids.insert(seed.item_id);
+  }
+  for (const auto& row : results.results) {
+    explore_options.excluded_ids.insert(row.item_id);
+  }
+
+  const size_t main_count = results.results.size();
+  const auto max_fetch = static_cast<int64_t>(config_.max_top_k);
+  int fetch_k = OversampledFetchCount(static_cast<int>(slots));
+  std::vector<SimilarityResult> explored;
+  while (true) {
+    auto candidates = SearchByQuery(*query_vector, fetch_k, explore_options);
+    if (!candidates) {
+      if (candidates.error().code() != utils::ErrorCode::kVectorNotFound) {
+        utils::StructuredLog()
+            .Event("explore_source_failed")
+            .Field("context_id", ctx)
+            .Field("source", "vectors")
+            .Field("error", candidates.error().message())
+            .Warn();
+      }
+      explored.clear();
+      break;
+    }
+
+    // Popularity is read after the vector search so no index lock nests inside it.
+    std::vector<std::string> candidate_ids;
+    candidate_ids.reserve(candidates->size());
+    for (const auto& candidate : *candidates) {
+      candidate_ids.push_back(candidate.item_id);
+    }
+    const auto popularity = co_index_->GetItemScores(candidate_ids);
+    std::vector<SimilarityResult> cold;
+    for (size_t idx = 0; idx < candidates->size(); ++idx) {
+      if (popularity[idx] <= static_cast<double>(explore.max_popularity)) {
+        cold.push_back((*candidates)[idx]);
+      }
+    }
+
+    explored.clear();
+    if (options.diversify.has_value()) {
+      // The cap counts the unexplored answer and the explored rows together.
+      std::vector<SimilarityResult> capped = results.results;
+      capped.insert(capped.end(), cold.begin(), cold.end());
+      for (size_t idx : SelectCapped(capped, static_cast<int>(main_count + slots), *options.diversify)) {
+        if (idx >= main_count && explored.size() < slots) {
+          explored.push_back(std::move(capped[idx]));
+        }
+      }
+    } else {
+      const size_t count = std::min(cold.size(), slots);
+      explored.assign(cold.begin(), cold.begin() + static_cast<std::ptrdiff_t>(count));
+    }
+
+    if (explored.size() >= slots || candidates->size() < static_cast<size_t>(fetch_k) || fetch_k >= max_fetch) {
+      break;
+    }
+    fetch_k = static_cast<int>(std::min<int64_t>(static_cast<int64_t>(fetch_k) * kExploreFetchGrowth, max_fetch));
+  }
+
+  const size_t kept = std::min(main_count, static_cast<size_t>(top_k) - explored.size());
+  results.results.resize(kept);
+  if (!results.breakdown.empty()) {
+    results.breakdown.resize(kept);
+  }
+  results.explored = std::move(explored);
 }
 
 utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByPopularity(int top_k,

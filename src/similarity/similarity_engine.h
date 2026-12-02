@@ -67,6 +67,19 @@ struct SearchOptions {
 enum class RecMode { kEvents, kVectors, kFusion };
 
 /**
+ * @brief Exploration slots of a context recommendation
+ *
+ * floor(top_k * ratio + 0.5) slots, capped at top_k, go to items near the
+ * context's query vector whose popularity is at most @c max_popularity and
+ * which the unexplored answer does not hold. The main rows are the prefix of
+ * that answer.
+ */
+struct ExploreSpec {
+  double ratio = 0.0;           ///< Share of top_k given to exploration rows, 0 to 1
+  float max_popularity = 0.0F;  ///< Highest popularity an explored item may have
+};
+
+/**
  * @brief Options for a context recommendation search
  */
 struct ContextQuery {
@@ -76,6 +89,7 @@ struct ContextQuery {
   bool exclude_seen = true;                                         ///< Exclude every item in the context buffer
   double half_life_sec = 0.0;                                       ///< Seed event decay half-life
   double seed_recency_floor = config::defaults::kSeedRecencyFloor;  ///< Lower bound of a seed's recency factor
+  std::optional<ExploreSpec> explore;                               ///< Exploration slots (none = no explored rows)
 };
 
 /**
@@ -447,6 +461,28 @@ class SimilarityEngine {
    */
   utils::Expected<std::vector<SimilarityResult>, utils::Error> SearchByQuery(const QueryVector& query, int top_k,
                                                                              const SearchOptions& options);
+
+  /**
+   * @brief Fill @p results.explored and cut the main rows to make room for them
+   *
+   * Candidates are the items nearest @p query_vector that pass the request's
+   * filter and exclusions and are neither a seed nor a main row; the cold ones
+   * (popularity at most the ceiling, read in bulk after the vector search) are
+   * taken in similarity order, under the diversify cap counted over the main
+   * rows and the explored rows together. A vector-side failure yields no
+   * explored row. Does nothing without @p query.explore.
+   *
+   * @param results Unexplored answer; its rows and breakdown keep their first min(size, top_k - explored) entries
+   * @param query Recommendation query carrying the explore spec
+   * @param options Request options after the context exclusions were added
+   * @param seeds Selected seeds, never explored
+   * @param query_vector Context query vector, or nullptr when none could be built
+   * @param top_k Requested result count
+   * @param ctx Context identifier, for the failure log
+   */
+  void ApplyExploration(SearchResults& results, const ContextQuery& query, const SearchOptions& options,
+                        const std::vector<events::SeedWeight>& seeds, const QueryVector* query_vector, int top_k,
+                        const std::string& ctx);
 
   /// @brief Sample unique indices uniformly from [0, total).
   std::vector<size_t> SampleIndices(size_t total, size_t sample_size) const;

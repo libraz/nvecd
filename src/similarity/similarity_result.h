@@ -63,8 +63,9 @@ struct ScoreBreakdown {
  * @brief Results of a search, with an optional per-row breakdown
  */
 struct SearchResults {
-  std::vector<SimilarityResult> results;  ///< Sorted by score descending, then id ascending
-  std::vector<ScoreBreakdown> breakdown;  ///< Aligned with results when explain was requested, else empty
+  std::vector<SimilarityResult> results;   ///< Sorted by score descending, then id ascending
+  std::vector<ScoreBreakdown> breakdown;   ///< Aligned with results when explain was requested, else empty
+  std::vector<SimilarityResult> explored;  ///< Exploration rows: similarity to the context, descending, then id
 };
 
 }  // namespace nvecd::similarity
