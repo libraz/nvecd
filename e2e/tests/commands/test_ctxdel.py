@@ -88,9 +88,10 @@ class TestCtxdel:
         assert dict(rows)[b] > 0
 
     def test_requires_exactly_one_context(self, nvecd, scene):
-        assert_error(nvecd.tcp_command("CTXDEL"), "CTXDEL requires 1 argument: <ctx>")
+        assert_error(nvecd.tcp_command("CTXDEL"), "SYNTAX", "CTXDEL requires 1 argument: <ctx>")
         assert_error(
             nvecd.tcp_command(f"CTXDEL {scene['ctx']} {scene['other']}"),
+            "SYNTAX",
             "CTXDEL requires 1 argument: <ctx>",
         )
 
@@ -114,7 +115,11 @@ class TestCtxdelHttp:
             status, payload = nvecd_http.delete("/context", body)
             assert status == 400, (body, payload)
             assert "error" in payload
+            assert payload["code"] == "ARG"
 
     def test_requires_credentials(self, nvecd_http, scene):
         status, payload = nvecd_http.delete("/context", {"ctx": scene["ctx"]}, authenticated=False)
-        assert (status, payload) == (401, {"error": "Authentication required"})
+        assert (status, payload) == (
+            401,
+            {"error": "Authentication required", "code": "NOAUTH"},
+        )

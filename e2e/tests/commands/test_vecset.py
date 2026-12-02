@@ -29,4 +29,4 @@ class TestVecset:
         """Sending wrong dimension should fail."""
         assert nvecd.vecset("vec_dim_ok", [1.0, 2.0, 3.0]) == "OK VECSET"
         resp = nvecd.vecset("vec_dim_bad", [1.0, 2.0])
-        assert_error(resp, "Vector dimension mismatch: expected 3, got 2")
+        assert_error(resp, "ARG", "Vector dimension mismatch: expected 3, got 2")

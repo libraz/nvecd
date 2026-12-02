@@ -13,6 +13,7 @@
 #include <exception>
 #include <utility>
 
+#include "server/error_reply.h"
 #include "server/io_reactor.h"
 #include "server/protocol_framing.h"
 #include "server/thread_pool.h"
@@ -205,8 +206,9 @@ ReactorConnection::FrameStatus ReactorConnection::ExtractFramesLocked(bool& queu
 
 void ReactorConnection::RejectRequest(FrameStatus status) {
   spdlog::warn("Reactor request buffer limit reached on fd {}", Fd());
-  (void)EnqueueResponse(status == FrameStatus::kNoNewline ? "ERROR Request too large (no newline detected)"
-                                                          : "ERROR Request too large");
+  (void)EnqueueResponse(FormatErrorReply(utils::MakeError(
+      utils::ErrorCode::kCommandTooLong,
+      status == FrameStatus::kNoNewline ? "Request too large (no newline detected)" : "Request too large")));
   CloseAfterFlush();
 }
 
@@ -248,7 +250,7 @@ bool ReactorConnection::ScheduleDrain() {
   if (thread_pool_ == nullptr || !thread_pool_->Submit([self = shared_from_this()] { self->DrainRequests(); })) {
     drain_scheduled_.store(false, std::memory_order_release);
     // Stay registered so the reply is flushed before the close, as on overflow.
-    if (!EnqueueResponse("ERROR Server busy"))
+    if (!EnqueueResponse(FormatErrorReply(utils::MakeError(utils::ErrorCode::kServerBusy, "Worker pool is saturated"))))
       return false;
     CloseAfterFlush();
   }
@@ -284,10 +286,10 @@ void ReactorConnection::DrainRequests() {
       response = processor_(request, context_);
     } catch (const std::exception& error) {
       spdlog::error("Request processor failed on fd {}: {}", Fd(), error.what());
-      response = "ERROR Internal server error";
+      response = FormatErrorReply(utils::ErrorClass::kInternal, "Internal server error");
     } catch (...) {
       spdlog::error("Request processor failed on fd {} with an unknown exception", Fd());
-      response = "ERROR Internal server error";
+      response = FormatErrorReply(utils::ErrorClass::kInternal, "Internal server error");
     }
     const bool enqueued = EnqueueResponse(response);
     // Idle time starts when a request completes, not when it was read.

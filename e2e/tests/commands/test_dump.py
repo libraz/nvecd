@@ -49,5 +49,5 @@ class TestDump:
     def test_dump_load_nonexistent(self, nvecd):
         resp = nvecd.tcp_command("DUMP LOAD nonexistent_file.dmp")
         assert resp is not None
-        assert resp.startswith("ERROR Failed to load snapshot from ")
+        assert resp.startswith("ERROR NOTFOUND Failed to load snapshot from ")
         assert "nonexistent_file.dmp" in resp

@@ -420,11 +420,13 @@ TEST_F(HttpServerTest, WritesToADeletedItemReturn410) {
   ASSERT_TRUE(vecset);
   EXPECT_EQ(vecset->status, 410);
   EXPECT_EQ(json::parse(vecset->body)["error"], "Item is deleted: gone");
+  EXPECT_EQ(json::parse(vecset->body)["code"], "GONE");
 
   auto metaset = client_->Post("/metaset", R"({"id":"gone","metadata":{"state":"active"}})", "application/json");
   ASSERT_TRUE(metaset);
   EXPECT_EQ(metaset->status, 410);
   EXPECT_EQ(json::parse(metaset->body)["error"], "Item is deleted: gone");
+  EXPECT_EQ(json::parse(metaset->body)["code"], "GONE");
 
   EXPECT_FALSE(vector_store_->HasVector("gone"));
   EXPECT_FALSE(metadata_store_->Get("gone").has_value());
@@ -615,6 +617,7 @@ TEST_F(HttpServerTest, SimAndSimvRefuseFieldsTheyDoNotTakeWithTheTcpMessages) {
     ASSERT_TRUE(res);
     EXPECT_EQ(res->status, 400) << cases[i].second.dump();
     EXPECT_EQ(json::parse(res->body)["error"], messages[i]);
+    EXPECT_EQ(json::parse(res->body)["code"], "SYNTAX") << cases[i].second.dump();
   }
 }
 
@@ -1307,7 +1310,8 @@ TEST_F(HttpServerTest, ReadOnlyGateMatchesTcpAndNamesTheCause) {
   auto refused = client_->Post("/vecset", write.dump(), "application/json");
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->status, 503);
-  EXPECT_EQ(json::parse(refused->body)["error"], "READONLY Snapshot in progress");
+  EXPECT_EQ(json::parse(refused->body)["error"], "Snapshot in progress");
+  EXPECT_EQ(json::parse(refused->body)["code"], "READONLY");
   // Diagnostic and cache administration stay available, as on TCP.
   EXPECT_EQ(client_->Get("/dump/status")->status, 200);
   EXPECT_EQ(client_->Post("/cache/clear", "", "application/json")->status, 200);
@@ -1319,7 +1323,8 @@ TEST_F(HttpServerTest, ReadOnlyGateMatchesTcpAndNamesTheCause) {
   auto latched = client_->Post("/vecset", write.dump(), "application/json");
   ASSERT_TRUE(latched);
   EXPECT_EQ(latched->status, 503);
-  EXPECT_EQ(json::parse(latched->body)["error"].get<std::string>().rfind("READONLY Persistence failure", 0), 0U);
+  EXPECT_EQ(json::parse(latched->body)["error"].get<std::string>().rfind("Persistence failure", 0), 0U);
+  EXPECT_EQ(json::parse(latched->body)["code"], "READONLY");
   handler_ctx_.durability_failed.store(false, std::memory_order_release);
 }
 
@@ -1366,6 +1371,7 @@ TEST_F(HttpServerTest, TopKAndMinScoreAreRejectedNotNarrowed) {
   // The message matches the one TCP SIM gives for the same value.
   auto over = client_->Post("/sim", R"({"id":"item","top_k":4294967297})", "application/json");
   EXPECT_EQ(json::parse(over->body)["error"], "top_k 4294967297 exceeds maximum allowed: 100");
+  EXPECT_EQ(json::parse(over->body)["code"], "ARG");
 
   auto min_score = client_->Post("/sim", R"({"id":"item","min_score":1e300})", "application/json");
   ASSERT_TRUE(min_score);
@@ -1437,6 +1443,7 @@ TEST_F(HttpServerTest, DumpPathsThatCannotBeOneProtocolTokenAreRejected) {
       ASSERT_TRUE(res) << route;
       EXPECT_EQ(res->status, 400) << route << " -> " << res->body;
       EXPECT_EQ(json::parse(res->body)["error"], "Invalid filepath: must not contain whitespace or control characters");
+      EXPECT_EQ(json::parse(res->body)["code"], "ARG");
     }
   }
   EXPECT_TRUE(fs::is_empty(dir));
@@ -1894,11 +1901,12 @@ TEST_F(HttpServerTest, RankingOptionsRefuseTheSameValuesAsTcp) {
        "Invalid fusion value: RRF (must be linear or rrf)"},
   };
   for (const auto& c : cases) {
-    EXPECT_EQ(dispatcher.Dispatch(c.tcp + "\r\n", conn), "ERROR " + c.message + "\r\n") << c.tcp;
+    EXPECT_EQ(dispatcher.Dispatch(c.tcp + "\r\n", conn), "ERROR ARG " + c.message + "\r\n") << c.tcp;
     auto res = client_->Post(c.path, c.body.dump(), "application/json");
     ASSERT_TRUE(res) << c.body.dump();
     EXPECT_EQ(res->status, 400) << c.body.dump();
     EXPECT_EQ(json::parse(res->body)["error"], c.message) << c.body.dump();
+    EXPECT_EQ(json::parse(res->body)["code"], "ARG") << c.body.dump();
   }
 
   // The accepting side of the same options answers on both surfaces.
@@ -2385,6 +2393,7 @@ class HttpIdentifierSourceTest : public HttpServerTest {
                                                           : server::ValidateItemId("a b").error().message();
     const bool query_names_field = query != Query::kAbsent && query != Query::kForeignOnly;
     std::optional<std::string> error;
+    std::string code = "ARG";
     if (query == Query::kWithExtraKey || (get && query == Query::kForeignOnly)) {
       error = "Unknown field: x";
     } else if (query == Query::kRepeatedSame || query == Query::kRepeatedDiffer) {
@@ -2397,6 +2406,7 @@ class HttpIdentifierSourceTest : public HttpServerTest {
       error = std::nullopt;
     } else if (query_names_field && body != Body::kAbsent) {
       error = "Give " + field + " in the query string or in the body, not both";
+      code = "SYNTAX";
     } else if (query == Query::kInvalidId) {
       error = invalid_id_message;
     } else if (query_names_field) {
@@ -2412,7 +2422,7 @@ class HttpIdentifierSourceTest : public HttpServerTest {
     ASSERT_TRUE(res) << label;
     if (error.has_value()) {
       EXPECT_EQ(res->status, 400) << label;
-      EXPECT_EQ(json::parse(res->body), json({{"error", *error}})) << label;
+      EXPECT_EQ(json::parse(res->body), json({{"error", *error}, {"code", code}})) << label;
       ExpectUntouched(label);
       return;
     }
@@ -2556,14 +2566,14 @@ TEST_F(HttpIdentifierSourceTest, MalformedEscapeIsRejected) {
       auto res = Send(method, target);
       ASSERT_TRUE(res) << method << " " << target;
       EXPECT_EQ(res->status, 400) << method << " " << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}})) << method << " " << target;
+      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << method << " " << target;
     }
   }
   // A key that names no field is still decoded when a query is required.
   auto res = Send("GET", "/context?trace=50%");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body), json({{"error", message}}));
+  EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}}));
   ExpectUntouched("malformed escapes");
 }
 
@@ -2603,7 +2613,7 @@ TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidated) {
     ASSERT_TRUE(res) << escape;
     EXPECT_EQ(res->status, 400) << escape;
     const std::string message = server::ValidateContextId(std::string("a") + decoded).error().message();
-    EXPECT_EQ(json::parse(res->body), json({{"error", message}})) << escape;
+    EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << escape;
   }
 }
 
@@ -2624,7 +2634,7 @@ TEST_F(HttpIdentifierSourceTest, DecodedControlCharactersAreValidatedOnEveryDele
       auto res = Send("DELETE", target);
       ASSERT_TRUE(res) << target;
       EXPECT_EQ(res->status, 400) << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}})) << target;
+      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << target;
     }
   }
   ExpectUntouched("control characters on DELETE");
@@ -2657,7 +2667,7 @@ TEST_F(HttpIdentifierSourceTest, EmptyKeyIsNotTheField) {
   auto res = Send("GET", "/context?=a");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 400);
-  EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: "}}));
+  EXPECT_EQ(json::parse(res->body), json({{"error", "Unknown field: "}, {"code", "ARG"}}));
   ExpectUntouched("empty key on GET");
 
   // Without the field in the query, DELETE reads its identifier from the body.
@@ -2674,14 +2684,14 @@ TEST_F(HttpIdentifierSourceTest, QueryWithNoPairsNamesNoField) {
     const auto [status, body] =
         RawExchange(port_, std::string("GET ") + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
     EXPECT_EQ(status, 400) << target;
-    EXPECT_EQ(json::parse(body), json({{"error", "Missing required field: ctx"}})) << target;
+    EXPECT_EQ(json::parse(body), json({{"error", "Missing required field: ctx"}, {"code", "ARG"}})) << target;
 
     // Without the field, a DELETE takes the body path exactly as without a query.
     const auto [no_body_status, no_body] =
         RawExchange(port_, std::string("DELETE ") + target +
                                " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     EXPECT_EQ(no_body_status, 400) << target;
-    EXPECT_EQ(json::parse(no_body), json({{"error", "Invalid JSON body"}})) << target;
+    EXPECT_EQ(json::parse(no_body), json({{"error", "Invalid JSON body"}, {"code", "ARG"}})) << target;
   }
   ExpectUntouched("no pairs");
 }
@@ -2693,7 +2703,7 @@ TEST_F(HttpIdentifierSourceTest, FieldWithoutAValueIsAnEmptyIdentifier) {
       auto res = Send(method, target);
       ASSERT_TRUE(res) << method << " " << target;
       EXPECT_EQ(res->status, 400) << method << " " << target;
-      EXPECT_EQ(json::parse(res->body), json({{"error", message}})) << method << " " << target;
+      EXPECT_EQ(json::parse(res->body), json({{"error", message}, {"code", "ARG"}})) << method << " " << target;
     }
   }
   ExpectUntouched("valueless field");
@@ -2942,10 +2952,11 @@ TEST_F(HttpServerTest, EventsBatchAppliesValidItemsAndReportsEachStatus) {
   EXPECT_EQ(out["rejected"], 3);
   ASSERT_EQ(out["results"].size(), 5U);
   EXPECT_EQ(out["results"][0], json::object({{"status", "ok"}}));
-  EXPECT_EQ(out["results"][1], json::object({{"status", "error"}, {"error", score_message}}));
+  EXPECT_EQ(out["results"][1], json::object({{"status", "error"}, {"error", score_message}, {"code", "ARG"}}));
   EXPECT_EQ(out["results"][2], json::object({{"status", "ok"}}));
-  EXPECT_EQ(out["results"][3], json::object({{"status", "error"}, {"error", "Request body must be a JSON object"}}));
-  EXPECT_EQ(out["results"][4], json::object({{"status", "error"}, {"error", "Unknown field: bogus"}}));
+  EXPECT_EQ(out["results"][3],
+            json::object({{"status", "error"}, {"error", "Request body must be a JSON object"}, {"code", "ARG"}}));
+  EXPECT_EQ(out["results"][4], json::object({{"status", "error"}, {"error", "Unknown field: bogus"}, {"code", "ARG"}}));
   EXPECT_EQ(event_store_->GetTotalEventCount(), 2U);
 }
 
@@ -3043,7 +3054,8 @@ TEST_F(HttpServerTest, EventsBatchReportsMidBatchReadOnlyPerItem) {
   EXPECT_NE(out["results"][0]["error"].get<std::string>().find("WAL is not open"), std::string::npos);
   for (size_t i = 1; i < 3; ++i) {
     EXPECT_EQ(out["results"][i]["status"], "error");
-    EXPECT_EQ(out["results"][i]["error"], "READONLY Persistence failure; writes are refused until restart");
+    EXPECT_EQ(out["results"][i]["error"], "Persistence failure; writes are refused until restart");
+    EXPECT_EQ(out["results"][i]["code"], "READONLY");
   }
   EXPECT_EQ(event_store_->GetTotalEventCount(), 0U);
 
@@ -3141,6 +3153,8 @@ TEST_F(HttpServerAuthTest, UnauthenticatedWriteRejected) {
   auto res = client_->Post("/vecset", vec.dump(), "application/json");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 401);
+  EXPECT_EQ(json::parse(res->body)["error"], "Authentication required");
+  EXPECT_EQ(json::parse(res->body)["code"], "NOAUTH");
 }
 
 TEST_F(HttpServerAuthTest, WrongPasswordRejected) {
@@ -3509,6 +3523,9 @@ TEST_F(HttpServerPayloadLimitTest, ResponsesGeneratedByTheHttpLayerCarryAJsonErr
   ASSERT_TRUE(oversized);
   EXPECT_EQ(unknown_route->status, 404);
   EXPECT_EQ(oversized->status, 413);
+  EXPECT_EQ(json::parse(unknown_route->body)["code"], "NOTFOUND");
+  EXPECT_EQ(json::parse(unknown_method->body)["code"], "NOTFOUND");
+  EXPECT_EQ(json::parse(oversized->body)["code"], "TOOLARGE");
   for (const auto* res : {&unknown_route, &unknown_method, &oversized}) {
     EXPECT_GE((*res)->status, 400);
     auto body = json::parse((*res)->body, nullptr, false);
@@ -3701,6 +3718,7 @@ TEST_F(HttpServerTest, SnapshotLoadRefusedForTheReplicationRoleReturns409) {
   ASSERT_TRUE(load);
   EXPECT_EQ(load->status, 409) << load->body;
   EXPECT_EQ(json::parse(load->body)["error"], "Role change in progress");
+  EXPECT_EQ(json::parse(load->body)["code"], "CONFLICT");
 
   handler_ctx_.dump_dir = "";
   fs::remove_all(dir);
@@ -3850,6 +3868,11 @@ std::pair<int, std::string> HttpError(const httplib::Result& res) {
   return {res->status, json::parse(res->body).value("error", "")};
 }
 
+/// "code" field of an HTTP error reply.
+std::string HttpErrorCode(const httplib::Result& res) {
+  return res ? json::parse(res->body).value("code", "") : "<no response>";
+}
+
 TEST_F(HttpServerTest, ReplicationRoutesWithoutAManagerAnswerNotEnabledLikeTcp) {
   handler_ctx_.replication = nullptr;
   const std::string tcp_text = server::handlers::HandleReplicationStatus(handler_ctx_).error().message();
@@ -3862,6 +3885,8 @@ TEST_F(HttpServerTest, ReplicationRoutesWithoutAManagerAnswerNotEnabledLikeTcp) 
   EXPECT_EQ(HttpError(client_->Post("/replication/handover", R"({"host":"db1","port":7000,"timeout_ms":1000})",
                                     "application/json")),
             std::make_pair(409, tcp_text));
+  EXPECT_EQ(HttpErrorCode(client_->Get("/replication/status")), "CONFLICT");
+  EXPECT_EQ(HttpErrorCode(client_->Post("/replication/promote", "{}", "application/json")), "CONFLICT");
 }
 
 TEST_F(HttpServerTest, ReplicationRoutesReturnTheSuccessShapes) {
@@ -3934,12 +3959,15 @@ TEST_F(HttpServerTest, ReplicationRoutesRejectAMissingFieldWith400) {
     SCOPED_TRACE(std::string(test_case.path) + " " + test_case.body);
     EXPECT_EQ(HttpError(client_->Post(test_case.path, test_case.body, "application/json")),
               std::make_pair(400, std::string(test_case.message)));
+    EXPECT_EQ(HttpErrorCode(client_->Post(test_case.path, test_case.body, "application/json")), "ARG");
   }
   // An argument the TCP form also checks gets the same text on both surfaces.
   const std::string tcp_port =
       server::handlers::HandleReplicationFollow(handler_ctx_, "db1", "0", false).error().message();
   EXPECT_EQ(HttpError(client_->Post("/replication/follow", R"({"host":"db1","port":0})", "application/json")),
             std::make_pair(400, tcp_port));
+  EXPECT_EQ(HttpErrorCode(client_->Post("/replication/follow", R"({"host":"db1","port":0})", "application/json")),
+            "ARG");
   EXPECT_TRUE(control.calls.empty());
   handler_ctx_.replication = nullptr;
 }
@@ -3977,6 +4005,8 @@ TEST_F(HttpServerTest, ReplicationRefusalsCarryTheTcpTextAndTheirStatus) {
     control.result.error = test_case.error;
     control.result.detail = test_case.detail;
     const auto expected = std::make_pair(test_case.http_status, std::string(test_case.message));
+    const std::string expected_code =
+        test_case.http_status == 400 ? "ARG" : (test_case.http_status == 409 ? "CONFLICT" : "INTERNAL");
 
     auto tcp_follow = server::handlers::HandleReplicationFollow(handler_ctx_, "db1", "7000", false);
     ASSERT_FALSE(tcp_follow.has_value());
@@ -3988,6 +4018,7 @@ TEST_F(HttpServerTest, ReplicationRefusalsCarryTheTcpTextAndTheirStatus) {
     ASSERT_FALSE(tcp_promote.has_value());
     EXPECT_EQ(tcp_promote.error().message(), test_case.message);
     EXPECT_EQ(HttpError(client_->Post("/replication/promote", "{}", "application/json")), expected);
+    EXPECT_EQ(HttpErrorCode(client_->Post("/replication/promote", "{}", "application/json")), expected_code);
 
     auto tcp_handover = server::handlers::HandleReplicationHandover(handler_ctx_, "db1", "7000", "1000");
     ASSERT_FALSE(tcp_handover.has_value());

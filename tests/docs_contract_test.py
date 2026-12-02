@@ -36,16 +36,10 @@ UNREAD_SCHEMA_KEYS: tuple[str, ...] = ()
 ERROR_CODES_WITHOUT_CONSTRUCTOR = (
     "kAuthRequired",
     "kAuthWrongPassword",
-    "kCommandTooLong",
     "kMemoryLimitReached",
-    "kNetworkIPNotAllowed",
-    "kNetworkRateLimited",
     "kPersistenceFailed",
-    "kServerBusy",
     "kServerLoading",
     "kServerShuttingDown",
-    "kStorageCRCMismatch",
-    "kStorageVersionMismatch",
     "kWriteRefusedReadOnly",
 )
 
@@ -57,8 +51,8 @@ WIRE_DOCS = ("protocol.md", "http-api.md", "persistence.md")
 # a 32-bit constant spells in little-endian byte order.
 FORMAT_DOCS = ("persistence.md",)
 
-# Sources whose error text reaches a TCP client as "ERROR <message>". A file
-# paired with a function name contributes only that function's messages.
+# Sources whose error text reaches a TCP client as "ERROR <TOKEN> <message>". A
+# file paired with a function name contributes only that function's messages.
 WIRE_ERROR_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("src/server/command_parser.cpp", None),
     ("src/server/argument_validation.cpp", None),
@@ -336,8 +330,28 @@ def function_body(code: str, name: str) -> str:
     return ""
 
 
+def error_class_tokens(source_root: Path) -> set[str]:
+    """The wire tokens ErrorClassToken spells."""
+    header = (source_root / "src" / "utils" / "error_class.h").read_text(encoding="utf-8")
+    body = function_body(scan_cpp(header)[0], "ErrorClassToken")
+    tokens = set(re.findall(r'return "([A-Z_]+)";', body))
+    if len(tokens) != 19:
+        fail(f"cannot read the 19 error class tokens from src/utils/error_class.h: {sorted(tokens)}")
+    return tokens
+
+
+def without_class_token(message: str, tokens: set[str]) -> str:
+    """A refusal text leads with its class token; the table lists the text after it."""
+    word, _, rest = message.partition(" ")
+    return rest if word in tokens and rest else message
+
+
 def wire_error_templates(source_root: Path) -> dict[str, str]:
-    """Every TCP error message template in WIRE_ERROR_SOURCES, with its file."""
+    """Every TCP error message template in WIRE_ERROR_SOURCES, with its file.
+
+    A template is the text after the class token, as the error table lists it.
+    """
+    tokens = error_class_tokens(source_root)
     templates: dict[str, str] = {}
     for relative, function in WIRE_ERROR_SOURCES:
         code, _ = scan_cpp((source_root / relative).read_text(encoding="utf-8"))
@@ -347,7 +361,7 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
                 fail(f"WIRE_ERROR_SOURCES names a function {relative} does not define: {function}")
                 continue
         expressions: list[str] = []
-        for call in re.finditer(r"\b(MakeError|refuse|Refuse|FormatError|Invalid)\(", code):
+        for call in re.finditer(r"\b(MakeError|refuse|Refuse|FormatErrorReply|Invalid)\(", code):
             arguments = split_top_level(code[call.end() : balanced(code, call.end()) - 1], ",")
             # MakeError takes the message second; the refusal helpers take it last.
             if call.group(1) != "MakeError":
@@ -368,9 +382,7 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
                 r"\bk\w+\b", lambda m: constants.get(m.group(0), m.group(0)), expression
             )
             for template in message_templates(expression):
-                templates.setdefault(template, relative)
-        for literal in re.findall(r'"ERROR ([^"\\]+)(?:\\r\\n)?"', code):
-            templates.setdefault(literal, relative)
+                templates.setdefault(without_class_token(template, tokens), relative)
     return templates
 
 
@@ -642,9 +654,10 @@ def check_protocol_error_table(source_root: Path) -> None:
         if template not in templates:
             fail(f"UNLISTED_ERROR_MESSAGES names a message no source sends: {template}")
 
+    tokens = error_class_tokens(source_root)
     for language in ("en", "ja"):
         text = (source_root / "docs" / language / "protocol.md").read_text(encoding="utf-8")
-        documented = documented_error_messages(text)
+        documented = [without_class_token(m, tokens) for m in documented_error_messages(text)]
         if not documented:
             fail(f"{language}/protocol.md has no error table")
             continue

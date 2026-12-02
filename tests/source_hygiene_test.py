@@ -8,6 +8,9 @@
 * No free function is defined twice, with the same name and parameter types,
   in anonymous namespaces of two src/server translation units; a helper needed
   by both belongs in a shared header.
+* A TCP error line is spelled in one place, src/server/error_reply.h: no other
+  string literal in src/ starts with "ERROR ", except the client transport's
+  parser of that prefix.
 """
 
 from collections import defaultdict
@@ -31,6 +34,9 @@ MEGABYTE_LITERAL = re.compile(r"1024\.0\s*\*\s*1024\.0")
 
 HTTP_STATUS_OWNER = Path("src/server/http_status.h")
 MEGABYTE_OWNER = Path("src/config/config.h")
+# Built by concatenation so this file does not match its own pattern.
+ERROR_LINE_LITERAL = re.compile(r'(?<![\\\w])"' + "ERROR" + " ")
+ERROR_LINE_OWNERS = {Path("src/server/error_reply.h"), Path("src/client/protocol_transport.h")}
 
 
 def fail(message: str) -> None:
@@ -69,6 +75,29 @@ def check_single_owners(root: Path) -> None:
                 fail(f"{relative}:{number}: kBytesPerMegabyte defined; use the constant in {MEGABYTE_OWNER}")
             if relative != MEGABYTE_OWNER and MEGABYTE_LITERAL.search(line):
                 fail(f"{relative}:{number}: bytes-per-megabyte literal outside {MEGABYTE_OWNER}: {line.strip()}")
+
+
+def strip_comments(text: str) -> str:
+    """Blank out comments, keeping string literals, offsets and newlines."""
+
+    def blank(match: re.Match[str]) -> str:
+        if match.group(0).startswith(("//", "/*")):
+            return re.sub(r"[^\n]", " ", match.group(0))
+        return match.group(0)
+
+    pattern = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
+    return pattern.sub(blank, text)
+
+
+def check_error_line_owner(root: Path) -> None:
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative in ERROR_LINE_OWNERS:
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for match in ERROR_LINE_LITERAL.finditer(code):
+            line = code.count("\n", 0, match.start()) + 1
+            fail(f"{relative}:{line}: error line spelled outside src/server/error_reply.h")
 
 
 def strip_comments_and_strings(text: str) -> str:
@@ -158,6 +187,7 @@ def main() -> int:
     check_provenance_notes(root)
     check_single_owners(root)
     check_duplicate_anonymous_helpers(root)
+    check_error_line_owner(root)
 
     if failures:
         print(f"source hygiene failures ({len(failures)}):", file=sys.stderr)

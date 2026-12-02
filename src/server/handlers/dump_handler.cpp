@@ -20,6 +20,7 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "server/error_reply.h"
 #include "server/handlers/info_handler.h"
 #include "server/replication/control.h"
 #include "server/snapshot_scheduler.h"
@@ -293,7 +294,8 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
   // second backs off.
   const auto admission = EvaluateWriteAdmission(CommandClass::kDumpLoad, WriteOrigin::kClient, ReadAdmissionState(ctx));
   if (!admission.admitted) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, admission.message));
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kReplicationRoleConflict,
+                                                  std::string(SplitClassedText(admission.message).text)));
   }
 
   // Deserialize into isolated stores first. A corrupt or semantically invalid

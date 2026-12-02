@@ -34,6 +34,7 @@
 #include "server/rate_limiter.h"
 #include "server/server_types.h"
 #include "utils/error.h"
+#include "utils/error_class.h"
 #include "utils/expected.h"
 #include "utils/network_utils.h"
 
@@ -456,15 +457,14 @@ class HttpServer {
    */
   static void SendJson(httplib::Response& res, int status_code, const nlohmann::json& body);
 
-  /**
-   * @brief Send error response
-   */
-  static void SendError(httplib::Response& res, int status_code, const std::string& message);
+  /// Send the error body {"error": message, "code": token of @p error_class} with @p status_code.
+  static void SendError(httplib::Response& res, int status_code, utils::ErrorClass error_class,
+                        std::string_view message);
 
   /// Send @p error with the HTTP status its error code maps to.
   static void SendFailure(httplib::Response& res, const utils::Error& error);
 
-  /// Send a write refusal: the headers it asks for and its status and message as the error body.
+  /// Send a write refusal: the headers it asks for, its status, and its message split at the class token.
   static void SendRefusal(httplib::Response& res, const WriteAdmission& refusal);
 
   /// Send the refusal for @p command when write admission denies it; true when the request was refused.

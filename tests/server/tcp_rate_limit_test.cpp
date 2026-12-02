@@ -58,7 +58,7 @@ TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
 
   EXPECT_EQ(SendTcpCommand(port, "VECSET admitted 1 0").rfind("OK", 0), 0U);
   const std::string refused = SendTcpCommand(port, "VECSET refused 0 1");
-  EXPECT_NE(refused.find("ERROR Rate limit exceeded"), std::string::npos) << refused;
+  EXPECT_NE(refused.find("ERROR RATELIMIT Rate limit exceeded"), std::string::npos) << refused;
 
   // The refused line is one failed VECSET, like any other rejected command.
   const auto& stats = server.GetStats();

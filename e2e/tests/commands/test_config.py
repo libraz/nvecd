@@ -23,7 +23,7 @@ class TestConfig:
 
     def test_config_help_unknown_path(self, nvecd):
         resp = nvecd.tcp_command("CONFIG HELP no.such.path")
-        assert_error(resp, "Configuration path not found: no.such.path")
+        assert_error(resp, "NOTFOUND", "Configuration path not found: no.such.path")
 
     def test_config_show(self, nvecd):
         resp = nvecd.tcp_command("CONFIG SHOW")

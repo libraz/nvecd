@@ -110,25 +110,35 @@ class TestRec:
         )
 
     def test_requires_a_context_and_top_k(self, nvecd):
-        assert_error(nvecd.tcp_command("REC"), "REC requires at least 2 arguments: <ctx> <top_k>")
         assert_error(
-            nvecd.tcp_command("REC only_ctx"), "REC requires at least 2 arguments: <ctx> <top_k>"
+            nvecd.tcp_command("REC"),
+            "SYNTAX",
+            "REC requires at least 2 arguments: <ctx> <top_k>",
+        )
+        assert_error(
+            nvecd.tcp_command("REC only_ctx"),
+            "SYNTAX",
+            "REC requires at least 2 arguments: <ctx> <top_k>",
         )
 
     def test_rejects_an_unknown_option(self, nvecd, ids):
         assert_error(
-            nvecd.tcp_command(f"REC {ids['user']} 5 bogus=1"), "Invalid REC option: bogus=1"
+            nvecd.tcp_command(f"REC {ids['user']} 5 bogus=1"),
+            "SYNTAX",
+            "Invalid REC option: bogus=1",
         )
 
     def test_rejects_a_bad_on_off_value(self, nvecd, ids):
         assert_error(
             nvecd.tcp_command(f"REC {ids['user']} 5 exclude_seen=yes"),
+            "ARG",
             "Invalid exclude_seen value: yes (must be on or off)",
         )
 
     def test_rejects_seeds_out_of_range(self, nvecd, ids):
         assert_error(
             nvecd.tcp_command(f"REC {ids['user']} 5 seeds=0"),
+            "ARG",
             "Invalid seeds value: 0 (must be between 1 and 10000)",
         )
 
@@ -143,10 +153,11 @@ class TestRec:
                     assert rec == nvecd.sim(ids["a"], 100, **options), options
 
         message = "Invalid fusion value: RRF (must be linear or rrf)"
-        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 fusion=RRF"), message)
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 fusion=RRF"), "ARG", message)
         status, payload = nvecd_http.rec(ids["user"], 5, fusion="RRF")
         assert status == 400, payload
         assert payload["error"] == message
+        assert payload["code"] == "ARG"
 
     def _cold_items(self, nvecd, new_item):
         """Two vectors near the seed a with no events, so their popularity is 0."""
@@ -184,9 +195,10 @@ class TestRec:
         assert empty.replace("\r\n", "\n") == "OK RESULTS 0\n# EXPLORE 0", empty
 
         message = "explore ratio 1.5 is out of range (0 to 1)"
-        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), message)
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), "ARG", message)
         assert_error(
             nvecd.tcp_command(f"REC {ids['user']} 5 explore=0.1"),
+            "ARG",
             "Invalid explore value: 0.1 (expected <ratio>:<max_popularity>)",
         )
 
@@ -234,7 +246,8 @@ class TestRec:
         assert [item for item, _ in tcp_explored] == [item for item, _ in explored]
 
         message = "explore ratio 1.5 is out of range (0 to 1)"
-        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), message)
+        assert_error(nvecd.tcp_command(f"REC {ids['user']} 5 explore=1.5:0"), "ARG", message)
         status, payload = nvecd_http.rec(ids["user"], 5, explore=(1.5, 0))
         assert status == 400, payload
         assert payload["error"] == message
+        assert payload["code"] == "ARG"

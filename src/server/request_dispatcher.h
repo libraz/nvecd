@@ -201,10 +201,10 @@ class RequestDispatcher {
    * names, exactly as a dispatched failure would be.
    *
    * @param request Request line as received
-   * @param message Error text sent in the ERROR reply
+   * @param error Refusal sent as the error line
    * @return ERROR response
    */
-  std::string Refuse(const std::string& request, const std::string& message);
+  std::string Refuse(const std::string& request, const utils::Error& error);
 
   /**
    * @brief Re-apply a single WAL record during crash recovery
@@ -279,7 +279,6 @@ class RequestDispatcher {
 
   // Format response helpers
   static std::string FormatOK(const std::string& msg);
-  static std::string FormatError(const std::string& msg);
   static std::string FormatSimResults(const std::vector<std::pair<std::string, float>>& results);
 
   HandlerContext& ctx_;

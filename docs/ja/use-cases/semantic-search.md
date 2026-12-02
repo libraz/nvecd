@@ -21,7 +21,7 @@ nvecd-cli -p 11017 SIMV 3 0.90 0.25 0.12 0.05 filter=lang=en
 ```
 
 ```text
-(error) Failed to parse float: filter=lang=en
+(error) ARG Failed to parse float: filter=lang=en
 ```
 
 クエリベクトルはアイテムではないので、同一性を理由に結果から外れるものはありません。ベクトルがクエリと一致する保存済み文書も、ほかの候補と同じように、順位の先頭に返ります。
@@ -39,7 +39,7 @@ nvecd-cli -p 11017 VECSET doc_billing  0.09 0.14 0.90 0.35
 ストアは最初に受理したベクトルで次元を確定し、それ以降の `VECSET` はその幅に一致していなければなりません。クエリベクトルも同じです。幅が違えば埋められるのではなく拒否されます。
 
 ```text
-(error) Query vector dimension mismatch: expected 4, got 3
+(error) ARG Query vector dimension mismatch: expected 4, got 3
 ```
 
 `vectors.default_dimension` は幅を強制するのではなく ANN 索引を事前に確保するための値です。`vectors.distance_metric` は `cosine`（既定値）、`dot`、`l2` から選び、エンコーダが学習した前提に一致させます。コサイン類似度で学習したモデルを素の内積で順位づけると、長さの異なる文書に対して体系的に誤った答えが返ります。
@@ -128,7 +128,7 @@ nvecd-cli -p 11017 SIMV 3 using=fusion 0.90 0.25 0.12 0.05
 ```
 
 ```text
-(error) Invalid SIMV option: using=fusion
+(error) SYNTAX Invalid SIMV option: using=fusion
 ```
 
 HTTP の `/simv` にも `mode` フィールドはありません。理由は構造的なものです。統合検索はアイテムのベクトル近傍と共起近傍を混ぜるもので、共起はアイテム識別子を鍵にしています。クエリベクトルには識別子がなく、したがって共起近傍もないので、混ぜる相手が存在しません。

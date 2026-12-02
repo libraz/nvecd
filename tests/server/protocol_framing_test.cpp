@@ -117,7 +117,7 @@ TEST(ProtocolFramingTest, IncrementalScannerFindsTheExploreFrameAtEverySplit) {
       }
     }
   }
-  cases.push_back({"REC reader 3 explore=nan:1", "ERROR Invalid explore value: nan:1\r\n", true});
+  cases.push_back({"REC reader 3 explore=nan:1", "ERROR ARG Invalid explore value: nan:1\r\n", true});
   cases.push_back({"REC nobody 3 explore=0.5:3", "OK RESULTS 0\r\n# EXPLORE 0\r\n", false});
 
   for (const auto& [command, reply, debug] : cases) {

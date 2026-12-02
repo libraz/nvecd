@@ -24,13 +24,13 @@ class TestEvent:
 
     def test_event_invalid_score(self, nvecd):
         resp = nvecd.tcp_command("EVENT ctx1 ADD item1 notanumber")
-        assert_error(resp, "Failed to parse integer: notanumber")
+        assert_error(resp, "ARG", "Failed to parse integer: notanumber")
 
     def test_event_missing_args(self, nvecd):
-        assert_error(nvecd.tcp_command("EVENT ctx1 ADD"), _ARITY)
+        assert_error(nvecd.tcp_command("EVENT ctx1 ADD"), "SYNTAX", _ARITY)
 
     def test_event_empty_context(self, nvecd):
-        assert_error(nvecd.tcp_command("EVENT"), _ARITY)
+        assert_error(nvecd.tcp_command("EVENT"), "SYNTAX", _ARITY)
 
 
 @pytest.fixture

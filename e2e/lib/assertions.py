@@ -8,9 +8,9 @@ _RESULT_LINE = re.compile(r"^(\S+) (-?\d+\.\d{4})$")
 _EXPLAIN_HEADER = re.compile(r"# EXPLAIN (\d+)")
 
 
-def assert_error(resp: str | None, message: str) -> None:
-    """Assert the reply is exactly ``ERROR <message>``."""
-    assert resp == f"ERROR {message}", resp
+def assert_error(resp: str | None, token: str, message: str) -> None:
+    """Assert the reply is exactly ``ERROR <token> <message>``."""
+    assert resp == f"ERROR {token} {message}", resp
 
 
 def assert_status(resp: str | None, status: str) -> None:

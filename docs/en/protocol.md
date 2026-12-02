@@ -44,7 +44,7 @@ A request is one line terminated by `\n` or `\r\n`. A command cannot span lines:
 
 A response is a sequence of CRLF-terminated lines with exactly one trailing CRLF. Handler bodies that build their text with bare `\n` are normalised before the bytes leave the socket, so a client may split on `\r\n` unconditionally.
 
-A request longer than `performance.max_query_length` (default 1 MiB) is answered with `ERROR Request too large`. An unterminated line is answered with `ERROR Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR Server busy`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
+A request longer than `performance.max_query_length` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
 
 Responses take five shapes:
 
@@ -54,7 +54,7 @@ Responses take five shapes:
 | Result set | `OK RESULTS <n>` followed by `<id> <score>` lines | `SIM`, `SIMV`, `REC`, `TOP` |
 | Block | `+OK` or `OK <VERB>`, body lines, then `END` | `INFO`, `CONFIG`, `DUMP INFO`, `DUMP STATUS`, `CACHE STATS`, `CTXGET` |
 | RESP bulk or array | `$<len>` then the value; `*<n>` then `$<len>`/value pairs | `GET`, `SHOW VARIABLES` |
-| Error | `ERROR <message>` | any failure |
+| Error | `ERROR <TOKEN> <text>` | any failure |
 
 Scores are rendered with exactly four decimal places (`0.9940`). The HTTP surface rounds to the same precision, so the two surfaces report the same number for the same query.
 
@@ -83,7 +83,7 @@ The password is every byte after the single space or tab that ends the `AUTH` ke
 +OK
 
 > AUTH wrong
-ERROR ERR invalid password
+ERROR NOPERM ERR invalid password
 ```
 
 On a server with no password configured, `AUTH` succeeds and says so:
@@ -147,14 +147,14 @@ Registers or replaces the vector for `<id>`. The dimension is taken from the num
 OK VECSET
 
 > VECSET item1 0.1 0.2 0.3
-ERROR Vector dimension mismatch: expected 4, got 3
+ERROR ARG Vector dimension mismatch: expected 4, got 3
 ```
 
 An ID that `ITEMDEL` deleted cannot be registered again:
 
 ```text
 > VECSET removed 0.1 0.2 0.3 0.4
-ERROR Item is deleted: removed
+ERROR GONE Item is deleted: removed
 ```
 
 The TCP form carries no metadata; use `METASET` for that.
@@ -172,7 +172,7 @@ Removes the vector and its ANN entry. The item's metadata stays: metadata belong
 OK VECDEL
 
 > VECDEL nope
-ERROR Vector not found: nope
+ERROR NOTFOUND Vector not found: nope
 ```
 
 ### `METASET`
@@ -188,7 +188,7 @@ Replaces the metadata map of `<id>`. The item needs no vector: an item known onl
 OK METASET
 
 > METASET removed category:books
-ERROR Item is deleted: removed
+ERROR GONE Item is deleted: removed
 ```
 
 Because metadata affects filtered results broadly, a successful `METASET` clears the whole query cache.
@@ -221,8 +221,8 @@ After the delete, each command treats the ID as follows:
 | Command | Result for a deleted ID |
 |---|---|
 | `EVENT` | `OK EVENT`; the event is dropped and counted in `deleted_item_events_dropped` |
-| `VECSET`, `METASET` | `ERROR Item is deleted: <id>` |
-| `VECDEL` | `ERROR Vector not found: <id>` |
+| `VECSET`, `METASET` | `ERROR GONE Item is deleted: <id>` |
+| `VECDEL` | `ERROR NOTFOUND Vector not found: <id>` |
 | `SIM <id>` | an empty result in events mode, `Query vector not found` in vectors and fusion mode |
 | `ITEMDEL` | `OK ITEMDEL`, no change |
 
@@ -317,21 +317,21 @@ item2 0.9947
 
 ```text
 > SIM item1 5 candidate_limit=100
-ERROR candidate_limit option is not supported
+ERROR SYNTAX candidate_limit option is not supported
 ```
 
 Any other unknown token is a syntax error:
 
 ```text
 > SIM item1 5 bogus=1
-ERROR Invalid SIM option: bogus=1
+ERROR SYNTAX Invalid SIM option: bogus=1
 ```
 
 An ID with no vector cannot seed a `using=vectors` search. Under `using=fusion` it fails the same way only when it also has no co-occurrence candidate that passes `filter=` and `exclude=`; otherwise fusion ranks those candidates alone:
 
 ```text
 > SIM nosuch 5
-ERROR Query vector not found: nosuch
+ERROR NOTFOUND Query vector not found: nosuch
 ```
 
 `using=events` never consults the vector store, so an ID with no co-occurrence neighbours, including one nvecd has never seen, answers `OK RESULTS 0` instead of an error. A deployment that has no vectors therefore adds `using=events` to every `SIM` and `REC`; the default `fusion` mode answers an ID without vectors only when it has co-occurrence candidates. The HTTP routes take the same choice as `mode` and answer `404` where TCP answers `Query vector not found`.
@@ -361,14 +361,14 @@ The query vector's dimension must match the store's:
 
 ```text
 > SIMV 3 1 2 3
-ERROR Query vector dimension mismatch: expected 4, got 3
+ERROR ARG Query vector dimension mismatch: expected 4, got 3
 ```
 
 `SIMV` has a single source and no score breakdown, so it refuses `explain=`:
 
 ```text
 > SIMV 3 explain=on 0.1 0.2 0.3 0.4
-ERROR explain option is not supported
+ERROR SYNTAX explain option is not supported
 ```
 
 ### `REC`
@@ -544,7 +544,7 @@ OK RESULTS 1
 item2 0.9940
 
 > SIM item1 5 using=vectors filter=bogus
-ERROR Invalid filter condition: 'bogus'
+ERROR SYNTAX Invalid filter condition: 'bogus'
 ```
 
 An item with no metadata is evaluated as an empty metadata map: it fails every condition except `!=` and `nin(...)`, which treat an absent field as different from every value. Unless the filter is made only of those two, it therefore narrows results to items that have been through `METASET` or the HTTP `/metaset` and `/vecset` routes.
@@ -713,7 +713,7 @@ END
 
 ```text
 > CONFIG VERIFY /etc/passwd
-ERROR Configuration file is not accessible
+ERROR NOPERM Configuration file is not accessible
 ```
 
 ### `DUMP`
@@ -726,7 +726,7 @@ DUMP INFO <filename>
 DUMP STATUS
 ```
 
-Every filename is resolved inside `snapshot.dir`; a path that escapes it is refused with `ERROR Invalid filepath: path traversal detected`. Only `DUMP SAVE` may omit its filename — it then writes `snapshot.default_filename`, which goes through the same validation. `LOAD`, `VERIFY` and `INFO` each reject an empty filepath with their own message.
+Every filename is resolved inside `snapshot.dir`; a path that escapes it is refused with `ERROR ARG Invalid filepath: path traversal detected`. Only `DUMP SAVE` may omit its filename — it then writes `snapshot.default_filename`, which goes through the same validation. `LOAD`, `VERIFY` and `INFO` each reject an empty filepath with their own message.
 
 `DUMP LOAD`, `DUMP VERIFY` and `DUMP INFO` wrap whatever went wrong underneath into one message naming the resolved path, so a missing file and a corrupt file are told apart by the reason rather than by the message shape.
 
@@ -806,7 +806,7 @@ Controls this node's role in a primary and replica set. [replication.md](./repli
 
 `<host>` is 1 to 255 printable ASCII bytes without spaces, `<port>` a decimal from 1 to 65535, and `<timeout_ms>` a decimal from 1 to 600000; these are checked before anything else. `DISCARD` and `FORCE` are case-insensitive. `STATUS` is a read command; the other three are admin commands.
 
-A node without `wal.enabled` and `wal.include_vectors` answers every subcommand with `ERROR replication is not enabled`. A second role change while one is running is refused with `ERROR role change in progress`. The other refusals are listed under [Error responses](#error-responses).
+A node without `wal.enabled` and `wal.include_vectors` answers every subcommand with `ERROR CONFLICT replication is not enabled`. A second role change while one is running is refused with `ERROR CONFLICT role change in progress`. The other refusals are listed under [Error responses](#error-responses).
 
 ### `CACHE`
 
@@ -908,10 +908,10 @@ $4
 true
 
 > SET vectors.default_dimension 8
-ERROR Variable 'vectors.default_dimension' is immutable (requires restart)
+ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
 
 > GET nosuch
-ERROR Unknown variable: nosuch
+ERROR ARG Unknown variable: nosuch
 ```
 
 Boolean values accept `true`/`false`, `on`/`off` and `yes`/`no` in lower, Capitalised or UPPER case, plus `1`/`0`, and are stored canonically as `true` or `false`.
@@ -939,9 +939,35 @@ The `performance.` prefix is also accepted as `perf.` on input, by `GET`, `SET` 
 
 ## Error responses
 
-Every failure is a single `ERROR <message>` line. A rejected command, including one refused by the rate limiter, still counts towards the `total_commands_processed` and `failed_commands` counters under the group its verb names, so the failure ratio an operator alerts on cannot exceed one. The framing rejections (`Request too large`, `Request too large (no newline detected)`) and `Server busy` are the exception: they happen before a command exists and are not counted.
+Every failure is a single `ERROR <TOKEN> <text>` line. The token names the class of the error; the text is for people and may change. A client branches on the token. A rejected command, including one refused by the rate limiter, still counts towards the `total_commands_processed` and `failed_commands` counters under the group its verb names, so the failure ratio an operator alerts on cannot exceed one. The framing rejections (`Request too large`, `Request too large (no newline detected)`) and `Worker pool is saturated` are the exception: they happen before a command exists and are not counted.
 
-| Message | Cause |
+The set of tokens is closed; each error carries exactly one of them.
+
+| Token | Meaning |
+|---|---|
+| `ARG` | a value is invalid |
+| `SYNTAX` | the request's shape is invalid: an unknown command, option or field, a wrong argument count or a missing required part, a duplicate, an option with no effect, an empty list element or bad quoting |
+| `NOTFOUND` | the named thing does not exist |
+| `GONE` | a write to a permanently deleted id |
+| `NOAUTH` | authentication required |
+| `WRONGPASS` | wrong password |
+| `NOPERM` | not permitted: a network ACL, or a path the server must not use |
+| `CONFLICT` | conflicts with the node's current replication role |
+| `SNAPSHOT_BUSY` | a snapshot operation is already running |
+| `CORRUPT` | the named file (snapshot, configuration) is unusable |
+| `TOOLARGE` | the request exceeds a size limit |
+| `RATELIMIT` | rate limited |
+| `LOADING` | a snapshot is loading |
+| `READONLY` | writes are refused for now: a replica, a role change or a lock-mode snapshot |
+| `PERSISTENCE` | persistence failed; writes are refused until restart |
+| `NOMEMORY` | memory limit reached |
+| `SERVER_BUSY` | connection or worker capacity exhausted |
+| `SHUTDOWN` | the server is shutting down |
+| `INTERNAL` | anything else |
+
+The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). The rows below are keyed by the message text. Where a row begins with `NOAUTH`, `LOADING`, `READONLY`, `NOMEMORY` or `CONFLICT`, that word is the token; every other row is sent behind the token whose meaning fits the cause.
+
+| Text | Cause |
 |---|---|
 | `Empty command` | line of only spaces or tabs (a completely empty line is skipped without a reply) |
 | `Command must be a single line` | embedded CR or LF |
@@ -949,7 +975,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Unknown command: <NAME>` | unrecognised first token |
 | `Request too large` | request exceeds `performance.max_query_length`, or the reactor's shared buffer budget is exhausted |
 | `Request too large (no newline detected)` | limit reached before any newline arrived |
-| `Server busy` | the worker pool could not accept the request |
+| `Worker pool is saturated` | the worker pool could not accept the request |
 | `Rate limit exceeded` | a TCP client address over the `api.rate_limiting` budget; Unix-socket connections are exempt |
 | `Internal server error` | the request raised an unexpected exception while it was processed |
 | `NOAUTH Authentication required` | write or admin command on an unauthenticated connection |
@@ -959,7 +985,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `READONLY Persistence failure; writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |
 | `READONLY Replica; writes go to the primary` | the same six writes on a replica; the server closes the connection after the reply, and the write can be resent to the primary |
 | `READONLY Role change in progress` | the same six writes, `DUMP SAVE` or `DUMP LOAD` while a `REPLICATION` command or a handover holds the role; nothing was applied, so it can be resent |
-| `DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica |
+| `CONFLICT DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica |
 | `NOMEMORY Memory limit reached; delete data or raise memory.limit_mb` | `EVENT ADD`, `EVENT SET`, `VECSET` or `METASET` while the resident set is at or above `memory.limit_mb`; deletions and reads are still served |
 | `AUTH requires 1 argument: <password>` | `AUTH` with nothing after the separator |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` arity |
@@ -1134,7 +1160,7 @@ version: 0.7.0
 ...
 
 $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"
-(error) Unknown command: BOGUS
+(error) SYNTAX Unknown command: BOGUS
 exit=1
 ```
 

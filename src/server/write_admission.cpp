@@ -70,7 +70,7 @@ WriteAdmission EvaluateWriteAdmission(CommandClass command, WriteOrigin origin, 
     return admission;
   }
   if (state.replica && command == CommandClass::kDumpLoad) {
-    Refuse(admission, kHttpConflict, "DUMP LOAD is not allowed on a replica");
+    Refuse(admission, kHttpConflict, "CONFLICT DUMP LOAD is not allowed on a replica");
     return admission;
   }
   if (state.lock_snapshot && write) {

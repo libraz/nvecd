@@ -447,7 +447,8 @@ TEST_F(HandoverE2ETest, ReplicaClosesHttpKeepAliveConnectionAfterReadOnlyRefusal
   const std::string refused = to_replica.Post("/vecset", R"({"id":"refused0","vector":[1.0,0.5,1.0]})");
   EXPECT_EQ(refused.rfind("HTTP/1.1 503", 0), 0U) << refused;
   EXPECT_NE(refused.find("\r\nRetry-After: 1\r\n"), std::string::npos) << refused;
-  EXPECT_NE(refused.find("READONLY Replica"), std::string::npos) << refused;
+  EXPECT_NE(refused.find("Replica; writes go to the primary"), std::string::npos) << refused;
+  EXPECT_NE(refused.find("\"READONLY\""), std::string::npos) << refused;
   EXPECT_TRUE(to_replica.ClosedWithin(kReplicationWaitDeadline))
       << "HTTP connection stayed open after READONLY Replica";
 }

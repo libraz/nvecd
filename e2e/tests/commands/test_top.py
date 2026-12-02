@@ -105,7 +105,11 @@ class TestTop:
         ],
     )
     def test_refuses_options_that_have_no_meaning_for_popularity(self, nvecd, option, message):
-        assert_error(nvecd.tcp_command(f"TOP 5 {option}"), message)
+        assert_error(nvecd.tcp_command(f"TOP 5 {option}"), "SYNTAX", message)
 
     def test_requires_top_k(self, nvecd):
-        assert_error(nvecd.tcp_command("TOP"), "TOP requires at least 1 argument: <top_k>")
+        assert_error(
+            nvecd.tcp_command("TOP"),
+            "SYNTAX",
+            "TOP requires at least 1 argument: <top_k>",
+        )

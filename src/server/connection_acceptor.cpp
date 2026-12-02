@@ -511,10 +511,13 @@ void ConnectionAcceptor::AcceptLoop() {
     // ACL check (skip for Unix domain sockets -- filesystem permissions apply)
     if (!IsUnixSocket()) {
       if (!utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
+        const auto denied =
+            utils::MakeError(utils::ErrorCode::kNetworkIPNotAllowed, "Access denied by network.allow_cidrs");
         nvecd::utils::StructuredLog rejection;
         rejection.Event("server_warning")
             .Field("type", "connection_rejected_acl")
-            .Field("client_ip", client_ip.empty() ? "<unknown>" : client_ip);
+            .Field("client_ip", client_ip.empty() ? "<unknown>" : client_ip)
+            .Field("error", denied.message());
         if (config_.parsed_allow_cidrs.empty()) {
           rejection.Field("reason", utils::kAclEmptyReason);
         }

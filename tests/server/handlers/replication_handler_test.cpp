@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "utils/error_class.h"
+
 namespace {
 
 using namespace nvecd;
@@ -173,6 +175,7 @@ TEST_F(ReplicationHandlerTest, NullControlAnswersNotEnabledOnEverySurface) {
   auto status = HandleReplicationStatus(ctx_);
   ASSERT_FALSE(status.has_value());
   EXPECT_EQ(status.error().message(), expected);
+  EXPECT_EQ(status.error().code(), utils::ErrorCode::kReplicationRoleConflict);
   auto follow = HandleReplicationFollow(ctx_, "db1", "7000", true);
   ASSERT_FALSE(follow.has_value());
   EXPECT_EQ(follow.error().message(), expected);
@@ -193,17 +196,20 @@ TEST_F(ReplicationHandlerTest, NullControlAnswersNotEnabledOnEverySurface) {
     SCOPED_TRACE(reply.body.dump());
     EXPECT_EQ(reply.status, 409);
     EXPECT_EQ(reply.body.value("error", ""), expected);
+    EXPECT_EQ(reply.body.value("code", ""), "CONFLICT");
   }
 }
 
 TEST_F(ReplicationHandlerTest, ArgumentsAreCheckedBeforeTheEnabledCheck) {
   Install(nullptr);
   EXPECT_EQ(HandleReplicationFollow(ctx_, "db1", "0", false).error().message(), "invalid port");
+  EXPECT_EQ(HandleReplicationFollow(ctx_, "db1", "0", false).error().code(), utils::ErrorCode::kCommandInvalidArgument);
   EXPECT_EQ(HandleReplicationHandover(ctx_, "", "7000", "1000").error().message(), "invalid host");
   EXPECT_EQ(HandleReplicationHandover(ctx_, "db1", "7000", "0").error().message(), "invalid timeout_ms");
   const auto reply = HandleReplicationFollowHttp(ctx_, R"({"host":"db1","port":0})");
   EXPECT_EQ(reply.status, 400);
   EXPECT_EQ(reply.body.value("error", ""), "invalid port");
+  EXPECT_EQ(reply.body.value("code", ""), "ARG");
 }
 
 TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
@@ -224,9 +230,24 @@ TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
       {ControlError::kRejected, "lagging", "handover rejected: lagging; still primary", 409},
       {ControlError::kUnresolved, "", "handover unresolved; this node is now a replica", 504},
   };
+  // Class of each refusal: a caller mistake, a state conflict, or a failure of the peer or the link.
+  const auto expected_code = [](ControlError error) {
+    switch (error) {
+      case ControlError::kSelf:
+        return utils::ErrorCode::kInvalidArgument;
+      case ControlError::kCannotConnect:
+      case ControlError::kTimeout:
+      case ControlError::kUnresolved:
+        return utils::ErrorCode::kInternalError;
+      default:
+        return utils::ErrorCode::kReplicationRoleConflict;
+    }
+  };
   Install(&control_);
   for (const auto& test_case : cases) {
     SCOPED_TRACE(test_case.message);
+    const utils::ErrorCode code = expected_code(test_case.error);
+    const std::string token = utils::ErrorClassToken(utils::ClassifyErrorCode(code));
     control_.result = Failure(test_case.error, test_case.detail);
     EXPECT_EQ(ControlErrorMessage(control_.result), test_case.message);
     EXPECT_EQ(ControlErrorHttpStatus(test_case.error), test_case.http_status);
@@ -234,12 +255,15 @@ TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
     auto follow = HandleReplicationFollow(ctx_, "db1", "7000", false);
     ASSERT_FALSE(follow.has_value());
     EXPECT_EQ(follow.error().message(), test_case.message);
+    EXPECT_EQ(follow.error().code(), code);
     auto promote = HandleReplicationPromote(ctx_, true);
     ASSERT_FALSE(promote.has_value());
     EXPECT_EQ(promote.error().message(), test_case.message);
+    EXPECT_EQ(promote.error().code(), code);
     auto handover = HandleReplicationHandover(ctx_, "db1", "7000", "1000");
     ASSERT_FALSE(handover.has_value());
     EXPECT_EQ(handover.error().message(), test_case.message);
+    EXPECT_EQ(handover.error().code(), code);
 
     const ReplicationHttpReply replies[] = {
         HandleReplicationFollowHttp(ctx_, R"({"host":"db1","port":7000})"),
@@ -249,6 +273,7 @@ TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
     for (const auto& reply : replies) {
       EXPECT_EQ(reply.status, test_case.http_status);
       EXPECT_EQ(reply.body.value("error", ""), test_case.message);
+      EXPECT_EQ(reply.body.value("code", ""), token);
     }
   }
 }
@@ -432,6 +457,7 @@ TEST_F(ReplicationHandlerTest, HttpBodyErrorsAreBadRequests) {
     }
     EXPECT_EQ(reply.status, 400);
     EXPECT_EQ(reply.body.value("error", ""), test_case.message);
+    EXPECT_EQ(reply.body.value("code", ""), "ARG");
   }
   EXPECT_TRUE(control_.calls.empty());
 

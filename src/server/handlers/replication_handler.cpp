@@ -70,16 +70,36 @@ ControlResult NotEnabled() {
   return result;
 }
 
-utils::Error ControlFailure(const ControlResult& result) {
-  return utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, ControlErrorMessage(result));
+/// Error code of a failed control call: a bad target is ARG, a refusal is CONFLICT, an unreachable peer INTERNAL.
+utils::ErrorCode ControlFailureCode(ControlError error) {
+  switch (error) {
+    case ControlError::kSelf:
+      return utils::ErrorCode::kInvalidArgument;
+    case ControlError::kNotEnabled:
+    case ControlError::kBusy:
+    case ControlError::kInvalidState:
+    case ControlError::kRefused:
+    case ControlError::kRejected:
+      return utils::ErrorCode::kReplicationRoleConflict;
+    case ControlError::kCannotConnect:
+    case ControlError::kTimeout:
+    case ControlError::kUnresolved:
+    case ControlError::kNone:
+      break;
+  }
+  return utils::ErrorCode::kInternalError;
 }
 
-ReplicationHttpReply HttpError(int status, const std::string& message) {
-  return {status, json{{"error", message}}};
+utils::Error ControlFailure(const ControlResult& result) {
+  return utils::MakeError(ControlFailureCode(result.error), ControlErrorMessage(result));
+}
+
+ReplicationHttpReply HttpError(int status, utils::ErrorCode code, const std::string& message) {
+  return {status, json{{"error", message}, {"code", utils::ErrorClassToken(utils::ClassifyErrorCode(code))}}};
 }
 
 ReplicationHttpReply HttpBadRequest(const utils::Error& error) {
-  return HttpError(kHttpBadRequest, error.message());
+  return HttpError(kHttpBadRequest, error.code(), error.message());
 }
 
 json OkResponse() {
@@ -89,7 +109,7 @@ json OkResponse() {
 }
 
 ReplicationHttpReply HttpControlError(const ControlResult& result) {
-  return HttpError(ControlErrorHttpStatus(result.error), ControlErrorMessage(result));
+  return HttpError(ControlErrorHttpStatus(result.error), ControlFailureCode(result.error), ControlErrorMessage(result));
 }
 
 /// Read a required integer field of an HTTP body through @p check.

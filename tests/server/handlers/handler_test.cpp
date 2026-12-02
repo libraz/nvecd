@@ -879,7 +879,7 @@ TEST_F(HandlerTest, DumpLoad_JudgesAdmissionAgainUnderTheLoadSession) {
     std::atomic<bool>* flag;
     const char* message;
   };
-  for (const Case& refusal : {Case{&ctx_->role_change, "READONLY Role change in progress"},
+  for (const Case& refusal : {Case{&ctx_->role_change, "Role change in progress"},
                               Case{&ctx_->replica_role, "DUMP LOAD is not allowed on a replica"}}) {
     refusal.flag->store(true);
     auto result = HandleDumpLoad(*ctx_, dump_path);

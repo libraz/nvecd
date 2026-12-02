@@ -42,7 +42,7 @@ class TestSim:
     @pytest.mark.parametrize("mode", ["vectors", "fusion"])
     def test_sim_unknown_id_is_an_error(self, nvecd, mode):
         resp = nvecd.sim("nonexistent_item_xyz", 10, mode=mode)
-        assert_error(resp, "Query vector not found: nonexistent_item_xyz")
+        assert_error(resp, "NOTFOUND", "Query vector not found: nonexistent_item_xyz")
 
     def test_sim_exclude_drops_named_ids(self, nvecd):
         assert result_ids(nvecd.sim("sim_a", 10, mode="events", exclude=["sim_b"])) == ["sim_c"]
@@ -63,12 +63,15 @@ class TestSim:
     def test_sim_rejects_a_bad_explain_value(self, nvecd):
         assert_error(
             nvecd.tcp_command("SIM sim_a 10 explain=1"),
+            "ARG",
             "Invalid explain value: 1 (must be on or off)",
         )
 
     def test_simv_still_refuses_explain(self, nvecd):
         assert_error(
-            nvecd.tcp_command("SIMV 10 explain=on 1 0 0"), "explain option is not supported"
+            nvecd.tcp_command("SIMV 10 explain=on 1 0 0"),
+            "SYNTAX",
+            "explain option is not supported",
         )
 
     def test_sim_diversify_caps_each_value(self, nvecd, new_item):
@@ -102,14 +105,18 @@ class TestSim:
             ),
             ("fusion", "RRF", "Invalid fusion value: RRF (must be linear or rrf)"),
         ):
-            assert_error(nvecd.tcp_command(f"SIM sim_a 10 {field}={value}"), message)
+            assert_error(nvecd.tcp_command(f"SIM sim_a 10 {field}={value}"), "ARG", message)
             status, payload = nvecd_http.sim("sim_a", 10, **{field: value})
             assert status == 400, payload
             assert payload["error"] == message
+            assert payload["code"] == "ARG"
         assert_error(
             nvecd.tcp_command("SIMV 10 events_norm=popularity 1 0 0"),
+            "SYNTAX",
             "Invalid SIMV option: events_norm=popularity",
         )
         assert_error(
-            nvecd.tcp_command("SIM sim_a 10 explore=0.1:5"), "Invalid SIM option: explore=0.1:5"
+            nvecd.tcp_command("SIM sim_a 10 explore=0.1:5"),
+            "SYNTAX",
+            "Invalid SIM option: explore=0.1:5",
         )

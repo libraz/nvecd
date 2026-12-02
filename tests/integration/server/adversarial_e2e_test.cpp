@@ -56,7 +56,7 @@ TEST_F(AdversarialE2ETest, BinaryDataInCommand) {
 
   auto resp = client.SendCommand(cmd);
   // An embedded NUL byte is rejected rather than truncating the command.
-  EXPECT_EQ(resp, "ERROR Command must not contain embedded NUL bytes\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX Command must not contain embedded NUL bytes\r\n");
 
   // Use a fresh connection to verify server is still functional, since the
   // null byte may have corrupted the stream state on the original connection.
@@ -80,7 +80,7 @@ TEST_F(AdversarialE2ETest, VeryLargePayload) {
 
   auto resp = client.SendCommand(cmd);
   // Rejected by the store's hard dimension ceiling before any dimension comparison.
-  EXPECT_EQ(resp, "ERROR Vector dimension exceeds maximum of 4096\r\n");
+  EXPECT_EQ(resp, "ERROR ARG Vector dimension exceeds maximum of 4096\r\n");
 
   // Verify server health
   auto health = client.SendCommand("INFO");
@@ -196,10 +196,10 @@ TEST_F(AdversarialE2ETest, EmptyAndWhitespaceOnlyCommands) {
 
   // Send whitespace-only commands
   resp = client.SendCommand("   ");
-  EXPECT_EQ(resp, "ERROR Empty command\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX Empty command\r\n");
 
   resp = client.SendCommand("\t");
-  EXPECT_EQ(resp, "ERROR Empty command\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX Empty command\r\n");
 
   // Server must remain functional
   auto health = client.SendCommand("INFO");
@@ -222,11 +222,11 @@ TEST_F(AdversarialE2ETest, SpecialCharactersInIds) {
 
   // ID with equals sign
   resp = client.SendCommand("VECSET item=1 1.0 0.0 0.0");
-  EXPECT_EQ(resp, "ERROR Vector dimension mismatch: expected 4, got 3\r\n");
+  EXPECT_EQ(resp, "ERROR ARG Vector dimension mismatch: expected 4, got 3\r\n");
 
   // ID with backslash
   resp = client.SendCommand("VECSET item\\1 1.0 0.0 0.0");
-  EXPECT_EQ(resp, "ERROR Vector dimension mismatch: expected 4, got 3\r\n");
+  EXPECT_EQ(resp, "ERROR ARG Vector dimension mismatch: expected 4, got 3\r\n");
 
   // Verify server health
   auto health = client.SendCommand("INFO");
@@ -258,11 +258,11 @@ TEST_F(AdversarialE2ETest, ZeroDimensionVector) {
 
   // VECSET with no float values at all
   auto resp = client.SendCommand("VECSET item_empty");
-  EXPECT_EQ(resp, "ERROR VECSET requires at least 2 arguments: <id> <floats>\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX VECSET requires at least 2 arguments: <id> <floats>\r\n");
 
   // VECSET with ID only, trailing space
   resp = client.SendCommand("VECSET item_empty2 ");
-  EXPECT_EQ(resp, "ERROR VECSET requires at least 2 arguments: <id> <floats>\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX VECSET requires at least 2 arguments: <id> <floats>\r\n");
 
   // Server must remain functional
   auto health = client.SendCommand("INFO");
@@ -279,7 +279,7 @@ TEST_F(AdversarialE2ETest, ExtremelyLargeTopK) {
 
   auto resp = client.SendCommand("SIM item1 999999999 using=vectors");
   // A top_k above similarity.max_top_k (100) is rejected, not capped.
-  EXPECT_EQ(resp, "ERROR top_k 999999999 exceeds maximum allowed: 100\r\n");
+  EXPECT_EQ(resp, "ERROR ARG top_k 999999999 exceeds maximum allowed: 100\r\n");
 
   // Server must remain functional
   auto health = client.SendCommand("INFO");

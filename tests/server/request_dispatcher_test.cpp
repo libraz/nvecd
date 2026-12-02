@@ -373,9 +373,9 @@ TEST_F(RequestDispatcherTest, ReplicationCommandsReportNotEnabledWithoutAControl
                               "REPLICATION HANDOVER db1 7000 1000\r\n"}) {
     SCOPED_TRACE(request);
     const std::string reply = Dispatch(request);
-    EXPECT_EQ(reply.rfind("ERROR replication is not enabled", 0), 0U) << reply;
+    EXPECT_EQ(reply.rfind("ERROR CONFLICT replication is not enabled", 0), 0U) << reply;
   }
-  EXPECT_EQ(Dispatch("REPLICATION FOLLOW db1 0\r\n").rfind("ERROR invalid port", 0), 0U);
+  EXPECT_EQ(Dispatch("REPLICATION FOLLOW db1 0\r\n").rfind("ERROR ARG invalid port", 0), 0U);
 }
 
 TEST_F(RequestDispatcherTest, ReadsAndWritesAreRejectedWhileSnapshotLoadIsInProgress) {
@@ -527,7 +527,8 @@ TEST_F(RequestDispatcherTest, MalformedRequestIsAccountedUnderTheGroupItsVerbNam
 }
 
 TEST_F(RequestDispatcherTest, RefusedRequestIsOneFailedCommandOfItsGroup) {
-  EXPECT_EQ(dispatcher_->Refuse("VECSET item 1 0\r\n", "Rate limit exceeded"), "ERROR Rate limit exceeded\r\n");
+  const auto refusal = nvecd::utils::MakeError(nvecd::utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded");
+  EXPECT_EQ(dispatcher_->Refuse("VECSET item 1 0\r\n", refusal), "ERROR RATELIMIT Rate limit exceeded\r\n");
   EXPECT_EQ(stats_.total_commands.load(), 1U);
   EXPECT_EQ(stats_.failed_commands.load(), 1U);
   EXPECT_EQ(stats_.calls_by_group[GroupIndex(CommandGroup::kVecset)].load(), 1U);
@@ -1145,7 +1146,7 @@ TEST_F(RequestDispatcherTest, DurabilityLatchNamesItsOwnCause) {
 // ============================================================================
 
 TEST_F(RequestDispatcherTest, NegativeTimestampIsRejectedBeforeTheStore) {
-  EXPECT_NE(Dispatch("EVENT ctx ADD item 10 timestamp=-1\r\n").find("ERROR Invalid timestamp value: -1"),
+  EXPECT_NE(Dispatch("EVENT ctx ADD item 10 timestamp=-1\r\n").find("ERROR ARG Invalid timestamp value: -1"),
             std::string::npos);
   EXPECT_TRUE(event_store_->GetStates("ctx").empty());
 }
@@ -1387,9 +1388,9 @@ TEST_F(RequestDispatcherTest, SchemaInvalidConfigVerifyIsOneErrorLineAndInfoStay
   const std::string info = NormalizeResponse(Dispatch("INFO\r\n"));
   std::filesystem::remove_all(dir);
 
-  EXPECT_EQ(verify.rfind("ERROR Configuration validation failed: ", 0), 0U) << verify;
+  EXPECT_EQ(verify.rfind("ERROR CORRUPT Configuration validation failed: ", 0), 0U) << verify;
   EXPECT_EQ(verify.find("\r\n"), verify.size() - 2) << verify;
-  EXPECT_EQ(verify.find("Configuration validation failed", 7), std::string::npos) << verify;
+  EXPECT_EQ(verify.find("Configuration validation failed", 15), std::string::npos) << verify;
   EXPECT_EQ(info.rfind("OK INFO\r\n", 0), 0U) << info;
 }
 
@@ -1488,9 +1489,9 @@ TEST_F(RequestDispatcherTest, WritesToADeletedItemAreRefused) {
   ASSERT_EQ(Dispatch("ITEMDEL item\r\n"), "OK ITEMDEL\r\n");
   const auto before = event_store_->GetStatistics();
 
-  EXPECT_EQ(Dispatch("VECSET item 1 0\r\n"), "ERROR Item is deleted: item\r\n");
-  EXPECT_EQ(Dispatch("METASET item state:active\r\n"), "ERROR Item is deleted: item\r\n");
-  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "ERROR Vector not found: item\r\n");
+  EXPECT_EQ(Dispatch("VECSET item 1 0\r\n"), "ERROR GONE Item is deleted: item\r\n");
+  EXPECT_EQ(Dispatch("METASET item state:active\r\n"), "ERROR GONE Item is deleted: item\r\n");
+  EXPECT_EQ(Dispatch("VECDEL item\r\n"), "ERROR NOTFOUND Vector not found: item\r\n");
   EXPECT_EQ(Dispatch("EVENT c ADD item 10\r\n"), "OK EVENT\r\n");
   EXPECT_EQ(Dispatch("EVENT c SET item 20\r\n"), "OK EVENT\r\n");
   EXPECT_EQ(Dispatch("EVENT c DEL item\r\n"), "OK EVENT\r\n");
@@ -1666,8 +1667,8 @@ TEST_F(RequestDispatcherTest, CtxdelOfUnknownContextWritesNoWalRecord) {
 }
 
 TEST_F(RequestDispatcherTest, CtxdelRejectsMalformedRequests) {
-  EXPECT_EQ(Dispatch("CTXDEL\r\n"), "ERROR CTXDEL requires 1 argument: <ctx>\r\n");
-  EXPECT_EQ(Dispatch("CTXDEL a b\r\n"), "ERROR CTXDEL requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXDEL\r\n"), "ERROR SYNTAX CTXDEL requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXDEL a b\r\n"), "ERROR SYNTAX CTXDEL requires 1 argument: <ctx>\r\n");
 }
 
 TEST_F(RequestDispatcherTest, ReplayedCtxdelRemovesTheContextAndToleratesAMissingOne) {
@@ -1712,9 +1713,9 @@ TEST_F(RequestDispatcherTest, CtxgetOfUnknownContextIsAnEmptyBlock) {
 }
 
 TEST_F(RequestDispatcherTest, CtxgetRejectsMalformedRequests) {
-  EXPECT_EQ(Dispatch("CTXGET\r\n"), "ERROR CTXGET requires 1 argument: <ctx>\r\n");
-  EXPECT_EQ(Dispatch("CTXGET a b\r\n"), "ERROR CTXGET requires 1 argument: <ctx>\r\n");
-  EXPECT_EQ(Dispatch("CTXGET a\x01\r\n"), "ERROR " + ValidateContextId("a\x01").error().message() + "\r\n");
+  EXPECT_EQ(Dispatch("CTXGET\r\n"), "ERROR SYNTAX CTXGET requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXGET a b\r\n"), "ERROR SYNTAX CTXGET requires 1 argument: <ctx>\r\n");
+  EXPECT_EQ(Dispatch("CTXGET a\x01\r\n"), "ERROR ARG " + ValidateContextId("a\x01").error().message() + "\r\n");
 }
 
 TEST_F(RequestDispatcherTest, CtxgetDoesNotChangeWriteRecency) {

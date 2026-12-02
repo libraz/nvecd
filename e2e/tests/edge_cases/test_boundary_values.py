@@ -87,13 +87,18 @@ class TestExcludeAndBatchLimits:
 
     def test_exclude_rejects_more_than_ten_thousand_ids(self, nvecd):
         ids = "|".join(f"excl_{n}" for n in range(10001))
-        assert_error(nvecd.tcp_command(f"TOP 5 exclude={ids}"), "exclude accepts at most 10000 IDs, got 10001")
+        assert_error(
+            nvecd.tcp_command(f"TOP 5 exclude={ids}"),
+            "ARG",
+            "exclude accepts at most 10000 IDs, got 10001",
+        )
 
     def test_exclude_cap_applies_over_http(self, nvecd_http):
         ids = [f"excl_{n}" for n in range(10001)]
         status, payload = nvecd_http.post("/top", {"top_k": 5, "exclude": ids})
         assert status == 400, payload
         assert payload["error"] == "exclude accepts at most 10000 IDs, got 10001"
+        assert payload["code"] == "ARG"
 
     def test_empty_events_batch_is_accepted(self, nvecd_http):
         status, payload = nvecd_http.post("/events", {"events": []})

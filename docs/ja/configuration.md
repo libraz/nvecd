@@ -223,7 +223,7 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 | `max_clients` | int | 10000 | 追跡するクライアントの最大数（メモリ管理用） (10-100000) |
 <!-- END GENERATED: options api.rate_limiting -->
 
-3 つの数値キーが正であるかどうかは `enable` が true のときにだけ検査されます。レート制限はクライアントアドレスを鍵にするため、Unix ソケットの接続には適用されません。上限を超えた HTTP リクエストには `429` を、TCP リクエストには接続を開いたまま `ERROR Rate limit exceeded` を返します。
+3 つの数値キーが正であるかどうかは `enable` が true のときにだけ検査されます。レート制限はクライアントアドレスを鍵にするため、Unix ソケットの接続には適用されません。上限を超えた HTTP リクエストには `429` を、TCP リクエストには接続を開いたまま `ERROR RATELIMIT Rate limit exceeded` を返します。
 
 ## `network`
 

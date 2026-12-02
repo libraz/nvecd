@@ -82,7 +82,7 @@ TEST_F(EdgeCaseE2ETest, SpecialCharIds) {
 TEST_F(EdgeCaseE2ETest, NaNVectorValues) {
   TcpClient client("127.0.0.1", port_);
 
-  EXPECT_EQ(client.SendCommand("VECSET item_nan NaN 0.0 0.0"), "ERROR Invalid float: NaN\r\n");
+  EXPECT_EQ(client.SendCommand("VECSET item_nan NaN 0.0 0.0"), "ERROR ARG Invalid float: NaN\r\n");
   EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "vector_count"), "0");
 }
 
@@ -93,7 +93,7 @@ TEST_F(EdgeCaseE2ETest, NaNVectorValues) {
 TEST_F(EdgeCaseE2ETest, InfVectorValues) {
   TcpClient client("127.0.0.1", port_);
 
-  EXPECT_EQ(client.SendCommand("VECSET item_inf Inf 0.0 0.0"), "ERROR Invalid float: Inf\r\n");
+  EXPECT_EQ(client.SendCommand("VECSET item_inf Inf 0.0 0.0"), "ERROR ARG Invalid float: Inf\r\n");
   EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "vector_count"), "0");
 }
 
@@ -104,7 +104,7 @@ TEST_F(EdgeCaseE2ETest, InfVectorValues) {
 TEST_F(EdgeCaseE2ETest, NegativeScores) {
   TcpClient client("127.0.0.1", port_);
 
-  EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 -100"), "ERROR Score must be in range [0, 100], got -100\r\n");
+  EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 -100"), "ERROR ARG Score must be in range [0, 100], got -100\r\n");
   EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "event_count"), "0");
 }
 
@@ -169,7 +169,7 @@ TEST_F(EdgeCaseE2ETest, EmptyCommand) {
 
   // A bare "\r\n" is consumed silently, so send a whitespace-only command instead.
   auto resp = client.SendCommand(" ");
-  EXPECT_EQ(resp, "ERROR Empty command\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX Empty command\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +180,7 @@ TEST_F(EdgeCaseE2ETest, PartialCommand) {
   TcpClient client("127.0.0.1", port_);
 
   auto resp = client.SendCommand("EVENT ctx1");
-  EXPECT_EQ(resp, "ERROR EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]\r\n");
+  EXPECT_EQ(resp, "ERROR SYNTAX EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]\r\n");
 }
 
 // ---------------------------------------------------------------------------

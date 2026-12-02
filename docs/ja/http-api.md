@@ -89,7 +89,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 `Basic` ではユーザー名は無視され、パスワードだけが比較されます。これはパスワードのみを検証する TCP の `AUTH` に合わせたものです。どちらの比較も定数時間です。資格情報がない、または誤っている場合は次を返します。
 
 ```json
-{"error":"Authentication required"}
+{"code":"NOAUTH","error":"Authentication required"}
 ```
 
 ステータスは `401` です。この検査はハンドラが状態を読む前、応答本文を組み立てる前に走ります。
@@ -119,13 +119,41 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 ルートが受け取らないボディのフィールドは無視されず、`400` で拒否されます。メッセージは `Unknown field: <name>` で、検索ルートでは未知のオプションに対して TCP が返すのと同じ `Invalid SIM option: <name>`、`Invalid SIMV option: <name>`、`Invalid REC option: <name>`、`Invalid TOP option: <name>` です。例外は `POST /cache/clear` で、`scope` 以外のフィールドはすべて無視します。
 
-エラー本文はすべて 1 フィールドのオブジェクトです。
+エラー本文はすべて、`error` と `code` の 2 つのフィールドを持つオブジェクトです。
 
 ```json
-{"error":"Vector not found: zz"}
+{"code":"NOTFOUND","error":"Vector not found: zz"}
 ```
 
-例外は `POST /dump/verify` と `GET /health/ready` です。検証に失敗した場合は `error` だけでなく完全な本文を返し、準備のできていないプローブは準備状態のオブジェクトを付けて `503` を返します（後述）。
+`error` は人が読むためのテキストで、トークンを繰り返すことはありません。`code` は下記のトークンのいずれかで、クライアントはテキストではなくこちらで分岐します。例外は `POST /dump/verify` と `GET /health/ready` です。検証に失敗した場合は完全な本文を返し、そこにも `code` が含まれます。準備のできていないプローブは準備状態のオブジェクトを付けて `503` を返します（後述）。
+
+### エラーコード
+
+トークンの集合は閉じています。TCP では同じトークンが `ERROR <TOKEN> <text>` の行の先頭に付きます（[エラー応答](./protocol.md#エラー応答)を参照）。
+
+| `code` | ステータス | 意味 |
+|---|---|---|
+| `ARG` | `400` | 値が不正 |
+| `SYNTAX` | `400` | リクエストの形が不正。未知のコマンド・オプション・フィールド、引数の数の誤りや必須部分の欠落、重複、効果のないオプション、空のリスト要素、引用符の誤りなど |
+| `NOTFOUND` | `404` | 指定したものが存在しない |
+| `GONE` | `410` | 恒久的に削除された ID への書き込み |
+| `NOAUTH` | `401` | 認証が必要 |
+| `WRONGPASS` | `401` | パスワードが違う |
+| `NOPERM` | `403` | 許可されていない。ネットワーク ACL、またはサーバーが使ってはならないパス |
+| `CONFLICT` | `409` | ノードの現在のレプリケーションの役割と衝突する |
+| `SNAPSHOT_BUSY` | `409` | スナップショットの操作がすでに実行中 |
+| `CORRUPT` | `422` | 指定したファイル（スナップショット、設定）が使えない |
+| `TOOLARGE` | `413` | リクエストがサイズの上限を超えた |
+| `RATELIMIT` | `429` | レート制限に達した |
+| `LOADING` | `503` | スナップショットを読み込み中 |
+| `READONLY` | `503` | 書き込みを一時的に拒否している。レプリカ、役割の変更中、lock モードのスナップショット |
+| `PERSISTENCE` | `503` | 永続化に失敗した。再起動まで書き込みを拒否する |
+| `NOMEMORY` | `507` | メモリ上限に達した |
+| `SERVER_BUSY` | `503` | 接続数またはワーカーの余力が尽きた |
+| `SHUTDOWN` | `503` | サーバーがシャットダウン中 |
+| `INTERNAL` | `500` | それ以外 |
+
+未知のルートは `NOTFOUND`、不正な形式のリクエストや未対応のメソッドは `SYNTAX`、ハンドラ内で例外が発生した場合は `INTERNAL` です。
 
 ## 書き込みルート
 
@@ -162,12 +190,12 @@ curl -X POST http://127.0.0.1:8080/vecset \
 1 回の要求で複数のイベントを送ります。`events` の各要素は `POST /event` のフィールドを取ります。ボディはそれ以外のトップレベルのフィールドを取りません。
 
 ```json
-{"accepted":2,"rejected":1,"results":[{"status":"ok"},{"error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
+{"accepted":2,"rejected":1,"results":[{"status":"ok"},{"code":"ARG","error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
 ```
 
 外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing required field: events`、`Field 'events' must be an array`、`events accepts at most 1000 items, got <n>` のいずれかです。空の配列は有効なバッチです。`200` が返り、`accepted` と `rejected` は 0、`results` は空になります。送り手が「送るものがなければ送らない」という分岐を持つ必要はありません。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
 
-この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
+この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>","code":"<TOKEN>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリに `READONLY` のメッセージとトークンが入ります。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
 
 レート制限はこの要求を 1 回と数えます。統計は各要素を 1 回の `EVENT` と数えるので、`commandstats` の `event` はバッチの要素数だけ増えます。全体として拒否された要求は、認証情報のないものも含めて、失敗した `EVENT` 1 回と数えます。
 
@@ -574,7 +602,7 @@ curl 'http://127.0.0.1:8080/context?ctx=user_alice'
 `entries_removed` は消去前に取得したエントリ数です。`all` 以外のスコープは `400` になります。
 
 ```json
-{"error":"Invalid scope. Only 'all' is supported currently."}
+{"code":"ARG","error":"Invalid scope. Only 'all' is supported currently."}
 ```
 
 JSON オブジェクトでないボディも `400` です。
@@ -640,6 +668,7 @@ JSON オブジェクトでないボディも `400` です。
 ```json
 {
   "status": "error",
+  "code": "NOTFOUND",
   "filepath": "nope.nvec",
   "valid": false,
   "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/nope.nvec: ..."
@@ -697,7 +726,7 @@ JSON オブジェクトでないボディも `400` です。
 `POST /debug/on` と `POST /debug/off` はルート一覧をコマンド集合に一致させるために登録されており、どちらも次のように拒否します。
 
 ```json
-{"error":"HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection"}
+{"code":"GONE","error":"HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection"}
 ```
 
 ステータスは `410` です。デバッグモードはひとつの接続の性質であり、リクエスト単位で完結する HTTP の呼び出しにはそれに相当するものがありません。

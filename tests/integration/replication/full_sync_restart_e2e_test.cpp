@@ -247,7 +247,7 @@ class FullSyncRestartE2ETest : public ReplicationFixture {
       case AfterRestart::kPrevious:
         EXPECT_EQ(history, previous_history);
         EXPECT_TRUE(Holds(replica, *previous_content, "previous"));
-        EXPECT_EQ(Send(replica, "SIM image0 5 using=vectors"), "ERROR Query vector not found: image0\r\n");
+        EXPECT_EQ(Send(replica, "SIM image0 5 using=vectors"), "ERROR NOTFOUND Query vector not found: image0\r\n");
         break;
       case AfterRestart::kSyncPending:
         EXPECT_EQ(history, previous_history);
@@ -260,7 +260,8 @@ class FullSyncRestartE2ETest : public ReplicationFixture {
       case AfterRestart::kInstalled:
         EXPECT_EQ(history, primary_history);
         EXPECT_TRUE(Holds(replica, *image_content, "image"));
-        EXPECT_EQ(Send(replica, "SIM previous0 5 using=vectors"), "ERROR Query vector not found: previous0\r\n");
+        EXPECT_EQ(Send(replica, "SIM previous0 5 using=vectors"),
+                  "ERROR NOTFOUND Query vector not found: previous0\r\n");
         break;
     }
 

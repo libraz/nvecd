@@ -92,9 +92,10 @@ class TestCtxget:
         assert tcp_states(nvecd.ctxget(scene["ctx"])) == []
 
     def test_requires_exactly_one_context(self, nvecd, scene):
-        assert_error(nvecd.tcp_command("CTXGET"), "CTXGET requires 1 argument: <ctx>")
+        assert_error(nvecd.tcp_command("CTXGET"), "SYNTAX", "CTXGET requires 1 argument: <ctx>")
         assert_error(
             nvecd.tcp_command(f"CTXGET {scene['ctx']} extra"),
+            "SYNTAX",
             "CTXGET requires 1 argument: <ctx>",
         )
 
@@ -161,12 +162,13 @@ class TestCtxgetHttp:
     )
     def test_malformed_query_is_400(self, nvecd_http, query, message):
         status, payload = nvecd_http.get("/context" + (f"?{query}" if query else ""))
-        assert (status, payload) == (400, {"error": message})
+        assert (status, payload) == (400, {"error": message, "code": "ARG"})
 
     def test_a_malformed_context_id_is_400(self, nvecd_http):
         status, payload = nvecd_http.get("/context?ctx=has%20space")
         assert status == 400
         assert "error" in payload
+        assert payload["code"] == "ARG"
 
 
 @pytest.mark.commands
@@ -187,7 +189,7 @@ class TestQueryStringDelete:
         assert nvecd.vecset(item, [1.0, 0.0, 0.0]) == "OK VECSET"
         status, payload = nvecd_http.delete_by_query("/vecset", f"id={item}")
         assert (status, payload) == (200, {"status": "ok"})
-        assert_error(nvecd.tcp_command(f"VECDEL {item}"), f"Vector not found: {item}")
+        assert_error(nvecd.tcp_command(f"VECDEL {item}"), "NOTFOUND", f"Vector not found: {item}")
 
     def test_body_is_still_accepted_when_the_query_has_no_field(self, nvecd, nvecd_http, scene):
         status, payload = nvecd_http.request(
@@ -202,7 +204,10 @@ class TestQueryStringDelete:
         )
         assert (status, payload) == (
             400,
-            {"error": "Give ctx in the query string or in the body, not both"},
+            {
+                "error": "Give ctx in the query string or in the body, not both",
+                "code": "SYNTAX",
+            },
         )
 
     @pytest.mark.parametrize(
@@ -217,10 +222,13 @@ class TestQueryStringDelete:
     )
     def test_malformed_query_is_400(self, nvecd_http, path, query, message):
         status, payload = nvecd_http.delete_by_query(path, query)
-        assert (status, payload) == (400, {"error": message})
+        assert (status, payload) == (400, {"error": message, "code": "ARG"})
 
     def test_requires_credentials(self, nvecd_http, scene):
         status, payload = nvecd_http.delete_by_query(
             "/context", f"ctx={scene['ctx']}", authenticated=False
         )
-        assert (status, payload) == (401, {"error": "Authentication required"})
+        assert (status, payload) == (
+            401,
+            {"error": "Authentication required", "code": "NOAUTH"},
+        )

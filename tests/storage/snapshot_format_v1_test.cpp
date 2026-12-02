@@ -813,6 +813,34 @@ TEST_F(SnapshotFormatV1Test, ReadCorruptedBody_FailsFileCRC) {
   EXPECT_FALSE(read_result.has_value()) << "Corrupted snapshot must not load successfully";
   EXPECT_TRUE(integrity_error.HasError());
   EXPECT_EQ(integrity_error.type, snapshot_format::CRCErrorType::FileCRC);
+  EXPECT_EQ(read_result.error().code(), utils::ErrorCode::kStorageCRCMismatch);
+}
+
+TEST_F(SnapshotFormatV1Test, ReadUnsupportedVersion_FailsWithVersionMismatch) {
+  PopulateStores();
+  const std::string path = TestFilePath("read_unsupported_version.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, *event_store_, *co_index_, *vector_store_).has_value());
+
+  // The version follows the 4-byte magic number.
+  const uint32_t unsupported_version = snapshot_format::kMaxSupportedVersion + 1;
+  {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    ASSERT_TRUE(file.is_open());
+    file.seekp(sizeof(uint32_t));
+    file.write(reinterpret_cast<const char*>(&unsupported_version), sizeof(unsupported_version));
+  }
+
+  config::EventsConfig events_cfg;
+  config::VectorsConfig vectors_cfg;
+  events::EventStore loaded_events(events_cfg);
+  events::CoOccurrenceIndex loaded_co;
+  vectors::VectorStore loaded_vectors(vectors_cfg);
+  config::Config loaded_config;
+
+  auto read_result = ReadSnapshotV1(path, loaded_config, loaded_events, loaded_co, loaded_vectors);
+  ASSERT_FALSE(read_result.has_value());
+  EXPECT_EQ(read_result.error().code(), utils::ErrorCode::kStorageVersionMismatch);
+  EXPECT_EQ(read_result.error().message(), "Unsupported version: " + std::to_string(unsupported_version));
 }
 
 // ---------------------------------------------------------------------------

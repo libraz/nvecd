@@ -223,7 +223,7 @@ The Unix socket serves the same protocol as the TCP port, but bypasses `network.
 | `max_clients` | int | 10000 | Maximum number of tracked clients (for memory management) (10-100000) |
 <!-- END GENERATED: options api.rate_limiting -->
 
-The three numeric keys are checked for positivity only when `enable` is true. Rate limiting keys on the client address, so it does not apply to Unix-socket connections. An HTTP request over the limit is answered `429`, and a TCP request `ERROR Rate limit exceeded` on a connection that stays open.
+The three numeric keys are checked for positivity only when `enable` is true. Rate limiting keys on the client address, so it does not apply to Unix-socket connections. An HTTP request over the limit is answered `429`, and a TCP request `ERROR RATELIMIT Rate limit exceeded` on a connection that stays open.
 
 ## `network`
 

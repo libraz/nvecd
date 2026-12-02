@@ -931,7 +931,7 @@ TEST(NvecdClientSimProtocolTest, RecBuildsTheWireCommand) {
 
 TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
   nvecd::testing::CannedResponseServer server(
-      {"OK RESULTS 1\r\npopular 12.5\r\n", "ERROR explain option is not supported\r\n"});
+      {"OK RESULTS 1\r\npopular 12.5\r\n", "ERROR SYNTAX explain option is not supported\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -953,7 +953,7 @@ TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
   unsupported_options.explain = true;
   const auto unsupported = client.Top(5, unsupported_options);
   ASSERT_FALSE(unsupported);
-  EXPECT_EQ(unsupported.error().message(), "explain option is not supported");
+  EXPECT_EQ(unsupported.error().message(), "SYNTAX explain option is not supported");
 
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 2U);
@@ -963,7 +963,7 @@ TEST(NvecdClientSimProtocolTest, TopBuildsTheWireCommand) {
 }
 
 TEST(NvecdClientSimProtocolTest, SimvForwardsAdaptive) {
-  nvecd::testing::CannedResponseServer server({"ERROR Invalid SIMV option: adaptive=on\r\n"});
+  nvecd::testing::CannedResponseServer server({"ERROR SYNTAX Invalid SIMV option: adaptive=on\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -975,7 +975,7 @@ TEST(NvecdClientSimProtocolTest, SimvForwardsAdaptive) {
   const auto result = client.Simv({1.0F}, 1, "vectors", options);
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().code(), ErrorCode::kClientServerError);
-  EXPECT_EQ(result.error().message(), "Invalid SIMV option: adaptive=on");
+  EXPECT_EQ(result.error().message(), "SYNTAX Invalid SIMV option: adaptive=on");
 
   const auto commands = server.Commands();
   ASSERT_EQ(commands.size(), 1U);
@@ -1058,9 +1058,9 @@ TEST(NvecdClientSimProtocolTest, SendsRankingOptions) {
   nvecd::testing::CannedResponseServer server({
       "OK RESULTS 1\r\nitem 0.9\r\n",
       "OK RESULTS 1\r\nitem 0.5\r\n# EXPLORE 0\r\n",
-      "ERROR Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)\r\n",
-      "ERROR Invalid SIMV option: events_norm=popularity\r\n",
-      "ERROR Invalid TOP option: fusion=rrf\r\n",
+      "ERROR ARG Invalid explore value: nan:1 (expected <ratio>:<max_popularity>)\r\n",
+      "ERROR SYNTAX Invalid SIMV option: events_norm=popularity\r\n",
+      "ERROR SYNTAX Invalid TOP option: fusion=rrf\r\n",
   });
   ASSERT_GT(server.Port(), 0);
 
@@ -1389,7 +1389,7 @@ TEST(NvecdClientSaveTest, SnapshotCommandsOutlastTheConfiguredTimeoutAndRestoreI
 }
 
 TEST(NvecdClientErrorParsingTest, ErrorBodyKeepsRepliesWithoutTheErrorPrefixWhole) {
-  EXPECT_EQ(transport::ErrorBody("ERROR Item not found"), "Item not found");
+  EXPECT_EQ(transport::ErrorBody("ERROR NOTFOUND Item not found"), "NOTFOUND Item not found");
   EXPECT_EQ(transport::ErrorBody("ERROR"), "ERROR");
   EXPECT_EQ(transport::ErrorBody("-ERR unauthorized"), "-ERR unauthorized");
 }
@@ -1421,7 +1421,7 @@ TEST(NvecdClientErrorParsingTest, EveryMethodSurvivesTheDocumentedErrorShapes) {
   // them, so that a non-conforming peer or a corrupted stream cannot make one
   // method behave differently from another.
   nvecd::testing::CannedResponseServer server(
-      {"ERROR\r\n", "-ERR unauthorized\r\n", "(error) broken\r\n", "ERROR\r\n", "ERROR Item not found\r\n"});
+      {"ERROR\r\n", "-ERR unauthorized\r\n", "(error) broken\r\n", "ERROR\r\n", "ERROR NOTFOUND Item not found\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   ClientConfig config = CannedConfig(server);
@@ -1451,11 +1451,11 @@ TEST(NvecdClientErrorParsingTest, EveryMethodSurvivesTheDocumentedErrorShapes) {
   EXPECT_EQ(save.error().code(), ErrorCode::kClientServerError);
   EXPECT_EQ(save.error().message(), "ERROR");
 
-  // The ordinary shape still has its "ERROR " prefix stripped.
+  // The ordinary shape has its "ERROR " prefix stripped and keeps the class token.
   const auto vecdel = client.Vecdel("item");
   ASSERT_FALSE(vecdel);
   EXPECT_EQ(vecdel.error().code(), ErrorCode::kClientServerError);
-  EXPECT_EQ(vecdel.error().message(), "Item not found");
+  EXPECT_EQ(vecdel.error().message(), "NOTFOUND Item not found");
 
   client.Disconnect();
 }

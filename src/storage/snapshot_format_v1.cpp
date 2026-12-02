@@ -559,12 +559,13 @@ Expected<void, Error> WriteStreamedSection(std::ostream& output_stream, FileCrc&
   return {};
 }
 
-Expected<void, Error> FailFileIntegrity(snapshot_format::IntegrityError* integrity_error, const std::string& message) {
+Expected<void, Error> FailFileIntegrity(snapshot_format::IntegrityError* integrity_error, const std::string& message,
+                                        ErrorCode code = ErrorCode::kStorageDumpReadError) {
   if (integrity_error != nullptr) {
     integrity_error->type = snapshot_format::CRCErrorType::FileCRC;
     integrity_error->message = message;
   }
-  return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, message));
+  return MakeUnexpected(MakeError(code, message));
 }
 
 /**
@@ -594,8 +595,10 @@ Expected<void, Error> CheckFileBounds(std::istream& input_stream, const HeaderV1
 Expected<void, Error> CheckFileCrc(uint32_t actual_crc, const HeaderV1& header,
                                    snapshot_format::IntegrityError* integrity_error) {
   if (actual_crc != header.file_crc32) {
-    return FailFileIntegrity(integrity_error, "File CRC32 mismatch: expected " + std::to_string(header.file_crc32) +
-                                                  ", got " + std::to_string(actual_crc));
+    return FailFileIntegrity(
+        integrity_error,
+        "File CRC32 mismatch: expected " + std::to_string(header.file_crc32) + ", got " + std::to_string(actual_crc),
+        ErrorCode::kStorageCRCMismatch);
   }
   return {};
 }
@@ -1619,7 +1622,7 @@ Expected<OpenedSnapshot, Error> OpenSnapshotWithHeader(const std::string& filepa
   if (opened.version < snapshot_format::kMinSupportedVersion ||
       opened.version > snapshot_format::kMaxSupportedVersion) {
     return MakeUnexpected(
-        MakeError(ErrorCode::kStorageDumpReadError, "Unsupported version: " + std::to_string(opened.version)));
+        MakeError(ErrorCode::kStorageVersionMismatch, "Unsupported version: " + std::to_string(opened.version)));
   }
 
   auto read_header_result = ReadHeaderV1(opened.stream, opened.header);
@@ -1692,7 +1695,7 @@ Expected<std::string, Error> ReadCheckedSection(std::istream& input_stream, File
       }
       integrity_error->message = message;
     }
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, message));
+    return MakeUnexpected(MakeError(ErrorCode::kStorageCRCMismatch, message));
   }
   file_crc.FoldRun(actual_crc, size);
   return data;

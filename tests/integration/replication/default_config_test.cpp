@@ -138,9 +138,9 @@ TEST_F(DefaultConfigTest, DefaultServerKeepsExistingRepliesAndHttpStatuses) {
   ASSERT_TRUE(StartNode(node));
 
   EXPECT_EQ(Send(node, "VECSET item1 1.0 0.0 0.0"), "OK VECSET\r\n");
-  EXPECT_EQ(Send(node, "VECSET item2 1.0 2.0"), "ERROR Vector dimension mismatch: expected 3, got 2\r\n");
+  EXPECT_EQ(Send(node, "VECSET item2 1.0 2.0"), "ERROR ARG Vector dimension mismatch: expected 3, got 2\r\n");
   EXPECT_EQ(Send(node, "EVENT ctx1 ADD item1 100 timestamp=1000"), "OK EVENT\r\n");
-  EXPECT_EQ(Send(node, "SIM nonexistent 10 using=vectors"), "ERROR Query vector not found: nonexistent\r\n");
+  EXPECT_EQ(Send(node, "SIM nonexistent 10 using=vectors"), "ERROR NOTFOUND Query vector not found: nonexistent\r\n");
   EXPECT_EQ(Send(node, "SIM nonexistent 10 using=events"), "OK RESULTS 0\r\n");
   EXPECT_EQ(Send(node, "METASET item1 category:a"), "OK METASET\r\n");
   EXPECT_EQ(Send(node, "VECDEL item1"), "OK VECDEL\r\n");
@@ -158,7 +158,7 @@ TEST_F(DefaultConfigTest, ServerWithoutWalAnswersEveryReplicationCommandWithNotE
   Node(node).config.wal.dir = Node(node).wal_dir.string();
   ASSERT_TRUE(StartNode(node));
 
-  constexpr const char* kNotEnabled = "ERROR replication is not enabled\r\n";
+  constexpr const char* kNotEnabled = "ERROR CONFLICT replication is not enabled\r\n";
   EXPECT_EQ(Send(node, "REPLICATION STATUS"), kNotEnabled);
   EXPECT_EQ(Send(node, "REPLICATION FOLLOW 127.0.0.1 11019"), kNotEnabled);
   EXPECT_EQ(Send(node, "REPLICATION PROMOTE"), kNotEnabled);
@@ -168,7 +168,7 @@ TEST_F(DefaultConfigTest, ServerWithoutWalAnswersEveryReplicationCommandWithNotE
 TEST_F(DefaultConfigTest, WalServerWithoutReplicationListenerAnswersPromoteWithAlreadyPrimary) {
   const size_t node = AddDefaultNode();
   ASSERT_TRUE(StartNode(node));
-  EXPECT_EQ(Send(node, "REPLICATION PROMOTE"), "ERROR already primary\r\n");
+  EXPECT_EQ(Send(node, "REPLICATION PROMOTE"), "ERROR CONFLICT already primary\r\n");
 }
 
 }  // namespace

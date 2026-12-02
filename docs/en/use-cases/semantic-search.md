@@ -21,7 +21,7 @@ nvecd-cli -p 11017 SIMV 3 0.90 0.25 0.12 0.05 filter=lang=en
 ```
 
 ```text
-(error) Failed to parse float: filter=lang=en
+(error) ARG Failed to parse float: filter=lang=en
 ```
 
 The query vector is not an item, so nothing is excluded from the result on identity grounds. A stored document whose vector equals the query is returned like any other candidate, at the top of the ranking.
@@ -39,7 +39,7 @@ nvecd-cli -p 11017 VECSET doc_billing  0.09 0.14 0.90 0.35
 The store fixes its dimension on the first vector it accepts, and every later `VECSET` must match. Query vectors must match it too; a mismatch is rejected rather than padded:
 
 ```text
-(error) Query vector dimension mismatch: expected 4, got 3
+(error) ARG Query vector dimension mismatch: expected 4, got 3
 ```
 
 `vectors.default_dimension` pre-sizes the ANN index rather than enforcing a width. `vectors.distance_metric` selects `cosine` (the default), `dot` or `l2`, and must match what the encoder was trained for — a model trained for cosine similarity ranked by raw dot product gives systematically wrong answers on documents of differing length.
@@ -128,7 +128,7 @@ nvecd-cli -p 11017 SIMV 3 using=fusion 0.90 0.25 0.12 0.05
 ```
 
 ```text
-(error) Invalid SIMV option: using=fusion
+(error) SYNTAX Invalid SIMV option: using=fusion
 ```
 
 The HTTP `/simv` endpoint has no `mode` field either. The reason is structural: fusion blends an item's vector neighbours with its co-occurrence neighbours, and co-occurrence is keyed on an item identifier. A query vector has no identifier and therefore no co-occurrence neighbours, so there is no second signal to blend.

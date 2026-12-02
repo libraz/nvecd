@@ -20,6 +20,7 @@
 
 #include "cache/similarity_cache.h"
 #include "server/connection_budget.h"
+#include "server/error_reply.h"
 #include "server/handlers/dump_handler.h"
 #include "server/http_server.h"
 #include "server/request_dispatcher.h"
@@ -795,13 +796,14 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   } in_flight(in_flight_requests_);
 
   if (!dispatcher_) {
-    return "ERROR Server not initialized\r\n";
+    return FormatErrorReply(utils::ErrorClass::kInternal, "Server not initialized");
   }
 
   // Rate limit check
   if (rate_limiter_ && IsIpPeer(conn_ctx.client_ip)) {
     if (!rate_limiter_->Allow(conn_ctx.client_ip)) {
-      return dispatcher_->Refuse(request, "Rate limit exceeded");
+      return dispatcher_->Refuse(request,
+                                 utils::MakeError(utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded"));
     }
   }
 

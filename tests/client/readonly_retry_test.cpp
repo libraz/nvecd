@@ -159,7 +159,8 @@ TEST(ReadOnlyRetryTest, DeadlineReturnsClientReadOnlyAndLeavesTheClientDisconnec
 
 TEST(ReadOnlyRetryTest, ARejectedReauthIsReturnedWithoutRetrying) {
   CannedResponseServer server({Session{{"+OK\r\n", kReplicaRefusal}, true},
-                               Session{{"ERROR Authentication failed\r\n"}, false}, Session{{"+OK\r\n", "OK\r\n"}}});
+                               Session{{"ERROR NOPERM Authentication failed\r\n"}, false},
+                               Session{{"+OK\r\n", "OK\r\n"}}});
   ASSERT_GT(server.Port(), 0);
 
   NvecdClient client(ConfigFor(server, kGenerousRetryMs));
@@ -192,7 +193,7 @@ TEST(ReadOnlyRetryTest, AReauthLostInTransitIsRetriedLikeAFailedReconnect) {
 
 TEST(ReadOnlyRetryTest, AFailedDebugRestoreIsRetriedLikeAFailedReconnect) {
   CannedResponseServer server({Session{{"OK DEBUG_ON\r\n", kRoleChangeRefusal}, false},
-                               Session{{"ERROR Unknown command\r\n"}, false},
+                               Session{{"ERROR SYNTAX Unknown command\r\n"}, false},
                                Session{{"OK DEBUG_ON\r\n", "OK\r\n"}, false}});
   ASSERT_GT(server.Port(), 0);
 

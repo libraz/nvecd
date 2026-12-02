@@ -281,7 +281,7 @@ TEST_F(CrashFailoverE2ETest, KilledPrimaryIsReplacedByItsReplicaAndRejoinsAfterD
   const auto old_tail = StatusNumber(old_primary, "wal_sequence");
   ASSERT_TRUE(old_tail.has_value());
   ASSERT_GE(*old_tail, *base + held + kAcknowledgedAfterCut);
-  EXPECT_EQ(Follow(old_primary, replica), "ERROR follow refused: diverged\r\n");
+  EXPECT_EQ(Follow(old_primary, replica), "ERROR CONFLICT follow refused: diverged\r\n");
   EXPECT_EQ(StatusField(old_primary, "role"), "replica");
 
   ASSERT_TRUE(StartsWith(Follow(old_primary, replica, /*discard=*/true), "OK FOLLOW"));
@@ -289,7 +289,7 @@ TEST_F(CrashFailoverE2ETest, KilledPrimaryIsReplacedByItsReplicaAndRejoinsAfterD
   ASSERT_TRUE(WaitForCaughtUp(old_primary, replica));
   EXPECT_TRUE(NodesEquivalent(replica, old_primary));
   EXPECT_EQ(Send(old_primary, "SIM " + sent[held] + " 5 using=vectors"),
-            "ERROR Query vector not found: " + sent[held] + "\r\n");
+            "ERROR NOTFOUND Query vector not found: " + sent[held] + "\r\n");
 }
 
 }  // namespace

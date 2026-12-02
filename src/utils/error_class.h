@@ -8,7 +8,10 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 #include "utils/error.h"
 
@@ -35,6 +38,15 @@ enum class ErrorClass : std::uint8_t {
   kServerBusy,
   kShutdown,
   kInternal,
+};
+
+/// Every error class, in declaration order.
+inline constexpr std::array<ErrorClass, 19> kAllErrorClasses = {
+    ErrorClass::kArg,          ErrorClass::kSyntax,    ErrorClass::kNotFound,    ErrorClass::kGone,
+    ErrorClass::kNoAuth,       ErrorClass::kWrongPass, ErrorClass::kNoPerm,      ErrorClass::kConflict,
+    ErrorClass::kSnapshotBusy, ErrorClass::kCorrupt,   ErrorClass::kTooLarge,    ErrorClass::kRateLimit,
+    ErrorClass::kLoading,      ErrorClass::kReadOnly,  ErrorClass::kPersistence, ErrorClass::kNoMemory,
+    ErrorClass::kServerBusy,   ErrorClass::kShutdown,  ErrorClass::kInternal,
 };
 
 /// Wire token of an error class.
@@ -194,6 +206,16 @@ constexpr ErrorClass ClassifyErrorCode(ErrorCode code) {
       return ErrorClass::kInternal;
   }
   return ErrorClass::kInternal;
+}
+
+/// Class whose wire token is @p token, if any.
+constexpr std::optional<ErrorClass> ErrorClassFromToken(std::string_view token) {
+  for (const ErrorClass error_class : kAllErrorClasses) {
+    if (token == ErrorClassToken(error_class)) {
+      return error_class;
+    }
+  }
+  return std::nullopt;
 }
 
 }  // namespace nvecd::utils

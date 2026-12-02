@@ -89,7 +89,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 With `Basic`, the username is ignored and only the password is compared, mirroring TCP `AUTH`, which validates the password alone. Both comparisons are constant-time. A missing or wrong credential is answered:
 
 ```json
-{"error":"Authentication required"}
+{"code":"NOAUTH","error":"Authentication required"}
 ```
 
 with status `401`. The check runs before the handler reads any state or assembles any body.
@@ -119,13 +119,41 @@ Handler errors are mapped from the typed error code rather than sniffed from a m
 
 A body field the route does not take is rejected with `400` rather than ignored: `Unknown field: <name>`, or on the search routes the same `Invalid SIM option: <name>`, `Invalid SIMV option: <name>`, `Invalid REC option: <name>` or `Invalid TOP option: <name>` message TCP gives for an unknown option. `POST /cache/clear` is the exception and ignores every field but `scope`.
 
-Every error body is a single-field object:
+Every error body is an object with two fields, `error` and `code`:
 
 ```json
-{"error":"Vector not found: zz"}
+{"code":"NOTFOUND","error":"Vector not found: zz"}
 ```
 
-`POST /dump/verify` and `GET /health/ready` are the exceptions: a failed verification returns a full body rather than only `error`, and a not-ready probe answers `503` with its readiness object (see below).
+`error` is the human-readable text and never repeats the token. `code` is one of the tokens below, and a client branches on it rather than on the text. `POST /dump/verify` and `GET /health/ready` are the exceptions: a failed verification returns a full body that also carries `code`, and a not-ready probe answers `503` with its readiness object (see below).
+
+### Error codes
+
+The set of tokens is closed. The same tokens lead the `ERROR <TOKEN> <text>` line on TCP (see [Error responses](./protocol.md#error-responses)).
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `ARG` | `400` | a value is invalid |
+| `SYNTAX` | `400` | the request's shape is invalid: an unknown command, option or field, a wrong argument count or a missing required part, a duplicate, an option with no effect, an empty list element or bad quoting |
+| `NOTFOUND` | `404` | the named thing does not exist |
+| `GONE` | `410` | a write to a permanently deleted id |
+| `NOAUTH` | `401` | authentication required |
+| `WRONGPASS` | `401` | wrong password |
+| `NOPERM` | `403` | not permitted: a network ACL, or a path the server must not use |
+| `CONFLICT` | `409` | conflicts with the node's current replication role |
+| `SNAPSHOT_BUSY` | `409` | a snapshot operation is already running |
+| `CORRUPT` | `422` | the named file (snapshot, configuration) is unusable |
+| `TOOLARGE` | `413` | the request exceeds a size limit |
+| `RATELIMIT` | `429` | rate limited |
+| `LOADING` | `503` | a snapshot is loading |
+| `READONLY` | `503` | writes are refused for now: a replica, a role change or a lock-mode snapshot |
+| `PERSISTENCE` | `503` | persistence failed; writes are refused until restart |
+| `NOMEMORY` | `507` | memory limit reached |
+| `SERVER_BUSY` | `503` | connection or worker capacity exhausted |
+| `SHUTDOWN` | `503` | the server is shutting down |
+| `INTERNAL` | `500` | anything else |
+
+A request to an unknown route is `NOTFOUND`, a malformed request or an unsupported method is `SYNTAX`, and an exception raised inside a handler is `INTERNAL`.
 
 ## Write routes
 
@@ -162,12 +190,12 @@ A float `score` is rejected rather than truncated, so the integer contract match
 Sends several events in one request. Each element of `events` takes the fields of `POST /event`. The body takes no other top-level field.
 
 ```json
-{"accepted":2,"rejected":1,"results":[{"status":"ok"},{"error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
+{"accepted":2,"rejected":1,"results":[{"status":"ok"},{"code":"ARG","error":"Score must be in range [0, 100], got 101","status":"error"},{"status":"ok"}],"status":"ok"}
 ```
 
 The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array or longer than 1000 elements is `400`, and no event is applied: `Missing required field: events`, `Field 'events' must be an array` or `events accepts at most 1000 items, got <n>`. An empty array is a valid batch: the answer is `200` with `accepted` and `rejected` at 0 and an empty `results`, so a sender does not need a branch for "nothing to send". A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
 
-Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>"}` with the message `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message in its entry, while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
+Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>","code":"<TOKEN>"}` with the message and token `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with the `READONLY` message and token in its entry, while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
 
 The rate limiter counts the request once. Statistics count each element as one `EVENT`, so the `event` entry of `commandstats` grows by the batch size; a request refused as a whole, including one without credentials, counts as one failed `EVENT`.
 
@@ -574,7 +602,7 @@ An empty body is treated as `{"scope": "all"}`.
 `entries_removed` is the entry count taken before the clear. Any scope other than `all` is `400`:
 
 ```json
-{"error":"Invalid scope. Only 'all' is supported currently."}
+{"code":"ARG","error":"Invalid scope. Only 'all' is supported currently."}
 ```
 
 A body that is not a JSON object is also `400`.
@@ -640,6 +668,7 @@ A failed verification does not collapse to a bare `error` object; it reports the
 ```json
 {
   "status": "error",
+  "code": "NOTFOUND",
   "filepath": "nope.nvec",
   "valid": false,
   "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/nope.nvec: ..."
@@ -697,7 +726,7 @@ Takes no body. `snapshot` carries the fields of the TCP `DUMP STATUS` block, wit
 `POST /debug/on` and `POST /debug/off` are registered so the route table matches the command set, and both refuse:
 
 ```json
-{"error":"HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection"}
+{"code":"GONE","error":"HTTP debug mode is not supported; use DEBUG ON on a persistent TCP connection"}
 ```
 
 with status `410`. Debug mode is a property of one connection, which a request-scoped HTTP call has no equivalent of.

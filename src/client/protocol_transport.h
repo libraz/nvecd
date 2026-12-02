@@ -244,7 +244,7 @@ inline void UpdateDebugMode(std::string_view response, bool& debug_mode) {
 /**
  * @brief Whether a response line is an error reply.
  *
- * The server answers a failure with "ERROR ...", and the Redis-style "-ERR ..."
+ * The server answers a failure with "ERROR <TOKEN> ...", and the Redis-style "-ERR ..."
  * and "(error) ..." spellings are accepted alongside it; clients also
  * synthesize "(error) ..." locally for transport failures they report through
  * the same channel. Response framing, error reporting and the DEBUG mode latch
@@ -258,8 +258,8 @@ inline bool IsErrorResponse(std::string_view response) {
 /**
  * @brief The human-readable body of an error reply.
  *
- * Strips the "ERROR " prefix; a reply without it (a bare "ERROR", "-ERR ...")
- * is returned whole.
+ * Strips the "ERROR " prefix and keeps the class token in front of the text; a
+ * reply without the prefix (a bare "ERROR", "-ERR ...") is returned whole.
  */
 inline std::string_view ErrorBody(std::string_view response) {
   if (response.substr(0, kErrorPrefix.size()) == kErrorPrefix) {

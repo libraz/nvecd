@@ -890,7 +890,7 @@ TEST(NvecdClientCFramingTest, ReadsTheExploreBlock) {
 }
 
 TEST(NvecdClientCFramingTest, SimvExForwardsAdaptive) {
-  nvecd::testing::CannedResponseServer server({"ERROR Invalid SIMV option: adaptive=on\r\n"});
+  nvecd::testing::CannedResponseServer server({"ERROR SYNTAX Invalid SIMV option: adaptive=on\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   NvecdClientConfig_C config = {};
@@ -911,7 +911,8 @@ TEST(NvecdClientCFramingTest, SimvExForwardsAdaptive) {
   const int status = nvecdclient_simv_ex(client.get(), vec, 1, 1, "vectors", &options, &raw);
   EXPECT_NE(status, 0);
   EXPECT_EQ(raw, nullptr);
-  EXPECT_STREQ(nvecdclient_get_last_error(client.get()), "[Server error (7010)] Invalid SIMV option: adaptive=on");
+  EXPECT_STREQ(nvecdclient_get_last_error(client.get()),
+               "[Server error (7010)] SYNTAX Invalid SIMV option: adaptive=on");
 
   EXPECT_EQ(server.Commands(), (std::vector<std::string>{"SIMV 1 adaptive=on 1\r\n"}));
 }
@@ -969,7 +970,8 @@ TEST(NvecdClientCFailureTest, EveryStoredErrorMessageCarriesAClientErrorCode) {
 
 TEST(NvecdClientCSnapshotTest, LoadAndVerifyReturnOwnedStringsAndLeaveOutputNullOnError) {
   nvecd::testing::CannedResponseServer server({"OK DUMP_LOADED /tmp/snap.dmp\r\n", "OK DUMP_VERIFIED /tmp/snap.dmp\r\n",
-                                               "ERROR snapshot is corrupt\r\n", "ERROR snapshot is corrupt\r\n"});
+                                               "ERROR CORRUPT snapshot is corrupt\r\n",
+                                               "ERROR CORRUPT snapshot is corrupt\r\n"});
   ASSERT_GT(server.Port(), 0);
 
   NvecdClientConfig_C config = {};

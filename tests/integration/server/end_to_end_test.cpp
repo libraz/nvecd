@@ -97,13 +97,13 @@ TEST_F(EndToEndTest, EventAdd_Basic) {
 
 TEST_F(EndToEndTest, EventAdd_InvalidScore) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 notanumber"), "ERROR Failed to parse integer: notanumber\r\n");
+  EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD item1 notanumber"), "ERROR ARG Failed to parse integer: notanumber\r\n");
 }
 
 TEST_F(EndToEndTest, EventAdd_MissingArgs) {
   TcpClient client("127.0.0.1", port_);
   EXPECT_EQ(client.SendCommand("EVENT ctx1 ADD"),
-            "ERROR EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]\r\n");
+            "ERROR SYNTAX EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +120,7 @@ TEST_F(EndToEndTest, Vecset_DimensionMismatch) {
   // First set a vector with 3 dimensions
   ASSERT_EQ(client.SendCommand("VECSET item1 1.0 2.0 3.0"), "OK VECSET\r\n");
   // Try to set a different vector with 2 dimensions (mismatch)
-  EXPECT_EQ(client.SendCommand("VECSET item2 1.0 2.0"), "ERROR Vector dimension mismatch: expected 3, got 2\r\n");
+  EXPECT_EQ(client.SendCommand("VECSET item2 1.0 2.0"), "ERROR ARG Vector dimension mismatch: expected 3, got 2\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -172,8 +172,10 @@ TEST_F(EndToEndTest, Sim_NotFound_EventsIsEmpty) {
 
 TEST_F(EndToEndTest, Sim_NotFound_VectorsAndFusionAreErrors) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=vectors"), "ERROR Query vector not found: nonexistent\r\n");
-  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=fusion"), "ERROR Query vector not found: nonexistent\r\n");
+  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=vectors"),
+            "ERROR NOTFOUND Query vector not found: nonexistent\r\n");
+  EXPECT_EQ(client.SendCommand("SIM nonexistent 10 using=fusion"),
+            "ERROR NOTFOUND Query vector not found: nonexistent\r\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -333,5 +335,5 @@ TEST_F(EndToEndTest, FullPipeline) {
 
 TEST_F(EndToEndTest, UnknownCommand) {
   TcpClient client("127.0.0.1", port_);
-  EXPECT_EQ(client.SendCommand("FOOBAR"), "ERROR Unknown command: FOOBAR\r\n");
+  EXPECT_EQ(client.SendCommand("FOOBAR"), "ERROR SYNTAX Unknown command: FOOBAR\r\n");
 }

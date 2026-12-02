@@ -210,7 +210,7 @@ TEST(IoReactorTest, RequestOverTheConfiguredLimitIsRefusedWithoutReachingTheProc
   }));
 
   ASSERT_EQ(::write(sockets[1], "123456789\n", 10), 10);
-  EXPECT_NE(ReadAvailable(sockets[1]).find("ERROR Request too large"), std::string::npos);
+  EXPECT_NE(ReadAvailable(sockets[1]).find("ERROR TOOLARGE Request too large"), std::string::npos);
   EXPECT_EQ(processor_calls.load(), 0);
 
   reactor.Stop();
@@ -238,7 +238,7 @@ TEST(IoReactorTest, UnterminatedLineOverTheLimitIsRefusedWithTheNoNewlineReply) 
   ASSERT_EQ(::write(sockets[1], "12345678", 8), 8);
   EXPECT_EQ(ReadAvailable(sockets[1], 100), "");
   ASSERT_EQ(::write(sockets[1], "9", 1), 1);
-  EXPECT_EQ(ReadAvailable(sockets[1]), "ERROR Request too large (no newline detected)\r\n");
+  EXPECT_EQ(ReadAvailable(sockets[1]), "ERROR TOOLARGE Request too large (no newline detected)\r\n");
   EXPECT_TRUE(PeerClosed(sockets[1]));
   EXPECT_EQ(processor_calls.load(), 0);
 
@@ -465,7 +465,7 @@ TEST(IoReactorTest, ProcessorExceptionReturnsErrorAndLeavesDrainAvailable) {
 
   const std::string pipelined = "THROW\nINFO\n";
   ASSERT_EQ(::write(sockets[1], pipelined.data(), pipelined.size()), static_cast<ssize_t>(pipelined.size()));
-  const std::string first_expected = "ERROR Internal server error\r\nOK INFO\r\n";
+  const std::string first_expected = "ERROR INTERNAL Internal server error\r\nOK INFO\r\n";
   EXPECT_EQ(ReadUntilLength(sockets[1], first_expected.size()), first_expected);
 
   ASSERT_EQ(::write(sockets[1], "NEXT\n", 5), 5);
@@ -488,7 +488,7 @@ TEST(IoReactorTest, ServerBusyReplyIsFlushedBeforeTheClose) {
       reactor.Register(sockets[0], &pool, TestIoConfig(), [](const std::string&, ConnectionContext&) { return "OK"; }));
 
   ASSERT_EQ(::write(sockets[1], "INFO\n", 5), 5);
-  EXPECT_EQ(ReadAvailable(sockets[1]), "ERROR Server busy\r\n");
+  EXPECT_EQ(ReadAvailable(sockets[1]), "ERROR SERVER_BUSY Worker pool is saturated\r\n");
   EXPECT_EQ(ReadAvailable(sockets[1]), "");  // then end of stream
 
   reactor.Stop();

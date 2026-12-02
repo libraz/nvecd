@@ -249,6 +249,15 @@ TEST(NvecdCliTest, ABareErrorReplyIsPrintedWithoutCrashing) {
   EXPECT_NE(run.output.find("(error)"), std::string::npos) << run.output;
 }
 
+TEST(NvecdCliTest, AnErrorReplyKeepsItsClassToken) {
+  nvecd::testing::CannedResponseServer server({"ERROR NOTFOUND Query vector not found: missing\r\n"});
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "SIM", "missing", "5"});
+  EXPECT_EQ(run.exit_code, 1) << run.output;
+  EXPECT_NE(run.output.find("(error) NOTFOUND Query vector not found: missing"), std::string::npos) << run.output;
+}
+
 TEST(NvecdCliTest, ConnectsOverAUnixSocket) {
   const std::string path = nvecd::testing::CannedResponseServer::UniqueUnixSocketPath();
   nvecd::testing::CannedResponseServer server({"OK pong\r\n"}, false, std::chrono::milliseconds::zero(), path);

@@ -43,14 +43,22 @@ class TestItemdel:
         assert doomed not in result_ids(nvecd.simv([1.0, 0.0, 0.0], 100))
         assert doomed not in result_ids(nvecd.top(100, filter_expr=f"suite:{scene['tag']}"))
         assert nvecd.sim(doomed, 10, mode="events") == "OK RESULTS 0"
-        assert_error(nvecd.sim(doomed, 10, mode="vectors"), f"Query vector not found: {doomed}")
+        assert_error(
+            nvecd.sim(doomed, 10, mode="vectors"),
+            "NOTFOUND",
+            f"Query vector not found: {doomed}",
+        )
 
     def test_registration_writes_are_refused(self, nvecd, scene):
         doomed = scene["doomed"]
         assert nvecd.itemdel(doomed) == "OK ITEMDEL"
-        assert_error(nvecd.vecset(doomed, [1.0, 0.0, 0.0]), f"Item is deleted: {doomed}")
-        assert_error(nvecd.metaset(doomed, {"suite": "back"}), f"Item is deleted: {doomed}")
-        assert_error(nvecd.tcp_command(f"VECDEL {doomed}"), f"Vector not found: {doomed}")
+        assert_error(nvecd.vecset(doomed, [1.0, 0.0, 0.0]), "GONE", f"Item is deleted: {doomed}")
+        assert_error(nvecd.metaset(doomed, {"suite": "back"}), "GONE", f"Item is deleted: {doomed}")
+        assert_error(
+            nvecd.tcp_command(f"VECDEL {doomed}"),
+            "NOTFOUND",
+            f"Vector not found: {doomed}",
+        )
 
     def test_late_events_are_dropped_and_counted(self, nvecd, scene):
         doomed = scene["doomed"]
@@ -63,8 +71,9 @@ class TestItemdel:
         assert doomed not in result_ids(nvecd.sim(scene["neighbour"], 100, mode="events"))
 
     def test_requires_exactly_one_id(self, nvecd):
-        assert_error(nvecd.tcp_command("ITEMDEL"), "ITEMDEL requires 1 argument: <id>")
+        assert_error(nvecd.tcp_command("ITEMDEL"), "SYNTAX", "ITEMDEL requires 1 argument: <id>")
         assert_error(
             nvecd.tcp_command(f"ITEMDEL {unique_id('itemdel')} {unique_id('itemdel')}"),
+            "SYNTAX",
             "ITEMDEL requires 1 argument: <id>",
         )

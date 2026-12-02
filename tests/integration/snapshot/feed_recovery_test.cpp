@@ -234,7 +234,7 @@ TEST(FeedRecovery, ItemdelSurvivesSnapshotRoundTrip) {
     EXPECT_TRUE(b.HasItemScore("keep"));
 
     // The restored tombstone still refuses writes and drops late events.
-    EXPECT_EQ(b.Dispatch("VECSET gone 1 0"), "ERROR Item is deleted: gone\r\n");
+    EXPECT_EQ(b.Dispatch("VECSET gone 1 0"), "ERROR GONE Item is deleted: gone\r\n");
     EXPECT_EQ(b.Dispatch("EVENT u1 ADD gone 10"), "OK EVENT\r\n");
     EXPECT_FALSE(b.BufferHolds("u1", "gone"));
   }
@@ -264,7 +264,7 @@ TEST(FeedRecovery, ItemdelReplaysFromWal) {
     EXPECT_TRUE(b.BufferHolds("u1", "keep"));
     EXPECT_TRUE(b.vector_store->HasVector("keep"));
     EXPECT_EQ(b.co_index->GetNeighborCount("keep"), keep_neighbors);
-    EXPECT_EQ(b.Dispatch("METASET gone state:active"), "ERROR Item is deleted: gone\r\n");
+    EXPECT_EQ(b.Dispatch("METASET gone state:active"), "ERROR GONE Item is deleted: gone\r\n");
   }
 
   fs::remove_all(root);

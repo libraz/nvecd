@@ -33,7 +33,7 @@ def _raw_session(nvecd, timeout: float = 10.0) -> socket.socket:
 @pytest.mark.edge_cases
 class TestInvalidCommands:
     def test_unknown_command(self, nvecd):
-        assert_error(nvecd.tcp_command("FOOBAR"), "Unknown command: FOOBAR")
+        assert_error(nvecd.tcp_command("FOOBAR"), "SYNTAX", "Unknown command: FOOBAR")
 
     def test_blank_line_is_skipped_without_a_response(self, nvecd):
         """A bare line terminator carries no command and is consumed silently.
@@ -52,10 +52,14 @@ class TestInvalidCommands:
         with _raw_session(nvecd) as sock:
             sock.sendall(b"   \r\n")
             response = _read_until(sock, b"\r\n")
-        assert response == b"ERROR Empty command\r\n", response
+        assert response == b"ERROR SYNTAX Empty command\r\n", response
 
     def test_partial_command(self, nvecd):
-        assert_error(nvecd.tcp_command("EVENT"), _EVENT_ARITY)
+        assert_error(nvecd.tcp_command("EVENT"), "SYNTAX", _EVENT_ARITY)
 
     def test_sim_missing_args(self, nvecd):
-        assert_error(nvecd.tcp_command("SIM"), "SIM requires at least 2 arguments: <id> <top_k>")
+        assert_error(
+            nvecd.tcp_command("SIM"),
+            "SYNTAX",
+            "SIM requires at least 2 arguments: <id> <top_k>",
+        )

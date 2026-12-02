@@ -44,7 +44,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 応答は CRLF で終端された行の並びで、末尾の CRLF はちょうど 1 個です。ハンドラ本体が素の `\n` で組み立てたテキストもソケットに出る前に正規化されるため、クライアントは常に `\r\n` で分割できます。
 
-`performance.max_query_length`（既定値 1 MiB）を超えるリクエストには `ERROR Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR Request too large (no newline detected)` で応答します。同じ `ERROR Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR Server busy` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
+`performance.max_query_length`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
 
 応答の形は 5 種類です。
 
@@ -54,7 +54,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 | 結果セット | `OK RESULTS <n>` に続く `<id> <score>` 行 | `SIM`、`SIMV`、`REC`、`TOP` |
 | ブロック | `+OK` または `OK <VERB>`、本文行、`END` | `INFO`、`CONFIG`、`DUMP INFO`、`DUMP STATUS`、`CACHE STATS`、`CTXGET` |
 | RESP バルク／配列 | `$<len>` と値、`*<n>` と `$<len>`／値の組 | `GET`、`SHOW VARIABLES` |
-| エラー | `ERROR <message>` | すべての失敗 |
+| エラー | `ERROR <TOKEN> <text>` | すべての失敗 |
 
 スコアは小数点以下ちょうど 4 桁で描画されます（`0.9940`）。HTTP 面も同じ精度に丸めるため、同一のクエリに対して両者は同じ数値を報告します。
 
@@ -83,7 +83,7 @@ AUTH <password>
 +OK
 
 > AUTH wrong
-ERROR ERR invalid password
+ERROR NOPERM ERR invalid password
 ```
 
 パスワードが設定されていないサーバーでは、`AUTH` は成功し、その旨を返します。
@@ -147,14 +147,14 @@ VECSET <id> <f1> <f2> ... <fN>
 OK VECSET
 
 > VECSET item1 0.1 0.2 0.3
-ERROR Vector dimension mismatch: expected 4, got 3
+ERROR ARG Vector dimension mismatch: expected 4, got 3
 ```
 
 `ITEMDEL` で削除した ID は再登録できません。
 
 ```text
 > VECSET removed 0.1 0.2 0.3 0.4
-ERROR Item is deleted: removed
+ERROR GONE Item is deleted: removed
 ```
 
 TCP の形はメタデータを運びません。メタデータには `METASET` を使います。
@@ -172,7 +172,7 @@ VECDEL <id>
 OK VECDEL
 
 > VECDEL nope
-ERROR Vector not found: nope
+ERROR NOTFOUND Vector not found: nope
 ```
 
 ### `METASET`
@@ -188,7 +188,7 @@ METASET <id> <key:value[,key:value...]>
 OK METASET
 
 > METASET removed category:books
-ERROR Item is deleted: removed
+ERROR GONE Item is deleted: removed
 ```
 
 メタデータは絞り込み結果に広く影響するため、`METASET` が成功するとクエリキャッシュ全体が消去されます。
@@ -221,8 +221,8 @@ OK ITEMDEL
 | コマンド | 削除済み ID に対する結果 |
 |---|---|
 | `EVENT` | `OK EVENT`。イベントは捨てられ、`deleted_item_events_dropped` に数えられます |
-| `VECSET`、`METASET` | `ERROR Item is deleted: <id>` |
-| `VECDEL` | `ERROR Vector not found: <id>` |
+| `VECSET`、`METASET` | `ERROR GONE Item is deleted: <id>` |
+| `VECDEL` | `ERROR NOTFOUND Vector not found: <id>` |
 | `SIM <id>` | イベント検索では空の結果、ベクトル検索と統合検索では `Query vector not found` |
 | `ITEMDEL` | `OK ITEMDEL`。変化なし |
 
@@ -317,21 +317,21 @@ item2 0.9947
 
 ```text
 > SIM item1 5 candidate_limit=100
-ERROR candidate_limit option is not supported
+ERROR SYNTAX candidate_limit option is not supported
 ```
 
 その他の未知のトークンは構文エラーです。
 
 ```text
 > SIM item1 5 bogus=1
-ERROR Invalid SIM option: bogus=1
+ERROR SYNTAX Invalid SIM option: bogus=1
 ```
 
 ベクトルを持たない ID は `using=vectors` の検索の起点になれません。`using=fusion` で同じように失敗するのは、その ID に `filter=` と `exclude=` を通る共起の候補もない場合だけで、候補があれば統合検索はその候補だけで順位を付けます。
 
 ```text
 > SIM nosuch 5
-ERROR Query vector not found: nosuch
+ERROR NOTFOUND Query vector not found: nosuch
 ```
 
 `using=events` はベクトルストアを参照しません。そのため、共起の隣接を持たない ID は、nvecd が一度も見ていない ID も含めて、エラーではなく `OK RESULTS 0` を返します。ベクトルを持たない配備では、すべての `SIM` と `REC` に `using=events` を付けます。既定の `fusion` モードは、共起の候補がある場合にしか、ベクトルのない ID に答えません。HTTP のルートでは同じ選択を `mode` で指定し、TCP が `Query vector not found` を返す場面では `404` を返します。
@@ -361,14 +361,14 @@ item1 1.0000
 
 ```text
 > SIMV 3 1 2 3
-ERROR Query vector dimension mismatch: expected 4, got 3
+ERROR ARG Query vector dimension mismatch: expected 4, got 3
 ```
 
 `SIMV` は単一ソースでスコアの内訳がないため、`explain=` を拒否します。
 
 ```text
 > SIMV 3 explain=on 0.1 0.2 0.3 0.4
-ERROR explain option is not supported
+ERROR SYNTAX explain option is not supported
 ```
 
 ### `REC`
@@ -544,7 +544,7 @@ OK RESULTS 1
 item2 0.9940
 
 > SIM item1 5 using=vectors filter=bogus
-ERROR Invalid filter condition: 'bogus'
+ERROR SYNTAX Invalid filter condition: 'bogus'
 ```
 
 メタデータを持たないアイテムは空のメタデータマップとして評価されます。`!=` と `nin(...)` 以外のすべての条件に失敗し、この 2 つは欠けたフィールドをどの値とも異なるものとして扱います。そのためフィルタがこの 2 つだけで構成されていない限り、結果は `METASET` または HTTP の `/metaset` と `/vecset` を通ったアイテムに絞り込まれます。
@@ -713,7 +713,7 @@ END
 
 ```text
 > CONFIG VERIFY /etc/passwd
-ERROR Configuration file is not accessible
+ERROR NOPERM Configuration file is not accessible
 ```
 
 ### `DUMP`
@@ -726,7 +726,7 @@ DUMP INFO <filename>
 DUMP STATUS
 ```
 
-ファイル名はすべて `snapshot.dir` の内側で解決され、そこから逃げ出すパスは `ERROR Invalid filepath: path traversal detected` で拒否されます。ファイル名を省略できるのは `DUMP SAVE` だけで、その場合は `snapshot.default_filename` に書き込み、これも同じ検証を通ります。`LOAD`、`VERIFY`、`INFO` は空のパスをそれぞれ固有のメッセージで拒否します。
+ファイル名はすべて `snapshot.dir` の内側で解決され、そこから逃げ出すパスは `ERROR ARG Invalid filepath: path traversal detected` で拒否されます。ファイル名を省略できるのは `DUMP SAVE` だけで、その場合は `snapshot.default_filename` に書き込み、これも同じ検証を通ります。`LOAD`、`VERIFY`、`INFO` は空のパスをそれぞれ固有のメッセージで拒否します。
 
 `DUMP LOAD`、`DUMP VERIFY`、`DUMP INFO` は下層で起きたことを解決済みのパスを含む 1 つのメッセージに包むため、ファイルが存在しない場合と壊れている場合はメッセージの形ではなく理由の側で区別します。
 
@@ -806,7 +806,7 @@ REPLICATION HANDOVER <host> <port> <timeout_ms>
 
 `<host>` は空白を含まない 1 から 255 バイトの印字可能な ASCII、`<port>` は 1 から 65535 の 10 進数、`<timeout_ms>` は 1 から 600000 の 10 進数で、他の何より先に検査します。`DISCARD` と `FORCE` は大文字小文字を区別しません。`STATUS` は読み取りコマンドで、残りの 3 つは管理コマンドです。
 
-`wal.enabled` と `wal.include_vectors` が有効でないノードは、すべてのサブコマンドに `ERROR replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
+`wal.enabled` と `wal.include_vectors` が有効でないノードは、すべてのサブコマンドに `ERROR CONFLICT replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR CONFLICT role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
 
 ### `CACHE`
 
@@ -908,10 +908,10 @@ $4
 true
 
 > SET vectors.default_dimension 8
-ERROR Variable 'vectors.default_dimension' is immutable (requires restart)
+ERROR ARG Variable 'vectors.default_dimension' is immutable (requires restart)
 
 > GET nosuch
-ERROR Unknown variable: nosuch
+ERROR ARG Unknown variable: nosuch
 ```
 
 真偽値は `true`／`false`、`on`／`off`、`yes`／`no` を小文字、先頭大文字、全大文字のいずれでも受け付け、加えて `1`／`0` も受け付けます。保存されるのは `true` または `false` の正規形です。
@@ -939,7 +939,33 @@ cache.ttl_seconds=600 (mutable)
 
 ## エラー応答
 
-すべての失敗は `ERROR <message>` の 1 行です。レート制限で拒否されたものを含め、拒否されたコマンドもその動詞のグループで `total_commands_processed` と `failed_commands` の両方に計上されるため、運用者がアラートを設定する失敗率が 1 を超えることはありません。例外はフレーミングによる拒否（`Request too large`、`Request too large (no newline detected)`）と `Server busy` で、これらはコマンドが成立する前に起きるため計上されません。
+すべての失敗は `ERROR <TOKEN> <text>` の 1 行です。トークンはエラーのクラスを表し、テキストは人が読むためのもので変わることがあります。クライアントはトークンで分岐します。レート制限で拒否されたものを含め、拒否されたコマンドもその動詞のグループで `total_commands_processed` と `failed_commands` の両方に計上されるため、運用者がアラートを設定する失敗率が 1 を超えることはありません。例外はフレーミングによる拒否（`Request too large`、`Request too large (no newline detected)`）と `Worker pool is saturated` で、これらはコマンドが成立する前に起きるため計上されません。
+
+トークンの集合は閉じており、すべてのエラーはそのうちちょうど 1 つを持ちます。
+
+| トークン | 意味 |
+|---|---|
+| `ARG` | 値が不正 |
+| `SYNTAX` | リクエストの形が不正。未知のコマンド・オプション・フィールド、引数の数の誤りや必須部分の欠落、重複、効果のないオプション、空のリスト要素、引用符の誤りなど |
+| `NOTFOUND` | 指定したものが存在しない |
+| `GONE` | 恒久的に削除された ID への書き込み |
+| `NOAUTH` | 認証が必要 |
+| `WRONGPASS` | パスワードが違う |
+| `NOPERM` | 許可されていない。ネットワーク ACL、またはサーバーが使ってはならないパス |
+| `CONFLICT` | ノードの現在のレプリケーションの役割と衝突する |
+| `SNAPSHOT_BUSY` | スナップショットの操作がすでに実行中 |
+| `CORRUPT` | 指定したファイル（スナップショット、設定）が使えない |
+| `TOOLARGE` | リクエストがサイズの上限を超えた |
+| `RATELIMIT` | レート制限に達した |
+| `LOADING` | スナップショットを読み込み中 |
+| `READONLY` | 書き込みを一時的に拒否している。レプリカ、役割の変更中、lock モードのスナップショット |
+| `PERSISTENCE` | 永続化に失敗した。再起動まで書き込みを拒否する |
+| `NOMEMORY` | メモリ上限に達した |
+| `SERVER_BUSY` | 接続数またはワーカーの余力が尽きた |
+| `SHUTDOWN` | サーバーがシャットダウン中 |
+| `INTERNAL` | それ以外 |
+
+各トークンの HTTP ステータスは [HTTP API](./http-api.md#エラーコード)にあります。以下の行はメッセージのテキストで引きます。行が `NOAUTH`、`LOADING`、`READONLY`、`NOMEMORY`、`CONFLICT` で始まる場合、その語がトークンです。それ以外の行は、原因に合う意味のトークンに続けて送られます。
 
 | メッセージ | 原因 |
 |---|---|
@@ -949,7 +975,7 @@ cache.ttl_seconds=600 (mutable)
 | `Unknown command: <NAME>` | 先頭トークンが未知 |
 | `Request too large` | `performance.max_query_length` 超過、またはリアクタの共有バッファ予算の枯渇 |
 | `Request too large (no newline detected)` | 改行が届く前に上限に達した |
-| `Server busy` | ワーカープールがリクエストを受け付けられなかった |
+| `Worker pool is saturated` | ワーカープールがリクエストを受け付けられなかった |
 | `Rate limit exceeded` | TCP クライアントのアドレスが `api.rate_limiting` の上限を超えた。Unix ソケット接続は対象外 |
 | `Internal server error` | 処理中のリクエストが予期しない例外を送出した |
 | `NOAUTH Authentication required` | 未認証接続での書き込み／管理コマンド |
@@ -959,7 +985,7 @@ cache.ttl_seconds=600 (mutable)
 | `READONLY Persistence failure; writes are refused until restart` | WAL 追記の失敗後の同じ書き込み。再起動でしか解除されない |
 | `READONLY Replica; writes go to the primary` | レプリカでの同じ 6 つの書き込み。サーバーは応答の後に接続を閉じる。書き込みはプライマリへ再送できる |
 | `READONLY Role change in progress` | `REPLICATION` コマンドかハンドオーバーが役割を握っている間の、同じ 6 つの書き込み、`DUMP SAVE`、`DUMP LOAD`。何も適用されていないので再送できる |
-| `DUMP LOAD is not allowed on a replica` | レプリカでの `DUMP LOAD` |
+| `CONFLICT DUMP LOAD is not allowed on a replica` | レプリカでの `DUMP LOAD` |
 | `NOMEMORY Memory limit reached; delete data or raise memory.limit_mb` | 常駐メモリ量が `memory.limit_mb` 以上の間の `EVENT ADD`、`EVENT SET`、`VECSET`、`METASET`。削除と読み取りは処理される |
 | `AUTH requires 1 argument: <password>` | 区切りの後に何もない `AUTH` |
 | `EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]` | `EVENT` の引数個数 |
@@ -1134,7 +1160,7 @@ version: 0.7.0
 ...
 
 $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"
-(error) Unknown command: BOGUS
+(error) SYNTAX Unknown command: BOGUS
 exit=1
 ```
 

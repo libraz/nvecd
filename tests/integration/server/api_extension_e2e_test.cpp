@@ -325,7 +325,9 @@ TEST_F(ApiExtensionE2ETest, CtxdelMatchesAcrossTcpAndHttp) {
   auto refused = http.Delete("/context", nlohmann::json({{"ctx", "bad\x01id"}}).dump(), "application/json");
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->status, 400);
-  EXPECT_EQ("ERROR " + nlohmann::json::parse(refused->body)["error"].get<std::string>() + "\r\n", tcp_error);
+  const auto refused_body = nlohmann::json::parse(refused->body);
+  EXPECT_EQ(refused_body["code"], "ARG");
+  EXPECT_EQ("ERROR ARG " + refused_body["error"].get<std::string>() + "\r\n", tcp_error);
 }
 
 // --- CTXGET over both surfaces ---
@@ -381,7 +383,9 @@ TEST_F(ApiExtensionE2ETest, CtxgetMatchesAcrossTcpAndHttp) {
   auto refused = http.Get("/context?ctx=bad%01id");
   ASSERT_TRUE(refused);
   EXPECT_EQ(refused->status, 400);
-  EXPECT_EQ("ERROR " + nlohmann::json::parse(refused->body)["error"].get<std::string>() + "\r\n", tcp_error);
+  const auto refused_body = nlohmann::json::parse(refused->body);
+  EXPECT_EQ(refused_body["code"], "ARG");
+  EXPECT_EQ("ERROR ARG " + refused_body["error"].get<std::string>() + "\r\n", tcp_error);
 
   // Reading wrote nothing: the context still holds the same three states.
   EXPECT_EQ(ParseResponseField(tcp.SendCommand("INFO"), "ctx_count"), "1");

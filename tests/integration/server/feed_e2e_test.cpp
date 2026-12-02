@@ -1030,7 +1030,7 @@ WireAnswer FromHttp(const httplib::Result& response) {
     return answer;
   }
   if (response->status != 200) {
-    answer.error = body.value("error", "status " + std::to_string(response->status));
+    answer.error = body.value("code", "") + " " + body.value("error", "status " + std::to_string(response->status));
     return answer;
   }
   answer.results = JsonWireRows(body.at("results"));
@@ -1295,8 +1295,8 @@ TEST_F(FeedE2E, ItemdelHidesItemFromEveryQuery) {
   ASSERT_FALSE(event_count.empty());
   EXPECT_EQ(client.SendCommand("EVENT del_graph ADD del_item 100"), "OK EVENT\r\n");
   EXPECT_EQ(ParseResponseField(client.SendCommand("INFO"), "event_count"), event_count);
-  EXPECT_EQ(client.SendCommand("VECSET del_item 1.0 0.0 0.0"), "ERROR Item is deleted: del_item\r\n");
-  EXPECT_EQ(client.SendCommand("METASET del_item published:true"), "ERROR Item is deleted: del_item\r\n");
+  EXPECT_EQ(client.SendCommand("VECSET del_item 1.0 0.0 0.0"), "ERROR GONE Item is deleted: del_item\r\n");
+  EXPECT_EQ(client.SendCommand("METASET del_item published:true"), "ERROR GONE Item is deleted: del_item\r\n");
   for (size_t index = 0; index < queries.size(); ++index) {
     const std::string response = client.SendCommand(queries[index]);
     EXPECT_EQ(response, after_delete[index]) << queries[index];
@@ -1417,7 +1417,7 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
     // Only SIM by vectors fails, when its query item has no vector; REC answers that case with no rows.
     const bool expect_error = sim && request.using_mode == "vectors" && state == "no_seed_vector";
     if (expect_error) {
-      EXPECT_EQ(answer.error, "Query vector not found: " + request.target);
+      EXPECT_EQ(answer.error, "NOTFOUND Query vector not found: " + request.target);
     } else {
       ASSERT_TRUE(answer.error.empty()) << answer.error;
       EXPECT_LE(answer.results.size(), static_cast<size_t>(kTopK));
@@ -1461,7 +1461,7 @@ TEST_F(FeedE2E, RankingOptionMatrix) {
         EXPECT_TRUE(sim_answer.results == rec_answer.results)
             << "SIM: " << Describe(sim_answer) << "\nREC: " << Describe(rec_answer);
       } else {
-        EXPECT_EQ(sim_answer.error, "Query vector not found: " + RankingSeedId(state, 0));
+        EXPECT_EQ(sim_answer.error, "NOTFOUND Query vector not found: " + RankingSeedId(state, 0));
         EXPECT_TRUE(rec_answer.results.empty()) << Describe(rec_answer);
       }
     }

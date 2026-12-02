@@ -54,7 +54,7 @@ std::string FormatReplicationSection(const replication::ReplicationStatus& statu
 /// The `# Replication` keys as a JSON object; numbers stay numbers and `replicas` is always an array.
 nlohmann::json ReplicationStatusJson(const replication::ReplicationStatus& status);
 
-/// Text of a failed ControlResult, without the "ERROR " prefix.
+/// Text of a failed ControlResult, without the error-line prefix and class token.
 std::string ControlErrorMessage(const replication::ControlResult& result);
 
 /// HTTP status of a ControlError: 409, 502, 400 or 504.

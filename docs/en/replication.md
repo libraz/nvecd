@@ -65,14 +65,14 @@ OK FOLLOW source=10.0.0.11:11019 mode=fullsync
 
 | Reply | Meaning |
 |---|---|
-| `ERROR cannot connect: <detail>` | The primary's replication port did not answer |
-| `ERROR follow refused: <code>` | The primary refused this replica; the codes are listed under [When the link fails](#when-the-link-fails) |
-| `ERROR cannot follow self` | The address is this node's own listener |
-| `ERROR cannot change role: <reason>` | This node cannot change role now: `shutting down`, `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running); or the state file could not be written |
+| `ERROR INTERNAL cannot connect: <detail>` | The primary's replication port did not answer |
+| `ERROR CONFLICT follow refused: <code>` | The primary refused this replica; the codes are listed under [When the link fails](#when-the-link-fails) |
+| `ERROR ARG cannot follow self` | The address is this node's own listener |
+| `ERROR CONFLICT cannot change role: <reason>` | This node cannot change role now: `shutting down`, `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running); or the state file could not be written |
 
 `FOLLOW` sent to a primary disconnects that primary's own replicas, which are then refused with `not-primary` until each is pointed at a primary.
 
-A replica that has never completed a sync holds no data it can serve. Until the first full sync is installed it reports `loading`: `GET /health/ready` returns 503, TCP searches are refused with `ERROR LOADING Snapshot load in progress`, and `/sim`, `/simv`, `/rec`, `/top` and `/ctxget` over HTTP return 503 with `{"error":"Server is loading, please try again later"}` and no `Retry-After`.
+A replica that has never completed a sync holds no data it can serve. Until the first full sync is installed it reports `loading`: `GET /health/ready` returns 503, TCP searches are refused with `ERROR LOADING Snapshot load in progress`, and `/sim`, `/simv`, `/rec`, `/top` and `/ctxget` over HTTP return 503 with `{"code":"LOADING","error":"Server is loading, please try again later"}` and no `Retry-After`.
 
 ### Starting a node that must not take writes
 
@@ -88,7 +88,7 @@ It keeps the history in the state file and clears the source and any unfinished 
 
 A node with the WAL and vector bodies on, but `replication.listen.enable` false, still accepts every `REPLICATION` command and can `FOLLOW` a primary. It accepts no replicas of its own and keeps no WAL for them, so `replication.wal_retain_mb` has no effect there. While such a node is a primary that has never followed anyone, it keeps its replication state in memory and writes no state file, and `replication_history_id` is empty. Its first `FOLLOW` writes the file.
 
-A node without the WAL, or with `wal.include_vectors` false, cannot replicate. Every `REPLICATION` command answers `ERROR replication is not enabled`, and `INFO` reports it as a primary with no link.
+A node without the WAL, or with `wal.include_vectors` false, cannot replicate. Every `REPLICATION` command answers `ERROR CONFLICT replication is not enabled`, and `INFO` reports it as a primary with no link.
 
 ## Catching up: continue or full sync
 
@@ -112,7 +112,7 @@ Each promotion starts a new history id, recorded in every node's state file with
 
 `REPLICATION FOLLOW <host> <port> DISCARD` turns both into a full sync, so the replica's own data is dropped and replaced by the primary's. DISCARD is consent for the one `FOLLOW` it was given with. It is cleared once the replica adopts the primary's history: when a continue is accepted, or when the full sync is installed. A reconnect before that still carries it; a divergence found on a reconnect after that is refused until the operator repeats `DISCARD`.
 
-`DUMP LOAD` on a primary replaces its data and starts a new history. Connected replicas are disconnected, and each reconnect is refused with `unknown-history` until it is given `FOLLOW ... DISCARD`. `DUMP LOAD` on a replica is refused with `ERROR DUMP LOAD is not allowed on a replica`. While a `FOLLOW`, `PROMOTE` or `HANDOVER` is running, `DUMP LOAD` on a primary is refused with `ERROR READONLY Role change in progress`, or with `ERROR Role change in progress` when the role change starts while the file is being read.
+`DUMP LOAD` on a primary replaces its data and starts a new history. Connected replicas are disconnected, and each reconnect is refused with `unknown-history` until it is given `FOLLOW ... DISCARD`. `DUMP LOAD` on a replica is refused with `ERROR CONFLICT DUMP LOAD is not allowed on a replica`. While a `FOLLOW`, `PROMOTE` or `HANDOVER` is running, `DUMP LOAD` on a primary is refused with `ERROR READONLY Role change in progress`, or with `ERROR CONFLICT Role change in progress` when the role change starts while the file is being read.
 
 A replica holding vectors of a different dimension from the primary's is refused with `dimension`. An empty replica is not compared, whatever dimension its configuration names.
 
@@ -158,21 +158,21 @@ Every reply other than `OK` is one of these:
 
 | Reply | State afterwards | What to do |
 |---|---|---|
-| `ERROR handover target is not a streaming replica` | Unchanged; still primary | Check the target's line in `REPLICATION STATUS`: it must be `state=streaming`, its port must equal `<port>`, and `<host>` must resolve to its address |
-| `ERROR handover timed out; still primary` | Still primary; writes resume | The target did not reach `final_seq` within `timeout_ms`. Check its `lag_records`, then retry with a longer timeout |
-| `ERROR handover rejected: <code>; still primary` | Still primary; writes resume | The target refused: `not-following`, `position-mismatch`, `loading`, `durability-failed` or `window-exceeded`. Fix the target, wait for `state=streaming` again, retry |
-| `ERROR handover failed: <reason>; still primary` | Primary, but writes are refused with `READONLY Persistence failure` until restart and `/health/primary` reports `durability failed` | The WAL sync or the state-file write failed. Fix the disk and restart before retrying |
-| `ERROR handover unresolved; this node is now a replica` | Replica of the target, `replication_handover_state: unresolved` | See below |
-| `ERROR role change in progress` | Unchanged | Another `REPLICATION` command is running; retry after it finishes |
-| `ERROR not primary` | Unchanged | `HANDOVER` was sent to a replica; send it to the primary |
-| `ERROR cannot change role: <reason>` | Unchanged | `shutting down`, `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running). Retry once it has passed; `durability failed` needs a restart |
-| `ERROR invalid host`, `ERROR invalid port`, `ERROR invalid timeout_ms` | Unchanged | An argument is out of range; `timeout_ms` runs from 1 to 600000 |
-| `ERROR replication is not enabled` | Unchanged | The node has no WAL with vector bodies |
+| `ERROR CONFLICT handover target is not a streaming replica` | Unchanged; still primary | Check the target's line in `REPLICATION STATUS`: it must be `state=streaming`, its port must equal `<port>`, and `<host>` must resolve to its address |
+| `ERROR INTERNAL handover timed out; still primary` | Still primary; writes resume | The target did not reach `final_seq` within `timeout_ms`. Check its `lag_records`, then retry with a longer timeout |
+| `ERROR CONFLICT handover rejected: <code>; still primary` | Still primary; writes resume | The target refused: `not-following`, `position-mismatch`, `loading`, `durability-failed` or `window-exceeded`. Fix the target, wait for `state=streaming` again, retry |
+| `ERROR CONFLICT handover failed: <reason>; still primary` | Primary, but writes are refused with `READONLY Persistence failure` until restart and `/health/primary` reports `durability failed` | The WAL sync or the state-file write failed. Fix the disk and restart before retrying |
+| `ERROR INTERNAL handover unresolved; this node is now a replica` | Replica of the target, `replication_handover_state: unresolved` | See below |
+| `ERROR CONFLICT role change in progress` | Unchanged | Another `REPLICATION` command is running; retry after it finishes |
+| `ERROR CONFLICT not primary` | Unchanged | `HANDOVER` was sent to a replica; send it to the primary |
+| `ERROR CONFLICT cannot change role: <reason>` | Unchanged | `shutting down`, `durability failed`, `snapshot in progress` (a `lock`-mode `DUMP SAVE` is running) or `loading` (a `DUMP LOAD` is running). Retry once it has passed; `durability failed` needs a restart |
+| `ERROR ARG invalid host`, `ERROR ARG invalid port`, `ERROR ARG invalid timeout_ms` | Unchanged | An argument is out of range; `timeout_ms` runs from 1 to 600000 |
+| `ERROR CONFLICT replication is not enabled` | Unchanged | The node has no WAL with vector bodies |
 
 **Unresolved** means the target was asked to become primary and no answer came back within the window. The old primary has already made itself a replica of the target and keeps trying to follow it. Two cases:
 
 - The target became primary. The old primary's link reaches `streaming` and the unresolved state clears by itself. Check the target with `REPLICATION STATUS`: `role: primary`.
-- The target did not become primary. No node is primary. Promote one of them deliberately: `REPLICATION PROMOTE` on the target, or `REPLICATION PROMOTE FORCE` on the old primary. Plain `PROMOTE` on the old primary is refused with `ERROR handover unresolved; promote <host>:<port> or use FORCE`, so the old primary does not become a second primary beside a target that may already have taken the role. Use `FORCE` only after confirming the target is not primary and cannot become one.
+- The target did not become primary. No node is primary. Promote one of them deliberately: `REPLICATION PROMOTE` on the target, or `REPLICATION PROMOTE FORCE` on the old primary. Plain `PROMOTE` on the old primary is refused with `ERROR CONFLICT handover unresolved; promote <host>:<port> or use FORCE`, so the old primary does not become a second primary beside a target that may already have taken the role. Use `FORCE` only after confirming the target is not primary and cannot become one.
 
 When the new primary runs a newer version the old primary cannot follow, the reply ends with `follow=version-blocked`. The handover itself succeeded; upgrade the old primary before it can follow.
 
@@ -200,9 +200,9 @@ When the primary is gone:
 
    The replica stops its link, makes its WAL durable, and starts a new history whose first sequence follows the last record it applied. Writes the old primary acknowledged after that record are not on the new primary.
 
-4. Point the other replicas at the new primary with `REPLICATION FOLLOW 10.0.0.12 11019`. One that had applied past the new primary's `first_seq` minus one is refused with `ERROR follow refused: diverged`; `FOLLOW ... DISCARD` drops those records and takes a full sync.
+4. Point the other replicas at the new primary with `REPLICATION FOLLOW 10.0.0.12 11019`. One that had applied past the new primary's `first_seq` minus one is refused with `ERROR CONFLICT follow refused: diverged`; `FOLLOW ... DISCARD` drops those records and takes a full sync.
 
-`PROMOTE` is refused with `ERROR cannot promote: loading` while the replica is receiving or installing a full sync, or after one did not finish, because it holds no complete dataset. It is also refused with `ERROR already primary` on a primary, with `ERROR cannot change role: <reason>` for the reasons listed under `FOLLOW`, and with `ERROR cannot promote: <reason>` when the WAL sync or the state-file write fails. A replica that has never synced and holds no history is the exception: `PROMOTE` makes it a primary with an empty dataset and `first_seq=1`, which is how a fresh node is started as a primary without a configuration change.
+`PROMOTE` is refused with `ERROR CONFLICT cannot promote: loading` while the replica is receiving or installing a full sync, or after one did not finish, because it holds no complete dataset. It is also refused with `ERROR CONFLICT already primary` on a primary, with `ERROR CONFLICT cannot change role: <reason>` for the reasons listed under `FOLLOW`, and with `ERROR CONFLICT cannot promote: <reason>` when the WAL sync or the state-file write fails. A replica that has never synced and holds no history is the exception: `PROMOTE` makes it a primary with an empty dataset and `first_seq=1`, which is how a fresh node is started as a primary without a configuration change.
 
 **Nothing prevents two primaries.** Promoting a replica while the old primary is still running and reachable by clients leaves both accepting writes, on two histories that cannot be merged. Make sure the old primary is stopped or fenced off from clients before promoting, or use a handover when it is still alive.
 
@@ -213,7 +213,7 @@ nvecd --standby /etc/nvecd/config.yaml
 nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019
 ```
 
-If the old primary accepted no writes after the record the new primary was promoted at, it is accepted without `DISCARD`: it continues when the new primary still holds the next record, and otherwise takes a full sync (`mode=fullsync`). If it did, the follow is refused with `ERROR follow refused: diverged`, because those writes exist only on the old primary. Repeat with `DISCARD` to drop them and take a full sync:
+If the old primary accepted no writes after the record the new primary was promoted at, it is accepted without `DISCARD`: it continues when the new primary still holds the next record, and otherwise takes a full sync (`mode=fullsync`). If it did, the follow is refused with `ERROR CONFLICT follow refused: diverged`, because those writes exist only on the old primary. Repeat with `DISCARD` to drop them and take a full sync:
 
 ```bash
 nvecd-cli -h 10.0.0.11 REPLICATION FOLLOW 10.0.0.12 11019 DISCARD
@@ -229,7 +229,7 @@ Writes reaching a node that cannot take them are refused before anything is appl
 | `READONLY Role change in progress` | A `FOLLOW`, `PROMOTE` or `HANDOVER` is running on this node | 503, `Retry-After: 1` |
 | `DUMP LOAD is not allowed on a replica` | `DUMP LOAD` on a replica | 409 |
 
-Over TCP the refusal is `ERROR <text>`. Reads, `DUMP SAVE` and `REPLICATION STATUS` are served on a replica.
+Over TCP the refusal is `ERROR <TOKEN> <text>`: `CONFLICT` for a refused command or state, `ARG` for an invalid host, port or timeout or for `cannot follow self`, and `INTERNAL` for `cannot connect`, `handover timed out` and `handover unresolved`. Reads, `DUMP SAVE` and `REPLICATION STATUS` are served on a replica.
 
 After a `READONLY Replica` refusal the replica closes the connection, over TCP and over HTTP keep-alive. A client behind a virtual IP or a proxy that follows the primary therefore reaches the new primary on its next connection. A client using a Unix socket reconnects to the same node, which is still a replica, so it keeps being refused until the operator moves it.
 
@@ -314,7 +314,7 @@ A replicated event record is applied with the replica's own `events` settings. W
 | `failed:durability` | The replica could not write its own WAL or state file, or could not apply a record | Stops the link and refuses writes until restarted; see [Persistence](./persistence.md) |
 | `none` | No source: a primary, or a replica started with `--standby` | — |
 
-The refuse codes are `auth` (wrong `replication.password`), `not-primary` (the source is itself a replica), `busy` (the source is changing role), `version` (the two builds share no WAL, snapshot or protocol version), `dimension`, `unknown-history`, `diverged`, `self` (the address is the replica's own listener; `FOLLOW` reports it as `ERROR cannot follow self`) and `malformed` (the primary could not decode the replica's handshake). `dimension`, `unknown-history` and `diverged` are described under [Histories and DISCARD](#histories-and-discard).
+The refuse codes are `auth` (wrong `replication.password`), `not-primary` (the source is itself a replica), `busy` (the source is changing role), `version` (the two builds share no WAL, snapshot or protocol version), `dimension`, `unknown-history`, `diverged`, `self` (the address is the replica's own listener; `FOLLOW` reports it as `ERROR ARG cannot follow self`) and `malformed` (the primary could not decode the replica's handshake). `dimension`, `unknown-history` and `diverged` are described under [Histories and DISCARD](#histories-and-discard).
 
 A replica whose last full sync did not finish starts in `loading` after a restart, drops the partial data, and syncs again from scratch.
 
@@ -337,7 +337,7 @@ The replication listener admits peers by `network.allow_cidrs`, the same list as
 | `POST /replication/promote` | `{"force": false}`, or empty | `{"status":"ok","history":"...","first_seq":48212}` |
 | `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_seq":48230,"primary":"host:port"}` |
 
-Errors return `{"error":"<text>"}` with the same texts as TCP: 409 for a refusal or an invalid state (including `replication is not enabled`), 502 for `cannot connect`, 400 for `cannot follow self` and invalid arguments, and 504 for `handover timed out` and `handover unresolved`. See [HTTP API](./http-api.md).
+Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled`), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. See [HTTP API](./http-api.md).
 
 ## Limits and non-goals
 

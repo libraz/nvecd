@@ -20,6 +20,7 @@
 #include "events/event_store.h"
 #include "events/index_ingest.h"
 #include "server/argument_validation.h"
+#include "server/error_reply.h"
 #include "server/filter_parser.h"
 #include "server/handlers/admin_handler.h"
 #include "server/handlers/cache_handler.h"
@@ -804,7 +805,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     // the group its verb names so the failure ratio cannot exceed one.
     CommandStatsScope parse_failure_scope(ctx_.stats, ClassifyRequest(request));
     utils::LogCommandParseError(request, cmd.error().message(), 0);
-    return FormatError(cmd.error().message());
+    return FormatErrorReply(cmd.error());
   }
 
   // Every exit below is accounted by this guard: total_commands on entry,
@@ -816,7 +817,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   if (cmd->type == CommandType::kAuth) {
     auto auth_result = HandleAuth(*cmd, conn_ctx);
     if (!auth_result) {
-      return FormatError(auth_result.error().message());
+      return FormatErrorReply(auth_result.error());
     }
     stats_scope.MarkSucceeded();
     return *auth_result;
@@ -826,12 +827,12 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   if (!ctx_.requirepass.empty()) {
     auto privilege = GetCommandPrivilege(cmd->type);
     if (privilege != CommandPrivilege::kRead && !conn_ctx.authenticated) {
-      return FormatError("NOAUTH Authentication required");
+      return FormatErrorReply("NOAUTH Authentication required");
     }
   }
 
   if (IsSnapshotProtectedCommand(cmd->type) && ctx_.loading.load(std::memory_order_acquire)) {
-    return FormatError("LOADING Snapshot load in progress");
+    return FormatErrorReply("LOADING Snapshot load in progress");
   }
 
   // Lock-mode snapshots set read_only before taking their store-lock barrier.
@@ -847,7 +848,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     if (admission.close_connection) {
       conn_ctx.close_after_reply = true;
     }
-    return FormatError(admission.message);
+    return FormatErrorReply(admission.message);
   };
   if (auto refused = refuse_if_not_admitted()) {
     return *refused;
@@ -862,7 +863,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     snapshot_access = ctx_.snapshot_coordinator.AcquireStoreAccess(
         IsSnapshotProtectedWrite(cmd->type) ? StoreAccess::kWrite : StoreAccess::kSearch);
     if (ctx_.loading.load(std::memory_order_acquire)) {
-      return FormatError("LOADING Snapshot load in progress");
+      return FormatErrorReply("LOADING Snapshot load in progress");
     }
     if (auto refused = refuse_if_not_admitted()) {
       return *refused;
@@ -1002,16 +1003,16 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   }
 
   if (!result) {
-    return FormatError(result.error().message());
+    return FormatErrorReply(result.error());
   }
 
   stats_scope.MarkSucceeded();
   return *result;
 }
 
-std::string RequestDispatcher::Refuse(const std::string& request, const std::string& message) {
+std::string RequestDispatcher::Refuse(const std::string& request, const utils::Error& error) {
   CommandStatsScope refused_scope(ctx_.stats, ClassifyRequest(request));
-  return FormatError(message);
+  return FormatErrorReply(error);
 }
 
 utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const Command& cmd) const {
@@ -1127,10 +1128,6 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleCtxget(const
 
 std::string RequestDispatcher::FormatOK(const std::string& msg) {
   return "OK " + msg + "\r\n";
-}
-
-std::string RequestDispatcher::FormatError(const std::string& msg) {
-  return "ERROR " + msg + "\r\n";
 }
 
 std::string RequestDispatcher::FormatSimResults(const std::vector<std::pair<std::string, float>>& results) {

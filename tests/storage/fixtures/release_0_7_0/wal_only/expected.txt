@@ -35,7 +35,7 @@ END
 > SIM item4 10 using=events
 (0 results)
 > SIM item4 10 using=vectors
-(error) Query vector not found: item4
+(error) NOTFOUND Query vector not found: item4
 > TOP 10
 (2 results)
 1) item1 (score: 130)

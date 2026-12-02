@@ -266,7 +266,7 @@ TEST_F(ResyncE2ETest, FullSyncCutAfterSnapshotEndServesOnlyTheSnapshotImageUntil
   EXPECT_TRUE(StartsWith(Send(replica, "SIM base0 5 using=vectors"), "OK RESULTS"));
   EXPECT_TRUE(
       StartsWith(Send(replica, "SIM base" + std::to_string(kWideVectorCount - 1) + " 5 using=vectors"), "OK RESULTS"));
-  EXPECT_EQ(Send(replica, "SIM post0 5 using=vectors"), "ERROR Query vector not found: post0\r\n");
+  EXPECT_EQ(Send(replica, "SIM post0 5 using=vectors"), "ERROR NOTFOUND Query vector not found: post0\r\n");
   EXPECT_EQ(StatusNumber(replica, "replication_full_syncs"), 0U);
 
   proxy_.SetUpstream(kLoopback, Node(0).replication_port);
@@ -319,7 +319,7 @@ TEST_F(ResyncE2ETest, ReplicaIsRefusedAfterDumpLoadOnPrimaryAndFollowsAgainWithA
   ASSERT_EQ(Send(0, "DUMP LOAD loaded.nvec").rfind("OK DUMP_LOADED", 0), 0U);
   ASSERT_TRUE(WaitForLinkState(1, "refused:unknown-history"));
   EXPECT_EQ(StatusField(1, "role"), "replica");
-  EXPECT_EQ(Follow(1, 0), "ERROR follow refused: unknown-history\r\n");
+  EXPECT_EQ(Follow(1, 0), "ERROR CONFLICT follow refused: unknown-history\r\n");
 
   ASSERT_TRUE(StartsWith(Follow(1, 0, /*discard=*/true), "OK FOLLOW"));
   ASSERT_TRUE(WaitForLinkState(1, "streaming"));
@@ -344,7 +344,7 @@ TEST_F(ResyncE2ETest, FollowWithDifferentVectorDimensionIsRefusedAndRoleIsKept) 
   WriteVectors(primary, "item", 3);
   ASSERT_EQ(Send(follower, "VECSET own0 1.0 0.5 1.0 2.0"), "OK VECSET\r\n");
 
-  EXPECT_EQ(Follow(follower, primary), "ERROR follow refused: dimension\r\n");
+  EXPECT_EQ(Follow(follower, primary), "ERROR CONFLICT follow refused: dimension\r\n");
   EXPECT_EQ(StatusField(follower, "role"), "primary");
   EXPECT_EQ(StatusField(primary, "replication_replicas"), "0");
 }
@@ -371,7 +371,7 @@ TEST_F(ResyncE2ETest, FollowWithWrongPasswordIsRefusedAndRoleIsKept) {
   ASSERT_TRUE(StartNode(primary));
   ASSERT_TRUE(StartNode(replica));
 
-  EXPECT_EQ(Follow(replica, primary), "ERROR follow refused: auth\r\n");
+  EXPECT_EQ(Follow(replica, primary), "ERROR CONFLICT follow refused: auth\r\n");
   EXPECT_EQ(StatusField(replica, "role"), "replica");
 }
 
@@ -398,7 +398,7 @@ TEST_F(ResyncE2ETest, ReplicaIsPromotedAfterPrimaryLossAndAcceptsWrites) {
 
   LosePrimaryAndPromoteReplica();
   EXPECT_EQ(Send(1, "SIM before0 5 using=vectors").rfind("OK RESULTS", 0), 0U);
-  EXPECT_EQ(Promote(1), "ERROR already primary\r\n");
+  EXPECT_EQ(Promote(1), "ERROR CONFLICT already primary\r\n");
 }
 
 TEST_F(ResyncE2ETest, OldPrimaryStartedAsStandbyFollowsNewPrimaryAndConverges) {
@@ -432,7 +432,7 @@ TEST_F(ResyncE2ETest, OldPrimaryWithDivergedTailIsRefusedUnlessFollowDiscardsIt)
   WriteVectors(1, "after_promote", 5);
 
   ASSERT_TRUE(StartNode(0, NodeStart::kStandby));
-  EXPECT_EQ(Follow(0, 1), "ERROR follow refused: diverged\r\n");
+  EXPECT_EQ(Follow(0, 1), "ERROR CONFLICT follow refused: diverged\r\n");
   EXPECT_EQ(StatusField(0, "role"), "replica");
 
   ASSERT_TRUE(StartsWith(Follow(0, 1, /*discard=*/true), "OK FOLLOW"));
