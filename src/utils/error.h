@@ -118,6 +118,8 @@ enum class ErrorCode : std::uint16_t {
   kWalRotationFailed = 5034,           ///< WAL file rotation failed
   kWalTruncateFailed = 5036,           ///< WAL truncate failed
   kWalNotOpen = 5037,                  ///< WAL not open
+  kWalSequenceGap = 5038,              ///< WAL sequence does not continue the log
+  kReplicationStateCorrupt = 5039,     ///< Replication state file unreadable or of an unknown version
 
   // ===== Network/Server Errors (6000-6999) =====
   kNetworkBindFailed = 6000,             ///< Failed to bind to port
@@ -138,6 +140,10 @@ enum class ErrorCode : std::uint16_t {
   kNetworkUnixSocketStale = 6015,        ///< Another server is listening on the unix socket
   kNetworkRateLimited = 6016,            ///< Request rate limited
   kNetworkAddressInUse = 6017,           ///< Another process is already bound to this address
+  kReplicationHandshakeRefused = 6018,   ///< Primary refused the replication handshake
+  kReplicationLinkLost = 6019,           ///< Replication connection failed, timed out or closed
+  kReplicationProtocolError = 6020,      ///< Malformed replication frame
+  kReplicationRoleConflict = 6021,       ///< Operation conflicts with the node's replication role
 
   // ===== Client Errors (7000-7999) =====
   kClientNotConnected = 7000,      ///< Client not connected
@@ -151,6 +157,7 @@ enum class ErrorCode : std::uint16_t {
   kClientInvalidArgument = 7009,   ///< Invalid argument provided
   kClientServerError = 7010,       ///< Server returned an error
   kClientProtocolError = 7011,     ///< Protocol error or unexpected response format
+  kClientReadOnly = 7012,          ///< Writes stayed refused as read-only until the retry deadline
 
   // ===== Cache Errors (8000-8999) =====
   kCacheMiss = 8000,                 ///< Cache miss (not an error, but informational)
@@ -321,6 +328,10 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "WAL truncate failed";
     case ErrorCode::kWalNotOpen:
       return "WAL not open";
+    case ErrorCode::kWalSequenceGap:
+      return "WAL sequence gap";
+    case ErrorCode::kReplicationStateCorrupt:
+      return "Replication state corrupt";
 
     // Network
     case ErrorCode::kNetworkBindFailed:
@@ -359,6 +370,14 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Rate limited";
     case ErrorCode::kNetworkAddressInUse:
       return "Address already in use by another server";
+    case ErrorCode::kReplicationHandshakeRefused:
+      return "Replication handshake refused";
+    case ErrorCode::kReplicationLinkLost:
+      return "Replication link lost";
+    case ErrorCode::kReplicationProtocolError:
+      return "Replication protocol error";
+    case ErrorCode::kReplicationRoleConflict:
+      return "Replication role conflict";
 
     // Client
     case ErrorCode::kClientNotConnected:
@@ -383,6 +402,8 @@ inline const char* ErrorCodeToString(ErrorCode code) {
       return "Server error";
     case ErrorCode::kClientProtocolError:
       return "Protocol error";
+    case ErrorCode::kClientReadOnly:
+      return "Read-only";
 
     // Cache
     case ErrorCode::kCacheMiss:
