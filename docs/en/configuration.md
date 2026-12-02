@@ -352,7 +352,7 @@ Replication between one primary and its replicas.
 <!-- BEGIN GENERATED: options memory -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `limit_mb` | int | 0 | Resident set size in MiB at which writes that grow the data set are refused until it falls below 95% of the limit (0 = disabled); changeable at runtime (0-16777216) |
+| `limit_mb` | int | 0 | Resident set size in MiB at which writes that grow the data set are refused until it falls to 95% of the limit or less (0 = disabled); changeable at runtime (0-16777216) |
 <!-- END GENERATED: options memory -->
 
 While the resident set size is at or above `limit_mb`, `EVENT ADD`, `EVENT SET`, `VECSET` and `METASET` are refused and reads and deletions go through. Deleting data lowers the resident set only as far as the allocator returns memory to the system, so raising the limit is the dependable way out. `limit_mb` can be changed at runtime.

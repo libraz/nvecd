@@ -239,5 +239,5 @@ replication:
 
 # Memory guard
 memory:
-  # Resident set size in MiB at which writes that grow the data set are refused until it falls below 95% of the limit (0 = disabled); changeable at runtime [0-16777216]
+  # Resident set size in MiB at which writes that grow the data set are refused until it falls to 95% of the limit or less (0 = disabled); changeable at runtime [0-16777216]
   limit_mb: 0

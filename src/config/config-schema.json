@@ -827,8 +827,8 @@
       "properties": {
         "limit_mb": {
           "type": "integer",
-          "description": "Resident set size in MiB at which writes that grow the data set are refused until it falls below 95% of the limit (0 = disabled); changeable at runtime",
-          "description_ja": "この常駐メモリ量（MiB）に達すると、データを増やす書き込みを上限の 95% を下回るまで拒否する（0 = 無効）。実行時に変更できる",
+          "description": "Resident set size in MiB at which writes that grow the data set are refused until it falls to 95% of the limit or less (0 = disabled); changeable at runtime",
+          "description_ja": "この常駐メモリ量（MiB）に達すると、データを増やす書き込みを上限の 95% 以下に下がるまで拒否する（0 = 無効）。実行時に変更できる",
           "default": 0,
           "minimum": 0,
           "maximum": 16777216
