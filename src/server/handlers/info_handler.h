@@ -96,6 +96,9 @@ uint64_t VectorMatrixBytes(const HandlerContext& ctx);
  */
 const cache::SimilarityCache* ReportedCache(const HandlerContext& ctx);
 
+/// The replication manager's status, or that of a node without replication (role primary).
+replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx);
+
 /**
  * @brief Handle INFO command
  *
@@ -108,9 +111,6 @@ const cache::SimilarityCache* ReportedCache(const HandlerContext& ctx);
  * @param ctx Handler context
  * @return INFO response string or error
  */
-/// The replication manager's status, or that of a node without replication (role primary).
-replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx);
-
 utils::Expected<std::string, utils::Error> HandleInfo(const HandlerContext& ctx);
 
 }  // namespace nvecd::server::handlers
