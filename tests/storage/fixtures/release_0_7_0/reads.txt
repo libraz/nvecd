@@ -1,0 +1,12 @@
+CTXGET ctx_a
+CTXGET ctx_b
+CTXGET ctx_c
+SIM item1 10 using=events
+SIM item1 10 using=vectors
+SIM item2 10 using=events
+SIM item2 10 using=vectors
+SIM item3 10 using=events
+SIM item3 10 using=vectors
+SIM item4 10 using=events
+SIM item4 10 using=vectors
+TOP 10

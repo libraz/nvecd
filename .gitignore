@@ -63,6 +63,9 @@ third_party/*
 /var/
 *.snap
 snapshots/
+# Compatibility fixtures are data directories as an older release left them
+!tests/storage/fixtures/**/snapshots/
+!tests/storage/fixtures/**/*.log
 
 # SQL files (may contain sensitive data)
 *.sql

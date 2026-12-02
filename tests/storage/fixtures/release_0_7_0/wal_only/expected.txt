@@ -1,0 +1,47 @@
+> CTXGET ctx_a
+CTXGET 3
+item1 60 1730000010
+item2 90 1730000020
+item3 0 1730000040
+END
+> CTXGET ctx_b
+CTXGET 2
+item1 70 1730000100
+item4 0 1730000130
+END
+> CTXGET ctx_c
+CTXGET 0
+END
+> SIM item1 10 using=events
+(1 results)
+1) item2 (score: 5400)
+> SIM item1 10 using=vectors
+(2 results)
+1) item2 (score: 0.7958)
+2) item3 (score: 0.3741)
+> SIM item2 10 using=events
+(1 results)
+1) item1 (score: 5400)
+> SIM item2 10 using=vectors
+(2 results)
+1) item1 (score: 0.7958)
+2) item3 (score: 0.7422)
+> SIM item3 10 using=events
+(0 results)
+> SIM item3 10 using=vectors
+(2 results)
+1) item2 (score: 0.7422)
+2) item1 (score: 0.3741)
+> SIM item4 10 using=events
+(0 results)
+> SIM item4 10 using=vectors
+(error) Query vector not found: item4
+> TOP 10
+(2 results)
+1) item1 (score: 130)
+2) item2 (score: 90)
+> INFO (counts)
+id_count: 2
+ctx_count: 2
+vector_count: 3
+event_count: 12

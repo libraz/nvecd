@@ -155,3 +155,26 @@ gtest_discover_tests(feed_recovery_test
     TIMEOUT 120
     LABELS integration
 )
+
+# Startup recovery of data directories written by release 0.7.0, read back through nvecd-cli
+add_executable(release_0_7_0_recovery_test
+  release_0_7_0_recovery_test.cpp
+)
+target_link_libraries(release_0_7_0_recovery_test
+  nvecd_server
+  nvecd_storage
+  gtest_main
+)
+target_compile_definitions(release_0_7_0_recovery_test PRIVATE
+  NVECD_RELEASE_0_7_0_FIXTURES="${PROJECT_SOURCE_DIR}/tests/storage/fixtures/release_0_7_0"
+  NVECD_CLI_BINARY="$<TARGET_FILE:nvecd-cli>"
+)
+add_dependencies(release_0_7_0_recovery_test nvecd-cli)
+gtest_discover_tests(release_0_7_0_recovery_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 120
+    LABELS integration
+)

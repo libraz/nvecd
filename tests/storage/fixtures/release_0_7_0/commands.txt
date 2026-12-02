@@ -1,0 +1,29 @@
+# Commands a release 0.7.0 server ran to write the fixtures. wal_only: the commands up to the marker.
+# snapshot_and_wal: the same directory after a restart, DUMP SAVE, then the commands after the marker.
+EVENT ctx_a ADD item1 40 timestamp=1730000000
+EVENT ctx_a ADD item1 20 timestamp=1730000010
+EVENT ctx_a SET item2 90 timestamp=1730000020
+EVENT ctx_a ADD item3 60 timestamp=1730000030
+EVENT ctx_a DEL item3 timestamp=1730000040
+EVENT ctx_b SET item1 70 timestamp=1730000100
+EVENT ctx_b ADD item4 50 timestamp=1730000110
+EVENT ctx_b SET item5 80 timestamp=1730000120
+EVENT ctx_b DEL item4 timestamp=1730000130
+EVENT ctx_c ADD item2 30 timestamp=1730000200
+EVENT ctx_c SET item3 100 timestamp=1730000210
+EVENT ctx_c ADD item5 10 timestamp=1730000220
+VECSET item1 0.1 0.2 0.3 0.4
+VECSET item2 0.4 0.3 0.2 0.1
+VECSET item3 0.9 0.1 0.0 0.2
+VECSET item4 0.2 0.8 0.1 0.3
+VECSET item5 0.3 0.3 0.6 0.1
+VECSET item2 0.5 0.1 0.1 0.7
+METASET item1 category:books,price:12,active:true
+METASET item3 category:music,price:7,active:false
+VECDEL item4
+ITEMDEL item5
+CTXDEL ctx_c
+# --- snapshot_and_wal: after DUMP SAVE
+EVENT ctx_b ADD item2 25 timestamp=1730000300
+VECSET item3 0.7 0.2 0.1 0.4
+VECDEL item1
