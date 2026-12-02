@@ -280,6 +280,7 @@ END
 ```text
 SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
                  [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+                 [events_norm=none|popularity] [fusion=linear|rrf]
 ```
 
 `<id>` に似たアイテムを検索します。`top_k` は正の整数で、`similarity.max_top_k` を超えてはなりません。オプションは `top_k` の後ろであれば任意の順に書けます。認識できないトークンは無視されるのではなく拒否されます。
@@ -293,10 +294,14 @@ SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>]
 | `exclude=` | `\|` で区切ったアイテム ID | 除外なし |
 | `diversify=` | `<field>:<n>` | 上限なし |
 | `explain=` | `on`、`off` | `off` |
+| `events_norm=` | `none`、`popularity` | `none` |
+| `fusion=` | `linear`、`rrf` | `linear` |
 
 同じオプションを複数回書いた場合は最後のものが有効です。
 
 `adaptive=` は統合検索にのみ適用されます。`min_score=` は検索後に適用されるため、結果集合を広げるのではなく削ります。既定値の `0.0` はスコアが負の行を除外します。
+
+`events_norm=popularity` は、候補を順位付けする前に各共起スコアを、それが結ぶ 2 つのアイテムの人気度で割ります。何とでも共起するアイテムが、量だけで特定の近傍より上に来ることはなくなります。式は [イベントと共起](./events-and-co-occurrence.md) にあります。このオプションが変えるのは `events` モードと `fusion` のイベント側で、`using=vectors` では効果がありません。`fusion=rrf` は、[統合検索](./fusion.md) で説明するとおり 2 つのリストを正規化スコアではなく順位で混ぜ、`using=fusion` だけを変えます。要求のモードで効果のない値も受け付けます。`SIMV` と `TOP` はどちらのオプションも `Invalid SIMV option: <t>`、`Invalid TOP option: <t>` として拒否し、`SIM` は `explore=` を `Invalid SIM option: <t>` として拒否します。
 
 ```text
 > SIM item1 5 using=vectors
@@ -371,14 +376,16 @@ ERROR explain option is not supported
 ```text
 REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
                   [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+                  [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
 ```
 
-コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じです。`using=`、`adaptive=`、`filter=`、`min_score=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次の 2 つです。
+コンテキストが保持するアイテムの状態をクエリとして、そのコンテキスト向けのおすすめを返します。応答の形は `SIM` と同じで、要求に `explore=` があれば `# EXPLORE` ブロックが加わります。`using=`、`adaptive=`、`filter=`、`min_score=`、`events_norm=`、`fusion=` は `SIM` と同じように働きます。`REC` だけが取るオプションは次のとおりです。
 
 | オプション | 値 | 既定値 |
 |---|---|---|
 | `seeds=` | 1〜10000 の整数 | すべてのシード |
 | `exclude_seen=` | `on`、`off` | `on` |
+| `explore=` | `<ratio>:<max_popularity>` | 探索行なし |
 
 シードは、コンテキストの状態から選ばれます。
 
@@ -476,7 +483,7 @@ item7 event_score=10000.0000 event_norm=1.0000 vector_score=0.9940 vector_norm=1
 item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0.6000
 ```
 
-このブロックは `explain=on` を付けた要求が成功したときに必ず付きます。結果が 0 件なら `# EXPLAIN 0` になり、`ERROR` には付きません。応答はブロックの有無を知らせないため、受け取る側は `# DEBUG` と同じく自分の要求からブロックの有無を判断します。`DEBUG ON` の接続では `# EXPLAIN` の後ろに `# DEBUG` が続きます。
+このブロックは `explain=on` を付けた要求が成功したときに必ず付きます。結果が 0 件なら `# EXPLAIN 0` になり、`ERROR` には付きません。応答はブロックの有無を知らせないため、受け取る側は `# DEBUG` と同じく自分の要求からブロックの有無を判断します。`explore=` を付けた `REC` では `# EXPLAIN` の後ろに `# EXPLORE` ブロックが続き、`DEBUG ON` の接続では最後に `# DEBUG` が付きます。
 
 ブロックは結果の行ごとに 1 行で、順序も同じです。
 
@@ -488,6 +495,30 @@ item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0
 - `|` を含む ID は `seeds=` の区切りと見分けられません。HTTP の形は配列を返します。
 
 `min_score=` で落ちた行はブロックからも消えます。`explain=on` の要求はクエリキャッシュを読みも書きもしません。`SIMV` と `TOP` はこのオプションを拒否します。
+
+### `explore=`
+
+`REC` の `explore=<ratio>:<max_popularity>` は、答えのうち最大 `min(top_k, floor(top_k × ratio + 0.5))` 行を、ベクトルを持ち人気度が `max_popularity` 以下のアイテムに割り当てます。どのアイテムを選ぶかはコンテキストとの類似度で決まります。候補の集め方、枠の埋め方、人気度が何を表し何を表さないかは [リアルタイムフィード](./use-cases/real-time-feed.md#探索枠) で説明しています。`ratio` は 0 から 1、`max_popularity` は 0 以上で、両方とも必須です。2 つの値は 1 つの `:` で区切ります。`0:0` も有効です。
+
+探索行は専用のブロックで返ります。
+
+```text
+> REC carol 4 using=events explore=0.5:0
+OK RESULTS 1
+flange 4750.0000
+# EXPLORE 2
+cold1 0.6100
+cold2 0.5800
+```
+
+- `OK RESULTS <n>` が数えるのは主結果の行だけです。`# EXPLORE <e>` は探索行の数で、各行は結果行と同じ `<id> <score>` の形です。
+- 探索行のスコアはコンテキストのクエリベクトルとの類似度で、`using=vectors` の行と同じ尺度です。行はこのスコアの高い順に並び、同点は ID の昇順です。
+- このブロックは `explore=` を付けた `REC` が成功したときに必ず付き、埋まった枠がなければ `# EXPLORE 0` になります。未知のコンテキストやシードのないコンテキストは `OK RESULTS 0` の後に `# EXPLORE 0` を返します。オプションのない要求にはブロックが付かず、`ERROR` にも付きません。
+- 応答はブロックの有無を知らせません。`# EXPLAIN` と同じく、受け取る側は自分の要求からブロックの有無を判断します。
+- ブロックの順序は、結果行、`# EXPLAIN`（`explain=on` のとき）、`# EXPLORE`、`# DEBUG`（`DEBUG ON` の接続）です。`# EXPLAIN` は主結果の行だけを対象とし、探索行には内訳が付きません。
+- `min_score=` は主結果の行だけに適用され、探索行を落とすことはありません。2 つは尺度が異なるためです。
+
+このオプションを知らないクライアントは `# EXPLORE` を枠付けできず、次の応答の先頭として読んでしまいます。`explore=` は、このブロックを読めるクライアントからだけ送ってください。
 
 ### `filter=` の文法
 
@@ -856,7 +887,7 @@ candidates: 0
 results: 0
 ```
 
-`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vector`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
+`# DEBUG 4` は続くフィールド数を表し、状態を持つクライアントがこのブロックを枠付けできるようにします。`mode` は検索モード（`SIMV` では `vector`、`TOP` では `popularity`）、`candidates` は `min_score=` を適用する前の結果数、`results` は適用後の数です。`explore=` を付けた `REC` では、どちらも探索枠を取った後に残る主結果の行を数え、`# EXPLORE` の行は数えません。キャッシュヒット時の `query_time_us` は `0` です。この計測が対象とするのは、ヒットが置き換えた検索そのものだからです。
 
 ### 実行時変数
 
@@ -975,7 +1006,7 @@ cache.ttl_seconds=600 (mutable)
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` が `similarity.max_top_k` 超過（値の大きさを問わない） |
 | `Invalid using value: <v> (must be events, vectors, or fusion)` | モードが未知 |
 | `Invalid <name> value: <v> (must be on or off)` | `adaptive=`、`exclude_seen=`、`explain=` の値が `on` でも `off` でもない |
-| `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`using=`・`adaptive=`、`REC` 以外の `seeds=`・`exclude_seen=`） |
+| `Invalid SIM option: <t>` ／ `Invalid SIMV option: <t>` ／ `Invalid REC option: <t>` ／ `Invalid TOP option: <t>` | オプショントークンが未知、またはそのコマンドが取らないオプション（`TOP` の `min_score=`・`using=`・`adaptive=`、`REC` 以外の `seeds=`・`exclude_seen=`・`explore=`、`SIMV` と `TOP` の `events_norm=`・`fusion=`） |
 | `exclude contains an empty ID` | `a\|\|b` のように空の要素を含む `exclude=` のリスト |
 | `exclude accepts at most 10000 IDs, got <n>` | 10000 件を超える `exclude=` のリスト（重複を畳む前の件数で数える） |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` に `:` がない、フィールドが空、フィールドに `,`・`:`・`=`・`<`・`>`・`!` を含む、または上限が整数でない |
@@ -986,6 +1017,7 @@ cache.ttl_seconds=600 (mutable)
 | `Invalid explore value: <v> (expected <ratio>:<max_popularity>)` | `explore=` が 1 つの `:` で区切った 2 つの有限な 10 進数でない |
 | `explore ratio <v> is out of range (0 to 1)` | `explore=` の ratio が 0 未満、または 1 超過 |
 | `explore max_popularity <v> is out of range (0 or greater)` | `explore=` の max_popularity が 0 未満 |
+| `explore max_popularity exceeds the finite float range` | `explore=` の max_popularity が float の最大値を超える |
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `SIMV` または `TOP` の `explain=` |
 | `Invalid filter condition: '<pair>'` | `filter=` の条件が不正 |
@@ -1119,4 +1151,15 @@ $ NVECD_PASSWORD=s3cret nvecd-cli --password-env NVECD_PASSWORD VECSET item1 0.1
 VECSET
 ```
 
-readline が利用できる環境でビルドした場合、対話モードには履歴と、コマンド名・サブコマンド・`using=` の値に対する文脈依存のタブ補完が付きます。
+readline が利用できる環境でビルドした場合、対話モードには履歴と、コマンド名・サブコマンド・`using=` の値・`events_norm=popularity`・`fusion=rrf` に対する文脈依存のタブ補完が付きます。
+
+検索の応答は件数と番号付きの行で表示されます。`# EXPLAIN` と `# DEBUG` のブロックは 1 行ずつそのまま表示され、`# EXPLORE` の行は結果と同じように番号付きで表示されます。
+
+```bash
+$ nvecd-cli -p 11017 REC carol 4 using=events explore=0.5:0
+(1 results)
+1) flange (score: 4750)
+# EXPLORE 2
+1) cold1 (score: 0.61)
+2) cold2 (score: 0.58)
+```

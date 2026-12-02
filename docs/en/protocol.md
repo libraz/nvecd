@@ -280,6 +280,7 @@ The count tells an application whether a context is full: a context holding `eve
 ```text
 SIM <id> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
                  [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+                 [events_norm=none|popularity] [fusion=linear|rrf]
 ```
 
 Searches for items similar to `<id>`. `top_k` is a positive integer and must not exceed `similarity.max_top_k`. Options may appear in any order after `top_k`; an unrecognised token is rejected rather than ignored.
@@ -293,10 +294,14 @@ Searches for items similar to `<id>`. `top_k` is a positive integer and must not
 | `exclude=` | item IDs separated by `\|` | nothing excluded |
 | `diversify=` | `<field>:<n>` | no cap |
 | `explain=` | `on`, `off` | `off` |
+| `events_norm=` | `none`, `popularity` | `none` |
+| `fusion=` | `linear`, `rrf` | `linear` |
 
 When an option appears more than once, the last occurrence wins.
 
 `adaptive=` applies to fusion mode only. `min_score=` is applied after the search, so it trims the result set rather than widening it. The default `0.0` excludes rows with a negative score.
+
+`events_norm=popularity` divides each co-occurrence score by the popularity of the two items it joins before candidates are ranked, so an item that co-occurs with everything no longer outranks a specific neighbour by volume alone; [Events and co-occurrence](./events-and-co-occurrence.md) gives the formula. It changes the `events` mode and the events side of `fusion`, and has no effect under `using=vectors`. `fusion=rrf` blends the two lists by rank instead of by normalized score, as described in [Fusion](./fusion.md), and changes `using=fusion` only. A value with no effect in the request's mode is still accepted. `SIMV` and `TOP` refuse both options as `Invalid SIMV option: <t>` and `Invalid TOP option: <t>`, and `SIM` refuses `explore=` as `Invalid SIM option: <t>`.
 
 ```text
 > SIM item1 5 using=vectors
@@ -371,14 +376,16 @@ ERROR explain option is not supported
 ```text
 REC <ctx> <top_k> [using=events|vectors|fusion] [adaptive=on|off] [filter=<expr>] [min_score=<float>]
                   [seeds=<n>] [exclude_seen=on|off] [exclude=<id>|<id>...] [diversify=<field>:<n>] [explain=on|off]
+                  [events_norm=none|popularity] [fusion=linear|rrf] [explore=<ratio>:<max_popularity>]
 ```
 
-Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`. `using=`, `adaptive=`, `filter=` and `min_score=` behave as they do on `SIM`; the two options only `REC` takes are:
+Recommends items for a context, using the items in that context's state table as the query. The reply has the same shape as `SIM`, plus the `# EXPLORE` block when the request carries `explore=`. `using=`, `adaptive=`, `filter=`, `min_score=`, `events_norm=` and `fusion=` behave as they do on `SIM`; the options only `REC` takes are:
 
 | Option | Values | Default |
 |---|---|---|
 | `seeds=` | integer from 1 to 10000 | every seed |
 | `exclude_seen=` | `on`, `off` | `on` |
+| `explore=` | `<ratio>:<max_popularity>` | no exploration rows |
 
 The seeds are chosen from the context's states:
 
@@ -476,7 +483,7 @@ item7 event_score=10000.0000 event_norm=1.0000 vector_score=0.9940 vector_norm=1
 item3 vector_score=0.6667 vector_norm=0.0000 event_weight=0.4000 vector_weight=0.6000
 ```
 
-The block follows every successful reply to an `explain=on` request, as `# EXPLAIN 0` when there are no results, and never an `ERROR`. The reply does not announce it, so a reader decides from its own request whether to expect it, the same way as `# DEBUG`. On a `DEBUG ON` connection, `# DEBUG` follows `# EXPLAIN`.
+The block follows every successful reply to an `explain=on` request, as `# EXPLAIN 0` when there are no results, and never an `ERROR`. The reply does not announce it, so a reader decides from its own request whether to expect it, the same way as `# DEBUG`. A `REC` with `explore=` puts its `# EXPLORE` block after `# EXPLAIN`, and on a `DEBUG ON` connection `# DEBUG` comes last.
 
 The block has one line per result row, in the same order:
 
@@ -488,6 +495,30 @@ The block has one line per result row, in the same order:
 - An ID containing `|` cannot be told apart from the separator in `seeds=`; the HTTP form returns an array.
 
 A row that `min_score=` drops leaves the block as well. An `explain=on` request neither reads nor fills the query cache. `SIMV` and `TOP` refuse the option.
+
+### `explore=`
+
+`explore=<ratio>:<max_popularity>` on `REC` gives up to `min(top_k, floor(top_k × ratio + 0.5))` rows of the answer to items that have a vector and a popularity of at most `max_popularity`, chosen by similarity to the context. [Real-time feed](./use-cases/real-time-feed.md#exploration-slots) describes the pool, how the slots are filled and what popularity does and does not measure. `ratio` runs from 0 to 1 and `max_popularity` is 0 or greater; both are required and are separated by one `:`. `0:0` is valid.
+
+The exploration rows come back in their own block:
+
+```text
+> REC carol 4 using=events explore=0.5:0
+OK RESULTS 1
+flange 4750.0000
+# EXPLORE 2
+cold1 0.6100
+cold2 0.5800
+```
+
+- `OK RESULTS <n>` counts the main rows only. `# EXPLORE <e>` gives the number of exploration rows, and each row has the `<id> <score>` form of a result row.
+- An exploration row's score is its similarity to the context's query vector, on the scale of a `using=vectors` row. Rows are ordered by that score, highest first, ties by ascending ID.
+- The block follows every successful `REC` that carried `explore=`, as `# EXPLORE 0` when no slot was filled. An unknown context or one without seeds answers `OK RESULTS 0` followed by `# EXPLORE 0`. A request without the option never gets the block, and an `ERROR` never carries it.
+- The reply does not announce the block; as with `# EXPLAIN`, a reader decides from its own request whether to expect it.
+- The blocks come in the order result rows, `# EXPLAIN` (with `explain=on`), `# EXPLORE`, `# DEBUG` (on a `DEBUG ON` connection). `# EXPLAIN` covers the main rows only; an exploration row carries no breakdown.
+- `min_score=` applies to the main rows only and never drops an exploration row, because the two are on different scales.
+
+A client that does not know the option does not frame `# EXPLORE` and reads it as the start of the next reply. Send `explore=` only from a client that reads the block.
 
 ### The `filter=` grammar
 
@@ -856,7 +887,7 @@ candidates: 0
 results: 0
 ```
 
-`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vector` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
+`# DEBUG 4` names the number of fields that follow, which lets a stateful client frame the block. `mode` is the search mode (`vector` for `SIMV`, `popularity` for `TOP`), `candidates` is the result count before `min_score=` was applied, and `results` is the count after. On a `REC` with `explore=` both count the main rows left after the exploration slots were taken, never the `# EXPLORE` rows. On a cache hit `query_time_us` is `0`, because the timing covers the search the lookup replaced.
 
 ### Runtime variables
 
@@ -975,7 +1006,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `top_k <n> exceeds maximum allowed: <m>` | `top_k` above `similarity.max_top_k`, however large |
 | `Invalid using value: <v> (must be events, vectors, or fusion)` | unknown mode |
 | `Invalid <name> value: <v> (must be on or off)` | `adaptive=`, `exclude_seen=` or `explain=` value other than `on` or `off` |
-| `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `using=` and `adaptive=` on `TOP`; `seeds=` and `exclude_seen=` outside `REC`) |
+| `Invalid SIM option: <t>` / `Invalid SIMV option: <t>` / `Invalid REC option: <t>` / `Invalid TOP option: <t>` | unknown option token, or one the command does not take (`min_score=`, `using=` and `adaptive=` on `TOP`; `seeds=`, `exclude_seen=` and `explore=` outside `REC`; `events_norm=` and `fusion=` on `SIMV` and `TOP`) |
 | `exclude contains an empty ID` | `exclude=` list with an empty entry such as `a\|\|b` |
 | `exclude accepts at most 10000 IDs, got <n>` | `exclude=` list longer than 10000 entries (counted before duplicates are collapsed) |
 | `Invalid diversify value: <v> (expected <field>:<n>)` | `diversify=` without a `:`, with an empty field, a field containing `,`, `:`, `=`, `<`, `>` or `!`, or a non-integer limit |
@@ -986,6 +1017,7 @@ Every failure is a single `ERROR <message>` line. A rejected command, including 
 | `Invalid explore value: <v> (expected <ratio>:<max_popularity>)` | `explore=` that is not two finite decimal numbers separated by one `:` |
 | `explore ratio <v> is out of range (0 to 1)` | `explore=` ratio below 0 or above 1 |
 | `explore max_popularity <v> is out of range (0 or greater)` | `explore=` max_popularity below 0 |
+| `explore max_popularity exceeds the finite float range` | `explore=` max_popularity above the largest float |
 | `candidate_limit option is not supported` | `candidate_limit=` |
 | `explain option is not supported` | `explain=` on `SIMV` or `TOP` |
 | `Invalid filter condition: '<pair>'` | malformed `filter=` condition |
@@ -1119,4 +1151,15 @@ $ NVECD_PASSWORD=s3cret nvecd-cli --password-env NVECD_PASSWORD VECSET item1 0.1
 VECSET
 ```
 
-When built with readline available, interactive mode has history and context-aware tab completion for command names, subcommands and `using=` values.
+When built with readline available, interactive mode has history and context-aware tab completion for command names, subcommands, `using=` values, `events_norm=popularity` and `fusion=rrf`.
+
+Search replies are printed as a count and numbered rows. A `# EXPLAIN` or `# DEBUG` block is printed line by line, and the `# EXPLORE` rows are numbered the same way as the results:
+
+```bash
+$ nvecd-cli -p 11017 REC carol 4 using=events explore=0.5:0
+(1 results)
+1) flange (score: 4750)
+# EXPLORE 2
+1) cold1 (score: 0.61)
+2) cold2 (score: 0.58)
+```

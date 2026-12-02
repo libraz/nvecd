@@ -1,6 +1,6 @@
 # Real-time feed
 
-An engagement-driven feed, where what the audience is reacting to right now outranks what it reacted to yesterday. This guide covers the two independent decay mechanisms, timestamps, negative signals from skips and dismissals, and the settings that keep a continuous high-rate write stream inside a fixed memory budget.
+An engagement-driven feed, where what the audience is reacting to right now outranks what it reacted to yesterday. This guide covers the two independent decay mechanisms, timestamps, negative signals from skips and dismissals, the settings that keep a continuous high-rate write stream inside a fixed memory budget, ranking against items that are popular everywhere, and exploration slots for items that have little engagement yet.
 
 It assumes the co-occurrence model from the [recommendations guide](./recommendations.md).
 
@@ -140,6 +140,91 @@ nvecd-cli -p 11017 SIM clip_sunset 5 using=events
 ```
 
 The `DEL` took back the `8550` that Alice's two clips had contributed, and `negative_signals` then subtracted `90 × 0.5 = 45` from the edge, which leaves it at `-45`, below the results cut-off. Repeating the same `DEL` changes nothing, because the item already has score `0` in that context.
+
+## Popular items and niche items
+
+A feed has a few items that everyone engages with. In raw co-occurrence sums they sit next to almost everything, so `REC` and `SIM` keep returning them whatever the viewer did. `events_norm=popularity` divides each edge by the popularity of its two items, which ranks an item that co-occurs consistently with the viewer's history above one that co-occurs with everybody's:
+
+```bash
+nvecd-cli -p 11017 REC u_alice 20 events_norm=popularity
+```
+
+Normalized values are on a different scale from raw sums, so a `min_score` tuned on raw sums has to be chosen again. The formula, its floor and its interaction with decay and `max_neighbors_per_item` are described in [Events and co-occurrence](../events-and-co-occurrence.md#popularity-normalization).
+
+In `using=fusion`, `fusion=rrf` blends the two sources by rank rather than by min-max value, so a co-occurrence list headed by one very large sum no longer pushes the rest of that list towards zero. It also makes candidates returned by only one source rank lower; [Fusion](../fusion.md#rank-based-fusion) describes when that matters. The three ranking options are independent and can be combined.
+
+## Exploration slots
+
+An item that nobody has engaged with yet has no co-occurrence and cannot be recommended from events, and an item with little engagement ranks below items with a lot. `explore=<ratio>:<max_popularity>` on `REC` reserves part of the answer for such items:
+
+```bash
+nvecd-cli -p 11017 REC u_alice 20 explore=0.1:5
+```
+
+With `top_k` of 20 and a ratio of 0.1, up to two rows go to items whose popularity is at most 5. The number of slots is `min(top_k, floor(top_k × ratio + 0.5))`. `ratio` runs from 0 to 1, and 0 turns the slots off; `max_popularity` is 0 or greater. Only `REC` accepts the option; `SIM` rejects it.
+
+### Who is in the pool
+
+The pool is every item that has a vector and an effective popularity at or below `max_popularity`. An item with no popularity entry counts as 0, so `max_popularity` of 0 selects only items nobody has engaged with. The vector is required because it is the only source that can list an item without events and order it by closeness to the viewer.
+
+Popularity is the decayed sum of the scores contexts currently hold for an item. It measures engagement and is not an impression count. An item shown a thousand times without a reaction keeps a popularity of 0 and stays in the pool indefinitely. For one viewer, `exclude=` and `exclude_seen` stop it from being shown twice, but nothing in the pool definition caps how often it is shown across all viewers. A deployment that needs that cap counts impressions itself and acts on the count: `ITEMDEL` or `VECDEL` removes the item, and metadata with `filter=` hides it.
+
+The definition has three more edges:
+
+- An item whose every state was removed with `DEL` also has popularity 0 and enters the pool for other contexts. A rejected item and an untouched item look the same. Remove or mark the items that should not come back, with `ITEMDEL` or with metadata and `filter=`.
+- Popularity decays. Right after a decay cycle the pool grows, because items that were above the threshold drop below it, and it shrinks again as events arrive. Choose `max_popularity` against the decay interval and factor, not as a fixed count of engagements.
+- Items carried over from a version 1 snapshot have no popularity and all enter the pool. See [Persistence](../persistence.md).
+
+Setting `max_popularity` too high fills the slots with ordinary items that merely missed the main result. `TOP` shows the popularity of the items that appear.
+
+### How the slots are filled
+
+The main result is computed first, exactly as without the option, including `explain=on` breakdowns. The slot candidates come from a vector search with the context's query vector, the weighted mean of the seeds' vectors that `using=vectors` uses, whatever `using=` the request names. That search applies the request's `filter=`, and excludes the request's `exclude=` list, every selected seed, the context's items when `exclude_seen` is on, and every row of the main result. Of the candidates it returns, those with a popularity of at most `max_popularity` are taken in order of similarity. When too few qualify and the store holds more vectors, the search is repeated four times wider, up to `similarity.max_top_k`.
+
+With `e` slots filled, the response holds the first `top_k − e` rows of the main result, with their `explain=on` breakdowns, and the `e` exploration rows in a separate block, ordered by similarity to the query vector with ties by ascending ID. An exploration row's score is that similarity, on the scale of a `using=vectors` row, and it carries no breakdown. Over TCP the block follows the result lines and any explain block as `# EXPLORE <e>`, present even when `e` is 0; over HTTP it is the `explored` array. [Protocol](../protocol.md) and [HTTP API](../http-api.md) give the exact form.
+
+What follows from this order:
+
+- The main result is a prefix of the answer without `explore=`. Matching scores between `SIM` and a single-seed `REC`, unchanged scores under `diversify=`, and the explain breakdown all hold for it.
+- No exploration row is one of the `top_k` rows of the answer without `explore=`. An unpopular item that ranked past row `top_k − e` of that answer is cut from the main result and does not reappear in the exploration block.
+- A seed is never an exploration row, even with `exclude_seen=off`. Other items of the context are, with `exclude_seen=off`, as the option means.
+- Exploration never shortens the answer. When fewer than the reserved number of slots fill, the main result keeps the remaining rows: the two blocks together hold `min(top_k, |main| + e)` rows.
+- When the pool is empty, or the seeds have no vectors, the exploration block is empty and the main result is the answer without `explore=`. A context that does not exist, or has no seeds, answers with no results and an empty exploration block.
+- With a ratio of 1 and enough candidates, the main result is empty.
+- Only the `similarity.max_top_k` items nearest to the query vector are examined. If fewer of them are in the pool than there are slots, fewer slots fill. Raising `max_popularity` or `similarity.max_top_k` widens that.
+- No randomness is involved. The same state and the same request give the same response, except where the vector search itself samples: a flat scan with `similarity.sample_size` above 0 on a large store.
+
+### Interaction with other options
+
+| Option | Effect on the exploration rows |
+|---|---|
+| `filter=` | Applies, with the same expression as the main result |
+| `exclude=`, `exclude_seen` | Apply; a seed is excluded even with `exclude_seen=off` |
+| `diversify=` | The cap counts the `top_k` rows of the answer without `explore=` together with the exploration rows. Rows cut from the main result do not return their share of the cap, so fewer exploration rows may fill |
+| `min_score` | Does not apply; the two blocks are on different scales |
+| `using=`, `events_norm=`, `fusion=`, `adaptive=`, `seeds=` | Decide the main result only. The query vector comes from the seeds' vectors in every mode |
+| `explain=on` | Applies to the main result only |
+| `DEBUG` | `candidates` and `results` count the main result only, after the cut |
+
+### What stays with the application
+
+The server holds the mechanism; the policy stays with the caller, per request.
+
+| Decision | Where it is made |
+|---|---|
+| How much of the feed is exploration | `ratio`, per request |
+| What counts as little engagement | `max_popularity`, per request |
+| Where exploration rows appear on screen | The application; the rows come back as a separate block |
+| Not showing an item to the same viewer again | `exclude=` and `exclude_seen`, as for the main result |
+| Counting impressions, stopping exploration of an item, spreading exposure | The application; the server keeps no impression count |
+| Restricting to new items by creation time | `filter=` on metadata the application stores |
+| Exploration without a viewer, and random sampling | Not provided; `TOP` takes no `explore=` |
+
+Exploration rows also concentrate: contexts with similar query vectors keep receiving the same unpopular items, and an unpopular item far from every context's vector is never chosen. A deployment that wants exposure spread wider adds shown items to `exclude=`, or rotates the pool with metadata and `filter=`.
+
+### Cost
+
+The slots cost extra vector searches on top of the main result: up to `1 + ceil(log4(max_top_k / (3 × slots)))` of them, each started from scratch. A flat index scans the whole store on each one, so a store of 200,000 vectors of 128 dimensions is read several times per request. When a tenth of the neighbourhood is unpopular, two or three searches suffice. When no unpopular item is near the query vector, every request widens to `max_top_k`; drop `explore=`, lower the ratio, or use an ANN index there. `DEBUG` reports the query time.
 
 ## Limits
 

@@ -1043,6 +1043,30 @@ def check_required_text(source_root: Path) -> None:
             if required not in installation_doc:
                 fail(f"{language} installation guide is missing: {required}")
 
+        # The ranking options: the formula behind each one, the cache key
+        # field that keeps normalized results fresh, and the wire block.
+        impression_caveat = {
+            "en": "not an impression count",
+            "ja": "表示回数ではない",
+        }
+        ranking_text = {
+            "events-and-co-occurrence.md": ("events_norm=popularity", "max(P, 1)"),
+            "fusion.md": ("fusion=rrf", "61 / (60 +"),
+            "use-cases/real-time-feed.md": (
+                "explore=",
+                "max_popularity",
+                impression_caveat[language],
+            ),
+            "caching.md": (":p<",),
+            "protocol.md": ("# EXPLORE",),
+            "http-api.md": ('"explored"',),
+        }
+        for page, phrases in ranking_text.items():
+            text = (source_root / "docs" / language / page).read_text(encoding="utf-8")
+            for required in phrases:
+                if required not in text:
+                    fail(f"{language} {page} is missing: {required}")
+
 
 def check_systemd_unit(source_root: Path) -> None:
     """Each installation guide shows the shipped service unit verbatim."""

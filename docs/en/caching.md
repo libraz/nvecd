@@ -38,11 +38,11 @@ The key is the MD5 digest of a string built from the query and the state it was
 answered against. For `SIM`:
 
 ```text
-SIM:<id_len>:<id>:<top_k>:<mode_len>:<mode>:a<adaptive>:g<co_occurrence_gen>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<filter_len>:<filter>][:x<field_len>:<field>:<limit>]
+SIM:<id_len>:<id>:<top_k>:<mode_len>:<mode>:a<adaptive>:g<co_occurrence_gen>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>:n<norm_len>:<events_norm>:u<fusion_len>:<fusion>:p<popularity_gen>[:f<filter_len>:<filter>][:x<field_len>:<field>:<limit>]
 ```
 
 For `SIMV` the item ID is replaced by an MD5 digest of the raw bytes of the query
-vector, and the co-occurrence generation and mode are absent:
+vector, and the co-occurrence generation, the mode and the ranking options are absent:
 
 ```text
 SIMV:<vector_digest>:<top_k>:v<vector_gen>:m<metadata_gen>:d<dataset_gen>[:f<filter_len>:<filter>][:x<field_len>:<field>:<limit>]
@@ -58,7 +58,13 @@ matter of checking whether any component differs:
 - A different `top_k` is a different key. Asking for 10 results does not serve a
   cached request for 20, and asking for 5 does not reuse the first 5 of a cached
   20.
-- A different `using=` mode is a different key.
+- A different `using=` mode is a different key, and so is a different
+  `events_norm=` or `fusion=` value. A value is part of the key even in a mode
+  where it has no effect: `using=events fusion=rrf` and `using=events` return
+  the same list under two keys, as `adaptive=` does. Omitting either option
+  and stating its default (`events_norm=none`, `fusion=linear`) give the same
+  key: the key always carries both fields, filled with the default when the
+  query does not name one.
 - The filter expression enters the key **verbatim**, as the caller wrote it.
   `filter=a=1,b=2` and `filter=b=2,a=1` are different keys for the same filter.
 - A `diversify=` cap is part of the key, field and limit together; a query
@@ -70,6 +76,13 @@ matter of checking whether any component differs:
   any `VECSET` or `VECDEL`; `metadata_gen` (a query with `filter=` or
   `diversify=`) on any `METASET` and on any write that carries metadata;
   `dataset_gen` (every query) on a `DUMP LOAD` and on startup recovery.
+- A fifth counter, `popularity_gen`, is recorded only by an events or fusion
+  `SIM` with `events_norm=popularity`, and is `0` in every other key. It
+  advances when a popularity value that a query can read changes: an event that
+  raises or lowers an item's effective popularity, and an `ITEMDEL` of an item
+  whose popularity was above the `1e-6` threshold. Removing a popularity entry
+  that had already fallen to the threshold does not advance it, because every
+  query already read that entry as 0.
 
 Each free-form field is written as its byte length, a colon, and the bytes, so
 no ID, mode or filter text can run into the field after it.
@@ -147,11 +160,23 @@ before it. This is what guarantees correctness — including for a brand-new
 item, which no existing entry references and which a per-item scheme would
 therefore miss.
 
+The popularity generation covers a case the other counters miss. An event for
+an item in a context that holds no other item changes no edge, so
+`co_occurrence_gen` does not move, but it changes that item's popularity. Under
+`events_norm=popularity` that can reorder a cached list: an item `X` in the query
+item's row but outside the cached `top_k` gets a higher normalized score when its
+popularity falls, and can enter the top `top_k`. The same query without
+`events_norm=popularity` still hits its entry, because raw sums did not move.
+
 The reverse index reclaims the memory. Each entry records the item IDs it
 involves — the query ID plus the result IDs, up to 50 per entry — and a write to
 any of them erases the entries referencing it immediately, rather than leaving
 them to age out. `EVENT`, `VECSET` and `VECDEL` all invalidate this way, on the
 mutated ID only, and `CTXDEL` does so for every item the removed context held.
+An event for the query item or for any item in a cached list therefore misses
+under every mode and every `events_norm=` value. The popularity generation is
+what covers item `X` above: it is not in the cached list, so the reverse index
+does not know the entry depends on it.
 
 Selective invalidation reclaims memory; it does not keep the cache warm under a
 live event stream. Every events or fusion `SIM` key records the co-occurrence
@@ -169,7 +194,7 @@ cache as well, because the deleted item can sit anywhere in a cached list.
 
 The insert side is guarded to match. A result is stored only if the cache is
 still the same published instance it was looked up in, still enabled, and all
-four generation counters still hold the values captured at lookup time. A write
+five generation counters still hold the values captured at lookup time. A write
 that lands while a query is running therefore discards that query's result rather
 than caching a list computed against state that has already moved on.
 

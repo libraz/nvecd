@@ -100,7 +100,7 @@ with status `401`. The check runs before the handler reads any state or assemble
 |---|---|
 | `200` | success |
 | `204` | CORS preflight (`OPTIONS`) |
-| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, a malformed query string on a route that reads an identifier from it, an identifier given both in the query string and in the body, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds` or `explain` value the matching TCP option rejects |
+| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, a malformed query string on a route that reads an identifier from it, an identifier given both in the query string and in the body, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, unsupported cache scope, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `seeds`, `explain`, `events_norm`, `fusion` or `explore` value the matching TCP option rejects |
 | `401` | credentials missing or wrong on a gated route |
 | `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
 | `404` | unknown route or method; an unknown item ID in the `vectors` mode of `/sim` (and in `fusion` mode when the item also has no co-occurrence candidate); a snapshot or configuration file not found. A `/sim` in `events` mode answers `200` with no results for an item it has never seen, because the mode does not consult the vector store |
@@ -296,6 +296,8 @@ The HTTP form of `CTXGET`. The context is taken from the query string only; the 
 | `exclude` | array of strings | no | nothing excluded |
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
 | `explain` | boolean | no | `false` |
+| `events_norm` | string | no | `none`; one of `none`, `popularity` |
+| `fusion` | string | no | `linear`; one of `linear`, `rrf` |
 
 ```json
 {"count":1,"mode":"vectors","results":[{"id":"item3","score":0.9333}],"status":"ok"}
@@ -309,7 +311,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":1,"mode":"fusion","results":[{"explain":{"event_norm":1.0,"event_score":10000.0,"event_weight":0.4,"vector_norm":1.0,"vector_score":0.994,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
 ```
 
-`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify` and `explain` follow the TCP options of the same names. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array excludes nothing, as an empty TCP list does; the list holds at most 10000 entries. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer` or `Field 'explain' must be a boolean`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)`. An `id` that is empty or carries whitespace or a control character is `400`, and an `id` with no vector is `404` with `Query vector not found: <id>` in the `vectors` mode, and in the `fusion` mode when it also has no co-occurrence candidate that passes `filter` and `exclude`. In the `events` mode the vector store is not consulted: an `id` that nvecd has never seen answers `200` with `"count":0`. A deployment without vectors sets `"mode": "events"` on every `/sim` and `/rec` request.
+`top_k` must be positive and must not exceed `similarity.max_top_k`; both violations are `400` with the message TCP gives for the same value, and a value outside the integer range is rejected rather than wrapped. A `min_score` beyond the float range is `400`. `filter` uses the same grammar as the TCP `filter=` option — `=`, `:`, `!=`, `>`, `<`, `>=`, `<=`, `in(a|b|c)` and `nin(a|b|c)` — documented in [protocol.md](./protocol.md). `exclude`, `diversify`, `explain`, `events_norm` and `fusion` follow the TCP options of the same names. `explore` belongs to `POST /rec` and is `400` here as `Invalid SIM option: explore`. `exclude` is an array, so an ID containing `|` can be excluded here, and an empty array excludes nothing, as an empty TCP list does; the list holds at most 10000 entries. `diversify` takes no other key than `field` and `limit`. A field of the wrong JSON type is `400` with a message naming it: `Field 'exclude' must be an array of strings`, `Field 'diversify' must be an object`, `Missing required field: limit`, `Field 'limit' must be an integer`, `Field 'explain' must be a boolean`, `Field 'events_norm' must be a string` or `Field 'fusion' must be a string`. A value of the right type that the TCP option rejects gets the TCP message, such as `diversify limit <n> is out of range (1 to <m>)` or `Invalid fusion value: <v> (must be linear or rrf)`. An `id` that is empty or carries whitespace or a control character is `400`, and an `id` with no vector is `404` with `Query vector not found: <id>` in the `vectors` mode, and in the `fusion` mode when it also has no co-occurrence candidate that passes `filter` and `exclude`. In the `events` mode the vector store is not consulted: an `id` that nvecd has never seen answers `200` with `"count":0`. A deployment without vectors sets `"mode": "events"` on every `/sim` and `/rec` request.
 
 ### `POST /simv`
 
@@ -330,7 +332,7 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 {"count":2,"dimension":4,"results":[{"id":"item1","score":1.0},{"id":"item3","score":0.9333}],"status":"ok"}
 ```
 
-`dimension` echoes the query vector's length. There is no `mode`, no `adaptive` and no `explain`: this route always searches vectors and has no score breakdown to report.
+`dimension` echoes the query vector's length. There is no `mode`, no `adaptive` and no `explain`: this route always searches vectors and has no score breakdown to report. `events_norm`, `fusion` and `explore` are `400` as `Invalid SIMV option: <name>`.
 
 ### `POST /rec`
 
@@ -351,12 +353,27 @@ With `"explain": true`, each result carries an `explain` object holding the comp
 | `exclude` | array of strings | no | nothing excluded |
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
 | `explain` | boolean | no | `false` |
+| `events_norm` | string | no | `none`; one of `none`, `popularity` |
+| `fusion` | string | no | `linear`; one of `linear`, `rrf` |
+| `explore` | object `{"ratio": number, "max_popularity": number}` | no | no exploration rows |
 
 ```json
 {"count":1,"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
 ```
 
 The HTTP form of `REC`; [protocol.md](./protocol.md) describes how seeds are chosen and weighted. An unknown context, a context with no seeds, and a search with no candidates all answer `200` with `"count":0`, never an error. With `"explain": true`, a result's `explain` object also carries `seeds`, an array of the seeds that contributed to its events score; a row with no events contribution omits it. `exclude_seen` that is not a boolean is `Field 'exclude_seen' must be a boolean`. A `seeds` that is not a number is `Field 'seeds' must be an integer`, and a number outside 1–10000 or with a fraction is `Invalid seeds value: <v> (must be between 1 and 10000)`. The other fields are read as on `POST /sim`. A `ctx` that is empty or carries whitespace or a control character is `400`.
+
+With `explore`, the response adds `explored`, the exploration rows the TCP `# EXPLORE` block carries, with the same `id` and `score` form as `results`:
+
+```json
+{"ctx": "carol", "top_k": 4, "mode": "events", "explore": {"ratio": 0.5, "max_popularity": 0}}
+```
+
+```json
+{"count":1,"explored":[{"id":"cold1","score":0.61},{"id":"cold2","score":0.58}],"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
+```
+
+`explored` is present whenever the request had `explore`, as `[]` when no slot was filled, and absent otherwise. `count` stays the number of entries in `results`, and `min_score` does not apply to `explored`. [protocol.md](./protocol.md) describes how the slots are counted and filled. `explore` takes exactly the keys `ratio` and `max_popularity`, both required: a value that is not an object is `Field 'explore' must be an object`, a missing key is `Missing required field: ratio` or `Missing required field: max_popularity`, another key is `Unknown field: <key>`, and a value that is not a number is `Field 'ratio' must be a finite number` or `Field 'max_popularity' must be a finite number`. A number beyond the double range makes the body unreadable and is `Invalid JSON body`, as for every numeric field. A number out of range gets the TCP message with the number as the request spelled it, such as `explore ratio 1.5 is out of range (0 to 1)`.
 
 ### `POST /top`
 
@@ -375,7 +392,7 @@ The HTTP form of `REC`; [protocol.md](./protocol.md) describes how seeds are cho
 {"count":1,"mode":"popularity","results":[{"id":"gasket","score":180.0}],"status":"ok"}
 ```
 
-The HTTP form of `TOP`. Results are ordered by score descending, a tie going to the lower item ID, so the same data gives the same order every time. `mode` is always `"popularity"`. `mode`, `adaptive` and `min_score` are not fields of this route and are `400` as `Invalid TOP option: <name>`; `explain` is `400` as `explain option is not supported`.
+The HTTP form of `TOP`. Results are ordered by score descending, a tie going to the lower item ID, so the same data gives the same order every time. `mode` is always `"popularity"`. `mode`, `adaptive`, `min_score`, `events_norm`, `fusion` and `explore` are not fields of this route and are `400` as `Invalid TOP option: <name>`; `explain` is `400` as `explain option is not supported`.
 
 ## Introspection routes
 

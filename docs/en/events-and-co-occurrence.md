@@ -3,8 +3,8 @@
 nvecd derives item-to-item association from behaviour: items that appear in the
 same context are treated as related, and the strength of that relation is a
 score built from what each context currently holds. This page covers what a
-context is, what the three event verbs mean, how the pairwise score is computed
-and taken back, and what the retention bounds discard.
+context is, what the three event verbs mean, how the pairwise score is computed,
+normalized by popularity and taken back, and what the retention bounds discard.
 
 ![Items that appear in the same context accumulate a symmetric pairwise score](../images/co-occurrence.svg)
 
@@ -212,6 +212,110 @@ half-life is 86400 seconds.
 `SIM ... using=events` returns the neighbours of the queried item sorted by this
 score, descending, with non-positive scores excluded. An item the index does not
 know is not an error in this mode: the answer is an empty result.
+
+## Popularity normalization
+
+A raw co-occurrence sum favours items that appear everywhere. An item present in
+thousands of contexts co-occurs a little with almost everything, and its sum
+outgrows the sum of an item that co-occurs with the query item in nearly every
+context it appears in. `events_norm=popularity` divides each edge by the
+popularity of both of its items:
+
+```bash
+SIM item42 10 using=events events_norm=popularity
+REC u_alice 10 using=events events_norm=popularity
+```
+
+```text
+norm(i, j) = C_ij / sqrt(max(P_i, 1) * max(P_j, 1))
+```
+
+`C_ij` is the effective value of the edge, positive edges only as without the
+option, and `P` is an item's effective popularity, the same value `TOP` ranks by.
+An item with no popularity entry, or one at or below `1e-6`, counts as 0 and
+therefore divides by `max(P, 1) = 1`. The value is computed in double precision
+and returned as a float. Results are ordered by the returned float, descending,
+with ties broken by ascending item ID, and the `top_k` boundary is drawn on the
+same float.
+
+`events_norm=none`, the default, returns the raw sums. The option is accepted on
+`SIM` and `REC` and has no effect in `using=vectors`, as `adaptive=` is. `SIMV`
+and `TOP` reject it. In `using=fusion` it changes the event list before the
+fusion step, so it applies under both fusion methods.
+
+A hub `H` that appears in 50 contexts and shares 3 of them with `item42`, against
+a niche item `N` that appears in 2 contexts and shares both with it, every state
+at score 100:
+
+| Item | `C` | `P` | Raw rank | `C / sqrt(P)` |
+|---|---|---|---|---|
+| `H` | 30000 | 5000 | 1 | 424.3 |
+| `N` | 20000 | 200 | 2 | 1414.2 |
+
+In a `SIM` the query item's own popularity divides every candidate equally, so
+the order is decided by `C_ij / sqrt(max(P_j, 1))`, the last column. Dividing by
+the query item's popularity as well keeps `SIM` and `REC` on one formula, and on
+a `REC` with several seeds it keeps the row of a popular seed from dominating the
+sum.
+
+### What the value measures
+
+When the states of a pair are at the same decay position,
+
+```text
+norm(i, j) = cos_w(i, j) * sqrt(m_i * m_j)
+```
+
+where `cos_w` is the cosine of the two items' context vectors weighted by
+score, and `m_x` is the item's mean score weighted by contribution, between 1
+and 100. When every state has the same score `s`, `norm(i, j)` is `s` times the
+number of shared contexts divided by the square root of the product of the two
+context counts: the cosine of the two context sets, times `s`. Two consequences
+follow. The value is a ranking scale, not a 0–1 similarity, with an upper bound
+of 100 for pairs at the same decay position. And it keeps a bias towards strong
+reactions: at equal overlap, an item engaged at score 100 ranks ten times higher
+than one engaged at score 1, where the raw sum ranks it a hundred times higher
+and an exact cosine would rank them equally.
+
+A pair whose states are at different decay positions can exceed 100. The edge
+of a pair is placed at its newer state, while the popularity of an item last
+engaged long ago has already decayed, so an old item paired with fresh states
+divides by a smaller number than an item of the same generation. With
+`explain=on`, an `event_score` above 100 identifies such a row.
+
+### The floor of 1
+
+`max(P, 1)` stops the denominator at 1, the amount a single state at the
+smallest positive score adds to popularity before decay. An item whose
+popularity is below 1 is not divided, so a nearly unknown item cannot spike to
+a large value, and `norm(i, j) ≤ C_ij` always holds.
+
+The floor is an absolute value on a scale that decays. Every decay cycle shrinks
+all popularity values, so the share of items below the floor grows after each
+cycle and shrinks again as events arrive. The ranking among those items is then
+the raw ranking.
+
+### Interaction with the rest of the index
+
+- `max_neighbors_per_item` keeps each item's strongest edges by absolute raw
+  score, which are the hub edges. An edge to a niche item that would rank high
+  after normalization can already have been trimmed, and nothing reports which.
+  Raise `max_neighbors_per_item` on a deployment that relies on the option.
+- Items carried over from a version 1 snapshot have edges but no popularity, as
+  [persistence.md](./persistence.md) describes. They are not divided, while items
+  that received events since are, and an
+  [exploration slot](./use-cases/real-time-feed.md#exploration-slots) counts them
+  all as unpopular. Use neither option on such data, or send the events again;
+  each item is corrected as new events for it arrive.
+- `min_score` applies to the returned value, so a cutoff tuned on raw sums has
+  to be chosen again. A raw cutoff left in place usually drops every row.
+- With `explain=on`, `event_score` is the normalized value, the one that entered
+  fusion, and the `seeds` of a `REC` are ordered by their normalized contribution.
+- The cost is one popularity lookup, one square root and one division per edge
+  read.
+
+The query cache keys on the option and on a popularity generation; see
+[caching.md](./caching.md#the-cache-key).
 
 ## Decay
 

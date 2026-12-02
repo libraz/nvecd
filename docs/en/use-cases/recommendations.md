@@ -104,6 +104,14 @@ gasket 8000.0000
 
 Scores in `using=events` are the raw sums of the products. They are unbounded, they grow as more contexts hold the same pair, and they are comparable only within one result set — `9500` says nothing on its own.
 
+A raw sum also favours items that many contexts hold. `events_norm=popularity` divides each edge by `sqrt(max(P_i, 1) × max(P_j, 1))`, where `P` is the item's popularity, the sum of the scores contexts hold for it:
+
+```bash
+nvecd-cli -p 11017 SIM widget 10 using=events events_norm=popularity
+```
+
+In this session `widget` has popularity 200, `flange` 190 and `gasket` 160, so `flange` scores `9500 / sqrt(200 × 190) ≈ 48.73` and `gasket` scores `8000 / sqrt(200 × 160) ≈ 44.72`. The order is unchanged here. On a catalogue with best-sellers it changes: an item bought with everything stops outranking one bought specifically with `widget`. [Events and co-occurrence](../events-and-co-occurrence.md#popularity-normalization) describes the value and its scale.
+
 Omitting `using=` selects fusion, which is the default mode. With no vectors in the store, fusion falls back to the event signal alone. A lone source is taken at weight one and is not normalised, so the answer is the events-mode answer, raw sums included:
 
 ```bash
@@ -172,11 +180,13 @@ The items the context holds, including those removed with `DEL`, are excluded fr
 nvecd-cli -p 11017 TOP 5
 ```
 
+Items with few interactions rank low in that answer, and items with none do not appear at all. With vectors in the store, `explore=<ratio>:<max_popularity>` reserves part of a `REC` answer for items whose popularity is at most `max_popularity`, chosen by similarity to the context. The [real-time feed guide](./real-time-feed.md#exploration-slots) describes the pool, its limits and what the application still decides.
+
 A removed listing goes away with `ITEMDEL`, which purges it from every context and from the graph and keeps late events for it from bringing it back. [Protocol](../protocol.md) has the full option list for all three commands.
 
 ## When vectors start to pay
 
-Add vectors once the cold-start limit above becomes a real cost: a catalogue with continuous new listings that cannot wait for interaction data. A vector makes an item recommendable on its content from the moment it is stored, and `using=fusion` blends the two signals per query. The [e-commerce guide](./e-commerce.md) covers that, including weighting that follows how much event data each item has.
+Add vectors once the cold-start limit above becomes a real cost: a catalogue with continuous new listings that cannot wait for interaction data. A vector makes an item recommendable on its content from the moment it is stored, and `using=fusion` blends the two signals per query, by min-max value or, with `fusion=rrf`, by rank. A vector also puts a new item in reach of a `REC` exploration slot before anyone has interacted with it. The [e-commerce guide](./e-commerce.md) covers that, including weighting that follows how much event data each item has.
 
 Adding vectors does not change anything written above. Events keep working exactly as they did, and `using=events` keeps answering from them alone.
 
