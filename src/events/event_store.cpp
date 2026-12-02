@@ -119,7 +119,7 @@ utils::Expected<ValidatedEvent, utils::Error> EventValidator::Validate(const std
       break;
     default:
       return utils::MakeUnexpected(
-          utils::MakeError(utils::ErrorCode::kEventStoreError,
+          utils::MakeError(utils::ErrorCode::kInvalidArgument,
                            "Invalid event type: " + std::to_string(static_cast<unsigned int>(event.type))));
   }
 

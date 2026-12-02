@@ -380,7 +380,7 @@ utils::Expected<ConfigSchemaExplorer, utils::Error> ConfigSchemaExplorer::Create
   auto schema = nlohmann::json::parse(kConfigSchemaJson, nullptr, false);
   if (schema.is_discarded()) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigParseError, "Failed to parse embedded JSON schema"));
+        utils::MakeError(utils::ErrorCode::kInternalError, "Failed to parse embedded JSON schema"));
   }
   return ConfigSchemaExplorer(std::move(schema));
 }

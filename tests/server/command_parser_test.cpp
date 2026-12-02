@@ -320,7 +320,7 @@ TEST(CommandParserTest, ParseSim_MissingArgs) {
 TEST(CommandParserTest, ParseSim_InvalidMode) {
   auto result = ParseCommand("SIM item123 10 using=unknown");
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(result.error().code(), ErrorCode::kCommandInvalidArgument);
 }
 
 TEST(CommandParserTest, ParseSim_UnsupportedCandidateLimit) {
@@ -827,7 +827,7 @@ TEST(CommandParserTest, RankingOptionsBelongToSimAndRec) {
   // Values are exact lowercase; the messages come from the shared validators.
   auto upper = ParseCommand("SIM item1 5 fusion=RRF");
   ASSERT_FALSE(upper.has_value());
-  EXPECT_EQ(upper.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(upper.error().code(), ErrorCode::kCommandInvalidArgument);
   EXPECT_EQ(upper.error().message(), "Invalid fusion value: RRF (must be linear or rrf)");
   auto empty = ParseCommand("REC user1 5 events_norm=");
   ASSERT_FALSE(empty.has_value());

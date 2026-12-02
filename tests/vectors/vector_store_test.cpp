@@ -293,7 +293,7 @@ TEST(VectorStoreTest, RejectsDimensionAboveConfiguredSafetyLimit) {
 
   auto result = store.SetVector("oversized", oversized);
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kVectorDimensionMismatch);
+  EXPECT_EQ(result.error().code(), utils::ErrorCode::kVectorInvalidDimension);
   EXPECT_EQ(store.GetVectorCount(), 0U);
 }
 
@@ -524,7 +524,7 @@ TEST(VectorStoreTest, RejectsDimensionBeyondSafetyLimit) {
   std::vector<float> large_vec(10000, 0.5f);
   auto result = store.SetVector("item1", large_vec);
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kVectorDimensionMismatch);
+  EXPECT_EQ(result.error().code(), utils::ErrorCode::kVectorInvalidDimension);
   EXPECT_EQ(store.GetVectorCount(), 0U);
   EXPECT_EQ(store.GetDimension(), 0U);
 }

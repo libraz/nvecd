@@ -164,7 +164,7 @@ utils::Expected<bool, utils::Error> ParseOnOff(std::string_view name, std::strin
     return false;
   }
   return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                        "Invalid " + std::string(name) + " value: " + std::string(text) + " (must be on or off)"));
 }
 
@@ -375,7 +375,7 @@ utils::Expected<std::string, utils::Error> ParseEventsNorm(std::string_view text
     return std::string(text);
   }
   return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                        "Invalid events_norm value: " + std::string(text) + " (must be none or popularity)"));
 }
 
@@ -384,7 +384,7 @@ utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view te
     return std::string(text);
   }
   return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                        "Invalid fusion value: " + std::string(text) + " (must be linear or rrf)"));
 }
 

@@ -59,7 +59,7 @@ TEST(ArgumentValidationTest, ParseOnOffAcceptsOnlyOnAndOff) {
   for (const char* text : {"ON", "Off", "1", "true", "", "yes", " on"}) {
     auto result = ParseOnOff("explain", text);
     ASSERT_FALSE(result.has_value()) << text;
-    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
     EXPECT_EQ(result.error().message(), std::string("Invalid explain value: ") + text + " (must be on or off)");
   }
 }
@@ -226,7 +226,7 @@ TEST(ArgumentValidationTest, EventsNormRules) {
   for (const char* text : {"", "0", "nan", "p", "Popularity", "NONE", "none ", "on", "1", "\xe4\xba\xba\xe6\xb0\x97"}) {
     auto result = ParseEventsNorm(text);
     ASSERT_FALSE(result.has_value()) << text;
-    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
     EXPECT_EQ(result.error().message(),
               std::string("Invalid events_norm value: ") + text + " (must be none or popularity)")
         << text;
@@ -245,7 +245,7 @@ TEST(ArgumentValidationTest, FusionMethodRules) {
   for (const char* text : {"", "0", "1", "on", "nan", "r", "RRF", "Linear", "rrf ", "\xe4\xba\xba\xe6\xb0\x97"}) {
     auto result = ParseFusionMethod(text);
     ASSERT_FALSE(result.has_value()) << text;
-    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandSyntaxError);
+    EXPECT_EQ(result.error().code(), utils::ErrorCode::kCommandInvalidArgument);
     EXPECT_EQ(result.error().message(), std::string("Invalid fusion value: ") + text + " (must be linear or rrf)")
         << text;
   }

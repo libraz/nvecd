@@ -224,7 +224,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         cmd.mode = std::string(value);
         if (!IsValidSearchMode(cmd.mode)) {
           return utils::MakeUnexpected(
-              utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
+              utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                                "Invalid using value: " + cmd.mode + " (must be events, vectors, or fusion)"));
         }
         break;
@@ -345,7 +345,7 @@ utils::Expected<std::optional<std::string>, utils::Error> ParseAuth(const std::s
 }
 
 utils::Error UnknownReplicationOption() {
-  return utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "unknown option");
+  return utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "unknown option");
 }
 
 /**

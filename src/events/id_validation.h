@@ -28,10 +28,10 @@ namespace nvecd::events {
  */
 inline utils::Expected<void, utils::Error> ValidateIdentifier(const std::string& label, const std::string& value) {
   if (value.empty()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventStoreError, label + " cannot be empty"));
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument, label + " cannot be empty"));
   }
   if (!utils::IsSingleToken(value)) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventStoreError,
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument,
                                                   label + " must not contain whitespace or control characters"));
   }
   return {};

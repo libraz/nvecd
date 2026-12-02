@@ -55,7 +55,7 @@ utils::Expected<float, utils::Error> VectorStore::ValidateVectorAndGetNorm(const
   }
   if (vec.size() > kMaxDimension) {
     return FailVectorStore("set_vector", vector_id, vec.size(),
-                           utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
+                           utils::MakeError(utils::ErrorCode::kVectorInvalidDimension,
                                             "Vector dimension exceeds maximum of " + std::to_string(kMaxDimension)));
   }
   if (!std::all_of(vec.begin(), vec.end(), [](float component) { return std::isfinite(component); })) {

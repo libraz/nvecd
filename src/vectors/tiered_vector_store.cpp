@@ -69,7 +69,7 @@ utils::Expected<void, utils::Error> TieredVectorStore::Delete(const std::string&
 
   auto loc_it = id_location_.find(id);
   if (loc_it == id_location_.end()) {
-    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kNotFound, "Vector not found: " + id));
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + id));
   }
 
   if (loc_it->second.store == StoreLocation::kMain) {

@@ -459,7 +459,7 @@ utils::Expected<void, utils::Error> ValidateConfigSchema(const nlohmann::json& c
   auto schema_json = json::parse(kConfigSchemaJson, nullptr, false);
   if (schema_json.is_discarded()) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigParseError, "Failed to parse embedded JSON schema"));
+        utils::MakeError(utils::ErrorCode::kInternalError, "Failed to parse embedded JSON schema"));
   }
 
   // json_validator throws on validation failure — library boundary catch

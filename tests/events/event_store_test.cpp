@@ -136,7 +136,7 @@ TEST(EventStoreTest, EmptyContext) {
 
   auto result = Apply(store, "", "item1", 10);
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventStoreError);
+  EXPECT_EQ(result.error().code(), utils::ErrorCode::kInvalidArgument);
   EXPECT_NE(result.error().message().find("Context"), std::string::npos);
 
   EXPECT_EQ(store.GetContextCount(), 0);
@@ -149,7 +149,7 @@ TEST(EventStoreTest, EmptyId) {
 
   auto result = Apply(store, "user1", "", 10);
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), utils::ErrorCode::kEventStoreError);
+  EXPECT_EQ(result.error().code(), utils::ErrorCode::kInvalidArgument);
   EXPECT_NE(result.error().message().find("ID"), std::string::npos);
 
   EXPECT_EQ(store.GetContextCount(), 0);
