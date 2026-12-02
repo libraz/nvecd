@@ -8,6 +8,11 @@
  * transition makes. Decay is lazy: it advances one position, each row records
  * the position its stored values are expressed at, and readers apply the
  * factor between the two.
+ *
+ * Item names are interned into a private reference-counted id table: rows are
+ * indexed by id and hold flat id -> value tables. Every ordering that reaches
+ * results or state compares names, never ids, since id values depend on the
+ * order names were first seen.
  */
 
 #pragma once
@@ -27,11 +32,13 @@
 #include <utility>
 #include <vector>
 
+#include "events/item_id_table.h"
 #include "events/item_state.h"
 #include "events/seed_weight.h"
 #include "events/validated.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/flat_u32_map.h"
 #include "utils/wire_limits.h"
 
 namespace nvecd::events {
@@ -424,7 +431,7 @@ class CoOccurrenceIndex {
     std::vector<std::pair<std::string, double>> neighbors;  ///< Stored values, no factor applied
   };
 
-  /// @brief Every item that has a row
+  /// @brief Every item that has a row, in ascending ID order
   std::vector<std::string> GetRowItems() const;
 
   /// @brief The stored row of @p item with neighbours in ascending ID order; nullopt when it has none
@@ -465,35 +472,45 @@ class CoOccurrenceIndex {
   std::unique_lock<std::shared_mutex> AcquireWriteLock();
 
  private:
+  friend class CoOccurrenceIndexTestHelper;
+
   /// One item's neighbours and the decay position their stored values are expressed at
   struct Row {
-    double decay_log{0.0};                              ///< Position the stored values are expressed at
-    std::unordered_map<std::string, double> neighbors;  ///< Neighbour ID -> stored value
+    double decay_log{0.0};                ///< Position the stored values are expressed at
+    utils::FlatU32Map<double> neighbors;  ///< Neighbour id -> stored value; empty when the item has no row
   };
 
-  /// (stored popularity value, item ID) as GetTopItems ranks them
-  using TopItemEntry = std::pair<double, const std::string*>;
+  /// (stored popularity value, item id) as GetTopItems ranks them
+  using TopItemEntry = std::pair<double, uint32_t>;
 
-  /// Higher score first, then ascending item ID
+  /// Higher score first, then ascending item name
   struct Better {
+    const ItemIdTable* ids;  ///< Table the entries' ids belong to
     bool operator()(const TopItemEntry& lhs, const TopItemEntry& rhs) const {
       if (lhs.first != rhs.first) {
         return lhs.first > rhs.first;
       }
-      return *lhs.second < *rhs.second;
+      return lhs.second != rhs.second && ids->Name(lhs.second) < ids->Name(rhs.second);
     }
   };
 
-  // Co-occurrence matrix: id1 -> row of (id2 -> stored value)
-  // Stored as symmetric matrix (both id1->id2 and id2->id1)
+  /// References an operation holds on the ids it resolved, released when it returns
+  class IdPins;
+
   mutable std::shared_mutex mutex_;
-  std::unordered_map<std::string, Row> co_scores_;
-  /// Item ID -> stored popularity value: the effective value times exp(decay_log_ - popularity_base_log_)
+  /// Names behind every id. A row, each neighbour key, a popularity entry and a top_items_ entry hold one
+  /// reference each.
+  ItemIdTable ids_;
+  /// Co-occurrence matrix indexed by item id, stored in both directions. At least as long as the id
+  /// table's slots; every row at or past SlotCount() is empty. Freed when no id is live.
+  std::vector<Row> rows_;
+  size_t row_count_{0};  ///< Rows that hold at least one neighbour
+  /// Item id -> stored popularity value: the effective value times exp(decay_log_ - popularity_base_log_)
   /// as of the write. Every entry shares the base, so decay never reorders them.
-  std::unordered_map<std::string, double> item_scores_;
+  utils::FlatU32Map<double> item_scores_;
   /// Ordered popularity entries; every entry outside the set ranks below its worst. At most
-  /// kTopItemsCacheCapacity. The ids point at item_scores_ keys. Updated only under the exclusive lock.
-  std::set<TopItemEntry, Better> top_items_;
+  /// kTopItemsCacheCapacity. Updated only under the exclusive lock.
+  std::set<TopItemEntry, Better> top_items_{Better{&ids_}};
   std::atomic<uint64_t> generation_{0};  ///< Generation counter for cache invalidation (edges only)
   Config config_;                        ///< Pruning configuration
 
@@ -502,11 +519,8 @@ class CoOccurrenceIndex {
   double popularity_base_log_{0.0};                          ///< Position the stored popularity values are scaled to
   uint64_t last_decay_time_{0};                              ///< Unix seconds of the newest decay; 0 = never
 
-  size_t sweep_row_cursor_{0};    ///< Next co_scores_ bucket the sweeper visits
-  size_t sweep_row_buckets_{0};   ///< co_scores_ bucket count the cursor is valid for
-  size_t sweep_item_cursor_{0};   ///< Next item_scores_ bucket the sweeper visits
-  size_t sweep_item_buckets_{0};  ///< item_scores_ bucket count the cursor is valid for
-  bool sweep_in_items_{false};    ///< The current pass finished the rows and is on popularity
+  // The sweep removes only what reads already ignore, so which rows one tick reaches may differ between nodes.
+  size_t sweep_cursor_{0};  ///< Next id the sweeper visits
 
   uint64_t decay_runs_{0};              ///< Decays applied with alpha < 1
   uint64_t last_decay_duration_us_{0};  ///< Exclusive-lock time of the newest such decay
@@ -542,17 +556,35 @@ class CoOccurrenceIndex {
   double PairContributionLocked(const ItemState& first, const ItemState& second, bool temporal_enabled,
                                 double inv_half_life) const;
 
+  /// @brief The row of @p name when it has one; never changes the id table
+  const Row* FindRowLocked(const std::string& name) const;
+
+  /// @brief Take one more reference to live @p id
+  void AddRefLocked(uint32_t id);
+
+  /// @brief Rewind the sweep cursor so an entry created at @p id is visited by the current pass
+  void NoteCreatedLocked(uint32_t id);
+
+  /// @brief Free the row array and popularity table once no id is live; call at the end of an operation
+  void FreeStorageIfEmptyLocked();
+
   /**
-   * @brief Bring @p item_id's row to the current position
+   * @brief Bring @p id's row to the current position
    *
    * Rewrites the stored values, drops the edges that fall below the threshold
    * in both directions and the row itself when it empties.
    */
-  void RescaleRowLocked(const std::string& item_id);
+  void RescaleRowLocked(uint32_t id);
+
+  /// @brief Create the absent edge @p from -> @p to, creating the row at the current position if needed
+  void InsertDirectedLocked(uint32_t from, uint32_t to, double value);
 
   /// @brief Erase @p from -> @p to, dropping the row if it empties
   /// @return true if the edge existed
-  bool EraseDirectedLocked(const std::string& from, const std::string& to);
+  bool EraseDirectedLocked(uint32_t from, uint32_t to);
+
+  /// @brief Drop @p id's row in this direction only, releasing its keys and the row's reference
+  void ReleaseRowLocked(uint32_t id);
 
   /**
    * @brief Subtract @p sub from @p from -> @p to, stopping at zero, then add @p add
@@ -562,11 +594,11 @@ class CoOccurrenceIndex {
    *
    * @return true if the stored value changed
    */
-  bool AdjustDirectedLocked(const std::string& from, const std::string& to, double sub, double add);
+  bool AdjustDirectedLocked(uint32_t from, uint32_t to, double sub, double add);
 
   /// @brief Add @p delta to @p from -> @p to, creating the edge; an existing row must be at the current position
   /// @return true if the stored value changed
-  bool OffsetDirectedLocked(const std::string& from, const std::string& to, double delta);
+  bool OffsetDirectedLocked(uint32_t from, uint32_t to, double delta);
 
   /**
    * @brief Apply one state change against the other states of its context
@@ -584,29 +616,32 @@ class CoOccurrenceIndex {
                               size_t other_count, const IngestOptions& options, bool negative_signal, bool prune_rows);
 
   /// @brief Subtract @p sub (stopping at zero) from an item's popularity and add @p add, as effective values
-  void AdjustItemScoreLocked(const std::string& item_id, double sub, double add);
+  void AdjustItemScoreLocked(uint32_t id, double sub, double add);
 
   /// @brief Insert or overwrite a stored popularity value and keep top_items_ consistent
-  void StoreItemScoreLocked(const std::string& item_id, double stored);
+  void StoreItemScoreLocked(uint32_t id, double stored);
 
-  /// @brief Erase a popularity entry and its top_items_ entry
-  void EraseItemScoreLocked(std::unordered_map<std::string, double>::iterator score_it);
+  /// @brief Erase an existing popularity entry and its top_items_ entry
+  void EraseItemScoreLocked(uint32_t id);
+
+  /// @brief Drop every row, popularity entry and id (caller holds write lock)
+  void ClearContentsLocked();
 
   /// @brief Write a validated edge in both directions (acquires write lock)
   void SetValidatedScore(const ValidatedEdge& edge);
 
   /// @brief Prune every listed item's neighbor list when a retention bound is configured
-  /// (caller must hold write lock; duplicates in the list are ignored)
+  /// (caller must hold write lock and pin the ids; duplicates are ignored; rows are visited in name order)
   /// @return true if an edge at or above the threshold was removed
-  bool PruneAffectedLocked(std::vector<std::string> affected_ids);
+  bool PruneAffectedLocked(std::vector<uint32_t> affected_ids);
 
   /// @brief Prune a single item's neighbor list without rewriting values (caller must hold write lock)
   /// @return true if an edge at or above the threshold was removed
-  bool PruneItemLocked(const std::string& item_id);
+  bool PruneItemLocked(uint32_t id);
 
   /// @brief Remove the sub-threshold edges of one row in both directions
   /// @return Directed edges removed
-  size_t SweepRowLocked(const std::string& item_id);
+  size_t SweepRowLocked(uint32_t id);
 
   /// @brief Estimate memory usage assuming the caller already holds the lock
   size_t MemoryUsageLocked() const;
@@ -622,6 +657,9 @@ class CoOccurrenceIndex {
 
   /// @brief Refill top_items_ from item_scores_ (caller holds write lock)
   void RebuildTopItemsLocked();
+
+  /// @brief Empty top_items_, releasing the reference each entry held
+  void ClearTopItemsLocked();
 
   /// @brief The best @p max_items popularity entries, sorted, by one bounded-heap scan
   std::vector<TopItemEntry> SelectTopItemsLocked(size_t max_items) const;

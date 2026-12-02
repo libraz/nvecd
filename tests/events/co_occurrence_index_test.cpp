@@ -377,7 +377,8 @@ TEST(CoOccurrenceIndexTest, ManyStatesInOneContext) {
   EXPECT_FLOAT_EQ(feed.index.GetScore("item98", "item99"), 100.0F);
 }
 
-// Each directed edge costs at least its key string, its value and the node links.
+// Each directed edge costs at least its id key and value; each item at least its interned name, its
+// row's decay position and the row's two array pointers, and its popularity entry's key and value.
 TEST(CoOccurrenceIndexTest, MemoryUsageIncludesNodeAndBucketBookkeeping) {
   EventFeed feed;
   const size_t empty = feed.index.MemoryUsage();
@@ -386,9 +387,12 @@ TEST(CoOccurrenceIndexTest, MemoryUsageIncludesNodeAndBucketBookkeeping) {
     feed.Apply("ctx1", "item" + std::to_string(i), 10);
   }
 
-  constexpr size_t kDirectedEdges = 10 * 9;
-  constexpr size_t kPerEdge = sizeof(std::string) + sizeof(double) + 2 * sizeof(void*);
-  EXPECT_GE(feed.index.MemoryUsage() - empty, kDirectedEdges * kPerEdge);
+  constexpr size_t kItems = 10;
+  constexpr size_t kDirectedEdges = kItems * (kItems - 1);
+  constexpr size_t kPerEdge = sizeof(uint32_t) + sizeof(double);
+  constexpr size_t kPerRow = sizeof(double) + 2 * sizeof(void*);
+  constexpr size_t kPerItem = sizeof(std::string) + kPerRow + sizeof(uint32_t) + sizeof(double);
+  EXPECT_GE(feed.index.MemoryUsage() - empty, kDirectedEdges * kPerEdge + kItems * kPerItem);
   EXPECT_EQ(feed.index.GetStatistics().memory_bytes, feed.index.MemoryUsage());
 }
 
