@@ -110,3 +110,21 @@ gtest_discover_tests(default_config_test
     TIMEOUT 300
     LABELS integration
 )
+
+add_executable(replication_support_test
+  support_test.cpp
+)
+target_link_libraries(replication_support_test
+  nvecd_server
+  nvecd_storage
+  nvecdclient
+  gtest_main
+)
+gtest_discover_tests(replication_support_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK server_port_and_storage_io
+    TIMEOUT 300
+    LABELS integration
+)
