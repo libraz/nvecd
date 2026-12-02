@@ -43,6 +43,7 @@
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
+#include "server/handlers/replication_handler.h"
 #include "server/replication/control.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
@@ -810,15 +811,47 @@ TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
     const char* path;
   };
   const Candidate candidates[] = {
-      {"POST", "/event"},         {"POST", "/events"},        {"POST", "/vecset"},       {"DELETE", "/vecset"},
-      {"POST", "/metaset"},       {"DELETE", "/item"},        {"DELETE", "/context"},    {"POST", "/sim"},
-      {"POST", "/simv"},          {"POST", "/rec"},           {"POST", "/top"},          {"GET", "/info"},
-      {"GET", "/config"},         {"GET", "/cache/stats"},    {"POST", "/cache/clear"},  {"POST", "/cache/enable"},
-      {"POST", "/cache/disable"}, {"POST", "/dump/save"},     {"POST", "/dump/load"},    {"POST", "/dump/verify"},
-      {"POST", "/dump/info"},     {"GET", "/dump/status"},    {"POST", "/debug/on"},     {"POST", "/debug/off"},
-      {"GET", "/health"},         {"GET", "/health/live"},    {"GET", "/health/ready"},  {"GET", "/health/detail"},
-      {"GET", "/metrics"},        {"POST", "/metrics"},       {"GET", "/metrics/"},      {"OPTIONS", "/metrics"},
-      {"POST", "/health"},        {"DELETE", "/health/live"}, {"GET", "/health/ready/"}, {"GET", "/context"},
+      {"POST", "/event"},
+      {"POST", "/events"},
+      {"POST", "/vecset"},
+      {"DELETE", "/vecset"},
+      {"POST", "/metaset"},
+      {"DELETE", "/item"},
+      {"DELETE", "/context"},
+      {"POST", "/sim"},
+      {"POST", "/simv"},
+      {"POST", "/rec"},
+      {"POST", "/top"},
+      {"GET", "/info"},
+      {"GET", "/config"},
+      {"GET", "/cache/stats"},
+      {"POST", "/cache/clear"},
+      {"POST", "/cache/enable"},
+      {"POST", "/cache/disable"},
+      {"POST", "/dump/save"},
+      {"POST", "/dump/load"},
+      {"POST", "/dump/verify"},
+      {"POST", "/dump/info"},
+      {"GET", "/dump/status"},
+      {"POST", "/debug/on"},
+      {"POST", "/debug/off"},
+      {"GET", "/health"},
+      {"GET", "/health/live"},
+      {"GET", "/health/ready"},
+      {"GET", "/health/detail"},
+      {"GET", "/metrics"},
+      {"POST", "/metrics"},
+      {"GET", "/metrics/"},
+      {"OPTIONS", "/metrics"},
+      {"POST", "/health"},
+      {"DELETE", "/health/live"},
+      {"GET", "/health/ready/"},
+      {"GET", "/context"},
+      {"GET", "/health/primary"},
+      {"GET", "/replication/status"},
+      {"POST", "/replication/follow"},
+      {"POST", "/replication/promote"},
+      {"POST", "/replication/handover"},
   };
   std::set<std::string> reachable;
   for (const auto& candidate : candidates) {
@@ -840,8 +873,8 @@ TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
       reachable.insert(method + " " + candidate.path);
     }
   }
-  const std::set<std::string> expected = {"GET /health", "GET /health/live", "GET /health/ready", "GET /health/detail",
-                                          "GET /metrics"};
+  const std::set<std::string> expected = {"GET /health",        "GET /health/live", "GET /health/ready",
+                                          "GET /health/detail", "GET /metrics",     "GET /health/primary"};
   EXPECT_EQ(reachable, expected);
 
   monitoring_only->Stop();
@@ -3505,6 +3538,227 @@ TEST_F(HttpServerTest, WriteDuringLockModeSaveReturnsReadOnlyPromptly) {
   EXPECT_EQ(status, 503);
   EXPECT_NE(body.find("READONLY"), std::string::npos) << body;
   EXPECT_FALSE(vector_store_->HasVector("during_save"));
+}
+
+// ---------------------------------------------------------------------------
+// Replication routes and /health/primary
+// ---------------------------------------------------------------------------
+
+/// Control that records its calls and answers every role change with one preset result.
+class ScriptedControl : public server::replication::Control {
+ public:
+  server::replication::ReplicationStatus GetStatus() const override { return status; }
+  server::replication::ControlResult Follow(const std::string& host, uint16_t port, bool discard) override {
+    calls.push_back("follow " + host + " " + std::to_string(port) + (discard ? " discard" : ""));
+    return result;
+  }
+  server::replication::ControlResult Promote(bool force) override {
+    calls.push_back(force ? "promote force" : "promote");
+    return result;
+  }
+  server::replication::ControlResult Handover(const std::string& host, uint16_t port, uint32_t timeout_ms) override {
+    calls.push_back("handover " + host + " " + std::to_string(port) + " " + std::to_string(timeout_ms));
+    return result;
+  }
+  utils::Expected<void, utils::Error> OnDatasetReplaced() override { return {}; }
+
+  server::replication::ReplicationStatus status;
+  server::replication::ControlResult result;
+  std::vector<std::string> calls;
+};
+
+/// Status code and "error" field of an HTTP reply.
+std::pair<int, std::string> HttpError(const httplib::Result& res) {
+  if (!res) {
+    return {0, "<no response>"};
+  }
+  return {res->status, json::parse(res->body).value("error", "")};
+}
+
+TEST_F(HttpServerTest, ReplicationRoutesWithoutAManagerAnswerNotEnabledLikeTcp) {
+  handler_ctx_.replication = nullptr;
+  const std::string tcp_text = server::handlers::HandleReplicationStatus(handler_ctx_).error().message();
+  EXPECT_EQ(tcp_text, "replication is not enabled");
+
+  EXPECT_EQ(HttpError(client_->Get("/replication/status")), std::make_pair(409, tcp_text));
+  EXPECT_EQ(HttpError(client_->Post("/replication/follow", R"({"host":"db1","port":7000})", "application/json")),
+            std::make_pair(409, tcp_text));
+  EXPECT_EQ(HttpError(client_->Post("/replication/promote", "{}", "application/json")), std::make_pair(409, tcp_text));
+  EXPECT_EQ(HttpError(client_->Post("/replication/handover", R"({"host":"db1","port":7000,"timeout_ms":1000})",
+                                    "application/json")),
+            std::make_pair(409, tcp_text));
+}
+
+TEST_F(HttpServerTest, ReplicationRoutesReturnTheSuccessShapes) {
+  ScriptedControl control;
+  handler_ctx_.replication = &control;
+  control.status.role = "replica";
+  control.status.replication_source = "db1:7000";
+  control.status.replication_full_syncs = 2;
+
+  auto status = client_->Get("/replication/status");
+  ASSERT_TRUE(status);
+  EXPECT_EQ(status->status, 200);
+  auto status_body = json::parse(status->body);
+  EXPECT_EQ(status_body["role"], "replica");
+  EXPECT_EQ(status_body["replication_source"], "db1:7000");
+  EXPECT_EQ(status_body["replication_full_syncs"], 2);
+  EXPECT_TRUE(status_body["replicas"].is_array());
+
+  control.result = {};
+  control.result.detail = "continue";
+  auto follow =
+      client_->Post("/replication/follow", R"({"host":"db1","port":7000,"discard":true})", "application/json");
+  ASSERT_TRUE(follow);
+  EXPECT_EQ(follow->status, 200);
+  EXPECT_EQ(json::parse(follow->body), (json{{"status", "ok"}, {"source", "db1:7000"}, {"mode", "continue"}}));
+
+  control.result = {};
+  control.result.detail = "00112233445566778899aabbccddeeff";
+  control.result.sequence = 12;
+  auto promote = client_->Post("/replication/promote", R"({"force":true})", "application/json");
+  ASSERT_TRUE(promote);
+  EXPECT_EQ(promote->status, 200);
+  EXPECT_EQ(json::parse(promote->body),
+            (json{{"status", "ok"}, {"history", "00112233445566778899aabbccddeeff"}, {"first_seq", 12}}));
+
+  control.result = {};
+  control.result.sequence = 40;
+  control.result.follow_version_blocked = true;
+  auto handover =
+      client_->Post("/replication/handover", R"({"host":"db2","port":7001,"timeout_ms":5000})", "application/json");
+  ASSERT_TRUE(handover);
+  EXPECT_EQ(handover->status, 200);
+  auto handover_body = json::parse(handover->body);
+  EXPECT_EQ(handover_body["final_seq"], 40);
+  EXPECT_EQ(handover_body["primary"], "db2:7001");
+  EXPECT_EQ(handover_body["follow"], "version-blocked");
+
+  const std::vector<std::string> expected_calls = {"follow db1 7000 discard", "promote force",
+                                                   "handover db2 7001 5000"};
+  EXPECT_EQ(control.calls, expected_calls);
+  handler_ctx_.replication = nullptr;
+}
+
+TEST_F(HttpServerTest, ReplicationRoutesRejectAMissingFieldWith400) {
+  ScriptedControl control;
+  handler_ctx_.replication = &control;
+  struct Case {
+    const char* path;
+    const char* body;
+    const char* message;
+  };
+  const Case cases[] = {
+      {"/replication/follow", R"({"port":7000})", "Missing required field: host"},
+      {"/replication/follow", R"({"host":"db1"})", "Missing required field: port"},
+      {"/replication/handover", R"({"port":7000,"timeout_ms":1000})", "Missing required field: host"},
+      {"/replication/handover", R"({"host":"db1","timeout_ms":1000})", "Missing required field: port"},
+      {"/replication/handover", R"({"host":"db1","port":7000})", "Missing required field: timeout_ms"},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(std::string(test_case.path) + " " + test_case.body);
+    EXPECT_EQ(HttpError(client_->Post(test_case.path, test_case.body, "application/json")),
+              std::make_pair(400, std::string(test_case.message)));
+  }
+  // An argument the TCP form also checks gets the same text on both surfaces.
+  const std::string tcp_port =
+      server::handlers::HandleReplicationFollow(handler_ctx_, "db1", "0", false).error().message();
+  EXPECT_EQ(HttpError(client_->Post("/replication/follow", R"({"host":"db1","port":0})", "application/json")),
+            std::make_pair(400, tcp_port));
+  EXPECT_TRUE(control.calls.empty());
+  handler_ctx_.replication = nullptr;
+}
+
+TEST_F(HttpServerTest, ReplicationRefusalsCarryTheTcpTextAndTheirStatus) {
+  using server::replication::ControlError;
+  struct Case {
+    ControlError error;
+    const char* detail;
+    const char* message;
+    int http_status;
+  };
+  // Texts as the TCP handler test asserts them; the kInvalidState rows are the manager's own refusals.
+  const Case cases[] = {
+      {ControlError::kBusy, "", "role change in progress", 409},
+      {ControlError::kInvalidState, "not primary", "not primary", 409},
+      {ControlError::kInvalidState, "already primary", "already primary", 409},
+      {ControlError::kInvalidState, "cannot promote: loading", "cannot promote: loading", 409},
+      {ControlError::kInvalidState, "cannot change role: durability failed", "cannot change role: durability failed",
+       409},
+      {ControlError::kInvalidState, "handover target is not a streaming replica",
+       "handover target is not a streaming replica", 409},
+      {ControlError::kCannotConnect, "db1:7000", "cannot connect: db1:7000", 502},
+      {ControlError::kRefused, "config mismatch", "follow refused: config mismatch", 409},
+      {ControlError::kSelf, "", "cannot follow self", 400},
+      {ControlError::kTimeout, "", "handover timed out; still primary", 504},
+      {ControlError::kRejected, "lagging", "handover rejected: lagging; still primary", 409},
+      {ControlError::kUnresolved, "", "handover unresolved; this node is now a replica", 504},
+  };
+  ScriptedControl control;
+  handler_ctx_.replication = &control;
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.message);
+    control.result = {};
+    control.result.error = test_case.error;
+    control.result.detail = test_case.detail;
+    const auto expected = std::make_pair(test_case.http_status, std::string(test_case.message));
+
+    auto tcp_follow = server::handlers::HandleReplicationFollow(handler_ctx_, "db1", "7000", false);
+    ASSERT_FALSE(tcp_follow.has_value());
+    EXPECT_EQ(tcp_follow.error().message(), test_case.message);
+    EXPECT_EQ(HttpError(client_->Post("/replication/follow", R"({"host":"db1","port":7000})", "application/json")),
+              expected);
+
+    auto tcp_promote = server::handlers::HandleReplicationPromote(handler_ctx_, false);
+    ASSERT_FALSE(tcp_promote.has_value());
+    EXPECT_EQ(tcp_promote.error().message(), test_case.message);
+    EXPECT_EQ(HttpError(client_->Post("/replication/promote", "{}", "application/json")), expected);
+
+    auto tcp_handover = server::handlers::HandleReplicationHandover(handler_ctx_, "db1", "7000", "1000");
+    ASSERT_FALSE(tcp_handover.has_value());
+    EXPECT_EQ(tcp_handover.error().message(), test_case.message);
+    EXPECT_EQ(HttpError(client_->Post("/replication/handover", R"({"host":"db1","port":7000,"timeout_ms":1000})",
+                                      "application/json")),
+              expected);
+  }
+  handler_ctx_.replication = nullptr;
+}
+
+TEST_F(HttpServerTest, HealthPrimaryIs200OnlyForAWritablePrimary) {
+  auto check = [&](int status, const std::string& reason) {
+    auto res = client_->Get("/health/primary");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, status) << res->body;
+    auto body = json::parse(res->body);
+    EXPECT_EQ(body["status"], reason.empty() ? "primary" : "not_primary");
+    if (reason.empty()) {
+      EXPECT_FALSE(body.contains("reason"));
+    } else {
+      EXPECT_EQ(body["reason"], reason);
+    }
+  };
+  check(200, "");
+
+  // A memory limit and a lock-mode save keep the only writer in the pool.
+  handler_ctx_.memory_limited.store(true);
+  read_only_.store(true);
+  check(200, "");
+  handler_ctx_.memory_limited.store(false);
+  read_only_.store(false);
+
+  handler_ctx_.replica_role.store(true);
+  check(503, "replica");
+  handler_ctx_.replica_role.store(false);
+
+  handler_ctx_.role_change.store(true);
+  check(503, "role change in progress");
+  handler_ctx_.role_change.store(false);
+
+  handler_ctx_.durability_failed.store(true);
+  check(503, "durability failed");
+  handler_ctx_.durability_failed.store(false);
+
+  check(200, "");
 }
 
 }  // namespace
