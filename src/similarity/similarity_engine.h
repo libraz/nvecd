@@ -505,6 +505,18 @@ class SimilarityEngine {
   /// Rebuild aside once the HNSW tombstone ratio calls for compaction.
   void MaybeCompactHnsw();
 
+  /// The IVF adapter behind ann_index_, or nullptr when the index is absent or not IVF.
+  vectors::IvfAnnAdapter* IvfAdapter() const;
+
+  /// The HNSW graph behind ann_index_, or nullptr when the index is absent or not HNSW.
+  const vectors::HnswIndex* HnswGraph() const;
+
+  /// True when ann_generation_ is not the store generation just before @p store_generation.
+  bool AnnMissedMutation(uint64_t store_generation) const;
+
+  /// Log ann_index_rebuilt_from_store for a rebuild over @p count rows of @p dim.
+  void LogAnnRebuilt(uint32_t count, uint32_t dim) const;
+
   /// True once the ANN index has been bound to the real data dimension
   /// (via the first vector add or a rebuild-from-store).
   bool ann_dimension_bound_ = false;

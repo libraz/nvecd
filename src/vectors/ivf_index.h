@@ -363,6 +363,9 @@ class IvfIndex {
    */
   void AppendToListLocked(size_t cluster, size_t compact_index);
 
+  /// Assign @p vec to its cluster and append @p compact_index there. Requires mutex_ held exclusively.
+  void AssignAndAppendLocked(size_t compact_index, const float* vec, uint32_t dimension);
+
   /// Remove a compact index from its inverted list. Requires mutex_ held exclusively.
   void EraseIndexedLocked(size_t compact_index);
 

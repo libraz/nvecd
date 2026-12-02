@@ -102,7 +102,7 @@ HnswIndex::HnswIndex(HnswIndex&& other) noexcept
       active_count_(other.active_count_),
       level_mult_(other.level_mult_),
       rng_(std::move(other.rng_)) {
-  other.entry_point_ = UINT32_MAX;
+  other.entry_point_ = kNoNode;
   other.max_level_ = 0;
   other.active_count_ = 0;
 }
@@ -122,7 +122,7 @@ HnswIndex& HnswIndex::operator=(HnswIndex&& other) noexcept {
     level_mult_ = other.level_mult_;
     use_cosine_prenorm_ = other.use_cosine_prenorm_;
     rng_ = std::move(other.rng_);
-    other.entry_point_ = UINT32_MAX;
+    other.entry_point_ = kNoNode;
     other.max_level_ = 0;
     other.active_count_ = 0;
   }
@@ -361,7 +361,7 @@ void HnswIndex::AddLocked(uint32_t compact_index, const RowView& rows) {
 
   // Grow compact_to_internal_ if needed
   if (compact_index >= compact_to_internal_.size()) {
-    compact_to_internal_.resize(compact_index + 1, UINT32_MAX);
+    compact_to_internal_.resize(compact_index + 1, kNoNode);
   }
 
   // Overwrite (re-VECSET of the same id / reused tombstone slot): retire the
@@ -369,12 +369,8 @@ void HnswIndex::AddLocked(uint32_t compact_index, const RowView& rows) {
   // live would double-count active_count_, return the item twice from Search,
   // and keep ranking it by the stale embedding. A fresh node is inserted below
   // so the new embedding participates in the graph.
-  uint32_t previous_internal = compact_to_internal_[compact_index];
-  if (previous_internal != UINT32_MAX && previous_internal < nodes_.size() && !nodes_[previous_internal].deleted) {
-    nodes_[previous_internal].deleted = true;
-    if (active_count_ > 0) {
-      --active_count_;
-    }
+  if (const auto previous_internal = InternalIdLocked(compact_index)) {
+    RetireNodeLocked(*previous_internal);
   }
 
   compact_to_internal_[compact_index] = internal_id;
@@ -392,7 +388,7 @@ void HnswIndex::AddLocked(uint32_t compact_index, const RowView& rows) {
   active_count_++;
 
   // First node: set as entry point
-  if (entry_point_ == UINT32_MAX) {
+  if (entry_point_ == kNoNode) {
     entry_point_ = internal_id;
     max_level_ = level;
     return;
@@ -455,15 +451,25 @@ void HnswIndex::AddLocked(uint32_t compact_index, const RowView& rows) {
 void HnswIndex::MarkDeleted(uint32_t compact_index) {
   std::unique_lock lock(mutex_);
 
-  if (compact_index >= compact_to_internal_.size()) {
-    return;
+  if (const auto internal_id = InternalIdLocked(compact_index)) {
+    RetireNodeLocked(*internal_id);
   }
-  uint32_t internal_id = compact_to_internal_[compact_index];
+}
+
+std::optional<uint32_t> HnswIndex::InternalIdLocked(size_t compact_index) const {
+  if (compact_index >= compact_to_internal_.size()) {
+    return std::nullopt;
+  }
+  const uint32_t internal_id = compact_to_internal_[compact_index];
   // A mapping entry past the node array cannot be retired, and dereferencing it
   // would read outside nodes_.
-  if (internal_id == UINT32_MAX || internal_id >= nodes_.size()) {
-    return;
+  if (internal_id == kNoNode || internal_id >= nodes_.size()) {
+    return std::nullopt;
   }
+  return internal_id;
+}
+
+void HnswIndex::RetireNodeLocked(uint32_t internal_id) {
   if (!nodes_[internal_id].deleted) {
     nodes_[internal_id].deleted = true;
     // active_count_ is unsigned: decrementing it at zero wraps to UINT32_MAX and
@@ -477,35 +483,27 @@ void HnswIndex::MarkDeleted(uint32_t compact_index) {
 void HnswIndex::OnRowReplace(size_t compact_index, const float* old_row) {
   std::unique_lock lock(mutex_);
 
-  if (compact_index >= compact_to_internal_.size()) {
-    return;
-  }
   // Only the latest node for a compact index reads the row; earlier ones were
   // stashed when the row was last replaced.
-  const uint32_t internal_id = compact_to_internal_[compact_index];
-  if (internal_id == UINT32_MAX || internal_id >= nodes_.size()) {
+  const auto internal_id = InternalIdLocked(compact_index);
+  if (!internal_id.has_value()) {
     return;
   }
-  Node& node = nodes_[internal_id];
+  Node& node = nodes_[*internal_id];
   if (node.stash_slot != kNotStashed) {
     return;
   }
   const size_t offset = stash_.size();
   stash_.insert(stash_.end(), old_row, old_row + dimension_);
   node.stash_slot = static_cast<uint32_t>(offset / dimension_);
-  if (!node.deleted) {
-    node.deleted = true;
-    if (active_count_ > 0) {
-      --active_count_;
-    }
-  }
+  RetireNodeLocked(*internal_id);
 }
 
 std::vector<std::pair<uint32_t, float>> HnswIndex::Search(const float* query, uint32_t top_k,
                                                           const RowView& rows) const {
   std::shared_lock lock(mutex_);
 
-  if (top_k == 0 || query == nullptr || entry_point_ == UINT32_MAX || active_count_ == 0) {
+  if (top_k == 0 || query == nullptr || entry_point_ == kNoNode || active_count_ == 0) {
     return {};
   }
   // Nodes stride the rows at the bound dimension; rows of another width are not
@@ -554,7 +552,7 @@ void HnswIndex::Rebuild(const RowView& rows, const std::vector<bool>* deleted) {
   std::vector<float>().swap(stash_);
   vector_norms_.clear();
   compact_to_internal_.clear();
-  entry_point_ = UINT32_MAX;
+  entry_point_ = kNoNode;
   max_level_ = 0;
   active_count_ = 0;
   dimension_ = static_cast<uint32_t>(rows.dim);
@@ -565,12 +563,12 @@ void HnswIndex::Rebuild(const RowView& rows, const std::vector<bool>* deleted) {
   const auto count = static_cast<uint32_t>(rows.count);
 
   // Reserve space. compact_to_internal_ must be seeded with the empty sentinel
-  // (UINT32_MAX), not zero-filled: Add() reads compact_to_internal_[compact_index]
+  // (kNoNode), not zero-filled: Add() reads compact_to_internal_[compact_index]
   // to detect an overwrite, and a stray 0 would be misread as "live node 0" and
   // wrongly retire it.
   nodes_.reserve(count);
   vector_norms_.reserve(count);
-  compact_to_internal_.assign(count, UINT32_MAX);
+  compact_to_internal_.assign(count, kNoNode);
 
   // Re-insert all vectors while retaining the exclusive lock. Readers either
   // observe the old graph before Rebuild starts or the complete replacement;

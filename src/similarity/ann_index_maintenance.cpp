@@ -75,18 +75,22 @@ void SimilarityEngine::RebuildAnnFromStore() {
     ann_dimension_ = dim;
     ann_dimension_bound_ = true;
 
-    utils::StructuredLog()
-        .Event("ann_index_rebuilt_from_store")
-        .Field("index_type", config_.index_type)
-        .Field("count", static_cast<uint64_t>(count))
-        .Field("dimension", static_cast<uint64_t>(dim))
-        .Info();
+    LogAnnRebuilt(count, dim);
   }
 
   // The rebuild leaves an IVF index untrained with its live rows buffered.
   // Training takes its own store snapshot, so it starts only once the locks
   // above are released.
   MaybeTrainIvfIndex();
+}
+
+void SimilarityEngine::LogAnnRebuilt(uint32_t count, uint32_t dim) const {
+  utils::StructuredLog()
+      .Event("ann_index_rebuilt_from_store")
+      .Field("index_type", config_.index_type)
+      .Field("count", static_cast<uint64_t>(count))
+      .Field("dimension", static_cast<uint64_t>(dim))
+      .Info();
 }
 
 bool SimilarityEngine::RebuildHnswAside() {
@@ -127,24 +131,39 @@ bool SimilarityEngine::RebuildHnswAside() {
     ann_dimension_ = dim;
     ann_dimension_bound_ = true;
 
-    utils::StructuredLog()
-        .Event("ann_index_rebuilt_from_store")
-        .Field("index_type", config_.index_type)
-        .Field("count", static_cast<uint64_t>(count))
-        .Field("dimension", static_cast<uint64_t>(dim))
-        .Info();
+    LogAnnRebuilt(count, dim);
     return true;
   }
   return false;
 }
 
-void SimilarityEngine::MaybeCompactHnsw() {
+vectors::IvfAnnAdapter* SimilarityEngine::IvfAdapter() const {
+  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
+    return nullptr;
+  }
+  return static_cast<vectors::IvfAnnAdapter*>(ann_index_.get());
+}
+
+const vectors::HnswIndex* SimilarityEngine::HnswGraph() const {
   if (index_type_ != vectors::AnnIndexType::kHnsw || !ann_index_) {
+    return nullptr;
+  }
+  return static_cast<const vectors::HnswIndex*>(ann_index_.get());
+}
+
+bool SimilarityEngine::AnnMissedMutation(uint64_t store_generation) const {
+  const uint64_t published_generation = ann_generation_.load(std::memory_order_relaxed);
+  return published_generation == std::numeric_limits<uint64_t>::max() || published_generation + 1 != store_generation;
+}
+
+void SimilarityEngine::MaybeCompactHnsw() {
+  if (HnswGraph() == nullptr) {
     return;
   }
   {
     std::shared_lock publication_lock(ann_publication_mutex_);
-    if (!static_cast<const vectors::HnswIndex*>(ann_index_.get())->NeedsCompaction()) {
+    // Read under the lock: an aside rebuild swaps ann_index_.
+    if (!HnswGraph()->NeedsCompaction()) {
       return;
     }
   }
@@ -184,8 +203,7 @@ void SimilarityEngine::NotifyVectorAdded(size_t compact_index, const float* vect
   // never reads past the vector buffer.
   EnsureAnnDimension();
 
-  const uint64_t published_generation = ann_generation_.load(std::memory_order_relaxed);
-  if (published_generation == std::numeric_limits<uint64_t>::max() || published_generation + 1 != snap.generation) {
+  if (AnnMissedMutation(snap.generation)) {
     // The index missed a mutation, so it is rebuilt from the store.
     snap.lock.unlock();
     publication_lock.unlock();
@@ -205,7 +223,7 @@ void SimilarityEngine::NotifyVectorAdded(size_t compact_index, const float* vect
       break;
     case vectors::AnnIndexType::kIvf: {
       // IVF: append to write buffer (fast path)
-      auto* adapter = static_cast<vectors::IvfAnnAdapter*>(ann_index_.get());
+      auto* adapter = IvfAdapter();
       adapter->Add(static_cast<uint32_t>(compact_index), rows);
 
       start_ivf_training = !adapter->IsTrained();
@@ -240,8 +258,7 @@ void SimilarityEngine::NotifyVectorRemoved(size_t compact_index) {
   }
   std::unique_lock publication_lock(ann_publication_mutex_);
   auto snap = vector_store_->GetCompactSnapshot();
-  const uint64_t published_generation = ann_generation_.load(std::memory_order_relaxed);
-  if (published_generation == std::numeric_limits<uint64_t>::max() || published_generation + 1 != snap.generation) {
+  if (AnnMissedMutation(snap.generation)) {
     // The index missed a mutation besides this removal, so it is rebuilt from
     // the store, whose tombstones the rebuild leaves out.
     snap.lock.unlock();
@@ -257,29 +274,22 @@ void SimilarityEngine::NotifyVectorRemoved(size_t compact_index) {
 }
 
 bool SimilarityEngine::IsIvfTrained() const {
-  if (index_type_ == vectors::AnnIndexType::kIvf && ann_index_) {
-    auto* adapter = static_cast<const vectors::IvfAnnAdapter*>(ann_index_.get());
-    return adapter->IsTrained();
-  }
-  return false;
+  const auto* adapter = IvfAdapter();
+  return adapter != nullptr && adapter->IsTrained();
 }
 
 size_t SimilarityEngine::GetIvfIndexedCount() const {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
-    return 0;
-  }
-  return static_cast<const vectors::IvfAnnAdapter*>(ann_index_.get())->GetIvfIndex()->GetIndexedCount();
+  const auto* adapter = IvfAdapter();
+  return adapter == nullptr ? 0 : adapter->GetIvfIndex()->GetIndexedCount();
 }
 
 size_t SimilarityEngine::GetIvfUnsealedCount() const {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
-    return 0;
-  }
-  return static_cast<const vectors::IvfAnnAdapter*>(ann_index_.get())->GetIvfIndex()->GetBufferSize();
+  const auto* adapter = IvfAdapter();
+  return adapter == nullptr ? 0 : adapter->GetIvfIndex()->GetBufferSize();
 }
 
 uint64_t SimilarityEngine::GetIvfSealCount() const {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
+  if (IvfAdapter() == nullptr) {
     return 0;
   }
   return ivf_seal_count_.load(std::memory_order_relaxed);
@@ -292,10 +302,8 @@ size_t SimilarityEngine::AnnMemoryBytes() const {
 
 size_t SimilarityEngine::AnnStashBytes() const {
   std::shared_lock publication_lock(ann_publication_mutex_);
-  if (index_type_ != vectors::AnnIndexType::kHnsw || !ann_index_) {
-    return 0;
-  }
-  return static_cast<const vectors::HnswIndex*>(ann_index_.get())->StashBytes();
+  const auto* hnsw = HnswGraph();
+  return hnsw == nullptr ? 0 : hnsw->StashBytes();
 }
 
 bool SimilarityEngine::IsAnnIndexReady() const {
@@ -308,7 +316,7 @@ bool SimilarityEngine::IsAnnIndexReady() const {
     case vectors::AnnIndexType::kHnsw:
       return ann_index_->Size() > 0;
     case vectors::AnnIndexType::kIvf:
-      return static_cast<const vectors::IvfAnnAdapter*>(ann_index_.get())->IsTrained();
+      return IvfAdapter()->IsTrained();
     case vectors::AnnIndexType::kCount:
       break;
   }
@@ -316,7 +324,7 @@ bool SimilarityEngine::IsAnnIndexReady() const {
 }
 
 void SimilarityEngine::ForceIvfTrain() {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
+  if (IvfAdapter() == nullptr) {
     return;
   }
   // Training rebuilds the partition and drops the inverted lists with it, so
@@ -327,11 +335,10 @@ void SimilarityEngine::ForceIvfTrain() {
 }
 
 void SimilarityEngine::MaybeTrainIvfIndex() {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
+  auto* adapter = IvfAdapter();
+  if (adapter == nullptr) {
     return;
   }
-
-  auto* adapter = static_cast<vectors::IvfAnnAdapter*>(ann_index_.get());
   auto* ivf_index = adapter->GetIvfIndex();
 
   if (ivf_index->IsTrained()) {
@@ -453,10 +460,11 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
 // ============================================================================
 
 void SimilarityEngine::DrainIvfBuffer(bool only_when_over_threshold) {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
+  auto* adapter = IvfAdapter();
+  if (adapter == nullptr) {
     return;
   }
-  auto* ivf_index = static_cast<vectors::IvfAnnAdapter*>(ann_index_.get())->GetIvfIndex();
+  auto* ivf_index = adapter->GetIvfIndex();
 
   // Decide whether there is work before taking the seal lock. A rebuild waits
   // on that lock while holding the publication lock exclusively, so an idle
@@ -491,14 +499,15 @@ void SimilarityEngine::DrainIvfBuffer(bool only_when_over_threshold) {
 }
 
 void SimilarityEngine::RequestIvfSeal() {
-  if (index_type_ != vectors::AnnIndexType::kIvf || !ann_index_) {
+  auto* adapter = IvfAdapter();
+  if (adapter == nullptr) {
     return;
   }
   ivf_write_pending_.store(true, std::memory_order_relaxed);
 
   // Below the threshold a pass would find nothing to do, so let the maintenance
   // thread reach it on its own tick instead of waking it once per write.
-  if (!static_cast<vectors::IvfAnnAdapter*>(ann_index_.get())->NeedsSeal()) {
+  if (!adapter->NeedsSeal()) {
     return;
   }
   {

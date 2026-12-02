@@ -24,6 +24,23 @@
 namespace nvecd::vectors::simd {
 
 /**
+ * @brief Horizontal sum of 4 floats in a NEON register
+ *
+ * @param v 128-bit register containing 4 floats
+ * @return Sum of all 4 lanes
+ */
+inline float HorizontalSumNEON(float32x4_t v) {
+#if defined(__aarch64__)
+  return vaddvq_f32(v);
+#else
+  float32x2_t sum_lo = vget_low_f32(v);
+  float32x2_t sum_hi = vget_high_f32(v);
+  float32x2_t sum_pair = vadd_f32(sum_lo, sum_hi);
+  return vget_lane_f32(sum_pair, 0) + vget_lane_f32(sum_pair, 1);
+#endif
+}
+
+/**
  * @brief NEON-optimized dot product
  *
  * Processes 4 floats per iteration using 128-bit NEON registers.
@@ -69,14 +86,7 @@ inline float DotProductNEON(const float* a, const float* b, size_t n) {
   sum0 = vaddq_f32(sum0, sum2);
 
   // Horizontal sum of 4 lanes
-#if defined(__aarch64__)
-  float sum = vaddvq_f32(sum0);
-#else
-  float32x2_t sum_lo = vget_low_f32(sum0);
-  float32x2_t sum_hi = vget_high_f32(sum0);
-  float32x2_t sum_pair = vadd_f32(sum_lo, sum_hi);
-  float sum = vget_lane_f32(sum_pair, 0) + vget_lane_f32(sum_pair, 1);
-#endif
+  float sum = HorizontalSumNEON(sum0);
 
   // Handle remainder (scalar)
   for (; vec_idx < n; ++vec_idx) {
@@ -108,14 +118,7 @@ inline float L2NormNEON(const float* vec_data, size_t n) {
   }
 
   // Horizontal sum
-#if defined(__aarch64__)
-  float sum_sq = vaddvq_f32(sum_vec);
-#else
-  float32x2_t sum_lo = vget_low_f32(sum_vec);
-  float32x2_t sum_hi = vget_high_f32(sum_vec);
-  float32x2_t sum_pair = vadd_f32(sum_lo, sum_hi);
-  float sum_sq = vget_lane_f32(sum_pair, 0) + vget_lane_f32(sum_pair, 1);
-#endif
+  float sum_sq = HorizontalSumNEON(sum_vec);
 
   // Remainder
   for (; vec_idx < n; ++vec_idx) {
@@ -150,14 +153,7 @@ inline float L2DistanceNEON(const float* a, const float* b, size_t n) {
   }
 
   // Horizontal sum
-#if defined(__aarch64__)
-  float sum_sq = vaddvq_f32(sum_vec);
-#else
-  float32x2_t sum_lo = vget_low_f32(sum_vec);
-  float32x2_t sum_hi = vget_high_f32(sum_vec);
-  float32x2_t sum_pair = vadd_f32(sum_lo, sum_hi);
-  float sum_sq = vget_lane_f32(sum_pair, 0) + vget_lane_f32(sum_pair, 1);
-#endif
+  float sum_sq = HorizontalSumNEON(sum_vec);
 
   // Remainder
   for (; vec_idx < n; ++vec_idx) {

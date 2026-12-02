@@ -272,20 +272,11 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
     inverted_lists_.resize(config_.nlist);
     cluster_of_.clear();
 
-    const auto& simd_impl = simd::GetOptimalImpl();
-    const uint32_t nlist = config_.nlist;
-    const auto assign = [&](size_t idx, const float* vec) {
-      const float vec_norm = simd_impl.l2_norm(vec, dimension);
-      AppendToListLocked(AssignCluster(config_.metric, centroids_.data(), centroid_norms_.data(), nlist, vec, vec_norm,
-                                       idx, dimension),
-                         idx);
-    };
-
     // Assign vectors to clusters if requested
     if (assign_vectors) {
       for (size_t i = 0; i < num_valid; ++i) {
         const size_t idx = valid_indices[i];
-        assign(idx, matrix + idx * dimension);
+        AssignAndAppendLocked(idx, matrix + idx * dimension, dimension);
       }
     }
 
@@ -295,7 +286,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
       if (change.removed) {
         EraseIndexedLocked(change.compact_index);
       } else if (change.vector.size() == dimension) {
-        assign(change.compact_index, change.vector.data());
+        AssignAndAppendLocked(change.compact_index, change.vector.data(), dimension);
       }
     }
     change_log_.clear();
@@ -350,17 +341,17 @@ void IvfIndex::BulkAddVectors(const size_t* compact_indices, const float* vector
     return;
   }
 
-  const auto& simd_impl = simd::GetOptimalImpl();
-  const uint32_t nlist = config_.nlist;
-
   for (size_t i = 0; i < count; ++i) {
-    size_t idx = compact_indices[i];
-    const float* vec = vectors + i * dimension;  // Row i of the contiguous array
-    float vec_norm = simd_impl.l2_norm(vec, dimension);
-    AppendToListLocked(
-        AssignCluster(config_.metric, centroids_.data(), centroid_norms_.data(), nlist, vec, vec_norm, idx, dimension),
-        idx);
+    // Row i of the contiguous array
+    AssignAndAppendLocked(compact_indices[i], vectors + i * dimension, dimension);
   }
+}
+
+void IvfIndex::AssignAndAppendLocked(size_t compact_index, const float* vec, uint32_t dimension) {
+  const float vec_norm = simd::GetOptimalImpl().l2_norm(vec, dimension);
+  AppendToListLocked(AssignCluster(config_.metric, centroids_.data(), centroid_norms_.data(), config_.nlist, vec,
+                                   vec_norm, compact_index, dimension),
+                     compact_index);
 }
 
 void IvfIndex::AppendToListLocked(size_t cluster, size_t compact_index) {

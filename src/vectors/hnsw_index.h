@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <random>
 #include <shared_mutex>
 #include <utility>
@@ -141,6 +142,8 @@ class HnswIndex : public AnnIndex {
 
  private:
   static constexpr uint32_t kNotStashed = UINT32_MAX;
+  /// Internal id meaning "no node": an empty graph's entry point, an unmapped compact index.
+  static constexpr uint32_t kNoNode = UINT32_MAX;
 
   /// Node in the HNSW graph
   struct Node {
@@ -162,6 +165,12 @@ class HnswIndex : public AnnIndex {
 
   /// Insert row @p compact_index of @p rows while mutex_ is already held exclusively.
   void AddLocked(uint32_t compact_index, const RowView& rows);
+
+  /// Node mapped to @p compact_index, if any and inside nodes_ (mutex_ held).
+  std::optional<uint32_t> InternalIdLocked(size_t compact_index) const;
+
+  /// Tombstone @p internal_id unless it already is (mutex_ held exclusively).
+  void RetireNodeLocked(uint32_t internal_id);
 
   /**
    * @brief Greedy search from entry point at a single layer
@@ -245,8 +254,8 @@ class HnswIndex : public AnnIndex {
   /// Map from compact_index to internal node ID
   std::vector<uint32_t> compact_to_internal_;
 
-  /// Entry point node (internal ID), UINT32_MAX if empty
-  uint32_t entry_point_ = UINT32_MAX;
+  /// Entry point node (internal ID), kNoNode if empty
+  uint32_t entry_point_ = kNoNode;
 
   /// Maximum level in the current graph
   uint32_t max_level_ = 0;

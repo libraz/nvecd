@@ -122,39 +122,22 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
     auto it = id_to_idx_.find(vector_id);
     if (it != id_to_idx_.end()) {
       // Existing vector: overwrite in-place
-      size_t idx = it->second;
-      if (row_replace_observer_) {
-        row_replace_observer_(idx, matrix_.data() + idx * current_dim);
-      }
-      std::copy(data.begin(), data.end(), matrix_.begin() + static_cast<ptrdiff_t>(idx * current_dim));
-      norms_[idx] = data_norm;
-      normalized_[idx] = normalize;
+      OverwriteRowLocked(it->second, data, data_norm, normalize);
+    } else if (!free_slots_.empty()) {
+      // Deletion records reusable positions, avoiding an O(number of slots)
+      // scan on every new vector after a fragmented workload.
+      const size_t idx = free_slots_.back();
+      free_slots_.pop_back();
+      deleted_[idx] = false;
+      --tombstone_count_;
+
+      OverwriteRowLocked(idx, data, data_norm, normalize);
+      idx_to_id_[idx] = vector_id;
+      id_to_idx_[vector_id] = idx;
+      ++active_count_;
     } else {
-      // New vector: check for tombstone slot to reuse
-      size_t idx = idx_to_id_.size();  // Default: append
-
-      if (!free_slots_.empty()) {
-        // Deletion records reusable positions, avoiding an O(number of slots)
-        // scan on every new vector after a fragmented workload.
-        idx = free_slots_.back();
-        free_slots_.pop_back();
-        deleted_[idx] = false;
-        --tombstone_count_;
-
-        if (row_replace_observer_) {
-          row_replace_observer_(idx, matrix_.data() + idx * current_dim);
-        }
-        std::copy(data.begin(), data.end(), matrix_.begin() + static_cast<ptrdiff_t>(idx * current_dim));
-        norms_[idx] = data_norm;
-        normalized_[idx] = normalize;
-        idx_to_id_[idx] = vector_id;
-        id_to_idx_[vector_id] = idx;
-        ++active_count_;
-        generation_.fetch_add(1, std::memory_order_release);
-        return {};
-      }
-
       // Append new slot
+      const size_t idx = idx_to_id_.size();
       matrix_.resize(matrix_.size() + current_dim);
       std::copy(data.begin(), data.end(), matrix_.begin() + static_cast<ptrdiff_t>(idx * current_dim));
       norms_.push_back(data_norm);
@@ -168,6 +151,16 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
   }
 
   return {};
+}
+
+void VectorStore::OverwriteRowLocked(size_t idx, const std::vector<float>& data, float norm, bool normalize) {
+  const size_t dim = data.size();
+  if (row_replace_observer_) {
+    row_replace_observer_(idx, matrix_.data() + idx * dim);
+  }
+  std::copy(data.begin(), data.end(), matrix_.begin() + static_cast<ptrdiff_t>(idx * dim));
+  norms_[idx] = norm;
+  normalized_[idx] = normalize;
 }
 
 utils::Expected<void, utils::Error> VectorStore::RestoreDimension(size_t dimension) {

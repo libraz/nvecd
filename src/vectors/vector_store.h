@@ -328,6 +328,9 @@ class VectorStore {
   utils::Expected<float, utils::Error> ValidateVectorAndGetNorm(const std::string& vector_id,
                                                                 const std::vector<float>& vec) const;
 
+  /// @brief Replace existing row @p idx with @p data (its size is the store's dimension); caller holds unique_lock
+  void OverwriteRowLocked(size_t idx, const std::vector<float>& data, float norm, bool normalize);
+
   /// @brief Internal defragment that assumes caller holds unique_lock
   /// @return true if rows were rewritten (compact indices changed)
   bool DefragmentLocked();
