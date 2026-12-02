@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -152,6 +153,18 @@ utils::Expected<std::vector<events::ItemState>, utils::Error> ReadContextStates(
                                                                                 const std::string& context_id);
 
 /**
+ * @brief Why a replicated record was not applied, and whether the WAL already holds it
+ *
+ * kBeforeAppend: nothing was written and the WAL did not advance. kAfterAppend:
+ * the record is in the WAL but its apply failed, so the WAL and the stores now
+ * disagree and the node must resynchronize from a snapshot.
+ */
+struct ReplicatedApplyError {
+  enum class Stage : uint8_t { kBeforeAppend, kAfterAppend } stage;
+  utils::Error error;
+};
+
+/**
  * @brief Request dispatcher
  *
  * This class parses commands and routes them to appropriate handlers.
@@ -234,6 +247,26 @@ class RequestDispatcher {
    * @return Empty on success or on an intended gap; an error on corruption
    */
   utils::Expected<void, utils::Error> ReplayRecord(const storage::WalRecord& record);
+
+  /**
+   * @brief Apply one record received from the primary
+   *
+   * Takes store write access (waiting out a lock-mode snapshot or a load),
+   * then the write serialization gate, decodes the record, appends it to this
+   * node's WAL under the primary's sequence, and applies it with
+   * WriteOrigin::kReplicated.
+   *
+   * A record admission refuses (the node is no longer a replica, or writes
+   * are already fail-stopped) returns kBeforeAppend and changes nothing. A
+   * decode failure, a sequence gap or a failed append latches
+   * durability_failed and returns kBeforeAppend. An apply failure after the
+   * append that IsIntendedReplayGap() classifies is skipped, counted in
+   * replication_records_skipped and returned as success; any other latches
+   * durability_failed and returns kAfterAppend.
+   *
+   * @param record A WAL record as the primary wrote it
+   */
+  utils::Expected<void, ReplicatedApplyError> ApplyReplicated(const storage::WalRecord& record);
 
  private:
   /**

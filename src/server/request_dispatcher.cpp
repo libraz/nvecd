@@ -1281,4 +1281,96 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
   return {};
 }
 
+utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(const storage::WalRecord& record) {
+  using Stage = ReplicatedApplyError::Stage;
+  const auto fail_before_append = [&](utils::Error error) {
+    LatchDurabilityFailure(ctx_);
+    utils::StructuredLog()
+        .Event("replication_apply_rejected")
+        .Field("sequence", static_cast<int64_t>(record.sequence))
+        .Field("error", error.message())
+        .Error();
+    return utils::MakeUnexpected(ReplicatedApplyError{Stage::kBeforeAppend, std::move(error)});
+  };
+
+  const auto store_access = ctx_.snapshot_coordinator.AcquireStoreAccess(StoreAccess::kWrite);
+  const auto write_serialization_guard = LockWriteGate(ctx_);
+
+  // Checked under the gate so a promotion that drains the gate sees no record applied after it.
+  const auto admission =
+      EvaluateWriteAdmission(CommandClass::kGrowthWrite, WriteOrigin::kReplicated, ReadAdmissionState(ctx_));
+  if (!admission.admitted) {
+    return utils::MakeUnexpected(ReplicatedApplyError{
+        Stage::kBeforeAppend, utils::MakeError(utils::ErrorCode::kReplicationRoleConflict,
+                                               "Replicated record refused: not a replica or writes are stopped")});
+  }
+
+  std::optional<MaintenanceRecord> maintenance;
+  utils::Expected<Command, utils::Error> decoded = Command{};
+  if (record.op == storage::WalOpType::kCoOccurrenceMaintenance) {
+    auto decoded_maintenance = DecodeMaintenance(record.payload, record.timestamp_us);
+    if (!decoded_maintenance) {
+      return fail_before_append(decoded_maintenance.error());
+    }
+    maintenance = std::move(*decoded_maintenance);
+  } else {
+    decoded = DecodeWalRecord(record);
+    if (!decoded) {
+      return fail_before_append(decoded.error());
+    }
+  }
+
+  if (ctx_.wal == nullptr) {
+    return fail_before_append(utils::MakeError(utils::ErrorCode::kInternalError, "WAL not initialized"));
+  }
+  auto appended = ctx_.wal->AppendReplicated(record.sequence, record.timestamp_us, record.op, record.payload.data(),
+                                             record.payload.size());
+  if (!appended) {
+    return fail_before_append(appended.error());
+  }
+
+  utils::Expected<void, utils::Error> applied;
+  if (maintenance) {
+    applied = ApplyMaintenanceLocked(ctx_, *maintenance, WriteOrigin::kReplicated);
+  } else {
+    // A legacy METASET record carries its pairs as text, as in ReplayRecord.
+    if (decoded->type == CommandType::kMetaset && !decoded->metadata.has_value()) {
+      auto metadata = ParseMetadataPairs(decoded->filter_expr);
+      if (metadata) {
+        decoded->metadata = std::move(*metadata);
+      } else {
+        applied = utils::MakeUnexpected(metadata.error());
+      }
+    }
+    if (applied) {
+      auto outcome = ApplyWriteLocked(ctx_, *decoded, WriteOrigin::kReplicated);
+      if (!outcome) {
+        applied = utils::MakeUnexpected(outcome.error());
+      }
+    }
+  }
+  if (applied) {
+    return {};
+  }
+
+  if (IsIntendedReplayGap(record.op, applied.error().code())) {
+    const uint64_t skipped_total = ctx_.stats.replication_records_skipped.fetch_add(1) + 1;
+    utils::StructuredLog()
+        .Event("replication_record_skipped")
+        .Field("sequence", static_cast<int64_t>(record.sequence))
+        .Field("op", static_cast<int64_t>(static_cast<uint8_t>(record.op)))
+        .Field("skipped_total", static_cast<int64_t>(skipped_total))
+        .Field("reason", applied.error().message())
+        .Warn();
+    return {};
+  }
+  LatchDurabilityFailure(ctx_);
+  utils::StructuredLog()
+      .Event("replication_apply_failed")
+      .Field("sequence", static_cast<int64_t>(record.sequence))
+      .Field("error", applied.error().message())
+      .Error();
+  return utils::MakeUnexpected(ReplicatedApplyError{Stage::kAfterAppend, applied.error()});
+}
+
 }  // namespace nvecd::server
