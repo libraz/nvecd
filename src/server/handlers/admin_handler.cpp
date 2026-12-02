@@ -18,7 +18,6 @@
 #include "config/config_help.h"
 #include "utils/path_utils.h"
 #include "utils/structured_log.h"
-#include "version.h"
 
 namespace nvecd::server::handlers {
 
@@ -47,8 +46,8 @@ utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& p
   return std::string("+OK\n") + result + "END\r\n";
 }
 
-utils::Expected<std::string, utils::Error> HandleConfigShow(const ServerContext& ctx, const std::string& path) {
-  if (ctx.config == nullptr) {
+utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config* config, const std::string& path) {
+  if (config == nullptr) {
     utils::StructuredLog()
         .Event("server_warning")
         .Field("operation", "config_show")
@@ -58,7 +57,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const ServerContext&
         utils::MakeError(utils::ErrorCode::kInternalError, "Server configuration is not available"));
   }
 
-  auto result = config::FormatConfigForDisplay(*ctx.config, path);
+  auto result = config::FormatConfigForDisplay(*config, path);
   if (!result) {
     utils::StructuredLog()
         .Event("server_error")

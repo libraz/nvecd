@@ -6,15 +6,13 @@
  * Reusability: 75% (similar dispatch pattern, different handlers)
  */
 
-#include <spdlog/spdlog.h>
-
+#include <atomic>
 #include <cassert>
 #include <chrono>
-#include <cmath>
-#include <cstring>
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <string_view>
 
 // Include concrete types before request_dispatcher.h to resolve forward declarations
 #include "cache/cache_key.h"
@@ -74,6 +72,35 @@ std::unique_lock<std::mutex> LockWriteGate(HandlerContext& ctx) {
     return {};
   }
   return std::unique_lock(*ctx.write_serialization_gate);
+}
+
+/// Types the pairs of a legacy METASET record that carries them as text, with
+/// the parser TCP uses.
+utils::Expected<void, utils::Error> ResolveLegacyMetaset(Command& cmd) {
+  if (cmd.type != CommandType::kMetaset || cmd.metadata.has_value()) {
+    return {};
+  }
+  auto metadata = ParseMetadataPairs(cmd.filter_expr);
+  if (!metadata) {
+    return utils::MakeUnexpected(metadata.error());
+  }
+  cmd.metadata = std::move(*metadata);
+  return {};
+}
+
+/// Counts and logs a record skipped as an intended replay gap, so the gap is
+/// visible in the log and in the INFO total.
+void ReportSkippedRecord(const char* event, std::atomic<uint64_t>& skipped_counter, const storage::WalRecord& record,
+                         std::optional<std::string_view> item_id, const utils::Error& error) {
+  const uint64_t skipped_total = skipped_counter.fetch_add(1) + 1;
+  utils::StructuredLog log;
+  log.Event(event)
+      .Field("sequence", static_cast<int64_t>(record.sequence))
+      .Field("op", static_cast<int64_t>(static_cast<uint8_t>(record.op)));
+  if (item_id.has_value()) {
+    log.Field("item_id", *item_id);
+  }
+  log.Field("skipped_total", static_cast<int64_t>(skipped_total)).Field("reason", error.message()).Warn();
 }
 
 /**
@@ -139,6 +166,14 @@ void InvalidateItems(HandlerContext& ctx, const std::vector<std::string>& ids) {
   }
   for (const auto& id : ids) {
     cache_ptr->InvalidateByItemId(id);
+  }
+}
+
+/// Drops every cached result.
+void ClearCache(HandlerContext& ctx) {
+  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
+  if (cache_ptr != nullptr) {
+    cache_ptr->Clear();
   }
 }
 
@@ -291,12 +326,9 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecset(HandlerContext& ctx, con
   }
 
   // Selective cache invalidation for mutated item
-  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
-  if (cache_ptr != nullptr) {
-    cache_ptr->InvalidateByItemId(cmd.id);
-    if (cmd.metadata.has_value()) {
-      cache_ptr->Clear();
-    }
+  InvalidateItems(ctx, {cmd.id});
+  if (cmd.metadata.has_value()) {
+    ClearCache(ctx);
   }
 
   return WriteOutcome{CommandType::kVecset, cmd.vector.size()};
@@ -343,10 +375,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyVecdel(HandlerContext& ctx, con
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kVectorNotFound, "Vector not found: " + cmd.id));
   }
 
-  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
-  if (cache_ptr != nullptr) {
-    cache_ptr->InvalidateByItemId(cmd.id);
-  }
+  InvalidateItems(ctx, {cmd.id});
 
   return WriteOutcome{CommandType::kVecdel, /*dimension=*/0};
 }
@@ -371,10 +400,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyMetaset(HandlerContext& ctx, co
   ctx.metadata_generation.fetch_add(1, std::memory_order_acq_rel);
 
   // Metadata changes affect filtered results broadly, so the whole cache goes.
-  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
-  if (cache_ptr != nullptr) {
-    cache_ptr->Clear();
-  }
+  ClearCache(ctx);
 
   return WriteOutcome{CommandType::kMetaset, /*dimension=*/0};
 }
@@ -419,9 +445,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyItemdel(HandlerContext& ctx, co
 
   // The per-item reverse index records only the head of each cached result,
   // so a removal clears the whole cache.
-  auto* cache_ptr = ctx.cache.load(std::memory_order_acquire);
-  if (state_removed && cache_ptr != nullptr) {
-    cache_ptr->Clear();
+  if (state_removed) {
+    ClearCache(ctx);
   }
 
   return WriteOutcome{CommandType::kItemdel, /*dimension=*/0};
@@ -465,21 +490,9 @@ utils::Expected<WriteOutcome, utils::Error> ApplyCtxdel(HandlerContext& ctx, con
   return WriteOutcome{CommandType::kCtxdel, /*dimension=*/0};
 }
 
-}  // namespace
-
-utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, const Command& cmd) {
-  // Keep the command-level critical section around the mutation and its WAL
-  // append. The WAL is replayed in sequence order, so allowing another writer
-  // to append a dependent METASET before this VECSET is durable corrupts
-  // recovery.
-  const auto write_serialization_guard = LockWriteGate(ctx);
-  return ApplyWriteLocked(ctx, cmd, WriteOrigin::kClient);
-}
-
-utils::Expected<void, utils::Error> ReplayEventRecordLocked(HandlerContext& ctx, const Command& cmd,
-                                                            WriteOrigin origin) {
-  assert(origin != WriteOrigin::kClient);
-  (void)origin;
+/// Applies an EVENT record already logged (WAL replay or replication) with the
+/// time-dependent state it was stamped with.
+utils::Expected<void, utils::Error> ReplayEventRecordLocked(HandlerContext& ctx, const Command& cmd) {
   if (ctx.event_store == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, "EventStore not initialized"));
   }
@@ -490,6 +503,17 @@ utils::Expected<void, utils::Error> ReplayEventRecordLocked(HandlerContext& ctx,
   }
   IndexStoredEvent(ctx, cmd, std::move(*result));
   return {};
+}
+
+}  // namespace
+
+utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, const Command& cmd) {
+  // Keep the command-level critical section around the mutation and its WAL
+  // append. The WAL is replayed in sequence order, so allowing another writer
+  // to append a dependent METASET before this VECSET is durable corrupts
+  // recovery.
+  const auto write_serialization_guard = LockWriteGate(ctx);
+  return ApplyWriteLocked(ctx, cmd, WriteOrigin::kClient);
 }
 
 utils::Expected<void, utils::Error> ApplyMaintenanceLocked(HandlerContext& ctx, const MaintenanceRecord& maintenance,
@@ -517,7 +541,7 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWriteLocked(HandlerContext& ctx
       if (origin == WriteOrigin::kClient) {
         return ApplyEvent(ctx, cmd);
       }
-      if (auto replayed = ReplayEventRecordLocked(ctx, cmd, origin); !replayed) {
+      if (auto replayed = ReplayEventRecordLocked(ctx, cmd); !replayed) {
         return utils::MakeUnexpected(replayed.error());
       }
       return WriteOutcome{CommandType::kEvent, /*dimension=*/0};
@@ -872,59 +896,65 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
       break;
 
     case CommandType::kInfo:
-      result = HandleInfo(*cmd);
+      result = handlers::HandleInfo(ctx_);
       break;
 
     case CommandType::kConfigHelp:
-      result = HandleConfigHelp(*cmd);
+      result = handlers::HandleConfigHelp(cmd->path);
       break;
 
-    case CommandType::kConfigShow:
-      result = HandleConfigShow(*cmd);
+    case CommandType::kConfigShow: {
+      // The configuration shown is the running one, with runtime SETs applied.
+      std::optional<config::Config> effective_config;
+      if (ctx_.variable_manager != nullptr) {
+        effective_config = ctx_.variable_manager->EffectiveConfig();
+      }
+      result = handlers::HandleConfigShow(effective_config.has_value() ? &*effective_config : ctx_.config, cmd->path);
       break;
+    }
 
     case CommandType::kConfigVerify:
-      result = HandleConfigVerify(*cmd);
+      result = handlers::HandleConfigVerify(ctx_, cmd->path);
       break;
 
     case CommandType::kDumpSave:
-      result = HandleDumpSave(*cmd);
+      result = handlers::HandleDumpSave(ctx_, cmd->path);
       break;
 
     case CommandType::kDumpLoad:
-      result = HandleDumpLoad(*cmd);
+      result = handlers::HandleDumpLoad(ctx_, cmd->path);
       break;
 
     case CommandType::kDumpVerify:
-      result = HandleDumpVerify(*cmd);
+      result = handlers::HandleDumpVerify(ctx_.dump_dir, cmd->path);
       break;
 
     case CommandType::kDumpInfo:
-      result = HandleDumpInfo(*cmd);
+      result = handlers::HandleDumpInfo(ctx_.dump_dir, cmd->path);
       break;
 
     case CommandType::kDumpStatus:
-      result = HandleDumpStatus();
+      result = handlers::HandleDumpStatus(ctx_);
       break;
 
     case CommandType::kDebugOn:
-      result = HandleDebugOn(conn_ctx);
+      result = handlers::HandleDebugOn(conn_ctx);
       break;
 
     case CommandType::kDebugOff:
-      result = HandleDebugOff(conn_ctx);
+      result = handlers::HandleDebugOff(conn_ctx);
       break;
 
     case CommandType::kSet:
-      result = HandleSet(*cmd);
+      result = handlers::HandleSet(ctx_.variable_manager, cmd->variable_name, cmd->variable_value);
       break;
 
     case CommandType::kGet:
-      result = HandleGet(*cmd);
+      result = handlers::HandleGet(ctx_.variable_manager, cmd->variable_name);
       break;
 
     case CommandType::kShowVariables:
-      result = HandleShowVariables(*cmd);
+      result = handlers::HandleShowVariables(ctx_.variable_manager, cmd->pattern);
       break;
 
     case CommandType::kCacheStats:
@@ -1046,7 +1076,7 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
   if (!outcome) {
     return utils::MakeUnexpected(outcome.error());
   }
-  std::string response = FormatSimResults(outcome->results, static_cast<int>(outcome->results.size()));
+  std::string response = FormatSimResults(outcome->results);
   if (cmd.explain) {
     response += FormatExplainBlock(outcome->results, outcome->explain);
   }
@@ -1077,84 +1107,11 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleCtxget(const
   return oss.str();
 }
 
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleInfo(const Command& /* cmd */) {
-  return handlers::HandleInfo(ctx_);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleConfigHelp(const Command& cmd) {
-  return handlers::HandleConfigHelp(cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleConfigShow(const Command& cmd) {
-  // Build ServerContext from HandlerContext members. The configuration shown
-  // is the running one, with runtime SETs applied.
-  std::optional<config::Config> effective_config;
-  if (ctx_.variable_manager != nullptr) {
-    effective_config = ctx_.variable_manager->EffectiveConfig();
-  }
-  ServerContext server_ctx;
-  server_ctx.config = effective_config.has_value() ? &*effective_config : ctx_.config;
-  server_ctx.uptime_seconds = ctx_.stats.GetUptimeSeconds();
-  server_ctx.connections_total = ctx_.stats.total_connections.load();
-  server_ctx.connections_current = ctx_.stats.active_connections.load();
-  server_ctx.vectors_total = ctx_.vector_store != nullptr ? ctx_.vector_store->GetVectorCount() : 0;
-  server_ctx.vector_dimension =
-      ctx_.vector_store != nullptr ? static_cast<uint32_t>(ctx_.vector_store->GetDimension()) : 0;
-  server_ctx.contexts_total = ctx_.event_store != nullptr ? ctx_.event_store->GetContextCount() : 0;
-  server_ctx.events_total = ctx_.event_store != nullptr ? ctx_.event_store->GetTotalEventCount() : 0;
-  const auto* cache_ptr = handlers::ReportedCache(ctx_);
-  server_ctx.cache_enabled = cache_ptr != nullptr && cache_ptr->IsEnabled();
-  if (cache_ptr != nullptr) {
-    auto cache_stats = cache_ptr->GetStatistics();
-    server_ctx.cache_hits = cache_stats.cache_hits;
-    server_ctx.cache_misses = cache_stats.cache_misses;
-  }
-  server_ctx.queries_total = ctx_.stats.total_commands.load();
-  server_ctx.queries_per_second = ctx_.stats.GetQueriesPerSecond();
-
-  return handlers::HandleConfigShow(server_ctx, cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleConfigVerify(const Command& cmd) {
-  return handlers::HandleConfigVerify(ctx_, cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDumpSave(const Command& cmd) {
-  return handlers::HandleDumpSave(ctx_, cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDumpLoad(const Command& cmd) {
-  return handlers::HandleDumpLoad(ctx_, cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDumpVerify(const Command& cmd) const {
-  return handlers::HandleDumpVerify(ctx_.dump_dir, cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDumpInfo(const Command& cmd) const {
-  return handlers::HandleDumpInfo(ctx_.dump_dir, cmd.path);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDumpStatus() {
-  return handlers::HandleDumpStatus(ctx_);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDebugOn(ConnectionContext& conn_ctx) {
-  return handlers::HandleDebugOn(conn_ctx);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleDebugOff(ConnectionContext& conn_ctx) {
-  return handlers::HandleDebugOff(conn_ctx);
-}
-
 //
 // Format helpers
 //
 
 std::string RequestDispatcher::FormatOK(const std::string& msg) {
-  if (msg.empty()) {
-    return "OK\r\n";
-  }
   return "OK " + msg + "\r\n";
 }
 
@@ -1162,31 +1119,15 @@ std::string RequestDispatcher::FormatError(const std::string& msg) {
   return "ERROR " + msg + "\r\n";
 }
 
-std::string RequestDispatcher::FormatSimResults(const std::vector<std::pair<std::string, float>>& results, int count) {
+std::string RequestDispatcher::FormatSimResults(const std::vector<std::pair<std::string, float>>& results) {
   std::ostringstream oss;
-  oss << "OK RESULTS " << count << "\r\n";
+  oss << "OK RESULTS " << results.size() << "\r\n";
   for (const auto& [id, score] : results) {
     // Use the shared fixed-precision policy so scores render identically on the
     // TCP and HTTP surfaces.
     oss << id << " " << FormatScore(score) << "\r\n";
   }
   return oss.str();
-}
-
-//
-// Variable command handlers
-//
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSet(const Command& cmd) {
-  return handlers::HandleSet(ctx_.variable_manager, cmd.variable_name, cmd.variable_value);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleGet(const Command& cmd) {
-  return handlers::HandleGet(ctx_.variable_manager, cmd.variable_name);
-}
-
-utils::Expected<std::string, utils::Error> RequestDispatcher::HandleShowVariables(const Command& cmd) {
-  return handlers::HandleShowVariables(ctx_.variable_manager, cmd.pattern);
 }
 
 //
@@ -1235,13 +1176,8 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
   // A legacy METASET record carries its pairs as text; type them with the same
   // parser TCP uses before applying.
   utils::Expected<WriteOutcome, utils::Error> applied = WriteOutcome{};
-  if (decoded->type == CommandType::kMetaset && !decoded->metadata.has_value()) {
-    auto metadata = ParseMetadataPairs(decoded->filter_expr);
-    if (metadata) {
-      decoded->metadata = std::move(*metadata);
-    } else {
-      applied = utils::MakeUnexpected(metadata.error());
-    }
+  if (auto resolved = ResolveLegacyMetaset(*decoded); !resolved) {
+    applied = utils::MakeUnexpected(resolved.error());
   }
 
   // Re-apply through the same write choke point live traffic uses, so recovery
@@ -1260,15 +1196,8 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
       // would make the server permanently unstartable. Every skip is reported
       // so the gap is visible rather than silent, and the running total is
       // reported by INFO so the size of the gap survives log rotation.
-      const uint64_t skipped_total = ctx_.stats.wal_replay_records_skipped.fetch_add(1) + 1;
-      utils::StructuredLog()
-          .Event("wal_replay_record_skipped")
-          .Field("sequence", static_cast<int64_t>(record.sequence))
-          .Field("op", static_cast<int64_t>(static_cast<uint8_t>(record.op)))
-          .Field("item_id", decoded->id)
-          .Field("skipped_total", static_cast<int64_t>(skipped_total))
-          .Field("reason", applied.error().message())
-          .Warn();
+      ReportSkippedRecord("wal_replay_record_skipped", ctx_.stats.wal_replay_records_skipped, record, decoded->id,
+                          applied.error());
       return {};
     }
     utils::StructuredLog()
@@ -1338,14 +1267,8 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   if (maintenance) {
     applied = ApplyMaintenanceLocked(ctx_, *maintenance, WriteOrigin::kReplicated);
   } else {
-    // A legacy METASET record carries its pairs as text, as in ReplayRecord.
-    if (decoded->type == CommandType::kMetaset && !decoded->metadata.has_value()) {
-      auto metadata = ParseMetadataPairs(decoded->filter_expr);
-      if (metadata) {
-        decoded->metadata = std::move(*metadata);
-      } else {
-        applied = utils::MakeUnexpected(metadata.error());
-      }
+    if (auto resolved = ResolveLegacyMetaset(*decoded); !resolved) {
+      applied = utils::MakeUnexpected(resolved.error());
     }
     if (applied) {
       auto outcome = ApplyWriteLocked(ctx_, *decoded, WriteOrigin::kReplicated);
@@ -1359,14 +1282,8 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   }
 
   if (IsIntendedReplayGap(record.op, applied.error().code())) {
-    const uint64_t skipped_total = ctx_.stats.replication_records_skipped.fetch_add(1) + 1;
-    utils::StructuredLog()
-        .Event("replication_record_skipped")
-        .Field("sequence", static_cast<int64_t>(record.sequence))
-        .Field("op", static_cast<int64_t>(static_cast<uint8_t>(record.op)))
-        .Field("skipped_total", static_cast<int64_t>(skipped_total))
-        .Field("reason", applied.error().message())
-        .Warn();
+    ReportSkippedRecord("replication_record_skipped", ctx_.stats.replication_records_skipped, record, std::nullopt,
+                        applied.error());
     return {};
   }
   LatchDurabilityFailure(ctx_);

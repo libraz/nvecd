@@ -94,12 +94,17 @@ utils::Expected<int64_t, utils::Error> ParseSaturatedInteger(std::string_view te
   return value;
 }
 
+/// Largest top_k or diversify limit accepted; no configured maximum falls back to the int range.
+int64_t EffectiveTopKLimit(uint32_t max_top_k) {
+  return max_top_k > 0 ? static_cast<int64_t>(max_top_k) : std::numeric_limits<int>::max();
+}
+
 utils::Expected<int, utils::Error> CheckTopK(int64_t value, uint32_t max_top_k, std::string_view spelling) {
   if (value <= 0) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidTopK,
                                                   "top_k must be positive, got " + std::string(spelling)));
   }
-  const int64_t limit = max_top_k > 0 ? static_cast<int64_t>(max_top_k) : std::numeric_limits<int>::max();
+  const int64_t limit = EffectiveTopKLimit(max_top_k);
   if (value > limit) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kCommandInvalidTopK,
@@ -108,11 +113,8 @@ utils::Expected<int, utils::Error> CheckTopK(int64_t value, uint32_t max_top_k, 
   return static_cast<int>(value);
 }
 
-/// Characters a diversify field may not contain: they would be read as filter syntax.
-constexpr std::string_view kDiversifyFieldForbidden = ",:=<>!";
-
 bool IsValidDiversifyField(std::string_view field) {
-  return !field.empty() && field.find_first_of(kDiversifyFieldForbidden) == std::string_view::npos;
+  return !field.empty() && field.find_first_of(kFilterSyntaxCharacters) == std::string_view::npos;
 }
 
 utils::Error InvalidDiversify(std::string_view spelling) {
@@ -122,7 +124,7 @@ utils::Error InvalidDiversify(std::string_view spelling) {
 
 utils::Expected<vectors::FieldCap, utils::Error> CheckDiversify(const std::string& field, int64_t value,
                                                                 uint32_t max_top_k, std::string_view spelling) {
-  const int64_t limit = max_top_k > 0 ? static_cast<int64_t>(max_top_k) : std::numeric_limits<int>::max();
+  const int64_t limit = EffectiveTopKLimit(max_top_k);
   if (value < 1 || value > limit) {
     return utils::MakeUnexpected(utils::MakeError(
         utils::ErrorCode::kCommandInvalidArgument,

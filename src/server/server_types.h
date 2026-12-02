@@ -341,25 +341,6 @@ class CommandStatsScope {
 };
 
 /**
- * @brief Server context for admin commands (INFO, CONFIG SHOW)
- */
-struct ServerContext {
-  const config::Config* config = nullptr;
-  uint64_t uptime_seconds = 0;
-  uint64_t connections_total = 0;
-  uint64_t connections_current = 0;
-  uint64_t vectors_total = 0;
-  uint32_t vector_dimension = 0;
-  uint64_t contexts_total = 0;
-  uint64_t events_total = 0;
-  bool cache_enabled = false;
-  uint64_t cache_hits = 0;
-  uint64_t cache_misses = 0;
-  uint64_t queries_total = 0;
-  double queries_per_second = 0.0;
-};
-
-/**
  * @brief Context passed to command handlers
  *
  * Contains all necessary dependencies and state for command execution.

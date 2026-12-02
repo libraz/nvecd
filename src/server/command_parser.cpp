@@ -12,7 +12,6 @@
 #include <array>
 #include <cassert>
 #include <cctype>
-#include <cmath>
 #include <string_view>
 #include <utility>
 
@@ -24,7 +23,7 @@ namespace nvecd::server {
 
 namespace {
 
-constexpr size_t kTimestampPrefixLength = 10;  // Length of "timestamp=" prefix
+constexpr std::string_view kTimestampPrefix = "timestamp=";
 
 constexpr int kMinEventScore = 0;    // Minimum valid event score (inclusive)
 constexpr int kMaxEventScore = 100;  // Maximum valid event score (inclusive)
@@ -98,11 +97,41 @@ utils::Expected<int, utils::Error> ParseEventScore(const std::string& str) {
  * @brief Parse the optional "timestamp=<value>" EVENT token
  */
 utils::Expected<uint64_t, utils::Error> ParseTimestampOption(const std::string& str) {
-  if (str.rfind("timestamp=", 0) != 0) {
+  if (str.rfind(kTimestampPrefix, 0) != 0) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                                                   "Invalid option: " + str + " (expected timestamp=<value>)"));
   }
-  return ParseTimestamp(std::string_view(str).substr(kTimestampPrefixLength));
+  return ParseTimestamp(std::string_view(str).substr(kTimestampPrefix.size()));
+}
+
+/// Parses the optional timestamp token at @p index into the command; absent when the line ends before it.
+utils::Expected<void, utils::Error> ParseOptionalTimestamp(const std::vector<std::string>& tokens, size_t index,
+                                                           Command& cmd) {
+  if (tokens.size() <= index) {
+    return {};
+  }
+  auto ts_result = ParseTimestampOption(tokens[index]);
+  if (!ts_result) {
+    return utils::MakeUnexpected(ts_result.error());
+  }
+  cmd.timestamp = *ts_result;
+  return {};
+}
+
+/// Parses the vector components in tokens[first..).
+utils::Expected<std::vector<float>, utils::Error> ParseVectorTokens(const std::vector<std::string>& tokens,
+                                                                    size_t first) {
+  std::vector<float> vec;
+  vec.reserve(tokens.size() - first);
+  for (size_t i = first; i < tokens.size(); ++i) {
+    auto val_result = ParseFloatToken(tokens[i]);
+    if (!val_result) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kCommandInvalidVector, val_result.error().message()));
+    }
+    vec.push_back(*val_result);
+  }
+  return vec;
 }
 
 /// Name of a "name=value" option token; the whole token when it has no '='.
@@ -413,12 +442,14 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
 
     // Parse event type
     const auto event_type = ParseEventType(tokens[2]);
-    if (event_type == events::EventType::ADD) {
-      cmd.event_type = events::EventType::ADD;
+    if (event_type == events::EventType::ADD || event_type == events::EventType::SET) {
+      cmd.event_type = *event_type;
       if (tokens.size() < 5 || tokens.size() > 6) {
         return utils::MakeUnexpected(
             utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                             "EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]"));
+                             event_type == events::EventType::ADD
+                                 ? "EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]"
+                                 : "EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]"));
       }
       cmd.id = tokens[3];
       auto score_result = ParseEventScore(tokens[4]);
@@ -426,33 +457,8 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
         return utils::MakeUnexpected(score_result.error());
       }
       cmd.score = *score_result;
-      if (tokens.size() == 6) {
-        auto ts_result = ParseTimestampOption(tokens[5]);
-        if (!ts_result) {
-          return utils::MakeUnexpected(ts_result.error());
-        }
-        cmd.timestamp = *ts_result;
-      }
-
-    } else if (event_type == events::EventType::SET) {
-      cmd.event_type = events::EventType::SET;
-      if (tokens.size() < 5 || tokens.size() > 6) {
-        return utils::MakeUnexpected(
-            utils::MakeError(utils::ErrorCode::kCommandSyntaxError,
-                             "EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]"));
-      }
-      cmd.id = tokens[3];
-      auto score_result = ParseEventScore(tokens[4]);
-      if (!score_result) {
-        return utils::MakeUnexpected(score_result.error());
-      }
-      cmd.score = *score_result;
-      if (tokens.size() == 6) {
-        auto ts_result = ParseTimestampOption(tokens[5]);
-        if (!ts_result) {
-          return utils::MakeUnexpected(ts_result.error());
-        }
-        cmd.timestamp = *ts_result;
+      if (auto timestamp = ParseOptionalTimestamp(tokens, 5, cmd); !timestamp) {
+        return utils::MakeUnexpected(timestamp.error());
       }
 
     } else if (event_type == events::EventType::DEL) {
@@ -464,12 +470,8 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       }
       cmd.id = tokens[3];
       cmd.score = 0;  // DEL doesn't use score
-      if (tokens.size() == 5) {
-        auto ts_result = ParseTimestampOption(tokens[4]);
-        if (!ts_result) {
-          return utils::MakeUnexpected(ts_result.error());
-        }
-        cmd.timestamp = *ts_result;
+      if (auto timestamp = ParseOptionalTimestamp(tokens, 4, cmd); !timestamp) {
+        return utils::MakeUnexpected(timestamp.error());
       }
 
     } else {
@@ -488,19 +490,13 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     cmd.id = tokens[1];
 
     // Parse vector from remaining tokens
-    std::vector<float> vec;
-    vec.reserve(tokens.size() - 2);
-    for (size_t i = 2; i < tokens.size(); ++i) {
-      auto val_result = ParseFloatToken(tokens[i]);
-      if (!val_result) {
-        return utils::MakeUnexpected(
-            utils::MakeError(utils::ErrorCode::kCommandInvalidVector, val_result.error().message()));
-      }
-      vec.push_back(*val_result);
+    auto vec = ParseVectorTokens(tokens, 2);
+    if (!vec) {
+      return utils::MakeUnexpected(vec.error());
     }
 
-    cmd.dimension = static_cast<int>(vec.size());
-    cmd.vector = std::move(vec);
+    cmd.dimension = static_cast<int>(vec->size());
+    cmd.vector = std::move(*vec);
 
   } else if (cmd_name == "VECDEL") {
     // VECDEL <id>
@@ -613,23 +609,17 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
     const size_t vec_start = *vec_start_result;
 
     // Parse vector from remaining tokens
-    std::vector<float> vec;
-    vec.reserve(tokens.size() - vec_start);
-    for (size_t i = vec_start; i < tokens.size(); ++i) {
-      auto val_result = ParseFloatToken(tokens[i]);
-      if (!val_result) {
-        return utils::MakeUnexpected(
-            utils::MakeError(utils::ErrorCode::kCommandInvalidVector, val_result.error().message()));
-      }
-      vec.push_back(*val_result);
+    auto vec = ParseVectorTokens(tokens, vec_start);
+    if (!vec) {
+      return utils::MakeUnexpected(vec.error());
     }
-    if (vec.empty()) {
+    if (vec->empty()) {
       return utils::MakeUnexpected(
           utils::MakeError(utils::ErrorCode::kCommandSyntaxError, "SIMV requires at least one vector float"));
     }
 
-    cmd.dimension = static_cast<int>(vec.size());
-    cmd.vector = std::move(vec);
+    cmd.dimension = static_cast<int>(vec->size());
+    cmd.vector = std::move(*vec);
 
   } else if (cmd_name == "REC") {
     // REC <ctx> <top_k> [options]

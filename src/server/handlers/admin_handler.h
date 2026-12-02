@@ -26,11 +26,11 @@ utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& p
 
 /**
  * @brief Handle CONFIG SHOW command
- * @param ctx Server context
+ * @param config Configuration to show (null when none is available)
  * @param path Configuration path (empty for all)
  * @return Response string or error
  */
-utils::Expected<std::string, utils::Error> HandleConfigShow(const ServerContext& ctx, const std::string& path);
+utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config* config, const std::string& path);
 
 /**
  * @brief Handle CONFIG VERIFY command

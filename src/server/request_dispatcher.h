@@ -66,8 +66,8 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
  *
  * Only WriteOrigin::kClient appends to the WAL. kReplicated and kStartupReplay
  * apply a record that is already in this node's WAL and behave identically; an
- * EVENT from either is applied through ReplayEventRecordLocked, whose time
- * window is seeded rather than judged.
+ * EVENT from either seeds its time window rather than judging it, because the
+ * live run already made the dedup decision when it logged the record.
  *
  * @param ctx Handler context owning the stores, WAL and cache
  * @param cmd Parsed command; must be a write command
@@ -76,19 +76,6 @@ utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, cons
  */
 utils::Expected<WriteOutcome, utils::Error> ApplyWriteLocked(HandlerContext& ctx, const Command& cmd,
                                                              WriteOrigin origin);
-
-/**
- * @brief Apply a logged EVENT record with the write serialization gate already held
- *
- * The live run already made the dedup decision when it logged the record, so
- * the time window is seeded rather than judged. Never appends to the WAL.
- *
- * @param ctx Handler context owning the event store and index
- * @param cmd Decoded EVENT command
- * @param origin kReplicated or kStartupReplay
- */
-utils::Expected<void, utils::Error> ReplayEventRecordLocked(HandlerContext& ctx, const Command& cmd,
-                                                            WriteOrigin origin);
 
 /**
  * @brief Apply a co-occurrence maintenance record with the write serialization gate already held
@@ -287,31 +274,13 @@ class RequestDispatcher {
    */
   utils::Expected<std::string, utils::Error> HandleCtxget(const Command& cmd) const;
 
-  // Handler methods
-  utils::Expected<std::string, utils::Error> HandleInfo(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleConfigHelp(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleConfigShow(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleConfigVerify(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleDumpSave(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleDumpLoad(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleDumpVerify(const Command& cmd) const;
-  utils::Expected<std::string, utils::Error> HandleDumpInfo(const Command& cmd) const;
-  utils::Expected<std::string, utils::Error> HandleDumpStatus();
-  static utils::Expected<std::string, utils::Error> HandleDebugOn(ConnectionContext& conn_ctx);
-  static utils::Expected<std::string, utils::Error> HandleDebugOff(ConnectionContext& conn_ctx);
-
   // Auth handler
   utils::Expected<std::string, utils::Error> HandleAuth(const Command& cmd, ConnectionContext& conn_ctx) const;
 
-  // Variable command handlers
-  utils::Expected<std::string, utils::Error> HandleSet(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleGet(const Command& cmd);
-  utils::Expected<std::string, utils::Error> HandleShowVariables(const Command& cmd);
-
   // Format response helpers
-  static std::string FormatOK(const std::string& msg = "");
+  static std::string FormatOK(const std::string& msg);
   static std::string FormatError(const std::string& msg);
-  static std::string FormatSimResults(const std::vector<std::pair<std::string, float>>& results, int count);
+  static std::string FormatSimResults(const std::vector<std::pair<std::string, float>>& results);
 
   HandlerContext& ctx_;
 };

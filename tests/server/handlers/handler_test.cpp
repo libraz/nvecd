@@ -526,9 +526,7 @@ TEST_F(HandlerTest, ConfigHelp_EmptyPath_ReturnsTopLevel) {
 }
 
 TEST_F(HandlerTest, ConfigShow_GoldenEnvelopeMatchesMygramOracle) {
-  ServerContext server_context;
-  server_context.config = config_.get();
-  auto result = HandleConfigShow(server_context, "");
+  auto result = HandleConfigShow(config_.get(), "");
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->find("+OK"), 0U);
   ASSERT_GE(result->size(), 5U);

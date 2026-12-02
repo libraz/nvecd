@@ -36,6 +36,9 @@ inline constexpr std::string_view kSearchModePopularity = "popularity";
 /// Mode SIMV reports in DEBUG; a label, not a SIM mode.
 inline constexpr std::string_view kSearchModeVector = "vector";
 
+/// Characters that would be read as filter syntax, so no filter-addressable field or key may contain them.
+inline constexpr std::string_view kFilterSyntaxCharacters = ",:=<>!";
+
 /// True for the exact case-sensitive spellings accepted by using= (TCP) and mode (HTTP).
 bool IsValidSearchMode(std::string_view mode);
 

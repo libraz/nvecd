@@ -14,6 +14,9 @@ namespace nvecd::server {
 
 namespace {
 
+constexpr std::string_view kInPrefix = "in(";
+constexpr std::string_view kNinPrefix = "nin(";
+
 /// Type a value by its spelling: true/false, then a decimal integer, then a
 /// finite decimal literal; anything else (nan, inf, hex) stays a string.
 vectors::MetadataValue ParseValue(const std::string& val) {
@@ -63,10 +66,11 @@ bool ParseCondition(const std::string& pair, vectors::FilterCondition* condition
   }
 
   condition->op = selected->op;
-  const bool is_in = value.size() >= 5 && value.rfind("in(", 0) == 0;
-  const bool is_nin = value.size() >= 6 && value.rfind("nin(", 0) == 0;
+  // A list needs at least one item and the closing parenthesis after its prefix.
+  const bool is_in = value.size() >= kInPrefix.size() + 2 && value.rfind(kInPrefix, 0) == 0;
+  const bool is_nin = value.size() >= kNinPrefix.size() + 2 && value.rfind(kNinPrefix, 0) == 0;
   if (selected->op == vectors::FilterOp::kEq && (is_in || is_nin) && value.back() == ')') {
-    const size_t prefix = is_nin ? 4 : 3;
+    const size_t prefix = is_nin ? kNinPrefix.size() : kInPrefix.size();
     condition->op = is_nin ? vectors::FilterOp::kNotIn : vectors::FilterOp::kIn;
     const std::string list = value.substr(prefix, value.size() - prefix - 1);
     size_t start = 0;
@@ -130,11 +134,10 @@ utils::Expected<void, utils::Error> ValidateMetadata(const vectors::Metadata& me
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "METASET requires at least one key:value pair"));
   }
-  constexpr std::string_view kFilterSyntax = ",:=<>!";
   for (const auto& entry : metadata) {
     const std::string& key = entry.first;
     const bool addressable =
-        !key.empty() && utils::IsSingleToken(key) && key.find_first_of(kFilterSyntax) == std::string::npos;
+        !key.empty() && utils::IsSingleToken(key) && key.find_first_of(kFilterSyntaxCharacters) == std::string::npos;
     if (!addressable) {
       return utils::MakeUnexpected(utils::MakeError(
           utils::ErrorCode::kCommandInvalidArgument,
