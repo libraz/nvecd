@@ -24,7 +24,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -50,10 +49,11 @@ namespace {
 namespace command_table = nvecd::server::command_table;
 namespace transport = nvecd::client::transport;
 
-// Buffer and string prefix size constants
-constexpr size_t kReceiveBufferSize = 65536;  // Receive buffer size (64KB)
-constexpr int kMaxWaitReadyRetries = 100;     // Maximum retries for --wait-ready (~5 minutes)
-constexpr uint32_t kCliTimeoutMs = 5000;      // Interactive send/receive deadline
+// Defaults shared with the library client
+const nvecd::client::ClientConfig kClientDefaults;
+const size_t kReceiveBufferSize = kClientDefaults.recv_buffer_bytes;  // Receive buffer size
+constexpr int kMaxWaitReadyRetries = 100;                             // Maximum retries for --wait-ready (~5 minutes)
+const uint32_t kCliTimeoutMs = kClientDefaults.timeout_ms;            // Interactive send/receive deadline
 
 constexpr std::string_view kProgramName = "nvecd-cli";
 
@@ -64,12 +64,9 @@ constexpr int kExitUsage = 2;
 constexpr int kExitTransport = 3;
 
 void PrintBlockLines(std::string_view block) {
-  std::istringstream stream{std::string(block)};
-  std::string line;
-  while (std::getline(stream, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
+  std::string_view line;
+  size_t next = 0;
+  for (size_t cursor = 0; transport::ReadResponseLine(block, cursor, line, next); cursor = next) {
     std::cout << line << '\n';
   }
 }
@@ -169,16 +166,16 @@ std::optional<std::string_view> GetScalar(std::string_view command, std::string_
   return std::nullopt;
 }
 
-bool ValidatePassword(std::string* password, std::string* error) {
-  if (password->empty()) {
+bool ValidatePassword(const std::string& password, std::string* error) {
+  if (password.empty()) {
     *error = "password is empty";
     return false;
   }
-  if (password->size() > transport::kMaxPasswordBytes) {
+  if (password.size() > transport::kMaxPasswordBytes) {
     *error = "password exceeds " + std::to_string(transport::kMaxPasswordBytes) + " bytes";
     return false;
   }
-  if (auto invalid = transport::ValidateNoFramingBytes(*password, "password")) {
+  if (auto invalid = transport::ValidateNoFramingBytes(password, "password")) {
     *error = *invalid;
     return false;
   }
@@ -247,10 +244,24 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
       password.pop_back();
     }
   }
-  if (!ValidatePassword(&password, error)) {
+  if (!ValidatePassword(password, error)) {
     return std::nullopt;
   }
   return password;
+}
+
+/// Calls @p visit(name, value_hint) for each option the command form @p spec accepts, search options first.
+template <typename Visit>
+void ForEachOptionName(const command_table::CommandSpec& spec, Visit visit) {
+  for (const auto& option : command_table::kSearchOptions) {
+    if ((spec.search_options & option.bit) != 0) {
+      visit(option.name, option.value_hint);
+    }
+  }
+  std::string_view extra = spec.extra_options;
+  for (std::string_view name = transport::NextToken(extra); !name.empty(); name = transport::NextToken(extra)) {
+    visit(name, "<value>");
+  }
 }
 
 /**
@@ -260,15 +271,9 @@ std::optional<std::string> ReadPasswordFile(const std::string& path, std::string
  */
 std::string CommandHelpLine(const command_table::CommandSpec& spec) {
   std::string options;
-  for (const auto& option : command_table::kSearchOptions) {
-    if ((spec.search_options & option.bit) != 0) {
-      options.append(" [").append(option.name).append("=").append(option.value_hint).append("]");
-    }
-  }
-  std::string_view extra = spec.extra_options;
-  for (std::string_view name = transport::NextToken(extra); !name.empty(); name = transport::NextToken(extra)) {
-    options.append(" [").append(name).append("=<value>]");
-  }
+  ForEachOptionName(spec, [&options](std::string_view name, std::string_view hint) {
+    options.append(" [").append(name).append("=").append(hint).append("]");
+  });
 
   std::string synopsis(spec.synopsis);
   if (const size_t slot = synopsis.find(command_table::kOptionsSlot); slot != std::string::npos) {
@@ -302,32 +307,9 @@ void PrintCommandList() {
 }
 
 #ifdef USE_READLINE
-/// Whether kCommands[index] is the first row of its verb.
-bool FirstRowOfVerb(size_t index) {
-  for (size_t earlier = 0; earlier < index; ++earlier) {
-    if (command_table::kCommands[earlier].verb == command_table::kCommands[index].verb) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /// Whether @p line begins with the AUTH verb, in any letter case.
 bool IsAuthLine(std::string_view line) {
   return transport::EqualsAsciiIgnoreCase(line.substr(0, 4), "AUTH");
-}
-
-/**
- * @brief Parse the input line and extract tokens
- */
-std::vector<std::string> ParseTokens(const std::string& line) {
-  std::vector<std::string> tokens;
-  std::istringstream iss(line);
-  std::string token;
-  while (iss >> token) {
-    tokens.push_back(token);
-  }
-  return tokens;
 }
 
 /**
@@ -372,15 +354,8 @@ char** Complete(const char* text, std::vector<std::string> keywords) {
 /// Option names, as "name=", that the command form @p spec accepts.
 std::vector<std::string> OptionCompletions(const command_table::CommandSpec& spec) {
   std::vector<std::string> names;
-  for (const auto& option : command_table::kSearchOptions) {
-    if ((spec.search_options & option.bit) != 0) {
-      names.push_back(std::string(option.name) + "=");
-    }
-  }
-  std::string_view extra = spec.extra_options;
-  for (std::string_view name = transport::NextToken(extra); !name.empty(); name = transport::NextToken(extra)) {
-    names.push_back(std::string(name) + "=");
-  }
+  ForEachOptionName(spec,
+                    [&names](std::string_view name, std::string_view) { names.push_back(std::string(name) + "="); });
   return names;
 }
 
@@ -391,13 +366,13 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
   // Disable default filename completion
   rl_attempted_completion_over = 1;
 
-  const std::vector<std::string> tokens = ParseTokens(std::string(rl_line_buffer, start));
-  if (tokens.empty()) {
+  std::string_view typed(rl_line_buffer, static_cast<size_t>(start));
+  const std::string_view verb = transport::NextToken(typed);
+  const std::string_view subcommand_token = transport::NextToken(typed);
+  if (verb.empty()) {
     std::vector<std::string> verbs;
-    for (size_t i = 0; i < command_table::kCommands.size(); ++i) {
-      if (FirstRowOfVerb(i)) {
-        verbs.emplace_back(command_table::kCommands[i].verb);
-      }
+    for (const auto& entry : command_table::kVerbs) {
+      verbs.emplace_back(entry.verb);
     }
     verbs.insert(verbs.end(), {"quit", "exit", "help"});
     return Complete(text, std::move(verbs));
@@ -406,14 +381,14 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
   std::vector<std::string> subcommands;
   const command_table::CommandSpec* form = nullptr;
   for (const auto& spec : command_table::kCommands) {
-    if (!transport::EqualsAsciiIgnoreCase(spec.verb, tokens[0])) {
+    if (!transport::EqualsAsciiIgnoreCase(spec.verb, verb)) {
       continue;
     }
     if (spec.subcommand.empty()) {
       form = &spec;
-    } else if (tokens.size() == 1) {
+    } else if (subcommand_token.empty()) {
       subcommands.emplace_back(spec.subcommand);
-    } else if (transport::EqualsAsciiIgnoreCase(spec.subcommand, tokens[1])) {
+    } else if (transport::EqualsAsciiIgnoreCase(spec.subcommand, subcommand_token)) {
       form = &spec;
     }
   }
@@ -602,8 +577,7 @@ class NvecdClient {
 
     // Receive response. A single recv() may return only part of a multi-line
     // SIM/SIMV response, so loop until length-aware framing reports completion.
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-    char buffer[kReceiveBufferSize];
+    std::vector<char> buffer(kReceiveBufferSize);
 
     const bool long_running = transport::IsLongRunningCommand(command);
     transport::ResponseScanner scanner;
@@ -622,8 +596,7 @@ class NvecdClient {
         response_buffer_.erase(0, *response_length);
         return reply;
       }
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-      const ssize_t received = transport::ReceiveRetryingEintr(sock_.Get(), buffer, sizeof(buffer), &io_error);
+      const ssize_t received = transport::ReceiveRetryingEintr(sock_.Get(), buffer.data(), buffer.size(), &io_error);
       if (received <= 0) {
         const bool has_incomplete_response = !response_buffer_.empty();
         Disconnect();
@@ -649,8 +622,7 @@ class NvecdClient {
         return {Reply::Kind::kTransportError, "Failed to receive response: " + std::string(strerror(saved_errno))};
       }
 
-      // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-      response_buffer_.append(buffer, static_cast<size_t>(received));
+      response_buffer_.append(buffer.data(), static_cast<size_t>(received));
       if (response_buffer_.size() > transport::kMaxBufferedResponseBytes) {
         Disconnect();
         return {Reply::Kind::kTransportError, "Protocol response exceeds 64 MiB limit"};
@@ -778,12 +750,9 @@ class NvecdClient {
   /// Print @p reply to @p command on stdout, or its error on stderr; returns the exit status it maps to.
   [[nodiscard]] int PrintReply(std::string_view command, const Reply& reply) const {
     int status = kExitOk;
-    if (reply.kind == Reply::Kind::kRefused) {
+    if (reply.kind == Reply::Kind::kRefused || reply.kind == Reply::Kind::kTransportError) {
       std::cerr << "(error) " << reply.text << '\n';
-      status = kExitUsage;
-    } else if (reply.kind == Reply::Kind::kTransportError) {
-      std::cerr << "(error) " << reply.text << '\n';
-      status = kExitTransport;
+      status = reply.kind == Reply::Kind::kRefused ? kExitUsage : kExitTransport;
     } else if (transport::IsErrorResponse(reply.text)) {
       if (config_.raw) {
         std::cerr << reply.text;
@@ -962,7 +931,7 @@ int main(int argc, char* argv[]) {
     }
     std::string password(value);
     std::string error;
-    if (!ValidatePassword(&password, &error)) {
+    if (!ValidatePassword(password, &error)) {
       return UsageError("--password-env: " + error);
     }
     config.password = std::move(password);

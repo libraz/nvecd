@@ -13,6 +13,7 @@
 #include "client/nvecdclient_c.h"
 
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -85,9 +86,6 @@ void MaybeFailCAllocationForTest() {
 
 namespace {
 
-/// The server's EVENT DEL arity text, sent back for a DEL carrying a score.
-constexpr const char* kEventDelArityText = "EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]";
-
 constexpr const char* kInvalidHandleText = "Invalid client handle";
 
 /// Outcome of one thread's last call on a handle.
@@ -116,10 +114,7 @@ void record(NvecdClient_C* client, int code, std::string message) {
 }
 
 void record_ok(NvecdClient_C* client) {
-  const std::lock_guard<std::mutex> lock(client->error_mutex);
-  ErrorSlot& slot = client->error_slots[std::this_thread::get_id()];
-  slot.code = NVECDCLIENT_OK;
-  slot.message.clear();
+  record(client, NVECDCLIENT_OK, {});
 }
 
 void record_error(NvecdClient_C* client, const Error& error) {
@@ -144,7 +139,7 @@ bool args_usable(NvecdClient_C* client, std::initializer_list<const void*> requi
   if (client == nullptr) {
     return false;
   }
-  bool usable = client->client != nullptr;
+  bool usable = true;
   for (const void* argument : required) {
     usable = usable && argument != nullptr;
   }
@@ -154,6 +149,29 @@ bool args_usable(NvecdClient_C* client, std::initializer_list<const void*> requi
   return usable;
 }
 
+constexpr size_t round_up(size_t value, size_t alignment) {
+  return (value + alignment - 1) / alignment * alignment;
+}
+
+/// Size of each versioned struct's first published layout, from its last field then; later fields are only appended.
+template <typename T>
+struct FirstLayoutSize;
+
+// When a field is appended, keep the named last field and relax the assert to <=.
+#define NVECD_C_FIRST_LAYOUT(type, last_field)                                                                      \
+  template <>                                                                                                       \
+  struct FirstLayoutSize<type> {                                                                                    \
+    static constexpr size_t value = round_up(offsetof(type, last_field) + sizeof(type::last_field), alignof(type)); \
+  };                                                                                                                \
+  static_assert(FirstLayoutSize<type>::value == sizeof(type), #type " layout changed")
+NVECD_C_FIRST_LAYOUT(NvecdClientConfig_C, readonly_retry_ms);
+NVECD_C_FIRST_LAYOUT(NvecdEventOptions_C, has_timestamp);
+NVECD_C_FIRST_LAYOUT(NvecdFilterOptions_C, has_diversify);
+NVECD_C_FIRST_LAYOUT(NvecdSimvOptions_C, has_min_score);
+NVECD_C_FIRST_LAYOUT(NvecdSimOptions_C, has_fusion_method);
+NVECD_C_FIRST_LAYOUT(NvecdRecOptions_C, has_explore);
+#undef NVECD_C_FIRST_LAYOUT
+
 /**
  * @brief Read a caller's versioned struct into @p out
  *
@@ -162,7 +180,7 @@ bool args_usable(NvecdClient_C* client, std::initializer_list<const void*> requi
  */
 template <typename T>
 bool read_versioned(const T* in, T* out) {
-  if (in->struct_size == 0 || in->struct_size < sizeof(T)) {
+  if (in->struct_size < FirstLayoutSize<T>::value) {
     return false;
   }
   const size_t size = in->struct_size < sizeof(T) ? in->struct_size : sizeof(T);
@@ -207,11 +225,7 @@ int copy_string_result(NvecdClient_C* client, const std::string& value, char** o
 // Option translation
 //
 
-bool valid_mode(NvecdSearchMode_C mode) {
-  return mode == NVECDCLIENT_MODE_EVENTS || mode == NVECDCLIENT_MODE_VECTORS || mode == NVECDCLIENT_MODE_FUSION;
-}
-
-SearchMode to_cpp_mode(NvecdSearchMode_C mode) {
+std::optional<SearchMode> to_cpp_mode(NvecdSearchMode_C mode) {
   switch (mode) {
     case NVECDCLIENT_MODE_EVENTS:
       return SearchMode::kEvents;
@@ -220,7 +234,19 @@ SearchMode to_cpp_mode(NvecdSearchMode_C mode) {
     case NVECDCLIENT_MODE_FUSION:
       return SearchMode::kFusion;
   }
-  return SearchMode::kFusion;
+  return std::nullopt;
+}
+
+std::optional<EventType> to_cpp_event_type(NvecdEventType_C type) {
+  switch (type) {
+    case NVECDCLIENT_EVENT_ADD:
+      return EventType::kAdd;
+    case NVECDCLIENT_EVENT_SET:
+      return EventType::kSet;
+    case NVECDCLIENT_EVENT_DEL:
+      return EventType::kDel;
+  }
+  return std::nullopt;
 }
 
 std::string invalid_mode_text(NvecdSearchMode_C mode) {
@@ -305,94 +331,91 @@ bool read_sim_fields(NvecdClient_C* client, const C& in, SimOptions* out) {
   return true;
 }
 
-// Each to_cpp_* returns false with the slot set when the options are refused; NULL options give defaults.
-bool to_cpp_filter_options(NvecdClient_C* client, const NvecdFilterOptions_C* options, FilterOptions* out) {
+/// Value-initialises a versioned struct and stamps its struct_size.
+template <typename T>
+void init_versioned(T* value) {
+  if (value != nullptr) {
+    *value = T{};
+    value->struct_size = sizeof(T);
+  }
+}
+
+/// Reads the caller's @p options into a defaulted copy and hands it to @p apply; NULL options keep the defaults.
+template <typename C, typename Apply>
+bool read_options(NvecdClient_C* client, const C* options, const char* name, Apply apply) {
   if (options == nullptr) {
     return true;
   }
-  NvecdFilterOptions_C in;
-  nvecdclient_filter_options_init(&in);
+  C in;
+  init_versioned(&in);
   if (!read_versioned(options, &in)) {
-    fail_struct_size(client, "NvecdFilterOptions_C");
+    fail_struct_size(client, name);
     return false;
   }
-  return read_filter_fields(client, in, out);
+  return apply(in);
+}
+
+// Each to_cpp_* returns false with the slot set when the options are refused; NULL options give defaults.
+bool to_cpp_filter_options(NvecdClient_C* client, const NvecdFilterOptions_C* options, FilterOptions* out) {
+  return read_options(client, options, "NvecdFilterOptions_C",
+                      [&](const NvecdFilterOptions_C& in) { return read_filter_fields(client, in, out); });
 }
 
 bool to_cpp_simv_options(NvecdClient_C* client, const NvecdSimvOptions_C* options, SimvOptions* out) {
-  if (options == nullptr) {
+  return read_options(client, options, "NvecdSimvOptions_C", [&](const NvecdSimvOptions_C& in) {
+    if (!read_filter_fields(client, in, out)) {
+      return false;
+    }
+    read_min_score(in, out);
     return true;
-  }
-  NvecdSimvOptions_C in;
-  nvecdclient_simv_options_init(&in);
-  if (!read_versioned(options, &in)) {
-    fail_struct_size(client, "NvecdSimvOptions_C");
-    return false;
-  }
-  if (!read_filter_fields(client, in, out)) {
-    return false;
-  }
-  read_min_score(in, out);
-  return true;
+  });
 }
 
 bool to_cpp_sim_options(NvecdClient_C* client, const NvecdSimOptions_C* options, SimOptions* out) {
-  if (options == nullptr) {
-    return true;
-  }
-  NvecdSimOptions_C in;
-  nvecdclient_sim_options_init(&in);
-  if (!read_versioned(options, &in)) {
-    fail_struct_size(client, "NvecdSimOptions_C");
-    return false;
-  }
-  return read_sim_fields(client, in, out);
+  return read_options(client, options, "NvecdSimOptions_C",
+                      [&](const NvecdSimOptions_C& in) { return read_sim_fields(client, in, out); });
 }
 
 bool to_cpp_rec_options(NvecdClient_C* client, const NvecdRecOptions_C* options, RecOptions* out) {
-  if (options == nullptr) {
+  return read_options(client, options, "NvecdRecOptions_C", [&](const NvecdRecOptions_C& in) {
+    if (!read_sim_fields(client, in, out)) {
+      return false;
+    }
+    if (in.has_max_seeds != 0) {
+      out->max_seeds = in.max_seeds;
+    }
+    if (in.has_exclude_seen != 0) {
+      out->exclude_seen = in.exclude_seen != 0;
+    }
+    if (in.has_explore != 0) {
+      out->explore = Explore{in.explore_ratio, in.explore_max_popularity};
+    }
     return true;
-  }
-  NvecdRecOptions_C in;
-  nvecdclient_rec_options_init(&in);
-  if (!read_versioned(options, &in)) {
-    fail_struct_size(client, "NvecdRecOptions_C");
-    return false;
-  }
-  if (!read_sim_fields(client, in, out)) {
-    return false;
-  }
-  if (in.has_max_seeds != 0) {
-    out->max_seeds = in.max_seeds;
-  }
-  if (in.has_exclude_seen != 0) {
-    out->exclude_seen = in.exclude_seen != 0;
-  }
-  if (in.has_explore != 0) {
-    out->explore = Explore{in.explore_ratio, in.explore_max_popularity};
-  }
-  return true;
+  });
 }
 
 bool to_cpp_event_options(NvecdClient_C* client, const NvecdEventOptions_C* options, EventOptions* out) {
-  if (options == nullptr) {
+  return read_options(client, options, "NvecdEventOptions_C", [&](const NvecdEventOptions_C& in) {
+    if (in.has_timestamp != 0) {
+      out->timestamp = in.timestamp;
+    }
     return true;
-  }
-  NvecdEventOptions_C in;
-  nvecdclient_event_options_init(&in);
-  if (!read_versioned(options, &in)) {
-    fail_struct_size(client, "NvecdEventOptions_C");
-    return false;
-  }
-  if (in.has_timestamp != 0) {
-    out->timestamp = in.timestamp;
-  }
-  return true;
+  });
 }
 
 //
 // Result marshalling
 //
+
+/// A zeroed result struct with its struct_size set; NULL when the allocation fails.
+template <typename T>
+T* alloc_result() {
+  auto* result = static_cast<T*>(calloc(1, sizeof(T)));
+  if (result != nullptr) {
+    result->struct_size = sizeof(T);
+  }
+  return result;
+}
 
 void free_items(NvecdSearchResultItem_C* items, size_t count) {
   if (items == nullptr) {
@@ -404,23 +427,60 @@ void free_items(NvecdSearchResultItem_C* items, size_t count) {
   free(items);
 }
 
-// Copies @p src into a calloc'd array at *out; on failure the partial array stays at *out for the caller to free.
-bool copy_items(const std::vector<SearchResultItem>& src, NvecdSearchResultItem_C** out) {
+// Copies @p src into a calloc'd array at *out, one id per row and @p fill for the rest; on failure the partial
+// array stays at *out for the caller to free.
+template <typename CRow, typename Row, typename Fill>
+bool copy_rows(const std::vector<Row>& src, CRow** out, Fill fill) {
   if (src.empty()) {
     return true;
   }
-  *out = static_cast<NvecdSearchResultItem_C*>(calloc(src.size(), sizeof(NvecdSearchResultItem_C)));
+  *out = static_cast<CRow*>(calloc(src.size(), sizeof(CRow)));
   if (*out == nullptr) {
     return false;
   }
   for (size_t i = 0; i < src.size(); ++i) {
     (*out)[i].id = strdup_safe(src[i].id);
-    if ((*out)[i].id == nullptr) {
+    if ((*out)[i].id == nullptr || !fill((*out)[i], src[i])) {
       return false;
     }
-    (*out)[i].score = src[i].score;
   }
   return true;
+}
+
+// Same partial-ownership rule as copy_rows; the count is set once the array exists.
+bool copy_string_array(const std::vector<std::string>& src, char*** out, size_t* count) {
+  if (src.empty()) {
+    return true;
+  }
+  *out = static_cast<char**>(calloc(src.size(), sizeof(char*)));
+  if (*out == nullptr) {
+    return false;
+  }
+  *count = src.size();
+  for (size_t i = 0; i < src.size(); ++i) {
+    (*out)[i] = strdup_safe(src[i]);
+    if ((*out)[i] == nullptr) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void free_string_array(char** items, size_t count) {
+  if (items == nullptr) {
+    return;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    free(items[i]);
+  }
+  free(items);
+}
+
+bool copy_items(const std::vector<SearchResultItem>& src, NvecdSearchResultItem_C** out) {
+  return copy_rows(src, out, [](NvecdSearchResultItem_C& row, const SearchResultItem& item) {
+    row.score = item.score;
+    return true;
+  });
 }
 
 void free_explain(NvecdExplain_C* rows, size_t count) {
@@ -429,12 +489,7 @@ void free_explain(NvecdExplain_C* rows, size_t count) {
   }
   for (size_t i = 0; i < count; ++i) {
     free(rows[i].id);
-    if (rows[i].seeds != nullptr) {
-      for (size_t seed = 0; seed < rows[i].seed_count; ++seed) {
-        free(rows[i].seeds[seed]);
-      }
-      free(rows[i].seeds);
-    }
+    free_string_array(rows[i].seeds, rows[i].seed_count);
   }
   free(rows);
 }
@@ -444,42 +499,16 @@ void copy_optional(const std::optional<float>& value, float* out, int* has) {
   *out = value.value_or(0.0F);
 }
 
-// Same partial-ownership rule as copy_items.
 bool copy_explain(const std::vector<Explain>& src, NvecdExplain_C** out) {
-  if (src.empty()) {
-    return true;
-  }
-  *out = static_cast<NvecdExplain_C*>(calloc(src.size(), sizeof(NvecdExplain_C)));
-  if (*out == nullptr) {
-    return false;
-  }
-  for (size_t i = 0; i < src.size(); ++i) {
-    NvecdExplain_C& row = (*out)[i];
-    row.id = strdup_safe(src[i].id);
-    if (row.id == nullptr) {
-      return false;
-    }
-    copy_optional(src[i].event_score, &row.event_score, &row.has_event_score);
-    copy_optional(src[i].event_score_normalized, &row.event_score_normalized, &row.has_event_score_normalized);
-    copy_optional(src[i].vector_score, &row.vector_score, &row.has_vector_score);
-    copy_optional(src[i].vector_score_normalized, &row.vector_score_normalized, &row.has_vector_score_normalized);
-    row.event_weight = src[i].event_weight;
-    row.vector_weight = src[i].vector_weight;
-    if (!src[i].seeds.empty()) {
-      row.seeds = static_cast<char**>(calloc(src[i].seeds.size(), sizeof(char*)));
-      if (row.seeds == nullptr) {
-        return false;
-      }
-      row.seed_count = src[i].seeds.size();
-      for (size_t seed = 0; seed < src[i].seeds.size(); ++seed) {
-        row.seeds[seed] = strdup_safe(src[i].seeds[seed]);
-        if (row.seeds[seed] == nullptr) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
+  return copy_rows(src, out, [](NvecdExplain_C& row, const Explain& explain) {
+    copy_optional(explain.event_score, &row.event_score, &row.has_event_score);
+    copy_optional(explain.event_score_normalized, &row.event_score_normalized, &row.has_event_score_normalized);
+    copy_optional(explain.vector_score, &row.vector_score, &row.has_vector_score);
+    copy_optional(explain.vector_score_normalized, &row.vector_score_normalized, &row.has_vector_score_normalized);
+    row.event_weight = explain.event_weight;
+    row.vector_weight = explain.vector_weight;
+    return copy_string_array(explain.seeds, &row.seeds, &row.seed_count);
+  });
 }
 
 void free_search_response(NvecdSearchResponse_C* result) {
@@ -494,11 +523,10 @@ void free_search_response(NvecdSearchResponse_C* result) {
 }
 
 int build_search_response(NvecdClient_C* client, const SearchResponse& src, NvecdSearchResponse_C** out) {
-  auto* c_result = static_cast<NvecdSearchResponse_C*>(calloc(1, sizeof(NvecdSearchResponse_C)));
+  auto* c_result = alloc_result<NvecdSearchResponse_C>();
   if (c_result == nullptr) {
     return fail_allocation(client);
   }
-  c_result->struct_size = sizeof(NvecdSearchResponse_C);
   // Counts are set first so a partial copy is freed in full.
   c_result->count = src.results.size();
   c_result->explain_count = src.explain.size();
@@ -522,12 +550,19 @@ int build_search_response(NvecdClient_C* client, const SearchResponse& src, Nvec
   return 0;
 }
 
-int finish_search(NvecdClient_C* client, const Expected<SearchResponse>& search, NvecdSearchResponse_C** out) {
-  if (!search) {
-    record_error(client, search.error());
+// Records a failed @p result; otherwise returns what @p build makes of its value.
+template <typename T, typename Build>
+int finish_with(NvecdClient_C* client, const Expected<T>& result, Build build) {
+  if (!result) {
+    record_error(client, result.error());
     return -1;
   }
-  return build_search_response(client, *search, out);
+  return build(*result);
+}
+
+int finish_search(NvecdClient_C* client, const Expected<SearchResponse>& search, NvecdSearchResponse_C** out) {
+  return finish_with(client, search,
+                     [&](const SearchResponse& value) { return build_search_response(client, value, out); });
 }
 
 int finish_void(NvecdClient_C* client, const Expected<void>& result) {
@@ -540,11 +575,7 @@ int finish_void(NvecdClient_C* client, const Expected<void>& result) {
 }
 
 int finish_string(NvecdClient_C* client, const Expected<std::string>& result, char** out) {
-  if (!result) {
-    record_error(client, result.error());
-    return -1;
-  }
-  return copy_string_result(client, *result, out);
+  return finish_with(client, result, [&](const std::string& value) { return copy_string_result(client, value, out); });
 }
 
 void free_context_states(NvecdContextStates_C* result) {
@@ -561,27 +592,20 @@ void free_context_states(NvecdContextStates_C* result) {
 }
 
 int build_context_states(NvecdClient_C* client, const std::vector<ContextState>& src, NvecdContextStates_C** out) {
-  auto* c_result = static_cast<NvecdContextStates_C*>(calloc(1, sizeof(NvecdContextStates_C)));
+  auto* c_result = alloc_result<NvecdContextStates_C>();
   if (c_result == nullptr) {
     return fail_allocation(client);
   }
-  c_result->struct_size = sizeof(NvecdContextStates_C);
-  if (!src.empty()) {
-    c_result->states = static_cast<NvecdContextState_C*>(calloc(src.size(), sizeof(NvecdContextState_C)));
-    if (c_result->states == nullptr) {
-      free_context_states(c_result);
-      return fail_allocation(client);
-    }
-    c_result->count = src.size();
-    for (size_t i = 0; i < src.size(); ++i) {
-      c_result->states[i].id = strdup_safe(src[i].id);
-      if (c_result->states[i].id == nullptr) {
-        free_context_states(c_result);
-        return fail_allocation(client);
-      }
-      c_result->states[i].score = src[i].score;
-      c_result->states[i].timestamp = src[i].timestamp;
-    }
+  // The count is set first so a partial copy is freed in full.
+  c_result->count = src.size();
+  const bool copied = copy_rows(src, &c_result->states, [](NvecdContextState_C& row, const ContextState& state) {
+    row.score = state.score;
+    row.timestamp = state.timestamp;
+    return true;
+  });
+  if (!copied) {
+    free_context_states(c_result);
+    return fail_allocation(client);
   }
   *out = c_result;
   record_ok(client);
@@ -612,11 +636,10 @@ NvecdDumpState_C to_c_dump_state(DumpState state) {
 }
 
 int build_dump_status(NvecdClient_C* client, const DumpStatus& src, NvecdDumpStatus_C** out) {
-  auto* c_status = static_cast<NvecdDumpStatus_C*>(calloc(1, sizeof(NvecdDumpStatus_C)));
+  auto* c_status = alloc_result<NvecdDumpStatus_C>();
   if (c_status == nullptr) {
     return fail_allocation(client);
   }
-  c_status->struct_size = sizeof(NvecdDumpStatus_C);
   c_status->status = to_c_dump_state(src.status);
   c_status->pid = src.pid;
   c_status->start_time = src.start_time;
@@ -629,6 +652,89 @@ int build_dump_status(NvecdClient_C* client, const DumpStatus& src, NvecdDumpSta
   *out = c_status;
   record_ok(client);
   return 0;
+}
+
+void free_server_info(NvecdServerInfo_C* info) {
+  if (info == nullptr) {
+    return;
+  }
+  free(info->version);
+  free(info);
+}
+
+int build_server_info(NvecdClient_C* client, const ServerInfo& src, NvecdServerInfo_C** out) {
+  auto* c_info = alloc_result<NvecdServerInfo_C>();
+  if (c_info == nullptr) {
+    return fail_allocation(client);
+  }
+  c_info->version = strdup_safe(src.version);
+  if (c_info->version == nullptr) {
+    free_server_info(c_info);
+    return fail_allocation(client);
+  }
+  c_info->uptime_seconds = src.uptime_seconds;
+  c_info->total_commands_processed = src.total_commands_processed;
+  c_info->failed_commands = src.failed_commands;
+  c_info->total_connections_received = src.total_connections_received;
+  c_info->active_connections = src.active_connections;
+  c_info->total_events = src.total_events;
+  c_info->vectors = src.vectors;
+  c_info->tracked_ids = src.tracked_ids;
+  c_info->contexts = src.contexts;
+  c_info->deleted_items = src.deleted_items;
+  c_info->deleted_item_events_dropped = src.deleted_item_events_dropped;
+  *out = c_info;
+  record_ok(client);
+  return 0;
+}
+
+int build_cache_statistics(NvecdClient_C* client, const CacheStatistics& src, NvecdCacheStatistics_C** out) {
+  auto* c_stats = alloc_result<NvecdCacheStatistics_C>();
+  if (c_stats == nullptr) {
+    return fail_allocation(client);
+  }
+  c_stats->cache_enabled = src.cache_enabled ? 1 : 0;
+  c_stats->cache_entries = src.cache_entries;
+  c_stats->cache_memory_bytes = src.cache_memory_bytes;
+  c_stats->cache_memory_mb = src.cache_memory_mb;
+  c_stats->min_query_cost_ms = src.min_query_cost_ms;
+  c_stats->ttl_sec = src.ttl_sec;
+  c_stats->compression_enabled = src.compression_enabled ? 1 : 0;
+  c_stats->eviction_batch_size = src.eviction_batch_size;
+  c_stats->max_memory_mb = src.max_memory_mb;
+  c_stats->total_queries = src.total_queries;
+  c_stats->cache_hits = src.cache_hits;
+  c_stats->cache_misses = src.cache_misses;
+  c_stats->cache_misses_invalidated = src.cache_misses_invalidated;
+  c_stats->cache_misses_not_found = src.cache_misses_not_found;
+  c_stats->cache_hit_rate = src.cache_hit_rate;
+  c_stats->evictions = src.evictions;
+  c_stats->ttl_expirations = src.ttl_expirations;
+  c_stats->avg_hit_latency_ms = src.avg_hit_latency_ms;
+  c_stats->avg_miss_latency_ms = src.avg_miss_latency_ms;
+  c_stats->total_time_saved_ms = src.total_time_saved_ms;
+  *out = c_stats;
+  record_ok(client);
+  return 0;
+}
+
+/// Shared body of SIM and REC: validates the mode, translates the options and runs @p search.
+template <typename COptions, typename CppOptions, typename Search>
+int run_moded_search(NvecdClient_C* client, const char* key, NvecdSearchMode_C mode, const COptions* options,
+                     bool (*to_cpp)(NvecdClient_C*, const COptions*, CppOptions*), NvecdSearchResponse_C** result,
+                     Search search) {
+  if (!args_usable(client, {key, result})) {
+    return -1;
+  }
+  const std::optional<SearchMode> cpp_mode = to_cpp_mode(mode);
+  if (!cpp_mode.has_value()) {
+    return fail_argument(client, invalid_mode_text(mode));
+  }
+  CppOptions cpp_options;
+  if (!to_cpp(client, options, &cpp_options)) {
+    return -1;
+  }
+  return finish_search(client, search(*client->client, *cpp_mode, cpp_options), result);
 }
 
 }  // namespace
@@ -647,7 +753,6 @@ void nvecdclient_config_init_impl(NvecdClientConfig_C* config) {
   config->port = defaults.port;
   config->timeout_ms = defaults.timeout_ms;
   config->recv_buffer_bytes = defaults.recv_buffer_bytes;
-  config->unix_socket_path = nullptr;
   config->readonly_retry_ms = defaults.readonly_retry_ms;
 }
 
@@ -695,7 +800,7 @@ int nvecdclient_connect_impl(NvecdClient_C* client) {
 }
 
 void nvecdclient_disconnect_impl(NvecdClient_C* client) {
-  if (client == nullptr || client->client == nullptr) {
+  if (client == nullptr) {
     return;
   }
   client->client->Disconnect();
@@ -703,7 +808,7 @@ void nvecdclient_disconnect_impl(NvecdClient_C* client) {
 }
 
 int nvecdclient_is_connected_impl(const NvecdClient_C* client) {
-  if (client == nullptr || client->client == nullptr) {
+  if (client == nullptr) {
     return 0;
   }
   return client->client->IsConnected() ? 1 : 0;
@@ -714,38 +819,23 @@ int nvecdclient_is_connected_impl(const NvecdClient_C* client) {
 //
 
 void nvecdclient_event_options_init_impl(NvecdEventOptions_C* options) {
-  if (options != nullptr) {
-    *options = NvecdEventOptions_C{};
-    options->struct_size = sizeof(NvecdEventOptions_C);
-  }
+  init_versioned(options);
 }
 
 void nvecdclient_filter_options_init_impl(NvecdFilterOptions_C* options) {
-  if (options != nullptr) {
-    *options = NvecdFilterOptions_C{};
-    options->struct_size = sizeof(NvecdFilterOptions_C);
-  }
+  init_versioned(options);
 }
 
 void nvecdclient_simv_options_init_impl(NvecdSimvOptions_C* options) {
-  if (options != nullptr) {
-    *options = NvecdSimvOptions_C{};
-    options->struct_size = sizeof(NvecdSimvOptions_C);
-  }
+  init_versioned(options);
 }
 
 void nvecdclient_sim_options_init_impl(NvecdSimOptions_C* options) {
-  if (options != nullptr) {
-    *options = NvecdSimOptions_C{};
-    options->struct_size = sizeof(NvecdSimOptions_C);
-  }
+  init_versioned(options);
 }
 
 void nvecdclient_rec_options_init_impl(NvecdRecOptions_C* options) {
-  if (options != nullptr) {
-    *options = NvecdRecOptions_C{};
-    options->struct_size = sizeof(NvecdRecOptions_C);
-  }
+  init_versioned(options);
 }
 
 //
@@ -761,19 +851,16 @@ int nvecdclient_event_impl(NvecdClient_C* client, const char* ctx, NvecdEventTyp
   if (!to_cpp_event_options(client, options, &cpp_options)) {
     return -1;
   }
-  switch (type) {
-    case NVECDCLIENT_EVENT_ADD:
-      return finish_void(client, client->client->Event(ctx, EventType::kAdd, id, score, cpp_options));
-    case NVECDCLIENT_EVENT_SET:
-      return finish_void(client, client->client->Event(ctx, EventType::kSet, id, score, cpp_options));
-    case NVECDCLIENT_EVENT_DEL:
-      if (score != 0) {
-        return fail_argument(client, kEventDelArityText);
-      }
-      return finish_void(client, client->client->Event(ctx, EventType::kDel, id, cpp_options));
+  const std::optional<EventType> cpp_type = to_cpp_event_type(type);
+  if (!cpp_type.has_value()) {
+    return fail_argument(
+        client, "Invalid type value: " + std::to_string(static_cast<int>(type)) + " (must be ADD, SET or DEL)");
   }
-  return fail_argument(client,
-                       "Invalid type value: " + std::to_string(static_cast<int>(type)) + " (must be ADD, SET or DEL)");
+  // A DEL carrying a score takes the scored overload, which refuses it with the server's arity text.
+  if (*cpp_type == EventType::kDel && score == 0) {
+    return finish_void(client, client->client->Event(ctx, *cpp_type, id, cpp_options));
+  }
+  return finish_void(client, client->client->Event(ctx, *cpp_type, id, score, cpp_options));
 }
 
 int nvecdclient_vecset_impl(NvecdClient_C* client, const char* id, const float* vector, size_t dimension) {
@@ -808,12 +895,9 @@ int nvecdclient_ctxget_impl(NvecdClient_C* client, const char* ctx, NvecdContext
   if (!args_usable(client, {ctx, result})) {
     return -1;
   }
-  auto states = client->client->Ctxget(ctx);
-  if (!states) {
-    record_error(client, states.error());
-    return -1;
-  }
-  return build_context_states(client, *states, result);
+  return finish_with(client, client->client->Ctxget(ctx), [&](const std::vector<ContextState>& states) {
+    return build_context_states(client, states, result);
+  });
 }
 
 int nvecdclient_metaset_impl(NvecdClient_C* client, const char* id, const NvecdMetadataPair_C* pairs, size_t count) {
@@ -836,17 +920,10 @@ int nvecdclient_metaset_impl(NvecdClient_C* client, const char* id, const NvecdM
 
 int nvecdclient_sim_impl(NvecdClient_C* client, const char* id, uint32_t top_k, NvecdSearchMode_C mode,
                          const NvecdSimOptions_C* options, NvecdSearchResponse_C** result) {
-  if (!args_usable(client, {id, result})) {
-    return -1;
-  }
-  if (!valid_mode(mode)) {
-    return fail_argument(client, invalid_mode_text(mode));
-  }
-  SimOptions cpp_options;
-  if (!to_cpp_sim_options(client, options, &cpp_options)) {
-    return -1;
-  }
-  return finish_search(client, client->client->Sim(id, top_k, to_cpp_mode(mode), cpp_options), result);
+  return run_moded_search(client, id, mode, options, to_cpp_sim_options, result,
+                          [&](const NvecdClient& cpp, SearchMode cpp_mode, const SimOptions& cpp_options) {
+                            return cpp.Sim(id, top_k, cpp_mode, cpp_options);
+                          });
 }
 
 int nvecdclient_simv_impl(NvecdClient_C* client, const float* vector, size_t dimension, uint32_t top_k,
@@ -864,17 +941,10 @@ int nvecdclient_simv_impl(NvecdClient_C* client, const float* vector, size_t dim
 
 int nvecdclient_rec_impl(NvecdClient_C* client, const char* ctx, uint32_t top_k, NvecdSearchMode_C mode,
                          const NvecdRecOptions_C* options, NvecdSearchResponse_C** result) {
-  if (!args_usable(client, {ctx, result})) {
-    return -1;
-  }
-  if (!valid_mode(mode)) {
-    return fail_argument(client, invalid_mode_text(mode));
-  }
-  RecOptions cpp_options;
-  if (!to_cpp_rec_options(client, options, &cpp_options)) {
-    return -1;
-  }
-  return finish_search(client, client->client->Rec(ctx, top_k, to_cpp_mode(mode), cpp_options), result);
+  return run_moded_search(client, ctx, mode, options, to_cpp_rec_options, result,
+                          [&](const NvecdClient& cpp, SearchMode cpp_mode, const RecOptions& cpp_options) {
+                            return cpp.Rec(ctx, top_k, cpp_mode, cpp_options);
+                          });
 }
 
 int nvecdclient_top_impl(NvecdClient_C* client, uint32_t top_k, const NvecdFilterOptions_C* options,
@@ -904,37 +974,8 @@ int nvecdclient_info_impl(NvecdClient_C* client, NvecdServerInfo_C** info) {
   if (!args_usable(client, {info})) {
     return -1;
   }
-  auto cpp_result = client->client->Info();
-  if (!cpp_result) {
-    record_error(client, cpp_result.error());
-    return -1;
-  }
-
-  auto* c_info = static_cast<NvecdServerInfo_C*>(calloc(1, sizeof(NvecdServerInfo_C)));
-  if (c_info == nullptr) {
-    return fail_allocation(client);
-  }
-  c_info->struct_size = sizeof(NvecdServerInfo_C);
-  c_info->version = strdup_safe(cpp_result->version);
-  if (c_info->version == nullptr) {
-    free(c_info);
-    return fail_allocation(client);
-  }
-  c_info->uptime_seconds = cpp_result->uptime_seconds;
-  c_info->total_commands_processed = cpp_result->total_commands_processed;
-  c_info->failed_commands = cpp_result->failed_commands;
-  c_info->total_connections_received = cpp_result->total_connections_received;
-  c_info->active_connections = cpp_result->active_connections;
-  c_info->total_events = cpp_result->total_events;
-  c_info->vectors = cpp_result->vectors;
-  c_info->tracked_ids = cpp_result->tracked_ids;
-  c_info->contexts = cpp_result->contexts;
-  c_info->deleted_items = cpp_result->deleted_items;
-  c_info->deleted_item_events_dropped = cpp_result->deleted_item_events_dropped;
-
-  *info = c_info;
-  record_ok(client);
-  return 0;
+  return finish_with(client, client->client->Info(),
+                     [&](const ServerInfo& value) { return build_server_info(client, value, info); });
 }
 
 int nvecdclient_get_config_impl(NvecdClient_C* client, char** config_str) {
@@ -948,16 +989,13 @@ int nvecdclient_save_impl(NvecdClient_C* client, const char* filepath, char** sa
   if (!args_usable(client, {saved_path, completed})) {
     return -1;
   }
-  auto result = client->client->Save(filepath != nullptr ? filepath : "");
-  if (!result) {
-    record_error(client, result.error());
-    return -1;
-  }
-  if (copy_string_result(client, result->filepath, saved_path) != 0) {
-    return -1;
-  }
-  *completed = result->completed ? 1 : 0;
-  return 0;
+  return finish_with(client, client->client->Save(filepath != nullptr ? filepath : ""), [&](const auto& saved) {
+    if (copy_string_result(client, saved.filepath, saved_path) != 0) {
+      return -1;
+    }
+    *completed = saved.completed ? 1 : 0;
+    return 0;
+  });
 }
 
 int nvecdclient_load_impl(NvecdClient_C* client, const char* filepath, char** loaded_path) {
@@ -992,12 +1030,8 @@ int nvecdclient_get_dump_status_impl(NvecdClient_C* client, NvecdDumpStatus_C** 
   if (!args_usable(client, {status})) {
     return -1;
   }
-  auto cpp_result = client->client->GetDumpStatus();
-  if (!cpp_result) {
-    record_error(client, cpp_result.error());
-    return -1;
-  }
-  return build_dump_status(client, *cpp_result, status);
+  return finish_with(client, client->client->GetDumpStatus(),
+                     [&](const DumpStatus& value) { return build_dump_status(client, value, status); });
 }
 
 int nvecdclient_cache_stats_impl(NvecdClient_C* client, char** stats_str) {
@@ -1011,40 +1045,8 @@ int nvecdclient_get_cache_statistics_impl(NvecdClient_C* client, NvecdCacheStati
   if (!args_usable(client, {statistics})) {
     return -1;
   }
-  auto cpp_result = client->client->GetCacheStatistics();
-  if (!cpp_result) {
-    record_error(client, cpp_result.error());
-    return -1;
-  }
-  auto* c_stats = static_cast<NvecdCacheStatistics_C*>(calloc(1, sizeof(NvecdCacheStatistics_C)));
-  if (c_stats == nullptr) {
-    return fail_allocation(client);
-  }
-  const CacheStatistics& src = *cpp_result;
-  c_stats->struct_size = sizeof(NvecdCacheStatistics_C);
-  c_stats->cache_enabled = src.cache_enabled ? 1 : 0;
-  c_stats->cache_entries = src.cache_entries;
-  c_stats->cache_memory_bytes = src.cache_memory_bytes;
-  c_stats->cache_memory_mb = src.cache_memory_mb;
-  c_stats->min_query_cost_ms = src.min_query_cost_ms;
-  c_stats->ttl_sec = src.ttl_sec;
-  c_stats->compression_enabled = src.compression_enabled ? 1 : 0;
-  c_stats->eviction_batch_size = src.eviction_batch_size;
-  c_stats->max_memory_mb = src.max_memory_mb;
-  c_stats->total_queries = src.total_queries;
-  c_stats->cache_hits = src.cache_hits;
-  c_stats->cache_misses = src.cache_misses;
-  c_stats->cache_misses_invalidated = src.cache_misses_invalidated;
-  c_stats->cache_misses_not_found = src.cache_misses_not_found;
-  c_stats->cache_hit_rate = src.cache_hit_rate;
-  c_stats->evictions = src.evictions;
-  c_stats->ttl_expirations = src.ttl_expirations;
-  c_stats->avg_hit_latency_ms = src.avg_hit_latency_ms;
-  c_stats->avg_miss_latency_ms = src.avg_miss_latency_ms;
-  c_stats->total_time_saved_ms = src.total_time_saved_ms;
-  *statistics = c_stats;
-  record_ok(client);
-  return 0;
+  return finish_with(client, client->client->GetCacheStatistics(),
+                     [&](const CacheStatistics& value) { return build_cache_statistics(client, value, statistics); });
 }
 
 int nvecdclient_cache_clear_impl(NvecdClient_C* client) {
@@ -1124,11 +1126,7 @@ void nvecdclient_free_context_states_impl(NvecdContextStates_C* result) {
 }
 
 void nvecdclient_free_server_info_impl(NvecdServerInfo_C* info) {
-  if (info == nullptr) {
-    return;
-  }
-  free(info->version);
-  free(info);
+  free_server_info(info);
 }
 
 void nvecdclient_free_dump_status_impl(NvecdDumpStatus_C* status) {

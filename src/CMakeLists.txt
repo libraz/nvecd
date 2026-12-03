@@ -208,15 +208,11 @@ set(NVECD_CLIENT_SOURCES
   client/nvecdclient_c.cpp
 )
 add_library(nvecdclient SHARED ${NVECD_CLIENT_SOURCES})
+set(NVECD_CLIENT_TARGETS nvecdclient)
 add_library(nvecd::client ALIAS nvecdclient)
 target_include_directories(nvecdclient PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
   $<INSTALL_INTERFACE:include>
-)
-target_compile_features(nvecdclient PUBLIC cxx_std_17)
-target_link_libraries(nvecdclient PRIVATE
-  nvecd_utils
-  Threads::Threads
 )
 set_target_properties(nvecdclient PROPERTIES
   EXPORT_NAME client
@@ -233,10 +229,13 @@ set_target_properties(nvecdclient PROPERTIES
 if(BUILD_TESTS)
   add_library(nvecdclient_testing SHARED ${NVECD_CLIENT_SOURCES})
   target_include_directories(nvecdclient_testing PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-  target_compile_features(nvecdclient_testing PUBLIC cxx_std_17)
   target_compile_definitions(nvecdclient_testing PRIVATE NVECD_ENABLE_TEST_HOOKS)
-  target_link_libraries(nvecdclient_testing PRIVATE nvecd_utils Threads::Threads)
+  list(APPEND NVECD_CLIENT_TARGETS nvecdclient_testing)
 endif()
+foreach(client_target ${NVECD_CLIENT_TARGETS})
+  target_compile_features(${client_target} PUBLIC cxx_std_17)
+  target_link_libraries(${client_target} PRIVATE nvecd_utils Threads::Threads)
+endforeach()
 
 # Main executable
 add_executable(nvecd
@@ -317,7 +316,7 @@ install(EXPORT nvecdTargets
 # -Werror.
 foreach(nvecd_target
   nvecd_utils nvecd_server nvecd_events nvecd_vectors nvecd_similarity
-  nvecd_config nvecd_cache nvecd_storage nvecdclient nvecd nvecd-cli
+  nvecd_config nvecd_cache nvecd_storage ${NVECD_CLIENT_TARGETS} nvecd nvecd-cli
 )
   target_compile_options(${nvecd_target} PRIVATE
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Werror=switch>
