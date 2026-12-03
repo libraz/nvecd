@@ -141,6 +141,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 
 add_library(nvecd_config STATIC
   config/config.cpp
+  config/config_validation.cpp
   config/config_help.cpp
   config/runtime_variable_manager.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/config/config_schema_embedded.h  # Add as source to track changes
