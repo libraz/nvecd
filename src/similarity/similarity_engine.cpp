@@ -225,11 +225,11 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchSingleSourc
       ScoreBreakdown& breakdown = out.breakdown[row_index];
       if (source == ScoreSource::kEvents) {
         breakdown.event_score = score;
-        breakdown.event_norm = score;
+        breakdown.event_score_normalized = score;
         breakdown.event_weight = 1.0F;
       } else {
         breakdown.vector_score = score;
-        breakdown.vector_norm = score;
+        breakdown.vector_score_normalized = score;
         breakdown.vector_weight = 1.0F;
       }
     }
@@ -335,7 +335,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   // co-occurrence index directly (true neighbor count), NOT from the truncated
   // event_results list: a small top_k must not make a mature item look new and
   // suppress the vector weight. The neighbor count is independent of fetch_k.
-  const auto [alpha, beta] =
+  const auto [vector_weight, event_weight] =
       ResolveFusionWeights(adaptive, [&] { return co_index_->GetPositiveNeighborCount(item_id); });
 
   // Additive fusion: run the vector search over the FULL store (top-fetch_k) and
@@ -371,7 +371,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   SearchResults fused =
       FuseCandidates(std::move(event_results),
                      has_vector_candidates ? std::move(vector_results->results) : std::vector<SimilarityResult>{},
-                     alpha, beta, options.explain, options.fusion);
+                     vector_weight, event_weight, options.explain, options.fusion);
 
   return SelectFusionResults(std::move(fused), top_k, options);
 }
@@ -406,7 +406,8 @@ SearchResults SimilarityEngine::SelectFusionResults(SearchResults fused, int top
 }
 
 SearchResults SimilarityEngine::FuseCandidates(std::vector<SimilarityResult> event_results,
-                                               std::vector<SimilarityResult> vector_results, float alpha, float beta,
+                                               std::vector<SimilarityResult> vector_results,
+                                               float configured_vector_weight, float configured_event_weight,
                                                bool explain, FusionMethod method) {
   const bool has_event_candidates = !event_results.empty();
   const bool has_vector_candidates = !vector_results.empty();
@@ -439,8 +440,8 @@ SearchResults SimilarityEngine::FuseCandidates(std::vector<SimilarityResult> eve
 
   // If one source has no candidates, its configured weight must not shrink the
   // surviving score, so the lone source is taken at weight one.
-  float event_weight = has_event_candidates ? beta : 0.0F;
-  float vector_weight = has_vector_candidates ? alpha : 0.0F;
+  float event_weight = has_event_candidates ? configured_event_weight : 0.0F;
+  float vector_weight = has_vector_candidates ? configured_vector_weight : 0.0F;
   if (single_source) {
     event_weight = has_event_candidates ? 1.0F : 0.0F;
     vector_weight = has_vector_candidates ? 1.0F : 0.0F;
@@ -456,13 +457,13 @@ SearchResults SimilarityEngine::FuseCandidates(std::vector<SimilarityResult> eve
   for (const auto& result : event_results) {
     fusion_scores[result.item_id] += event_weight * result.score;
     if (explain) {
-      parts[result.item_id].event_norm = result.score;
+      parts[result.item_id].event_score_normalized = result.score;
     }
   }
   for (const auto& result : vector_results) {
     fusion_scores[result.item_id] += vector_weight * result.score;
     if (explain) {
-      parts[result.item_id].vector_norm = result.score;
+      parts[result.item_id].vector_score_normalized = result.score;
     }
   }
 
@@ -498,13 +499,14 @@ std::pair<float, float> SimilarityEngine::ComputeAdaptiveWeights(size_t neighbor
   auto threshold = static_cast<double>(config_.adaptive_maturity_threshold);
   double ratio = std::min(1.0, static_cast<double>(neighbor_count) / threshold);
 
-  // New items (ratio near 0) -> alpha near max (vectors weighted more)
-  // Mature items (ratio near 1) -> alpha near min (events weighted more)
-  auto alpha = static_cast<float>(config_.adaptive_max_vector_weight -
-                                  ratio * (config_.adaptive_max_vector_weight - config_.adaptive_min_vector_weight));
-  float beta = 1.0F - alpha;
+  // New items (ratio near 0) -> vector_weight near max (vectors weighted more)
+  // Mature items (ratio near 1) -> vector_weight near min (events weighted more)
+  auto vector_weight =
+      static_cast<float>(config_.adaptive_max_vector_weight -
+                         ratio * (config_.adaptive_max_vector_weight - config_.adaptive_min_vector_weight));
+  float event_weight = 1.0F - vector_weight;
 
-  return {alpha, beta};
+  return {vector_weight, event_weight};
 }
 
 // ============================================================================

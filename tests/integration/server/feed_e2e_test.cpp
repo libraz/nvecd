@@ -1017,9 +1017,9 @@ std::string ExplainLine(const std::string& id, const nlohmann::json& explain) {
     }
   };
   optional_component("event_score", breakdown.event_score);
-  optional_component("event_score_normalized", breakdown.event_norm);
+  optional_component("event_score_normalized", breakdown.event_score_normalized);
   optional_component("vector_score", breakdown.vector_score);
-  optional_component("vector_score_normalized", breakdown.vector_norm);
+  optional_component("vector_score_normalized", breakdown.vector_score_normalized);
   breakdown.event_weight = static_cast<float>(explain.at("event_weight").get<double>());
   breakdown.vector_weight = static_cast<float>(explain.at("vector_weight").get<double>());
   std::string line = id;
@@ -1087,7 +1087,7 @@ void ExpectOnePerGroup(const std::vector<WireRow>& rows, const RankingCorpus& co
   }
 }
 
-/// Each explained row's score equals event_weight * event_norm + vector_weight * vector_norm.
+/// Each explained row's score equals event_weight * event_score_normalized + vector_weight * vector_score_normalized.
 void ExpectExplainReconstructsScores(const WireAnswer& answer) {
   constexpr double kReconstructionTolerance = 1.0e-4;
   // Every printed value is off by up to half a display unit, scaled by what multiplies it.
@@ -1107,13 +1107,14 @@ void ExpectExplainReconstructsScores(const WireAnswer& answer) {
       }
     }
     const double event_weight = components["event_weight"];
-    const double event_norm = components["event_score_normalized"];
+    const double event_score_normalized = components["event_score_normalized"];
     const double vector_weight = components["vector_weight"];
-    const double vector_norm = components["vector_score_normalized"];
-    const double tolerance = kReconstructionTolerance + half_unit * (1.0 + event_weight + std::abs(event_norm) +
-                                                                     vector_weight + std::abs(vector_norm));
-    EXPECT_NEAR(std::stod(answer.results[index].score), event_weight * event_norm + vector_weight * vector_norm,
-                tolerance)
+    const double vector_score_normalized = components["vector_score_normalized"];
+    const double tolerance =
+        kReconstructionTolerance + half_unit * (1.0 + event_weight + std::abs(event_score_normalized) + vector_weight +
+                                                std::abs(vector_score_normalized));
+    EXPECT_NEAR(std::stod(answer.results[index].score),
+                event_weight * event_score_normalized + vector_weight * vector_score_normalized, tolerance)
         << answer.explain[index];
   }
 }

@@ -247,7 +247,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
     event_rows.resize(static_cast<size_t>(fusion_fetch_count));
   }
 
-  const auto [alpha, beta] = ResolveFusionWeights(query.adaptive, [&] {
+  const auto [vector_weight, event_weight] = ResolveFusionWeights(query.adaptive, [&] {
     double weighted_neighbor_count = 0.0;
     for (const auto& seed : seeds) {
       weighted_neighbor_count += seed.weight * static_cast<double>(co_index_->GetPositiveNeighborCount(seed.item_id));
@@ -258,8 +258,8 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
                : static_cast<size_t>(rounded_count);
   });
 
-  auto fused =
-      FuseCandidates(std::move(event_rows), std::move(vector_rows), alpha, beta, options.explain, options.fusion);
+  auto fused = FuseCandidates(std::move(event_rows), std::move(vector_rows), vector_weight, event_weight,
+                              options.explain, options.fusion);
   auto results = SelectFusionResults(std::move(fused), top_k, options);
   add_seed_explanations(results);
   ApplyExploration(results, query, rec_options, seeds, explore_vector, top_k, ctx);

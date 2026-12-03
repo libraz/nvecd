@@ -473,9 +473,9 @@ ContextQuery Unexplored(ContextQuery query) {
 
 void ExpectSameBreakdown(const ScoreBreakdown& actual, const ScoreBreakdown& expected) {
   EXPECT_EQ(actual.event_score, expected.event_score);
-  EXPECT_EQ(actual.event_norm, expected.event_norm);
+  EXPECT_EQ(actual.event_score_normalized, expected.event_score_normalized);
   EXPECT_EQ(actual.vector_score, expected.vector_score);
-  EXPECT_EQ(actual.vector_norm, expected.vector_norm);
+  EXPECT_EQ(actual.vector_score_normalized, expected.vector_score_normalized);
   EXPECT_EQ(actual.event_weight, expected.event_weight);
   EXPECT_EQ(actual.vector_weight, expected.vector_weight);
   EXPECT_EQ(actual.seeds, expected.seeds);

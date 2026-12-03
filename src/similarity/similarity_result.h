@@ -46,17 +46,17 @@ struct SimilarityResult {
  * The *_norm values are the ones the score was summed from: min-max values or
  * reciprocal ranks by fusion method, equal to the raw score when only one
  * source contributed. The weights are the effective
- * ones after resolution, so score == event_weight * event_norm +
- * vector_weight * vector_norm over the fields that are set.
+ * ones after resolution, so score == event_weight * event_score_normalized +
+ * vector_weight * vector_score_normalized over the fields that are set.
  */
 struct ScoreBreakdown {
-  std::optional<float> event_score;   ///< Raw event (co-occurrence) score
-  std::optional<float> event_norm;    ///< Event score as summed into the result
-  std::optional<float> vector_score;  ///< Raw vector similarity
-  std::optional<float> vector_norm;   ///< Vector score as summed into the result
-  float event_weight = 0.0F;          ///< Effective event weight
-  float vector_weight = 0.0F;         ///< Effective vector weight
-  std::vector<std::string> seeds;     ///< Context searches only: contributing seeds, largest contribution first
+  std::optional<float> event_score;              ///< Raw event (co-occurrence) score
+  std::optional<float> event_score_normalized;   ///< Event score as summed into the result
+  std::optional<float> vector_score;             ///< Raw vector similarity
+  std::optional<float> vector_score_normalized;  ///< Vector score as summed into the result
+  float event_weight = 0.0F;                     ///< Effective event weight
+  float vector_weight = 0.0F;                    ///< Effective vector weight
+  std::vector<std::string> seeds;  ///< Context searches only: contributing seeds, largest contribution first
 };
 
 /**

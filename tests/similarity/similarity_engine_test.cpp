@@ -1804,21 +1804,21 @@ TEST_F(SimilarityEngineTest, ExplainReconstructsEveryRankingCombination) {
         const auto& parts = explained->breakdown[row];
         EXPECT_FLOAT_EQ(parts.event_weight, 0.4F);
         EXPECT_FLOAT_EQ(parts.vector_weight, 0.6F);
-        ASSERT_EQ(parts.event_score.has_value(), parts.event_norm.has_value());
-        ASSERT_EQ(parts.vector_score.has_value(), parts.vector_norm.has_value());
+        ASSERT_EQ(parts.event_score.has_value(), parts.event_score_normalized.has_value());
+        ASSERT_EQ(parts.vector_score.has_value(), parts.vector_score_normalized.has_value());
         EXPECT_EQ(parts.event_score.has_value(), result.item_id != "v_only") << result.item_id;
         EXPECT_EQ(parts.vector_score.has_value(), result.item_id != "c") << result.item_id;
         double rebuilt = 0.0;
-        if (parts.event_norm.has_value()) {
-          rebuilt += static_cast<double>(parts.event_weight) * *parts.event_norm;
+        if (parts.event_score_normalized.has_value()) {
+          rebuilt += static_cast<double>(parts.event_weight) * *parts.event_score_normalized;
           // event_score is the value after events_norm, before fusion rescales it.
           auto source = std::find_if(normalized_events.begin(), normalized_events.end(),
                                      [&result](const auto& entry) { return entry.first == result.item_id; });
           ASSERT_NE(source, normalized_events.end()) << result.item_id;
           EXPECT_EQ(*parts.event_score, source->second) << result.item_id;
         }
-        if (parts.vector_norm.has_value()) {
-          rebuilt += static_cast<double>(parts.vector_weight) * *parts.vector_norm;
+        if (parts.vector_score_normalized.has_value()) {
+          rebuilt += static_cast<double>(parts.vector_weight) * *parts.vector_score_normalized;
         }
         EXPECT_NEAR(rebuilt, result.score, 1e-4) << result.item_id;
       }
@@ -2055,18 +2055,18 @@ TEST_F(SearchOptionsTest, ExplainReconstructsFusionScore) {
     EXPECT_FLOAT_EQ(parts.event_weight, 0.4F);
     EXPECT_FLOAT_EQ(parts.vector_weight, 0.6F);
     EXPECT_TRUE(parts.seeds.empty());
-    ASSERT_EQ(parts.event_score.has_value(), parts.event_norm.has_value());
-    ASSERT_EQ(parts.vector_score.has_value(), parts.vector_norm.has_value());
+    ASSERT_EQ(parts.event_score.has_value(), parts.event_score_normalized.has_value());
+    ASSERT_EQ(parts.vector_score.has_value(), parts.vector_score_normalized.has_value());
     float rebuilt = 0.0F;
-    if (parts.event_norm.has_value()) {
-      rebuilt += parts.event_weight * *parts.event_norm;
+    if (parts.event_score_normalized.has_value()) {
+      rebuilt += parts.event_weight * *parts.event_score_normalized;
       auto raw = std::find_if(raw_events.begin(), raw_events.end(),
                               [&result](const auto& entry) { return entry.first == result.item_id; });
       ASSERT_NE(raw, raw_events.end());
       EXPECT_FLOAT_EQ(*parts.event_score, raw->second);
     }
-    if (parts.vector_norm.has_value()) {
-      rebuilt += parts.vector_weight * *parts.vector_norm;
+    if (parts.vector_score_normalized.has_value()) {
+      rebuilt += parts.vector_weight * *parts.vector_score_normalized;
     }
     EXPECT_FLOAT_EQ(rebuilt, result.score) << result.item_id;
     if (result.item_id == "v_only") {
@@ -2086,8 +2086,8 @@ TEST_F(SearchOptionsTest, ExplainReconstructsFusionScore) {
     const auto& parts = events_only->breakdown[row];
     EXPECT_EQ(parts.event_weight, 1.0F);
     EXPECT_EQ(parts.vector_weight, 0.0F);
-    EXPECT_EQ(parts.event_norm, parts.event_score);
-    EXPECT_EQ(*parts.event_norm, events_only->results[row].score);
+    EXPECT_EQ(parts.event_score_normalized, parts.event_score);
+    EXPECT_EQ(*parts.event_score_normalized, events_only->results[row].score);
     EXPECT_FALSE(parts.vector_score.has_value());
   }
 }

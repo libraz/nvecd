@@ -80,7 +80,7 @@ TEST_F(AdaptiveFusionTest, AdaptiveDisabledByDefault) {
   PopulateData();
   CreateEngine();
 
-  // When adaptive is disabled, uses static alpha/beta from config
+  // When adaptive is disabled, uses static vector/event weights from config
   auto result = engine_->SearchByIdFusion("item1", 10);
   ASSERT_TRUE(result.has_value());
   // Just verify it returns results without error

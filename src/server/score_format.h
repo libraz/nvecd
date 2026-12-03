@@ -83,14 +83,14 @@ inline void ForEachExplainComponent(const similarity::ScoreBreakdown& breakdown,
   if (breakdown.event_score) {
     visit("event_score", *breakdown.event_score);
   }
-  if (breakdown.event_norm) {
-    visit("event_score_normalized", *breakdown.event_norm);
+  if (breakdown.event_score_normalized) {
+    visit("event_score_normalized", *breakdown.event_score_normalized);
   }
   if (breakdown.vector_score) {
     visit("vector_score", *breakdown.vector_score);
   }
-  if (breakdown.vector_norm) {
-    visit("vector_score_normalized", *breakdown.vector_norm);
+  if (breakdown.vector_score_normalized) {
+    visit("vector_score_normalized", *breakdown.vector_score_normalized);
   }
   visit("event_weight", breakdown.event_weight);
   visit("vector_weight", breakdown.vector_weight);

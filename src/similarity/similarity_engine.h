@@ -176,7 +176,7 @@ class SimilarityEngine {
    * @brief Search similar items using fusion (events + vectors)
    *
    * Combines events-based and vectors-based scores using weighted sum:
-   * score = alpha * vector_score + beta * event_score
+   * score = vector_weight * vector_score + event_weight * event_score
    *
    * Diversification draws from the fused candidates without widening the
    * fetch, since widening would move the normalization range and the scores.
@@ -423,15 +423,15 @@ class SimilarityEngine {
    *
    * @param event_results Event candidates (raw scores, non-increasing)
    * @param vector_results Vector candidates (raw scores, non-increasing)
-   * @param alpha Configured vector weight
-   * @param beta Configured event weight
+   * @param configured_vector_weight Configured vector weight
+   * @param configured_event_weight Configured event weight
    * @param explain Record a breakdown for every fused candidate
    * @param method Scale applied to each list when both contribute; a lone list keeps its raw scores
    * @return Every fused candidate, sorted, with the aligned breakdown when explain
    */
   static SearchResults FuseCandidates(std::vector<SimilarityResult> event_results,
-                                      std::vector<SimilarityResult> vector_results, float alpha, float beta,
-                                      bool explain, FusionMethod method);
+                                      std::vector<SimilarityResult> vector_results, float configured_vector_weight,
+                                      float configured_event_weight, bool explain, FusionMethod method);
 
   /// @brief Keep the top-k fused rows and their aligned explanations
   SearchResults SelectFusionResults(SearchResults fused, int top_k, const SearchOptions& options) const;
@@ -490,12 +490,13 @@ class SimilarityEngine {
   /**
    * @brief Compute adaptive fusion weights based on item maturity
    * @param neighbor_count Number of co-occurrence neighbors
-   * @return Pair of (alpha, beta) weights
+   * @return Pair of (vector_weight, event_weight) weights
    */
   std::pair<float, float> ComputeAdaptiveWeights(size_t neighbor_count) const;
 
   /**
-   * @brief Fusion (alpha, beta): adaptive when @p adaptive (or the configured default) says so, else configured
+   * @brief Fusion (vector_weight, event_weight): adaptive when @p adaptive (or the configured default) says so, else
+   * configured
    * @param neighbor_count Maturity input, evaluated only for adaptive weighting
    */
   std::pair<float, float> ResolveFusionWeights(std::optional<bool> adaptive,
