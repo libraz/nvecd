@@ -1,22 +1,50 @@
 # nvecd
 
-An in-memory search engine that keeps two signals about the same items: the vectors you assign to them, and the record of which items were acted on together. A query can be answered from either signal, or from both blended into one ranking.
-
 [![CI](https://img.shields.io/github/actions/workflow/status/libraz/nvecd/ci.yml?branch=main&label=CI)](https://github.com/libraz/nvecd/actions)
-[![Version](https://img.shields.io/github/v/tag/libraz/nvecd?label=version)](https://github.com/libraz/nvecd/tags)
+[![Version](https://img.shields.io/github/v/release/libraz/nvecd?label=version)](https://github.com/libraz/nvecd/releases)
 [![codecov](https://codecov.io/gh/libraz/nvecd/branch/main/graph/badge.svg)](https://codecov.io/gh/libraz/nvecd)
 [![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/libraz/nvecd/blob/main/LICENSE)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?logo=c%2B%2B)](https://en.cppreference.com/w/cpp/17)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](https://github.com/libraz/nvecd)
 
-![Events and vectors are maintained separately and fused at query time](docs/images/overview.svg)
+**nvecd answers "what goes with this item" and "what resembles it" from one in-memory server.** It keeps two signals about the same items, the vectors you assign to them and the record of which items were acted on together, and answers a query from either one or from both blended into one ranking. It runs on Linux and macOS as a single process, and it stores vectors without producing them.
 
-"Customers who bought this also bought" and "items whose embeddings are close" are two different questions, and answering both usually means running two systems and reconciling their answers in the application. nvecd holds both indexes in one process and merges them behind a single query.
+📖 **[Documentation](docs/en/introduction.md)** &nbsp;·&nbsp; **[Getting started](docs/en/getting-started.md)** &nbsp;·&nbsp; **[Use cases](docs/en/use-cases/index.md)**
+
+> nvecd is pre-1.0: the wire protocol and the configuration keys can still change between versions. Security issues are best reported through a private GitHub advisory rather than a public issue.
+
+![Events and vectors are maintained separately and fused at query time](docs/images/overview.svg)
 
 ## What it does
 
+- **Co-occurrence from events** — ranks items by what was acted on together, from the first event, with no embedding model and no training step. [Events and co-occurrence](docs/en/events-and-co-occurrence.md)
+- **Vector search** — finds the items nearest to a stored item or to a query vector; vectors are optional and can be added later. [Vector search](docs/en/vector-search.md)
+- **Fusion** — blends both rankings in one query, by a fixed weight or by each item's data density, so a new item is ranked mostly by its vector and a well-observed one mostly by its behaviour. [Fusion](docs/en/fusion.md)
+- **Recommendations and popularity** — `REC` recommends from a context's recent events and `TOP` ranks items by popularity. [Recommendations](docs/en/use-cases/recommendations.md) · [Real-time feed](docs/en/use-cases/real-time-feed.md)
+- **Decay and deletion** — events carry a timestamp and age out; `CTXDEL` forgets a context and takes its contribution back out, and `ITEMDEL` removes an item from every store. [Events and co-occurrence](docs/en/events-and-co-occurrence.md)
+- **Filters and diversity** — narrows results by item metadata, caps them per metadata value and cuts them off below a score. [TCP protocol](docs/en/protocol.md)
+- **Persistence and replication** — snapshots and a write-ahead log make a restart recoverable, and replicas serve reads from a full copy. [Persistence](docs/en/persistence.md) · [Replication](docs/en/replication.md)
+- **Interfaces** — a text protocol over TCP, a JSON API over HTTP, a C++ and C client library, and `nvecd-cli`. [TCP protocol](docs/en/protocol.md) · [HTTP API](docs/en/http-api.md) · [Client library](docs/en/client-library.md)
+
+## Installation
+
+nvecd is built from source. It needs a C++17 compiler (GCC 9+ or Clang 10+), CMake 3.15+ and the zlib development files, plus a Python 3 interpreter when tests are built (the default). Every other dependency is fetched during configuration.
+
 ```bash
-./build/bin/nvecd -c examples/config.yaml   # listening on 127.0.0.1:11017
+git clone https://github.com/libraz/nvecd.git
+cd nvecd
+make                 # produces build/bin/nvecd, build/bin/nvecd-cli and build/lib/libnvecdclient
+sudo make install    # optional: installs under /usr/local
+```
+
+[Installation](docs/en/installation.md) covers system packages, the install prefix and running as a service.
+
+## Getting started
+
+```bash
+# The example configuration keeps snapshots under /var/lib/nvecd; point it somewhere writable.
+sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nvecd.yaml
+./build/bin/nvecd -c /tmp/nvecd.yaml         # listening on 127.0.0.1:11017
 ```
 
 ```bash
@@ -46,49 +74,34 @@ An in-memory search engine that keeps two signals about the same items: the vect
 # 2) widget (score: 0.6139)
 ```
 
-A co-occurrence score is the sum, over contexts, of the product of the paired item scores — `flange` scores 9500 because one context held it alongside `widget` at 95 and 100. It is a raw sum, not a similarity in `[0, 1]`. Fusion normalizes each side before blending, which is why the third query reorders the first one's answer: `gasket` gains a vector and overtakes the vectorless `flange`.
+The third query reorders the first one's answer because `gasket` gained a vector and `flange` has none. [Getting started](docs/en/getting-started.md) walks through a longer session and explains each score.
 
-Co-occurrence works from the first event, with no embedding model and no training step. Vectors are optional and can be added later. When both are present, `mode=fusion` blends them, and the blend can follow each item's data density instead of a fixed weight, so a new item is ranked mostly by its vector and a well-observed one mostly by its behaviour.
+## Build from source
 
-Events carry a timestamp and decay, so associations age out on their own. Results can be narrowed by item metadata, capped per metadata value, and cut off below a score. `REC` recommends from a user's recent events, `TOP` ranks items by popularity, `CTXGET` reads what a context holds, `CTXDEL` forgets a context and takes its contribution back out, and `ITEMDEL` removes an item from every store for good.
-
-## Use cases
-
-| Use case | What it does | Guide |
-|---|---|---|
-| A recommender with no vectors | Co-occurrence alone, from a stream of interactions. | [Recommendations](docs/en/use-cases/recommendations.md) |
-| A product recommender | Engagement weighting, then content and behaviour fused per query. | [E-commerce](docs/en/use-cases/e-commerce.md) |
-| A personalized feed | Continuous engagement events with a short half-life. | [Real-time feed](docs/en/use-cases/real-time-feed.md) |
-| Semantic retrieval | Query-vector search over a document corpus. | [Semantic search](docs/en/use-cases/semantic-search.md) |
-
-## Install
-
-A C++17 compiler (GCC 9+ or Clang 10+), CMake 3.15+ and the zlib development files, plus a Python 3 interpreter when tests are built (the default). Every other dependency is fetched during configuration.
-
-```sh
-git clone https://github.com/libraz/nvecd.git
-cd nvecd
-make          # configure, build, and produce build/bin/nvecd, build/bin/nvecd-cli, build/lib/libnvecdclient
-make test
+```bash
+make              # configure and build into build/
+make test         # build, then run CTest
+make e2e-test     # Python end-to-end suite against the built server
+make format       # apply clang-format
 ```
 
-[Installation](docs/en/installation.md) covers system packages, build options, installing the binaries and running as a service.
+Build options are listed in [Installation](docs/en/installation.md), and the test tiers in [Development](docs/en/development.md).
 
 ## Documentation
 
-Start at [Introduction](docs/en/introduction.md) for the model the engine is built on, then [Getting started](docs/en/getting-started.md) for a first session end to end.
+The documentation lives in [`docs/en`](docs/en/introduction.md), with a Japanese edition in `docs/ja`.
 
-The concept pages explain what the engine is doing: [events and co-occurrence](docs/en/events-and-co-occurrence.md), [vector search](docs/en/vector-search.md), [fusion](docs/en/fusion.md), [caching](docs/en/caching.md) and [persistence](docs/en/persistence.md). The reference pages are the [TCP protocol](docs/en/protocol.md), the [HTTP API](docs/en/http-api.md), the [client library](docs/en/client-library.md) and the [configuration](docs/en/configuration.md) keys. [Architecture](docs/en/architecture.md) describes the internals, and [benchmarks](docs/en/benchmarks.md) records what has been measured.
+- **Learn** — [Introduction](docs/en/introduction.md) · [Getting started](docs/en/getting-started.md) · [Events and co-occurrence](docs/en/events-and-co-occurrence.md) · [Vector search](docs/en/vector-search.md) · [Fusion](docs/en/fusion.md)
+- **Guides** — [Recommendations](docs/en/use-cases/recommendations.md) · [E-commerce](docs/en/use-cases/e-commerce.md) · [Real-time feed](docs/en/use-cases/real-time-feed.md) · [Semantic search](docs/en/use-cases/semantic-search.md) · [Query cache](docs/en/caching.md) · [Persistence](docs/en/persistence.md) · [Replication](docs/en/replication.md)
+- **Reference** — [TCP protocol](docs/en/protocol.md) · [HTTP API](docs/en/http-api.md) · [Client library](docs/en/client-library.md) · [Configuration](docs/en/configuration.md) · [Architecture](docs/en/architecture.md) · [Benchmarks](docs/en/benchmarks.md)
 
-## What it doesn't do
+## Non-goals
 
 - **No embeddings.** nvecd stores and searches vectors; it does not produce them. Encode items with whatever model you already use and send the result with `VECSET`.
 - **One writable node.** The dataset lives in the memory of one process. [Replicas](docs/en/replication.md) can serve reads from a full copy, but writes go to the primary only. There is no sharding and no cross-node query.
 - **Memory-resident.** Snapshots and a write-ahead log make a restart recoverable, but nothing is served from disk. A dataset larger than RAM is out of scope.
 - **No model serving.** Ranking is a weighted merge of two score lists, not an inference step.
 
-The project is pre-1.0: the wire protocol and the configuration keys can still change between versions. Security issues are best reported through a private GitHub advisory rather than a public issue.
-
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE)

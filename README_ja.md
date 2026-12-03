@@ -1,22 +1,50 @@
 # nvecd
 
-同じアイテムについて 2 種類の手がかりを保持する、インメモリの検索エンジンです。1 つはアイテムに与えたベクトル、もう 1 つはどのアイテムが一緒に扱われたかという記録です。検索はどちらか一方でも、両方を 1 つの順位に混ぜても答えられます。
-
 [![CI](https://img.shields.io/github/actions/workflow/status/libraz/nvecd/ci.yml?branch=main&label=CI)](https://github.com/libraz/nvecd/actions)
-[![Version](https://img.shields.io/github/v/tag/libraz/nvecd?label=version)](https://github.com/libraz/nvecd/tags)
+[![Version](https://img.shields.io/github/v/release/libraz/nvecd?label=version)](https://github.com/libraz/nvecd/releases)
 [![codecov](https://codecov.io/gh/libraz/nvecd/branch/main/graph/badge.svg)](https://codecov.io/gh/libraz/nvecd)
 [![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/libraz/nvecd/blob/main/LICENSE)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?logo=c%2B%2B)](https://en.cppreference.com/w/cpp/17)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](https://github.com/libraz/nvecd)
 
-![イベントとベクトルを別々に保持し、検索時に統合する](docs/images/overview-ja.svg)
+**nvecd は「一緒に扱われたもの」と「内容が近いもの」の両方に、1 つのインメモリサーバーで答えます。** 同じアイテムについて、与えられたベクトルと、どのアイテムが一緒に扱われたかという記録の 2 つを保持し、検索にはどちらか一方でも、両方を 1 つの順位に混ぜても答えます。Linux と macOS で 1 プロセスとして動きます。ベクトルは保存して検索するだけで、生成はしません。
 
-「これを買った人はこれも買っています」と「埋め込みが近いアイテム」は別々の問いで、両方に答えようとすると、ふつうは 2 つのシステムを動かしてアプリケーション側でその答えを突き合わせることになります。nvecd は 2 つの索引を 1 つのプロセスに持ち、1 回の検索の裏側で統合します。
+📖 **[ドキュメント](docs/ja/introduction.md)** &nbsp;·&nbsp; **[はじめての操作](docs/ja/getting-started.md)** &nbsp;·&nbsp; **[ユースケース](docs/ja/use-cases/index.md)**
+
+> nvecd は 1.0 到達前です。ワイヤプロトコルと設定キーはバージョン間で変わることがあります。セキュリティ上の問題は、公開の issue ではなく GitHub の非公開アドバイザリからお知らせください。
+
+![イベントとベクトルを別々に保持し、検索時に統合する](docs/images/overview-ja.svg)
 
 ## できること
 
+- **イベントからの共起** — 一緒に扱われたものでアイテムを順位づけます。最初のイベントから機能し、埋め込みモデルも学習の工程も要りません。[イベントと共起](docs/ja/events-and-co-occurrence.md)
+- **ベクトル検索** — 保存済みのアイテムやクエリベクトルに近いアイテムを探します。ベクトルは任意で、あとから足せます。[ベクトル検索](docs/ja/vector-search.md)
+- **統合検索** — 2 つの順位を 1 回の検索で混ぜます。配分は固定値にも、アイテムごとのデータ量に追随させることもできます。新しいアイテムは主にベクトルで、十分に観測されたアイテムは主に行動で順位づけられます。[統合検索](docs/ja/fusion.md)
+- **推薦と人気順** — `REC` はコンテキストの最近のイベントから推薦し、`TOP` は人気でアイテムを並べます。[レコメンド](docs/ja/use-cases/recommendations.md) · [リアルタイムフィード](docs/ja/use-cases/real-time-feed.md)
+- **減衰と削除** — イベントには時刻が伴い、古い結びつきは薄れていきます。`CTXDEL` はコンテキストを忘れてその寄与を取り消し、`ITEMDEL` はアイテムをすべてのストアから消します。[イベントと共起](docs/ja/events-and-co-occurrence.md)
+- **絞り込みと多様化** — 結果をアイテムのメタデータで絞り込み、メタデータの値ごとに件数の上限を設け、スコアの下限で切り落とします。[TCP プロトコル](docs/ja/protocol.md)
+- **永続化とレプリケーション** — スナップショットと先行書き込みログで再起動から復旧でき、レプリカは全体の複製から読み取りに応答します。[永続化](docs/ja/persistence.md) · [レプリケーション](docs/ja/replication.md)
+- **インターフェース** — TCP のテキストプロトコル、HTTP の JSON API、C++ と C のクライアントライブラリ、`nvecd-cli` があります。[TCP プロトコル](docs/ja/protocol.md) · [HTTP API](docs/ja/http-api.md) · [クライアントライブラリ](docs/ja/client-library.md)
+
+## インストール
+
+nvecd はソースからビルドします。C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。
+
 ```bash
-./build/bin/nvecd -c examples/config.yaml   # 127.0.0.1:11017 で待ち受け
+git clone https://github.com/libraz/nvecd.git
+cd nvecd
+make                 # build/bin/nvecd、build/bin/nvecd-cli、build/lib/libnvecdclient を生成
+sudo make install    # 任意: /usr/local 以下にインストール
+```
+
+システムパッケージ、インストール先、サービスとしての起動は[インストール](docs/ja/installation.md)で扱っています。
+
+## はじめに
+
+```bash
+# 設定例のスナップショット保存先は /var/lib/nvecd なので、書き込める場所に変える。
+sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nvecd.yaml
+./build/bin/nvecd -c /tmp/nvecd.yaml         # 127.0.0.1:11017 で待ち受け
 ```
 
 ```bash
@@ -46,49 +74,34 @@
 # 2) widget (score: 0.6139)
 ```
 
-共起スコアは、対になったアイテムのスコアの積をコンテキストごとに求め、合計した値です。`flange` が 9500 なのは、あるコンテキストで `widget` の 100 と並んで 95 で記録されたからです。`[0, 1]` に収まる類似度ではなく、素の合計値です。統合検索は両側をそれぞれ正規化してから混ぜます。3 つ目のクエリが 1 つ目の答えを並べ替えているのはそのためで、ベクトルを得た `gasket` が、ベクトルを持たない `flange` を追い抜いています。
+3 つ目のクエリが 1 つ目の答えを並べ替えているのは、`gasket` がベクトルを得て、`flange` にはベクトルがないからです。[はじめての操作](docs/ja/getting-started.md)ではもう少し長い操作を順にたどり、それぞれのスコアを説明しています。
 
-共起は最初のイベントから機能します。埋め込みモデルも学習の工程も要りません。ベクトルは任意で、あとから足せます。両方が揃っているときは `mode=fusion` が統合し、その配分を固定値ではなくアイテムごとのデータ量に追随させられます。新しいアイテムは主にベクトルで、十分に観測されたアイテムは主に行動で順位づけられます。
+## ソースからビルド
 
-イベントには時刻が伴い、減衰します。古い結びつきは放っておいても薄れます。結果はアイテムのメタデータで絞り込め、メタデータの値ごとに件数の上限を設けられ、スコアの下限で切り落とせます。`REC` はユーザーの最近のイベントから推薦し、`TOP` は人気でアイテムを並べ、`CTXGET` はコンテキストが保持する状態を読み、`CTXDEL` はコンテキストを忘れてその寄与を取り消し、`ITEMDEL` はアイテムをすべてのストアから完全に消します。
-
-## ユースケース
-
-| ユースケース | 内容 | ガイド |
-|---|---|---|
-| ベクトルなしのレコメンド | 操作の流れだけから共起で推薦する。 | [レコメンド](docs/ja/use-cases/recommendations.md) |
-| 商品レコメンド | 関与度で重みづけし、内容と行動を検索ごとに統合する。 | [EC サイト](docs/ja/use-cases/e-commerce.md) |
-| パーソナライズドフィード | 半減期の短い関与イベントを継続的に流し込む。 | [リアルタイムフィード](docs/ja/use-cases/real-time-feed.md) |
-| 意味検索 | 文書コーパスに対するクエリベクトル検索。 | [意味検索](docs/ja/use-cases/semantic-search.md) |
-
-## インストール
-
-C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。
-
-```sh
-git clone https://github.com/libraz/nvecd.git
-cd nvecd
-make          # configure・ビルドを行い、build/bin/nvecd、build/bin/nvecd-cli、build/lib/libnvecdclient を生成
-make test
+```bash
+make              # configure とビルドを行い、build/ に出力
+make test         # ビルドしてから CTest を実行
+make e2e-test     # ビルドしたサーバーに対する Python の end-to-end テスト
+make format       # clang-format を適用
 ```
 
-システムパッケージ、ビルドオプション、バイナリのインストール、サービスとしての起動は[インストール](docs/ja/installation.md)で扱っています。
+ビルドオプションは[インストール](docs/ja/installation.md)に、テストの階層は[開発](docs/ja/development.md)にまとめています。
 
 ## ドキュメント
 
-エンジンが土台にしている考え方は[はじめに](docs/ja/introduction.md)に、最初の一通りの操作は[使いはじめる](docs/ja/getting-started.md)にあります。
+ドキュメントは [`docs/ja`](docs/ja/introduction.md) にあります。英語版は `docs/en` です。
 
-エンジンが何をしているかは概念のページで説明しています。[イベントと共起](docs/ja/events-and-co-occurrence.md)、[ベクトル検索](docs/ja/vector-search.md)、[統合検索](docs/ja/fusion.md)、[キャッシュ](docs/ja/caching.md)、[永続化](docs/ja/persistence.md)です。リファレンスは [TCP プロトコル](docs/ja/protocol.md)、[HTTP API](docs/ja/http-api.md)、[クライアントライブラリ](docs/ja/client-library.md)、[設定](docs/ja/configuration.md)にあります。内部構造は[アーキテクチャ](docs/ja/architecture.md)、計測値は[ベンチマーク](docs/ja/benchmarks.md)にまとめています。
+- **学ぶ** — [はじめに](docs/ja/introduction.md) · [はじめての操作](docs/ja/getting-started.md) · [イベントと共起](docs/ja/events-and-co-occurrence.md) · [ベクトル検索](docs/ja/vector-search.md) · [統合検索](docs/ja/fusion.md)
+- **ガイド** — [レコメンド](docs/ja/use-cases/recommendations.md) · [EC サイト](docs/ja/use-cases/e-commerce.md) · [リアルタイムフィード](docs/ja/use-cases/real-time-feed.md) · [意味検索](docs/ja/use-cases/semantic-search.md) · [クエリキャッシュ](docs/ja/caching.md) · [永続化](docs/ja/persistence.md) · [レプリケーション](docs/ja/replication.md)
+- **リファレンス** — [TCP プロトコル](docs/ja/protocol.md) · [HTTP API](docs/ja/http-api.md) · [クライアントライブラリ](docs/ja/client-library.md) · [設定](docs/ja/configuration.md) · [アーキテクチャ](docs/ja/architecture.md) · [ベンチマーク](docs/ja/benchmarks.md)
 
-## できないこと
+## 含まないもの（Non-goals）
 
 - **埋め込みは作りません。** nvecd はベクトルを保存して検索するだけです。アイテムのエンコードは手元のモデルで行い、その結果を `VECSET` で送ってください。
 - **書き込めるノードは 1 台です。** データセットは 1 プロセスのメモリに載ります。[レプリカ](docs/ja/replication.md)は全体の複製から読み取りに応答できますが、書き込みを受けるのはプライマリだけです。シャーディングとノードをまたぐ検索はありません。
 - **メモリ常駐です。** スナップショットと先行書き込みログによって再起動から復旧できますが、ディスクから読みながら応答することはありません。メモリに載らない規模は対象外です。
 - **モデルのサービングは行いません。** 順位づけは 2 つのスコア列の重み付き統合であって、推論ではありません。
 
-このプロジェクトは 1.0 到達前です。ワイヤプロトコルと設定キーはバージョン間で変わることがあります。セキュリティ上の問題は、公開の issue ではなく GitHub の非公開アドバイザリからお知らせください。
-
 ## ライセンス
 
-[MIT](LICENSE) で公開しています。
+[MIT](LICENSE)
