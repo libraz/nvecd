@@ -71,7 +71,7 @@ std::string PeerIpv4(int fd) {
 }  // namespace
 
 NvecdServer::NvecdServer(config::Config config, ServerOptions options)
-    : config_(std::move(config)), options_(options) {}
+    : config_(std::move(config)), options_(std::move(options)) {}
 
 NvecdServer::~NvecdServer() {
   if (running_.load()) {
@@ -462,6 +462,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   handler_ctx_.cache_controller = cache_controller_.get();
   handler_ctx_.variable_manager = variable_manager_.get();
   handler_ctx_.dump_dir = config_.snapshot.dir;
+  handler_ctx_.config_dir = options_.config_dir;
   handler_ctx_.requirepass = config_.security.requirepass;
 
   // Create the storage directories (mode 0700) and prove they are writable.

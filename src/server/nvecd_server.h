@@ -39,6 +39,8 @@ namespace nvecd::server {
 struct ServerOptions {
   /// Start as a replica with no source, overwriting the replication state (`--standby`).
   bool standby = false;
+  /// Absolute directory of the configuration file; empty when started without one.
+  std::string config_dir;
 };
 
 /**
@@ -218,7 +220,8 @@ class NvecdServer {
       loading_,    // loading
       read_only_,  // read_only
       "",          // dump_dir - Will be initialized from config in InitializeComponents
-      ""           // requirepass - Will be initialized from config in InitializeComponents
+      "",          // requirepass - Will be initialized from config in InitializeComponents
+      ""           // config_dir - Will be initialized from options in InitializeComponents
   };
 
   // Server components (owned)

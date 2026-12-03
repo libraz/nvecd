@@ -405,3 +405,24 @@ TEST_F(MainLoggingTest, SecretsFromEnvironmentReachTheServer) {
   EXPECT_EQ(result.err.find(kSecret), std::string::npos) << result.err;
   EXPECT_EQ(log.find(kSecret), std::string::npos) << log;
 }
+
+TEST_F(MainLoggingTest, ConfigVerifyIsRootedAtTheConfigurationFilesDirectory) {
+  const fs::path conf_dir = root_ / "conf";
+  fs::create_directories(conf_dir);
+  const fs::path config_path = conf_dir / "a.yaml";
+  fs::rename(WriteConfig(root_ / "nvecd.log"), config_path);
+  constexpr const char* kCandidate = "api:\n  tcp:\n    port: 6820\n";
+  std::ofstream(conf_dir / "b.yaml") << kCandidate;
+  std::ofstream(root_ / "snapshots" / "b.yaml") << kCandidate;
+
+  std::string beside_config;
+  std::string in_snapshot_dir;
+  RunServer(config_path, {}, [&] {
+    beside_config = Exchange("CONFIG VERIFY " + (conf_dir / "b.yaml").string() + "\r\n");
+    in_snapshot_dir = Exchange("CONFIG VERIFY " + (root_ / "snapshots" / "b.yaml").string() + "\r\n");
+  });
+
+  EXPECT_EQ(beside_config.rfind("+OK\r\n", 0), 0U) << beside_config;
+  EXPECT_EQ(in_snapshot_dir.rfind("ERROR ", 0), 0U) << in_snapshot_dir;
+  EXPECT_NE(in_snapshot_dir.find("Configuration file is not accessible"), std::string::npos) << in_snapshot_dir;
+}

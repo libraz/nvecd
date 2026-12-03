@@ -8,10 +8,12 @@
 #include <spdlog/spdlog.h>
 
 #include <csignal>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -213,6 +215,14 @@ int main(int argc, char* argv[]) {
     }
     spdlog::info("Configuration loaded successfully");
     nvecd::config::LogEnvironmentSecrets(secrets_used);
+    // CONFIG VERIFY is rooted here; the handler canonicalises it.
+    std::error_code cwd_error;
+    const auto config_file = std::filesystem::absolute(config_path, cwd_error);
+    if (cwd_error) {
+      spdlog::error("Failed to resolve the configuration file's directory: {}", cwd_error.message());
+      return 1;
+    }
+    server_options.config_dir = config_file.parent_path().string();
 
     // Config test mode: validate and exit
     if (config_test_mode) {
