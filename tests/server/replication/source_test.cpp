@@ -949,7 +949,8 @@ TEST_F(ReplicationSourceTest, FullSyncSendsTheBaseSnapshotThenRecords) {
   AppendRecords(6);
   const size_t snapshot_bytes = 2 * kStreamChunkBytes + 12345;
   const std::string base = WriteBase("base.nvec", snapshot_bytes, 3);
-  StartSource(/*timeout_ms=*/2000);
+  // The replica only reads after its HELLO, so the peer-silence timeout must outlast the whole transfer.
+  StartSource(/*timeout_ms=*/10000);
 
   FakeReplica replica = Connect();
   ASSERT_TRUE(replica.Send(EncodeFrame(EmptyHello())));
