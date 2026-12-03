@@ -919,6 +919,40 @@ TEST(NvecdClientSimProtocolTest, RejectsMalformedCountsRowsAndNonFiniteScores) {
   }
 }
 
+TEST(NvecdClientSimProtocolTest, AServerClosingMidFrameIsReportedAsAnIncompleteResponse) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 2\r\nitem 0.9\r\n"}, true);
+  ASSERT_GT(server.Port(), 0);
+
+  ClientConfig config = CannedConfig(server);
+  config.timeout_ms = 1000;
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  auto result = client.Simv({1.0F}, 1);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), ErrorCode::kProtocolError);
+  EXPECT_EQ(result.error().message(), "Server closed during an incomplete response");
+  client.Disconnect();
+}
+
+TEST(NvecdClientSimProtocolTest, AReplyPastTheBufferLimitIsRefusedWithTheLimitInMiB) {
+  nvecd::testing::FloodingPeer peer(transport::kMaxBufferedResponseBytes);
+  ASSERT_GT(peer.Port(), 0);
+
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = peer.Port();
+  config.timeout_ms = 5000;
+  NvecdClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  auto result = client.Simv({1.0F}, 1);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), ErrorCode::kProtocolError);
+  EXPECT_EQ(result.error().message(), "Response exceeds 64 MiB limit");
+  client.Disconnect();
+}
+
 TEST(NvecdClientSimProtocolTest, SharedParserRejectsExtraResultRowsAndMalformedDebugBlocks) {
   for (const std::string_view response : {
            "OK RESULTS 0\r\nextra 0.9",

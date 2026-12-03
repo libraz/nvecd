@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "canned_response_server.h"
+#include "client/protocol_transport.h"
 #include "config/config.h"
 #include "server/command_table.h"
 #include "server/nvecd_server.h"
@@ -512,6 +513,25 @@ TEST(NvecdCliTest, ASilentServerIsReportedAsATimeoutNotAsAGenericReceiveFailure)
   EXPECT_EQ(run.exit_code, 3) << run.output;
   EXPECT_NE(run.err.find("(error) SERVER_TIMEOUT"), std::string::npos) << run.output;
   peer.join();
+}
+
+TEST(NvecdCliTest, AServerClosingMidFrameIsReportedAsAnIncompleteFrame) {
+  nvecd::testing::CannedResponseServer server({"OK RESULTS 2\r\nitem 0.9\r\n"}, true);
+  ASSERT_GT(server.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port()), "SIM", "item", "2"});
+  EXPECT_EQ(run.exit_code, 3) << run.output;
+  EXPECT_NE(run.err.find("(error) Protocol response ended before its frame was complete"), std::string::npos)
+      << run.output;
+}
+
+TEST(NvecdCliTest, AReplyPastTheBufferLimitIsRefusedWithTheLimitInMiB) {
+  nvecd::testing::FloodingPeer peer(nvecd::client::transport::kMaxBufferedResponseBytes);
+  ASSERT_GT(peer.Port(), 0);
+
+  const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(peer.Port()), "INFO"});
+  EXPECT_EQ(run.exit_code, 3) << run.output;
+  EXPECT_NE(run.err.find("(error) Protocol response exceeds 64 MiB limit"), std::string::npos) << run.output;
 }
 
 TEST(NvecdCliTest, HostOptionAcceptsAHostnameAndNamesAResolutionFailure) {

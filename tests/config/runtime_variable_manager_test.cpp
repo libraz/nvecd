@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -715,6 +716,250 @@ TEST(RuntimeVariableManagerTest, GetAllVariables_EveryDeclaredVariableResolves) 
     ASSERT_TRUE(value) << "declared variable has no resolver: " << name << " (" << value.error().message() << ")";
     EXPECT_EQ(*value, info.value) << "CONFIG GET and SHOW VARIABLES disagree for " << name;
   }
+}
+
+namespace {
+
+/// Every field behind a declared variable, set away from its default.
+Config MakeGoldenConfig() {
+  Config config;
+  config.logging.level = "warn";
+  config.logging.json = false;
+  config.logging.file = "/var/log/nvecd/golden.log";
+  config.cache.enabled = false;
+  config.cache.max_memory_bytes = 48 * 1024 * 1024;
+  config.cache.min_query_cost_ms = 10.0;
+  config.cache.ttl_sec = 900;
+  config.cache.compression_enabled = false;
+  config.cache.eviction_batch_size = 17;
+  config.api.tcp.enabled = false;
+  config.api.tcp.bind = "10.0.0.1";
+  config.api.tcp.port = 21017;
+  config.api.http.enabled = true;
+  config.api.http.bind = "10.0.0.2";
+  config.api.http.port = 18080;
+  config.api.http.cors_enabled = true;
+  config.api.http.cors_allow_origin = "https://example.test";
+  config.api.http.timeout_sec = 45;
+  config.api.unix_socket.path = "/run/nvecd/golden.sock";
+  config.api.rate_limiting.enabled = true;
+  config.api.rate_limiting.capacity = 250;
+  config.api.rate_limiting.refill_rate = 7;
+  config.api.rate_limiting.max_clients = 4321;
+  config.events.context_buffer_size = 64;
+  config.events.max_contexts = 5000;
+  config.events.retract_on_evict = true;
+  config.events.max_neighbors_per_item = 300;
+  config.events.min_support = 0.25;
+  config.events.decay_interval_sec = 7200;
+  config.events.decay_factor = 0.99;
+  config.events.dedup_window_sec = 30;
+  config.events.dedup_cache_size = 2048;
+  config.events.temporal_cooccurrence = true;
+  config.events.temporal_half_life_sec = 86400.0;
+  config.events.seed_recency_floor = 1e-6;
+  config.events.negative_signals = true;
+  config.events.negative_weight = 0.35;
+  config.vectors.index_presize_dimension = 384;
+  config.vectors.distance_metric = "l2";
+  config.similarity.default_top_k = 15;
+  config.similarity.max_top_k = 500;
+  config.similarity.fusion_vector_weight = 0.6;
+  config.similarity.fusion_event_weight = 0.4;
+  config.similarity.sample_size = 1000;
+  config.similarity.adaptive_fusion = true;
+  config.similarity.adaptive_min_vector_weight = 0.125;
+  config.similarity.adaptive_max_vector_weight = 0.75;
+  config.similarity.adaptive_maturity_threshold = 40;
+  config.similarity.index_type = "hnsw";
+  config.similarity.ivf_nlist = 512;
+  config.similarity.ivf_nprobe = 12;
+  config.similarity.ivf_train_threshold = 20000;
+  config.similarity.ivf_seal_threshold = 200000;
+  config.similarity.hnsw_m = 24;
+  config.similarity.hnsw_ef_construction = 320;
+  config.similarity.hnsw_ef_search = 72;
+  config.similarity.hnsw_max_elements = 500000;
+  config.snapshot.dir = "/srv/nvecd/snapshots";
+  config.snapshot.default_filename = "golden.dmp";
+  config.snapshot.interval_sec = 600;
+  config.snapshot.retain = 5;
+  config.snapshot.mode = "lock";
+  config.perf.thread_pool_size = 6;
+  config.perf.max_connections = 2000;
+  config.perf.max_connections_per_ip = 25;
+  config.perf.connection_timeout_sec = 120;
+  config.perf.recv_buffer_bytes = 262144;
+  config.perf.send_buffer_bytes = 131072;
+  config.perf.max_query_bytes = 65536;
+  config.perf.shutdown_timeout_ms = 4500;
+  config.perf.reactor_max_total_buffered_bytes = 134217728;
+  config.network.allow_cidrs = {"10.0.0.0/8", "192.168.0.0/16"};
+  config.network.monitoring_allow_cidrs = {"127.0.0.1/32"};
+  config.security.requirepass = "golden-secret";
+  config.wal.enabled = true;
+  config.wal.dir = "/srv/nvecd/wal";
+  config.wal.max_file_size_bytes = 268435456;
+  config.wal.sync_on_write = true;
+  config.wal.sync_interval_ms = 250;
+  config.wal.include_vectors = false;
+  config.replication.listen.enabled = true;
+  config.replication.listen.bind = "10.0.0.3";
+  config.replication.listen.port = 12017;
+  config.replication.password = "replica-secret";
+  config.replication.timeout_ms = 9000;
+  config.replication.wal_retain_mb = 128;
+  config.replication.max_lag_mb = 256;
+  config.replication.initial_role = "replica";
+  config.memory.limit_mb = 1536;
+  return config;
+}
+
+/// The exact text SHOW VARIABLES and CONFIG GET give for MakeGoldenConfig().
+const std::map<std::string, std::string>& GoldenVariables() {
+  static const std::map<std::string, std::string> kGolden = {
+      {"api.http.bind", "10.0.0.2"},
+      {"api.http.cors_allow_origin", "https://example.test"},
+      {"api.http.cors_enabled", "true"},
+      {"api.http.enabled", "true"},
+      {"api.http.port", "18080"},
+      {"api.http.timeout_sec", "45"},
+      {"api.rate_limiting.capacity", "250"},
+      {"api.rate_limiting.enabled", "true"},
+      {"api.rate_limiting.max_clients", "4321"},
+      {"api.rate_limiting.refill_rate", "7"},
+      {"api.tcp.bind", "10.0.0.1"},
+      {"api.tcp.enabled", "false"},
+      {"api.tcp.port", "21017"},
+      {"api.unix_socket.path", "/run/nvecd/golden.sock"},
+      {"cache.compression_enabled", "false"},
+      {"cache.enabled", "false"},
+      {"cache.eviction_batch_size", "17"},
+      {"cache.max_memory_mb", "48"},
+      {"cache.min_query_cost_ms", "10"},
+      {"cache.ttl_sec", "900"},
+      {"events.context_buffer_size", "64"},
+      {"events.decay_factor", "0.99"},
+      {"events.decay_interval_sec", "7200"},
+      {"events.dedup_cache_size", "2048"},
+      {"events.dedup_window_sec", "30"},
+      {"events.max_contexts", "5000"},
+      {"events.max_neighbors_per_item", "300"},
+      {"events.min_support", "0.25"},
+      {"events.negative_signals", "true"},
+      {"events.negative_weight", "0.35"},
+      {"events.retract_on_evict", "true"},
+      {"events.seed_recency_floor", "1e-06"},
+      {"events.temporal_cooccurrence", "true"},
+      {"events.temporal_half_life_sec", "86400"},
+      {"logging.file", "/var/log/nvecd/golden.log"},
+      {"logging.json", "false"},
+      {"logging.level", "warn"},
+      {"memory.limit_mb", "1536"},
+      {"network.allow_cidrs", "10.0.0.0/8,192.168.0.0/16"},
+      {"network.monitoring_allow_cidrs", "127.0.0.1/32"},
+      {"performance.connection_timeout_sec", "120"},
+      {"performance.max_connections", "2000"},
+      {"performance.max_connections_per_ip", "25"},
+      {"performance.max_query_bytes", "65536"},
+      {"performance.reactor_max_total_buffered_bytes", "134217728"},
+      {"performance.recv_buffer_bytes", "262144"},
+      {"performance.send_buffer_bytes", "131072"},
+      {"performance.shutdown_timeout_ms", "4500"},
+      {"performance.thread_pool_size", "6"},
+      {"replication.initial_role", "replica"},
+      {"replication.listen.bind", "10.0.0.3"},
+      {"replication.listen.enabled", "true"},
+      {"replication.listen.port", "12017"},
+      {"replication.max_lag_mb", "256"},
+      {"replication.password", "***"},
+      {"replication.timeout_ms", "9000"},
+      {"replication.wal_retain_mb", "128"},
+      {"security.requirepass", "***"},
+      {"similarity.adaptive_fusion", "true"},
+      {"similarity.adaptive_maturity_threshold", "40"},
+      {"similarity.adaptive_max_vector_weight", "0.75"},
+      {"similarity.adaptive_min_vector_weight", "0.125"},
+      {"similarity.default_top_k", "15"},
+      {"similarity.fusion_event_weight", "0.4"},
+      {"similarity.fusion_vector_weight", "0.6"},
+      {"similarity.hnsw_ef_construction", "320"},
+      {"similarity.hnsw_ef_search", "72"},
+      {"similarity.hnsw_m", "24"},
+      {"similarity.hnsw_max_elements", "500000"},
+      {"similarity.index_type", "hnsw"},
+      {"similarity.ivf_nlist", "512"},
+      {"similarity.ivf_nprobe", "12"},
+      {"similarity.ivf_seal_threshold", "200000"},
+      {"similarity.ivf_train_threshold", "20000"},
+      {"similarity.max_top_k", "500"},
+      {"similarity.sample_size", "1000"},
+      {"snapshot.default_filename", "golden.dmp"},
+      {"snapshot.dir", "/srv/nvecd/snapshots"},
+      {"snapshot.interval_sec", "600"},
+      {"snapshot.mode", "lock"},
+      {"snapshot.retain", "5"},
+      {"vectors.distance_metric", "l2"},
+      {"vectors.index_presize_dimension", "384"},
+      {"wal.dir", "/srv/nvecd/wal"},
+      {"wal.enabled", "true"},
+      {"wal.include_vectors", "false"},
+      {"wal.max_file_size_bytes", "268435456"},
+      {"wal.sync_interval_ms", "250"},
+      {"wal.sync_on_write", "true"},
+  };
+  return kGolden;
+}
+
+void ExpectVariablesEqual(const RuntimeVariableManager& manager, const std::map<std::string, std::string>& expected) {
+  const auto all_vars = manager.GetAllVariables();
+  std::map<std::string, std::string> shown;
+  for (const auto& [name, info] : all_vars) {
+    shown.emplace(name, info.value);
+  }
+  EXPECT_EQ(shown, expected);
+  for (const auto& [name, value] : expected) {
+    auto got = manager.GetVariable(name);
+    ASSERT_TRUE(got) << name << ": " << got.error().message();
+    EXPECT_EQ(*got, value) << name;
+  }
+}
+
+}  // namespace
+
+TEST(RuntimeVariableManagerTest, GetAllVariables_GoldenTextForEveryVariable) {
+  auto manager = *RuntimeVariableManager::Create(MakeGoldenConfig());
+  ExpectVariablesEqual(*manager, GoldenVariables());
+}
+
+TEST(RuntimeVariableManagerTest, GetAllVariables_GoldenTextForEmptyStringsSecretsAndLists) {
+  Config config = MakeGoldenConfig();
+  config.logging.file.clear();
+  config.api.http.cors_allow_origin.clear();
+  config.api.unix_socket.path.clear();
+  config.network.allow_cidrs.clear();
+  config.network.monitoring_allow_cidrs.clear();
+  config.security.requirepass.clear();
+  config.replication.password.clear();
+  auto manager = *RuntimeVariableManager::Create(config);
+
+  auto expected = GoldenVariables();
+  for (const char* name : {"logging.file", "api.http.cors_allow_origin", "api.unix_socket.path", "network.allow_cidrs",
+                           "network.monitoring_allow_cidrs", "security.requirepass", "replication.password"}) {
+    expected.at(name) = "";
+  }
+  ExpectVariablesEqual(*manager, expected);
+}
+
+TEST(RuntimeVariableManagerTest, GetAllVariables_GoldenTextFollowsARuntimeSet) {
+  auto manager = *RuntimeVariableManager::Create(MakeGoldenConfig());
+  ASSERT_TRUE(manager->SetVariable("logging.level", "debug"));
+  ASSERT_TRUE(manager->SetVariable("logging.json", "true"));
+
+  auto expected = GoldenVariables();
+  expected.at("logging.level") = "debug";
+  expected.at("logging.json") = "true";
+  ExpectVariablesEqual(*manager, expected);
 }
 
 TEST(RuntimeVariableManagerTest, GetAllVariables_MutabilityFlagCorrect) {

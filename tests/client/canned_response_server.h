@@ -228,4 +228,82 @@ class CannedResponseServer {
   std::thread worker_;
 };
 
+/**
+ * @brief Loopback peer that answers one request with "OK " and @c filler_bytes bytes and no line end
+ *
+ * A client that stops reading and closes mid-send makes the remaining sends
+ * fail; they are ignored rather than raising SIGPIPE in the test process.
+ */
+class FloodingPeer {
+ public:
+  explicit FloodingPeer(size_t filler_bytes) {
+    listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    // A forked client must not inherit the listener.
+    ::fcntl(listener_, F_SETFD, FD_CLOEXEC);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t address_length = sizeof(address);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Required for socket API
+    if (listener_ < 0 || ::bind(listener_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::listen(listener_, 1) != 0 ||
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) - Required for socket API
+        ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &address_length) != 0) {
+      return;
+    }
+    port_ = ntohs(address.sin_port);
+    worker_ = std::thread([this, filler_bytes]() {
+      const int connection = ::accept(listener_, nullptr, nullptr);
+      ::close(listener_);
+      if (connection < 0) {
+        return;
+      }
+#ifdef SO_NOSIGPIPE
+      const int enabled = 1;
+      (void)::setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+      int flags = 0;
+#ifdef MSG_NOSIGNAL
+      flags |= MSG_NOSIGNAL;
+#endif
+      char request[256] = {};
+      (void)::recv(connection, request, sizeof(request), 0);
+      const std::string payload = "OK " + std::string(filler_bytes, 'x');
+      size_t offset = 0;
+      while (offset < payload.size()) {
+        const ssize_t sent = ::send(connection, payload.data() + offset, payload.size() - offset, flags);
+        if (sent < 0 && errno == EINTR) {
+          continue;
+        }
+        if (sent <= 0) {
+          break;
+        }
+        offset += static_cast<size_t>(sent);
+      }
+      (void)::recv(connection, request, sizeof(request), 0);  // Wait for the client to close
+      ::close(connection);
+    });
+  }
+
+  ~FloodingPeer() {
+    if (worker_.joinable()) {
+      worker_.join();
+    } else if (listener_ >= 0) {
+      ::close(listener_);
+    }
+  }
+
+  FloodingPeer(const FloodingPeer&) = delete;
+  FloodingPeer& operator=(const FloodingPeer&) = delete;
+  FloodingPeer(FloodingPeer&&) = delete;
+  FloodingPeer& operator=(FloodingPeer&&) = delete;
+
+  [[nodiscard]] uint16_t Port() const { return port_; }
+
+ private:
+  int listener_ = -1;
+  uint16_t port_ = 0;
+  std::thread worker_;
+};
+
 }  // namespace nvecd::testing
