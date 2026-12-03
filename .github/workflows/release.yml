@@ -1,0 +1,237 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+jobs:
+  build-rpm:
+    name: RPM (el${{ matrix.el }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        el: ['9', '10']
+        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+            platform: linux/arm64
+    env:
+      IMAGE: nvecd-rpmbuild:el${{ matrix.el }}-${{ matrix.arch }}
+      SCOPE: rpmbuild-el${{ matrix.el }}-${{ matrix.arch }}
+      PLATFORM: ${{ matrix.platform }}
+      EL: ${{ matrix.el }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Version from tag
+        run: echo "NVECD_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Builder image
+        run: |
+          docker buildx build \
+            --platform "$PLATFORM" \
+            --build-arg EL_VERSION="$EL" \
+            --load \
+            --cache-from "type=gha,scope=${SCOPE}" \
+            --cache-to "type=gha,mode=max,scope=${SCOPE}" \
+            -f support/rpm/Dockerfile.rpmbuild \
+            -t "$IMAGE" \
+            .
+
+      - name: Source tarball
+        run: |
+          mkdir -p dist/sources dist/rpm
+          git archive --format=tar.gz --prefix="nvecd-${NVECD_VERSION}/" HEAD \
+            > "dist/sources/nvecd-${NVECD_VERSION}.tar.gz"
+
+      - name: Build
+        run: |
+          docker run --rm \
+            --platform "$PLATFORM" \
+            -e NVECD_VERSION="$NVECD_VERSION" \
+            -e BUILD_JOBS="$(nproc)" \
+            -v "${GITHUB_WORKSPACE}/dist/sources:/rpmsources:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/workspace/dist" \
+            "$IMAGE"
+
+      - name: Verify
+        run: support/testing/test-pkg-verify.sh --type rpm --distro "el${EL}" --arch "$ARCH"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpm-el${{ matrix.el }}-${{ matrix.arch }}
+          path: dist/rpm/*.rpm
+          if-no-files-found: error
+
+  build-deb:
+    name: DEB (${{ matrix.codename }}, ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        codename: [jammy, noble]
+        arch: [amd64, arm64]
+        include:
+          - codename: jammy
+            ubuntu_version: '22.04'
+          - codename: noble
+            ubuntu_version: '24.04'
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+            platform: linux/arm64
+    env:
+      IMAGE: nvecd-debbuild:${{ matrix.codename }}-${{ matrix.arch }}
+      SCOPE: debbuild-${{ matrix.codename }}-${{ matrix.arch }}
+      PLATFORM: ${{ matrix.platform }}
+      UBUNTU_VERSION: ${{ matrix.ubuntu_version }}
+      CODENAME: ${{ matrix.codename }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Version from tag
+        run: echo "NVECD_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Builder image
+        run: |
+          docker buildx build \
+            --platform "$PLATFORM" \
+            --build-arg UBUNTU_VERSION="$UBUNTU_VERSION" \
+            --load \
+            --cache-from "type=gha,scope=${SCOPE}" \
+            --cache-to "type=gha,mode=max,scope=${SCOPE}" \
+            -f support/deb/Dockerfile.debbuild \
+            -t "$IMAGE" \
+            .
+
+      - name: Source tarball
+        run: |
+          mkdir -p dist/sources dist/deb
+          git archive --format=tar.gz --prefix="nvecd-${NVECD_VERSION}/" HEAD \
+            > "dist/sources/nvecd-${NVECD_VERSION}.tar.gz"
+
+      - name: Build
+        run: |
+          docker run --rm \
+            --platform "$PLATFORM" \
+            -e NVECD_VERSION="$NVECD_VERSION" \
+            -e BUILD_JOBS="$(nproc)" \
+            -v "${GITHUB_WORKSPACE}/dist/sources:/sources:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/workspace/dist" \
+            "$IMAGE"
+
+      - name: Verify
+        run: support/testing/test-pkg-verify.sh --type deb --distro "$CODENAME" --arch "$ARCH"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.codename }}-${{ matrix.arch }}
+          path: dist/deb/*.deb
+          if-no-files-found: error
+
+  publish:
+    name: Publish release assets
+    needs: [build-rpm, build-deb]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Check the package set
+        working-directory: packages
+        run: |
+          ls -l
+          rpms=$(find . -maxdepth 1 -name '*.rpm' | wc -l)
+          debs=$(find . -maxdepth 1 -name '*.deb' | wc -l)
+          if [ "$rpms" -ne 4 ] || [ "$debs" -ne 4 ]; then
+            echo "Expected 4 RPMs and 4 DEBs, found ${rpms} and ${debs}" >&2
+            exit 1
+          fi
+
+      - name: Checksums
+        working-directory: packages
+        run: sha256sum ./*.rpm ./*.deb > SHA256SUMS && cat SHA256SUMS
+
+      - name: Notes for a new release
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          cat > notes.md <<EOF
+          ## Install
+
+          Download the package for your distribution and architecture from the assets below and check it against \`SHA256SUMS\`:
+
+          \`\`\`bash
+          sha256sum --ignore-missing -c SHA256SUMS
+          \`\`\`
+
+          ### RHEL, AlmaLinux and Rocky Linux 9 and 10
+
+          \`\`\`bash
+          sudo dnf install -y ./nvecd-${VERSION}-1.el\$(rpm -E %rhel).\$(uname -m).rpm
+          \`\`\`
+
+          ### Ubuntu 22.04 and 24.04
+
+          \`\`\`bash
+          sudo apt-get install -y ./nvecd_${VERSION}-1~\$(. /etc/os-release && echo "\$VERSION_CODENAME")_\$(dpkg --print-architecture).deb
+          \`\`\`
+
+          The package installs a systemd unit but neither enables nor starts it:
+
+          \`\`\`bash
+          sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
+          sudo systemctl enable --now nvecd
+          \`\`\`
+
+          ### Container image (linux/amd64, linux/arm64)
+
+          \`\`\`bash
+          docker pull ghcr.io/${GITHUB_REPOSITORY}:${VERSION}
+          \`\`\`
+
+          See [Installation](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/en/installation.md) for configuration, the image's defaults and building from source.
+          EOF
+          cat notes.md
+
+      # An existing release keeps its notes; only the assets are replaced.
+      - name: Create the release or add the assets
+        run: |
+          assets=(packages/*.rpm packages/*.deb packages/SHA256SUMS)
+          upload() {
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          }
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            upload
+          elif ! out=$(gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes-file notes.md --repo "$GITHUB_REPOSITORY" 2>&1); then
+            echo "$out"
+            if grep -q 'already exists' <<<"$out"; then
+              upload
+            else
+              exit 1
+            fi
+          fi

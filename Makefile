@@ -2,7 +2,7 @@
 # Convenience wrapper for CMake build system
 # Reference: ../mygram-db/Makefile
 
-.PHONY: help build test test-full test-sequential test-verbose clean rebuild install uninstall format format-check lint lint-diff lint-diff-main configure run e2e-test e2e-test-smoke e2e-test-commands
+.PHONY: help build test test-full test-sequential test-verbose clean rebuild install uninstall format format-check lint lint-diff lint-diff-main configure run e2e-test e2e-test-smoke e2e-test-commands pkg-rpm-el9 pkg-rpm-el10 pkg-rpm-all pkg-deb-jammy pkg-deb-noble pkg-deb-all pkg-all pkg-verify-rpm-el9 pkg-verify-rpm-el10 pkg-verify-deb-jammy pkg-verify-deb-noble pkg-verify-all docker-build
 
 # Build directory
 BUILD_DIR := build
@@ -53,6 +53,21 @@ help:
 	@echo "  make configure      - Configure CMake (for changing options)"
 	@echo "  make run            - Build and run nvecd"
 	@echo "  make help           - Show this help message"
+	@echo ""
+	@echo "Packages and image (Docker; version from NVECD_VERSION, jobs from BUILD_JOBS):"
+	@echo "  make pkg-rpm-el9          - Build the RPM for EL9 (current arch) into dist/rpm/"
+	@echo "  make pkg-rpm-el10         - Build the RPM for EL10 (current arch) into dist/rpm/"
+	@echo "  make pkg-rpm-all          - Build the RPMs for EL9 and EL10"
+	@echo "  make pkg-deb-jammy        - Build the DEB for Ubuntu 22.04 (current arch) into dist/deb/"
+	@echo "  make pkg-deb-noble        - Build the DEB for Ubuntu 24.04 (current arch) into dist/deb/"
+	@echo "  make pkg-deb-all          - Build the DEBs for 22.04 and 24.04"
+	@echo "  make pkg-all              - Build every RPM and DEB"
+	@echo "  make pkg-verify-rpm-el9   - Install and check the EL9 RPM in a clean container"
+	@echo "  make pkg-verify-rpm-el10  - Install and check the EL10 RPM in a clean container"
+	@echo "  make pkg-verify-deb-jammy - Install and check the 22.04 DEB in a clean container"
+	@echo "  make pkg-verify-deb-noble - Install and check the 24.04 DEB in a clean container"
+	@echo "  make pkg-verify-all       - Check every package"
+	@echo "  make docker-build         - Build the container image nvecd:latest"
 	@echo ""
 	@echo "Test options (override with environment variables):"
 	@echo "  TEST_JOBS=N        - Number of parallel test jobs (default: 4, use 1 for sequential)"
@@ -187,3 +202,43 @@ e2e-test-commands: build
 	@echo "Running E2E command tests..."
 	cd e2e && python -m pytest tests/commands/ -v
 	@echo "Command tests complete!"
+
+# Packages (RPM and DEB) and the container image, built in Docker.
+# Packages are written to dist/rpm/ and dist/deb/.
+PKG_VERSION ?= $(or $(NVECD_VERSION),$(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//'),0.0.0)
+PKG_BUILD_JOBS ?= $(or $(BUILD_JOBS),4)
+
+pkg-rpm-el9:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/rpm/test-rpm-build.sh --el-version 9
+
+pkg-rpm-el10:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/rpm/test-rpm-build.sh --el-version 10
+
+pkg-rpm-all: pkg-rpm-el9 pkg-rpm-el10
+
+pkg-deb-jammy:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/deb/test-deb-build.sh --ubuntu-version 22.04
+
+pkg-deb-noble:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/deb/test-deb-build.sh --ubuntu-version 24.04
+
+pkg-deb-all: pkg-deb-jammy pkg-deb-noble
+
+pkg-all: pkg-rpm-all pkg-deb-all
+
+pkg-verify-rpm-el9:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/testing/test-pkg-verify.sh --type rpm --distro el9
+
+pkg-verify-rpm-el10:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/testing/test-pkg-verify.sh --type rpm --distro el10
+
+pkg-verify-deb-jammy:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/testing/test-pkg-verify.sh --type deb --distro jammy
+
+pkg-verify-deb-noble:
+	@NVECD_VERSION=$(PKG_VERSION) BUILD_JOBS=$(PKG_BUILD_JOBS) bash support/testing/test-pkg-verify.sh --type deb --distro noble
+
+pkg-verify-all: pkg-verify-rpm-el9 pkg-verify-rpm-el10 pkg-verify-deb-jammy pkg-verify-deb-noble
+
+docker-build:
+	docker build --build-arg NVECD_VERSION=$(PKG_VERSION) --build-arg BUILD_JOBS=$(PKG_BUILD_JOBS) -t nvecd:latest .

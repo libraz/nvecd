@@ -45,7 +45,7 @@ core
 core.*
 
 # Test outputs
-Testing/
+/Testing/
 *.gcov
 *.gcda
 *.gcno
