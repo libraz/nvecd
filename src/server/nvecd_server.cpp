@@ -22,7 +22,6 @@
 
 #include "cache/similarity_cache.h"
 #include "server/connection_budget.h"
-#include "server/error_reply.h"
 #include "server/handlers/dump_handler.h"
 #include "server/http_server.h"
 #include "server/refusals.h"
@@ -48,8 +47,8 @@ constexpr size_t kReplicationConnectionBudget = 16;
 /// Listener settings every listener shares.
 ServerConfig BaseServerConfig(const config::Config& config) {
   ServerConfig server_config;
-  server_config.recv_buffer_size = config.perf.recv_buffer_bytes;
-  server_config.send_buffer_size = config.perf.send_buffer_bytes;
+  server_config.recv_buffer_bytes = config.perf.recv_buffer_bytes;
+  server_config.send_buffer_bytes = config.perf.send_buffer_bytes;
   return server_config;
 }
 
@@ -134,7 +133,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
   auto register_connection = [this](int client_fd) {
     IOConfig io_config;
-    io_config.max_query_length = static_cast<size_t>(config_.perf.max_query_bytes);
+    io_config.max_query_bytes = static_cast<size_t>(config_.perf.max_query_bytes);
     io_config.max_accumulated_bytes = static_cast<size_t>(config_.perf.max_query_bytes) * 2;
     // Increment before Register: the event loop may close a peer immediately
     // after registration and invoke the close callback on another thread.
@@ -223,7 +222,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     http_config.port = config_.api.http.port;
     http_config.read_timeout_sec = config_.api.http.timeout_sec;
     http_config.write_timeout_sec = config_.api.http.timeout_sec;
-    http_config.enable_cors = config_.api.http.cors_enabled;
+    http_config.cors_enabled = config_.api.http.cors_enabled;
     http_config.cors_allow_origin = config_.api.http.cors_allow_origin;
     http_config.allow_cidrs = config_.network.allow_cidrs;
     http_config.monitoring_allow_cidrs = config_.network.monitoring_allow_cidrs;
@@ -238,8 +237,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       http_config.max_payload_bytes = static_cast<size_t>(config_.perf.max_query_bytes);
     }
 
-    http_server_ =
-        std::make_unique<HttpServer>(http_config, &handler_ctx_, &config_, &loading_, &stats_, rate_limiter_.get());
+    http_server_ = std::make_unique<HttpServer>(http_config, &handler_ctx_, rate_limiter_.get());
 
     auto http_start_result = http_server_->Start();
     if (!http_start_result) {
@@ -843,10 +841,6 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
    private:
     std::atomic<size_t>& count_;
   } in_flight(in_flight_requests_);
-
-  if (!dispatcher_) {
-    return FormatErrorReply(utils::ErrorClass::kInternal, "Server not initialized");
-  }
 
   // Rate limit check
   if (rate_limiter_ && IsIpPeer(conn_ctx.client_ip)) {

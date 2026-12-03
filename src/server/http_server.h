@@ -15,7 +15,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -30,7 +29,6 @@
 #include "config/config.h"
 #include "server/command_parser.h"
 #include "server/command_types.h"
-#include "server/handlers/replication_handler.h"
 #include "server/rate_limiter.h"
 #include "server/server_types.h"
 #include "utils/error.h"
@@ -51,7 +49,7 @@ struct HttpServerConfig {
   int port = 8081;
   int read_timeout_sec = 5;
   int write_timeout_sec = 5;
-  bool enable_cors = false;
+  bool cors_enabled = false;
   std::string cors_allow_origin;
   std::vector<std::string> allow_cidrs;
   std::vector<std::string> monitoring_allow_cidrs;  ///< Admitted to the monitoring routes only
@@ -78,14 +76,12 @@ class HttpServer {
   /**
    * @brief Construct HTTP server
    * @param config Server configuration
-   * @param handler_context Shared context with event/vector stores
-   * @param full_config Full application configuration
-   * @param loading Reference to loading flag (shared with TcpServer)
-   * @param tcp_stats Optional pointer to TCP server's ServerStats (for /info)
+   * @param handler_context Shared context with the stores, configuration, loading flag and statistics; null for
+   *        a server that answers only the health probes
+   * @param rate_limiter Limiter shared with the TCP listener; when null and the configuration enables rate
+   *        limiting, the server builds its own
    */
-  HttpServer(HttpServerConfig config, HandlerContext* handler_context, const config::Config* full_config = nullptr,
-             std::atomic<bool>* loading = nullptr, ServerStats* tcp_stats = nullptr,
-             RateLimiter* rate_limiter = nullptr);
+  HttpServer(HttpServerConfig config, HandlerContext* handler_context, RateLimiter* rate_limiter = nullptr);
 
   ~HttpServer();
 
@@ -131,19 +127,15 @@ class HttpServer {
   /// Port reported by the listening socket; equals config_.port while unbound.
   std::atomic<int> bound_port_;
 
-  /// Statistics of a standalone server; unused when wired to a HandlerContext or TCP stats.
+  /// Statistics of a standalone server; unused when wired to a HandlerContext.
   ServerStats stats_;
 
   std::unique_ptr<httplib::Server> server_;
   std::unique_ptr<std::thread> server_thread_;
   std::mutex lifecycle_mutex_;
 
-  const config::Config* full_config_;
-
   std::vector<utils::CIDR> parsed_allow_cidrs_;
   std::vector<utils::CIDR> parsed_monitoring_allow_cidrs_;
-  std::atomic<bool>* loading_;  // Shared loading flag (owned by TcpServer)
-  ServerStats* tcp_stats_;      // Pointer to TCP server's statistics (for /info)
   /// Shared with TCP when constructed by NvecdServer; owned fallback supports
   /// standalone HTTP use while preserving the configured limiter semantics.
   std::unique_ptr<RateLimiter> owned_rate_limiter_;
@@ -199,10 +191,10 @@ class HttpServer {
    * @param path Route path
    * @param command TCP command this route is the HTTP form of
    * @param handler Member handler to invoke once admitted
-   * @param guard_name Label for the exception log; when set, an exception escaping the handler becomes a 500
+   * @param guard_name Label for the exception log; an exception escaping the handler becomes a 500
    */
   void RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
-                     const char* guard_name = nullptr);
+                     const char* guard_name);
 
   /**
    * @brief Register a route whose handler accounts its own statistics
@@ -213,9 +205,13 @@ class HttpServer {
    * @p guard_name is as for RegisterRoute().
    */
   void RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
-                          const char* guard_name = nullptr);
+                          const char* guard_name);
 
-  /// Run @p handler; with a @p guard_name, an exception it throws is logged and answered with a 500.
+  /// Run the checks both route wrappers share: the privilege gate, then the request's shape. @return false when
+  /// @p res holds the refusal
+  bool AdmitRouteRequest(RouteMethod method, CommandType command, const httplib::Request& req, httplib::Response& res);
+
+  /// Run @p handler; an exception it throws is logged under @p guard_name and answered with a 500.
   void InvokeHandler(RouteHandler handler, const char* guard_name, const httplib::Request& req, httplib::Response& res);
 
   /// Count one failed @p command, for a request refused before any item was applied.
@@ -469,10 +465,6 @@ class HttpServer {
    * @param report_dimension Add the stored vector's dimension to the reply (VECSET)
    */
   void ApplyStoreWrite(httplib::Response& res, const Command& command, bool report_dimension = false);
-
-  /// Send a replication handler's reply.
-  static void SendReplicationReply(httplib::Response& res,
-                                   const std::function<handlers::ReplicationHttpReply()>& handle);
 
   /**
    * @brief Refusal for a request that lacks the configured credential

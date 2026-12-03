@@ -80,7 +80,6 @@ TEST(CommandParserTest, ParseVecset_Valid) {
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->type, CommandType::kVecset);
   EXPECT_EQ(result->id, "item123");
-  EXPECT_EQ(result->dimension, 4);
   ASSERT_EQ(result->vector.size(), 4);
   EXPECT_FLOAT_EQ(result->vector[0], 0.1f);
   EXPECT_FLOAT_EQ(result->vector[1], 0.2f);
@@ -447,7 +446,6 @@ TEST(CommandParserTest, ParseSimv_Valid) {
   auto result = ParseCommand("SIMV 5 0.5 0.6 0.7");
   ASSERT_TRUE(result.has_value());
   EXPECT_EQ(result->type, CommandType::kSimv);
-  EXPECT_EQ(result->dimension, 3);
   EXPECT_EQ(result->top_k, 5);
   ASSERT_EQ(result->vector.size(), 3);
   EXPECT_FLOAT_EQ(result->vector[0], 0.5f);
@@ -1133,7 +1131,7 @@ TEST(CommandParserTest, SimvAcceptsExcludeAndDiversifyButRefusesExplain) {
   EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
   ASSERT_TRUE(result->diversify.has_value());
   EXPECT_EQ(result->diversify->limit, 2);
-  EXPECT_EQ(result->dimension, 2);
+  EXPECT_EQ(result->vector.size(), 2U);
 
   auto explain = ParseCommand("SIMV 5 explain=off 0.1 0.2");
   ASSERT_FALSE(explain.has_value());

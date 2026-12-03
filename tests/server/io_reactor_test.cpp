@@ -70,7 +70,7 @@ bool PeerClosed(int fd, int timeout_ms = 1000) {
 
 IOConfig TestIoConfig() {
   IOConfig config;
-  config.max_query_length = 64;
+  config.max_query_bytes = 64;
   config.max_accumulated_bytes = 256;
   return config;
 }
@@ -201,7 +201,7 @@ TEST(IoReactorTest, RequestOverTheConfiguredLimitIsRefusedWithoutReachingTheProc
   int sockets[2];
   ASSERT_EQ(MakeSocketPair(sockets), 0);
   IOConfig config = TestIoConfig();
-  config.max_query_length = 8;
+  config.max_query_bytes = 8;
   config.max_accumulated_bytes = 16;
   std::atomic<int> processor_calls{0};
   ASSERT_TRUE(reactor.Register(sockets[0], &pool, config, [&processor_calls](const std::string&, ConnectionContext&) {
@@ -226,7 +226,7 @@ TEST(IoReactorTest, UnterminatedLineOverTheLimitIsRefusedWithTheNoNewlineReply) 
   int sockets[2];
   ASSERT_EQ(MakeSocketPair(sockets), 0);
   IOConfig config = TestIoConfig();
-  config.max_query_length = 8;
+  config.max_query_bytes = 8;
   config.max_accumulated_bytes = 64;
   std::atomic<int> processor_calls{0};
   ASSERT_TRUE(reactor.Register(sockets[0], &pool, config, [&processor_calls](const std::string&, ConnectionContext&) {
@@ -312,7 +312,7 @@ TEST(IoReactorTest, PipelineOfLargeRequestsIsThrottledByQueuedBytes) {
 
   // Each request fits the query limit but the queued total exceeds the byte budget.
   constexpr int kRequests = 150;
-  const std::string request_line(config.max_query_length, 'x');
+  const std::string request_line(config.max_query_bytes, 'x');
   std::string pipelined;
   std::string expected;
   for (int index = 0; index < kRequests; ++index) {

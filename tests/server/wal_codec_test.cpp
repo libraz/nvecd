@@ -117,7 +117,6 @@ TEST(WalCodecTest, VecsetMultiDimRoundTrip) {
   for (size_t i = 0; i < cmd.vector.size(); ++i) {
     EXPECT_FLOAT_EQ(decoded->vector[i], cmd.vector[i]) << "element " << i;
   }
-  EXPECT_EQ(decoded->dimension, static_cast<int>(cmd.vector.size()));
 }
 
 TEST(WalCodecTest, VecsetWithMetadataRoundTripsAsSingleRecord) {

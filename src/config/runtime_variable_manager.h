@@ -159,9 +159,6 @@ class RuntimeVariableManager {
   // holding mutex_ while a cache callback or logger may call back into us.
   std::mutex set_mutex_;
 
-  // Current runtime values (only mutable variables)
-  std::map<std::string, std::string> runtime_values_;
-
   // Running config: startup values, with mutable variables updated on SET
   Config base_config_;
 
@@ -177,9 +174,9 @@ class RuntimeVariableManager {
   static utils::Expected<void, utils::Error> ApplyLoggingLevel(const std::string& value);
 
   /**
-   * @brief Apply logging.format change
+   * @brief Apply logging.json change
    */
-  static utils::Expected<void, utils::Error> ApplyLoggingFormat(const std::string& value);
+  static utils::Expected<void, utils::Error> ApplyLoggingJson(bool json);
 
   /**
    * @brief Apply cache.enabled change
@@ -205,11 +202,6 @@ class RuntimeVariableManager {
    * from a variable that is genuinely unset.
    */
   std::optional<std::string> GetVariableInternal(const std::string& variable_name) const;
-
-  /**
-   * @brief Initialize runtime values from config
-   */
-  void InitializeRuntimeValues();
 
   /**
    * @brief Parse a boolean SET value: one of kBooleanWords, ASCII case-insensitive

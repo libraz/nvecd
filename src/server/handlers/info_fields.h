@@ -109,6 +109,9 @@ struct IntrospectionInputs {
 /// Read every figure the table renders; @p stats is the server whose counters are reported.
 IntrospectionInputs GatherIntrospectionInputs(const HandlerContext* ctx, const ServerStats& stats);
 
+/// Fill only the cache_* figures of @p inputs, the ones the cache rows read.
+void GatherCacheInputs(const HandlerContext& ctx, IntrospectionInputs* inputs);
+
 namespace info_value {
 inline InfoReading AsUnsigned(uint64_t value) {
   return InfoValue{std::in_place_type<uint64_t>, value};

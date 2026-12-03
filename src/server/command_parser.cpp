@@ -612,7 +612,6 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return utils::MakeUnexpected(vec.error());
     }
 
-    cmd.dimension = static_cast<int>(vec->size());
     cmd.vector = std::move(*vec);
 
   } else if (cmd_name == "VECDEL") {
@@ -735,7 +734,6 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
       return SyntaxError("SIMV requires at least 2 arguments: <top_k> <floats>");
     }
 
-    cmd.dimension = static_cast<int>(vec->size());
     cmd.vector = std::move(*vec);
 
   } else if (cmd_name == "REC") {

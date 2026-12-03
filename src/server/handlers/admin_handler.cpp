@@ -24,7 +24,7 @@ namespace {
 
 /// Frame @p body as a multi-line OK reply.
 std::string OkBlock(const std::string& body) {
-  return std::string(utils::kMultiLineOkLine) + "\n" + body + std::string(utils::kEndLine) + "\r\n";
+  return std::string(utils::kMultiLineOkLine) + "\n" + body + std::string(utils::kEndLineCrlf);
 }
 
 }  // namespace

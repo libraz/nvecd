@@ -189,20 +189,7 @@ RuntimeVariableManager::RuntimeVariableManager(ConstructorTag) {}
 Expected<std::unique_ptr<RuntimeVariableManager>, Error> RuntimeVariableManager::Create(const Config& initial_config) {
   auto manager = std::make_unique<RuntimeVariableManager>(ConstructorTag{});
   manager->base_config_ = initial_config;
-  manager->InitializeRuntimeValues();
   return manager;
-}
-
-void RuntimeVariableManager::InitializeRuntimeValues() {
-  // Initialize only mutable variables
-  runtime_values_["logging.level"] = base_config_.logging.level;
-  runtime_values_["logging.json"] = BoolText(base_config_.logging.json);
-  runtime_values_["cache.enabled"] = BoolText(base_config_.cache.enabled);
-  runtime_values_["cache.min_query_cost_ms"] = utils::FormatShortestDouble(base_config_.cache.min_query_cost_ms);
-  runtime_values_["cache.ttl_sec"] = std::to_string(base_config_.cache.ttl_sec);
-  runtime_values_["replication.wal_retain_mb"] = std::to_string(base_config_.replication.wal_retain_mb);
-  runtime_values_["replication.max_lag_mb"] = std::to_string(base_config_.replication.max_lag_mb);
-  runtime_values_["memory.limit_mb"] = std::to_string(base_config_.memory.limit_mb);
 }
 
 Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& variable_name, const std::string& value) {
@@ -225,7 +212,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   std::string canonical_value;
   std::function<void()> store_typed_value;
   // Serializing the apply + map-update sequence prevents a slower component
-  // callback from making runtime_values_ disagree with the actual last-applied
+  // callback from making the stored configuration disagree with the actual last-applied
   // setting when multiple CONFIG SET requests arrive concurrently.
   std::scoped_lock set_lock(set_mutex_);
 
@@ -239,7 +226,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
       return MakeUnexpected(json_enabled.error());
     }
     canonical_value = BoolText(*json_enabled);
-    result = ApplyLoggingFormat(*json_enabled ? "json" : "text");
+    result = ApplyLoggingJson(*json_enabled);
     store_typed_value = [this, json = *json_enabled] { base_config_.logging.json = json; };
   } else if (variable_name == "cache.enabled") {
     auto enabled = ParseBool(variable_name, value);
@@ -284,7 +271,6 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
 
   {
     std::unique_lock lock(mutex_);
-    runtime_values_[variable_name] = canonical_value;
     // Keep the typed configuration in step so EffectiveConfig() reports what
     // is applied, not what the server started with.
     store_typed_value();
@@ -365,16 +351,8 @@ Expected<void, Error> RuntimeVariableManager::ApplyLoggingLevel(const std::strin
   return {};
 }
 
-Expected<void, Error> RuntimeVariableManager::ApplyLoggingFormat(const std::string& value) {
-  // Validate format
-  if (value != "json" && value != "text") {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kInvalidArgument, InvalidEnumText("logging.format", value, {"json", "text"})));
-  }
-
-  // Apply to structured log
-  utils::StructuredLog::SetFormat(utils::StructuredLog::ParseFormat(value));
-
+Expected<void, Error> RuntimeVariableManager::ApplyLoggingJson(bool json) {
+  utils::StructuredLog::SetFormat(json ? utils::LogFormat::JSON : utils::LogFormat::TEXT);
   return {};
 }
 
@@ -403,13 +381,31 @@ Expected<void, Error> RuntimeVariableManager::ApplyCacheTtl(int value) {
 }
 
 std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std::string& variable_name) const {
-  // Check runtime values first (for mutable variables)
-  auto runtime_iter = runtime_values_.find(variable_name);
-  if (runtime_iter != runtime_values_.end()) {
-    return runtime_iter->second;
+  // Mutable variables: base_config_ follows every SET, so it holds the applied value
+  if (variable_name == "logging.level") {
+    return base_config_.logging.level;
   }
-
-  // Fall back to base config for immutable variables
+  if (variable_name == "logging.json") {
+    return BoolText(base_config_.logging.json);
+  }
+  if (variable_name == "cache.enabled") {
+    return BoolText(base_config_.cache.enabled);
+  }
+  if (variable_name == "cache.min_query_cost_ms") {
+    return utils::FormatShortestDouble(base_config_.cache.min_query_cost_ms);
+  }
+  if (variable_name == "cache.ttl_sec") {
+    return std::to_string(base_config_.cache.ttl_sec);
+  }
+  if (variable_name == "replication.wal_retain_mb") {
+    return std::to_string(base_config_.replication.wal_retain_mb);
+  }
+  if (variable_name == "replication.max_lag_mb") {
+    return std::to_string(base_config_.replication.max_lag_mb);
+  }
+  if (variable_name == "memory.limit_mb") {
+    return std::to_string(base_config_.memory.limit_mb);
+  }
 
   // Logging
   if (variable_name == "logging.file") {

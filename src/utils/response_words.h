@@ -12,12 +12,16 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 #include <string_view>
 
 namespace nvecd::utils {
 
 /// Line that ends every multi-line reply.
 inline constexpr std::string_view kEndLine = "END";
+
+/// kEndLine with its terminator, as the server writes it.
+inline constexpr std::string_view kEndLineCrlf = "END\r\n";
 
 /// Prefix of a success reply's first line, followed by its word.
 inline constexpr std::string_view kOkPrefix = "OK ";
@@ -103,6 +107,17 @@ inline bool IsMultiLineReplyHeader(std::string_view first_line) {
   const std::string_view word = ReplyWord(first_line);
   return !word.empty() &&
          std::find(kMultiLineReplyWords.begin(), kMultiLineReplyWords.end(), word) != kMultiLineReplyWords.end();
+}
+
+/// One-line success reply "OK <WORD>[ <REST>]" with its terminator.
+inline std::string OkLine(std::string_view word, std::string_view rest = {}) {
+  std::string line(kOkPrefix);
+  line.append(word);
+  if (!rest.empty()) {
+    line.append(" ").append(rest);
+  }
+  line.append("\r\n");
+  return line;
 }
 
 }  // namespace nvecd::utils

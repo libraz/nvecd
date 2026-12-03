@@ -109,7 +109,6 @@ Command Vecset(const std::string& id, std::vector<float> vector) {
   Command cmd;
   cmd.type = CommandType::kVecset;
   cmd.id = id;
-  cmd.dimension = static_cast<int>(vector.size());
   cmd.vector = std::move(vector);
   return cmd;
 }

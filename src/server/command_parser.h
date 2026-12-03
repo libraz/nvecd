@@ -64,7 +64,6 @@ struct Command {
   std::optional<ExploreOption> explore;        // explore=<ratio>:<max_popularity> (REC)
 
   // VECSET/SIMV fields
-  int dimension = 0;          // Vector dimension
   std::vector<float> vector;  // Vector data
 
   // CONFIG/DUMP fields

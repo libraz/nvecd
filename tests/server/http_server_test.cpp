@@ -123,7 +123,7 @@ class HttpServerTest : public ::testing::Test {
     http_config.allow_cidrs = {"127.0.0.0/8"};
     ConfigureHttpServer(&http_config);
 
-    http_server_ = std::make_unique<server::HttpServer>(http_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+    http_server_ = std::make_unique<server::HttpServer>(http_config, &handler_ctx_);
 
     // Start server
     auto result = http_server_->Start();
@@ -167,8 +167,7 @@ class HttpServerTest : public ::testing::Test {
     acl_config.port = 0;
     acl_config.allow_cidrs = allow_cidrs;
     acl_config.monitoring_allow_cidrs = monitoring_allow_cidrs;
-    auto acl_server =
-        std::make_unique<server::HttpServer>(acl_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+    auto acl_server = std::make_unique<server::HttpServer>(acl_config, &handler_ctx_);
     auto started = acl_server->Start();
     EXPECT_TRUE(started) << (started ? "" : started.error().message());
     *port = acl_server->GetPort();
@@ -797,7 +796,7 @@ TEST_F(HttpServerTest, BindFailureIsReportedSynchronouslyAndStopStillJoinsSafely
   // 0 keeps the test from depending on a fixed port being free anyway.
   duplicate_config.port = 0;
   duplicate_config.allow_cidrs = {"127.0.0.0/8"};
-  server::HttpServer duplicate(duplicate_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+  server::HttpServer duplicate(duplicate_config, &handler_ctx_);
 
   auto started = duplicate.Start();
   ASSERT_FALSE(started.has_value());
@@ -818,7 +817,7 @@ TEST_F(HttpServerTest, SecondServerOnTheSamePortIsRefused) {
   duplicate_config.bind = "127.0.0.1";
   duplicate_config.port = port_;
   duplicate_config.allow_cidrs = {"127.0.0.0/8"};
-  server::HttpServer duplicate(duplicate_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+  server::HttpServer duplicate(duplicate_config, &handler_ctx_);
 
   auto started = duplicate.Start();
   ASSERT_FALSE(started.has_value()) << "Second server bound port " << port_ << " already held by the first";
@@ -849,7 +848,7 @@ TEST_F(HttpServerTest, RestartOnTheSamePortSucceedsWhileEarlierSocketsLinger) {
   restart_config.bind = "127.0.0.1";
   restart_config.port = port_;
   restart_config.allow_cidrs = {"127.0.0.0/8"};
-  server::HttpServer restarted(restart_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+  server::HttpServer restarted(restart_config, &handler_ctx_);
 
   auto started = restarted.Start();
   ASSERT_TRUE(started) << "Restart on port " << port_ << " failed: " << started.error().message();
@@ -2422,7 +2421,7 @@ TEST_F(HttpServerTest, CtxgetIsServedWithoutCredentials) {
   gated_config.port = 0;
   gated_config.allow_cidrs = {"127.0.0.0/8"};
   gated_config.requirepass = "s3cret";
-  server::HttpServer gated(gated_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+  server::HttpServer gated(gated_config, &handler_ctx_);
   ASSERT_TRUE(gated.Start());
   httplib::Client client("http://127.0.0.1:" + std::to_string(gated.GetPort()));
 
@@ -3372,7 +3371,7 @@ class HttpServerAuthTest : public ::testing::Test {
     http_config.allow_cidrs = {"127.0.0.0/8"};
     http_config.requirepass = kPassword;
 
-    http_server_ = std::make_unique<server::HttpServer>(http_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+    http_server_ = std::make_unique<server::HttpServer>(http_config, &handler_ctx_);
     ASSERT_TRUE(http_server_->Start());
     const int port = http_server_->GetPort();
     ASSERT_GT(port, 0) << "HTTP server did not report a bound port";
@@ -3859,10 +3858,10 @@ class HttpServerCorsTest : public ::testing::Test {
     http_config.bind = "127.0.0.1";
     http_config.port = 0;
     http_config.allow_cidrs = {"127.0.0.0/8"};
-    http_config.enable_cors = true;
+    http_config.cors_enabled = true;
     http_config.cors_allow_origin = origin;
 
-    http_server_ = std::make_unique<server::HttpServer>(http_config, &handler_ctx_, config_.get(), &loading_, &stats_);
+    http_server_ = std::make_unique<server::HttpServer>(http_config, &handler_ctx_);
     ASSERT_TRUE(http_server_->Start());
     const int port = http_server_->GetPort();
     ASSERT_GT(port, 0) << "HTTP server did not report a bound port";
@@ -4862,7 +4861,7 @@ TEST(HttpServerWithoutContextTest, HealthProbesAnswerWithoutAHandlerContext) {
   http_config.bind = "127.0.0.1";
   http_config.port = 0;
   http_config.allow_cidrs = {"127.0.0.0/8"};
-  server::HttpServer http_server(http_config, nullptr, nullptr, nullptr, nullptr);
+  server::HttpServer http_server(http_config, nullptr);
   auto started = http_server.Start();
   ASSERT_TRUE(started) << started.error().message();
   httplib::Client client("127.0.0.1", http_server.GetPort());

@@ -100,10 +100,8 @@ UNLISTED_ERROR_MESSAGES = (
     "Not a write command: <>",
     "RuntimeVariableManager not initialized",
     "Server configuration is not available",
-    "Server not initialized",
     "SimilarityEngine not initialized",
     "Unknown command",
-    "Unknown command type",
     "Variable not implemented: <>",
     "Vector delete diverged after WAL acceptance",
     "VectorStore not initialized",
@@ -114,7 +112,6 @@ UNLISTED_ERROR_MESSAGES = (
     "DEL score must be 0, got <>",
     "Invalid event type: <>",
     "Invalid filepath: must not be empty",
-    "Invalid logging.format value: <> (must be json or text)",
     "top_k exceeds maximum allowed: <>",
     "top_k must be positive",
     "Vector components must be finite",
@@ -503,7 +500,6 @@ def check_schema_wiring(source_root: Path) -> None:
     manager = (config_dir / "runtime_variable_manager.cpp").read_text(encoding="utf-8")
     declared = set(re.findall(r'\{"([\w.]+)",\s*(?:true|false)\}', manager))
     resolved = set(re.findall(r'variable_name == "([\w.]+)"', manager))
-    resolved |= set(re.findall(r'runtime_values_\["([\w.]+)"\]', manager))
 
     for name in sorted(set(leaves) - declared):
         fail(f"schema key is not declared in kVariableMutability: {name}")

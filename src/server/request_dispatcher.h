@@ -124,6 +124,10 @@ struct SearchOutcome {
  */
 utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, const Command& cmd);
 
+/// The mode a search reply reports on both surfaces: SIMV answers "vectors" and TOP "popularity", the rest
+/// their own mode.
+std::string_view ReportedSearchMode(const Command& cmd);
+
 /**
  * @brief Item states a context holds, oldest change first (CTXGET on both surfaces)
  *
@@ -277,7 +281,6 @@ class RequestDispatcher {
   utils::Expected<std::string, utils::Error> HandleAuth(const Command& cmd, ConnectionContext& conn_ctx) const;
 
   // Format response helpers
-  static std::string FormatOK(std::string_view word);
   static std::string FormatSimResults(const std::vector<std::pair<std::string, float>>& results);
 
   HandlerContext& ctx_;

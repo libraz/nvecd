@@ -13,12 +13,12 @@ namespace nvecd::server::handlers {
 
 utils::Expected<std::string, utils::Error> HandleDebugOn(ConnectionContext& ctx) {
   ctx.debug_mode = true;
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyDebugOn) + "\r\n";
+  return utils::OkLine(utils::kReplyDebugOn);
 }
 
 utils::Expected<std::string, utils::Error> HandleDebugOff(ConnectionContext& ctx) {
   ctx.debug_mode = false;
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyDebugOff) + "\r\n";
+  return utils::OkLine(utils::kReplyDebugOff);
 }
 
 std::string FormatSimDebugBlock(const std::string& mode, double query_time_ms, int candidate_count, int result_count) {

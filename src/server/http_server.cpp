@@ -25,7 +25,6 @@
 #include "cache/similarity_cache_controller.h"
 #include "config/config.h"
 #include "config/config_help.h"
-#include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "server/handlers/admin_handler.h"
@@ -48,7 +47,6 @@
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
-#include "vectors/vector_store.h"
 
 using json = nlohmann::json;
 
@@ -58,6 +56,11 @@ namespace {
 
 /// Challenge sent with every 401, so a client learns the scheme the server expects.
 constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
+
+/// The {"error", "code"} body every failure carries.
+json ErrorBodyJson(utils::ErrorClass error_class, std::string_view message) {
+  return json{{"error", message}, {"code", utils::ErrorClassToken(error_class)}};
+}
 
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
@@ -85,7 +88,7 @@ class AdmissionControlledHttpServer final : public httplib::Server {
   static std::string RefusalResponse(const utils::Error& refusal) {
     const utils::ErrorClass error_class = utils::ClassifyErrorCode(refusal.code());
     const int status = ErrorClassHttpStatus(error_class);
-    const std::string body = json{{"error", refusal.message()}, {"code", utils::ErrorClassToken(error_class)}}.dump();
+    const std::string body = ErrorBodyJson(error_class, refusal.message()).dump();
     std::string response = "HTTP/1.1 " + std::to_string(status) + " " + httplib::status_message(status) + "\r\n";
     response += "Content-Type: application/json\r\n";
     response += "Content-Length: " + std::to_string(body.size()) + "\r\n";
@@ -188,11 +191,6 @@ std::optional<std::string> Base64Decode(const std::string& input) {
   return out;
 }
 
-/// HTTP status of a domain error, taken from the error's class.
-int ErrorCodeToHttpStatus(utils::ErrorCode code) {
-  return ErrorClassHttpStatus(utils::ClassifyErrorCode(code));
-}
-
 /// Class of an error httplib answers itself, before any route runs.
 utils::ErrorClass TransportErrorClass(int status) {
   switch (status) {
@@ -218,10 +216,6 @@ struct ItemFailure {
 
 ItemFailure ErrorFailure(const utils::Error& error) {
   return {utils::ClassifyErrorCode(error.code()), error.message()};
-}
-
-ItemFailure RefusalFailure(const WriteAdmission& refusal) {
-  return ErrorFailure(refusal.error);
 }
 
 /**
@@ -321,22 +315,17 @@ utils::Expected<std::string, utils::Error> ReadFilepathBody(const httplib::Reque
 
 }  // namespace
 
-HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context, const config::Config* full_config,
-                       std::atomic<bool>* loading, ServerStats* tcp_stats, RateLimiter* rate_limiter)
-    : config_(std::move(config)),
-      handler_context_(handler_context),
-      full_config_(full_config),
-      loading_(loading),
-      tcp_stats_(tcp_stats),
-      rate_limiter_(rate_limiter) {
+HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context, RateLimiter* rate_limiter)
+    : config_(std::move(config)), handler_context_(handler_context), rate_limiter_(rate_limiter) {
   bound_port_.store(config_.port, std::memory_order_release);
   parsed_allow_cidrs_ = utils::ParseCidrList(config_.allow_cidrs);
   parsed_monitoring_allow_cidrs_ = utils::ParseCidrList(config_.monitoring_allow_cidrs);
 
   // Standalone HTTP users do not have NvecdServer's shared limiter. Build a
   // local one from the same config instead of silently bypassing rate limits.
-  if (rate_limiter_ == nullptr && full_config_ != nullptr && full_config_->api.rate_limiting.enabled) {
-    const auto& rate = full_config_->api.rate_limiting;
+  const config::Config* const full_config = handler_context_ != nullptr ? handler_context_->config : nullptr;
+  if (rate_limiter_ == nullptr && full_config != nullptr && full_config->api.rate_limiting.enabled) {
+    const auto& rate = full_config->api.rate_limiting;
     owned_rate_limiter_ = std::make_unique<RateLimiter>(rate.capacity, rate.refill_rate, rate.max_clients);
     rate_limiter_ = owned_rate_limiter_.get();
   }
@@ -408,7 +397,7 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
   });
 
   // Setup CORS if enabled
-  if (config_.enable_cors) {
+  if (config_.cors_enabled) {
     SetupCors();
   }
 }
@@ -420,9 +409,6 @@ HttpServer::~HttpServer() {
 ServerStats& HttpServer::EffectiveStats() {
   if (handler_context_ != nullptr) {
     return handler_context_->stats;
-  }
-  if (tcp_stats_ != nullptr) {
-    return *tcp_stats_;
   }
   return stats_;
 }
@@ -473,7 +459,7 @@ std::optional<std::string> HttpServer::MethodNotAllowed(const httplib::Request& 
       allow += ", HEAD";
     }
   }
-  if (config_.enable_cors) {
+  if (config_.cors_enabled) {
     allow += ", OPTIONS";
   }
   return allow;
@@ -513,17 +499,28 @@ std::optional<CommandType> HttpServer::RouteCommand(const httplib::Request& req)
 
 void HttpServer::InvokeHandler(RouteHandler handler, const char* guard_name, const httplib::Request& req,
                                httplib::Response& res) {
-  if (guard_name == nullptr) {
-    (this->*handler)(req, res);
-    return;
-  }
   // Safety net at httplib library boundary - catches unexpected exceptions only
   try {
     (this->*handler)(req, res);
   } catch (const std::exception& e) {
     spdlog::error("Unexpected exception in {}: {}", guard_name, e.what());
-    SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Internal server error");
+    SendFailure(res, refusal::Internal());
   }
+}
+
+bool HttpServer::AdmitRouteRequest(RouteMethod method, CommandType command, const httplib::Request& req,
+                                   httplib::Response& res) {
+  // Credentials are checked here rather than inside each handler, so a route
+  // cannot serve a gated operation to an uncredentialed caller by omitting a
+  // check of its own. The rejection happens before the handler reads any
+  // state or assembles any body.
+  if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
+    if (auto refused = Unauthorized(req)) {
+      SendFailure(res, *refused);
+      return false;
+    }
+  }
+  return !RefuseRequestShape(method, req, res);
 }
 
 void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
@@ -533,17 +530,7 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
     // Accounted on every exit path, including the rejections below.
     CommandStatsScope stats_scope(EffectiveStats(), command);
 
-    // Credentials are checked here rather than inside each handler, so a route
-    // cannot serve a gated operation to an uncredentialed caller by omitting a
-    // check of its own. The rejection happens before the handler reads any
-    // state or assembles any body.
-    if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
-      if (auto refused = Unauthorized(req)) {
-        SendFailure(res, *refused);
-        return;
-      }
-    }
-    if (RefuseRequestShape(method, req, res)) {
+    if (!AdmitRouteRequest(method, command, req, res)) {
       return;
     }
 
@@ -560,14 +547,7 @@ void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path,
                                     RouteHandler handler, const char* guard_name) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
   auto invoke = [this, method, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
-    if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
-      if (auto refused = Unauthorized(req)) {
-        CountWholeRequestFailure(command);
-        SendFailure(res, *refused);
-        return;
-      }
-    }
-    if (RefuseRequestShape(method, req, res)) {
+    if (!AdmitRouteRequest(method, command, req, res)) {
       CountWholeRequestFailure(command);
       return;
     }
@@ -577,7 +557,7 @@ void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path,
 }
 
 void HttpServer::CountWholeRequestFailure(CommandType command) {
-  CommandStatsScope failed_scope(EffectiveStats(), command);
+  CommandStatsScope::CountFailure(EffectiveStats(), command);
 }
 
 void HttpServer::RegisterMonitoringRoute(const std::string& path, RouteHandler handler) {
@@ -663,9 +643,8 @@ void HttpServer::SetupAccessControl() {
     // A refused request to a command route is one failed command of that
     // route's group, as a refused TCP line is; other paths are not commands.
     auto refuse = [&](const utils::Error& error) {
-      std::optional<CommandStatsScope> refused_scope;
       if (const auto command = RouteCommand(req)) {
-        refused_scope.emplace(EffectiveStats(), *command);
+        CountWholeRequestFailure(*command);
       }
       SendFailure(res, error);
       return httplib::Server::HandlerResponse::Handled;
@@ -832,11 +811,12 @@ void HttpServer::SendError(httplib::Response& res, int status_code, utils::Error
   if (error_class == utils::ErrorClass::kNoAuth || error_class == utils::ErrorClass::kWrongPass) {
     res.set_header("WWW-Authenticate", kWwwAuthenticate);
   }
-  SendJson(res, status_code, json{{"error", message}, {"code", utils::ErrorClassToken(error_class)}});
+  SendJson(res, status_code, ErrorBodyJson(error_class, message));
 }
 
 void HttpServer::SendFailure(httplib::Response& res, const utils::Error& error) {
-  SendError(res, ErrorCodeToHttpStatus(error.code()), utils::ClassifyErrorCode(error.code()), error.message());
+  const utils::ErrorClass error_class = utils::ClassifyErrorCode(error.code());
+  SendError(res, ErrorClassHttpStatus(error_class), error_class, error.message());
 }
 
 void HttpServer::SendRefusal(httplib::Response& res, const WriteAdmission& refusal) {
@@ -922,7 +902,7 @@ void HttpServer::HandleHealthLive(const httplib::Request& /*req*/, httplib::Resp
 
 void HttpServer::HandleHealthReady(const httplib::Request& /*req*/, httplib::Response& res) {
   // Readiness probe: Return 200 OK if ready to accept traffic, 503 otherwise
-  bool is_ready = (loading_ == nullptr || !loading_->load());
+  const bool is_ready = !LoadInProgress(handler_context_);
 
   json response;
   if (is_ready) {
@@ -958,35 +938,33 @@ void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::R
   SendJson(res, reason.empty() ? kHttpOk : kHttpServiceUnavailable, response);
 }
 
-void HttpServer::SendReplicationReply(httplib::Response& res,
-                                      const std::function<handlers::ReplicationHttpReply()>& handle) {
-  const auto reply = handle();
-  SendJson(res, reply.status, reply.body);
-}
-
 void HttpServer::HandleReplicationStatus(const httplib::Request& req, httplib::Response& res) {
   if (auto query = ReadQuery(req.target, {}); !query) {
     SendFailure(res, query.error());
     return;
   }
-  SendReplicationReply(res, [this] { return handlers::HandleReplicationStatusHttp(*handler_context_); });
+  const auto reply = handlers::HandleReplicationStatusHttp(*handler_context_);
+  SendJson(res, reply.status, reply.body);
 }
 
 void HttpServer::HandleReplicationFollow(const httplib::Request& req, httplib::Response& res) {
-  SendReplicationReply(res, [&] { return handlers::HandleReplicationFollowHttp(*handler_context_, req.body); });
+  const auto reply = handlers::HandleReplicationFollowHttp(*handler_context_, req.body);
+  SendJson(res, reply.status, reply.body);
 }
 
 void HttpServer::HandleReplicationPromote(const httplib::Request& req, httplib::Response& res) {
-  SendReplicationReply(res, [&] { return handlers::HandleReplicationPromoteHttp(*handler_context_, req.body); });
+  const auto reply = handlers::HandleReplicationPromoteHttp(*handler_context_, req.body);
+  SendJson(res, reply.status, reply.body);
 }
 
 void HttpServer::HandleReplicationHandover(const httplib::Request& req, httplib::Response& res) {
-  SendReplicationReply(res, [&] { return handlers::HandleReplicationHandoverHttp(*handler_context_, req.body); });
+  const auto reply = handlers::HandleReplicationHandoverHttp(*handler_context_, req.body);
+  SendJson(res, reply.status, reply.body);
 }
 
 void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Response& res) {
   json response;
-  bool is_loading = (loading_ != nullptr && loading_->load());
+  const bool is_loading = LoadInProgress(handler_context_);
   response["status"] = is_loading ? "degraded" : "healthy";
   response["timestamp"] = NowUnixSeconds();
 
@@ -1165,7 +1143,7 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
     try {
       WriteAdmission item_refusal;
       if (WriteRefused(handler_context_, CommandClass::kDeleteWrite, &item_refusal)) {
-        return RefusalFailure(item_refusal);
+        return ErrorFailure(item_refusal.error);
       }
       auto command = ParseEventObject(item);
       if (!command) {
@@ -1173,7 +1151,7 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
       }
       SnapshotCoordinator::AccessGuard snapshot_access;
       if (!AdmitWrite(handler_context_, CommandClassOf(*command), &snapshot_access, &item_refusal)) {
-        return RefusalFailure(item_refusal);
+        return ErrorFailure(item_refusal.error);
       }
       auto outcome = ApplyWrite(*handler_context_, *command);
       if (!outcome) {
@@ -1182,7 +1160,7 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
       return std::nullopt;
     } catch (const std::exception& e) {
       spdlog::error("Unexpected exception in HandleEvents item: {}", e.what());
-      return ItemFailure{utils::ErrorClass::kInternal, "Internal server error"};
+      return ErrorFailure(refusal::Internal());
     }
   };
 
@@ -1192,8 +1170,9 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
     CommandStatsScope item_scope(EffectiveStats(), CommandType::kEvent);
     const auto failure = apply_item(item);
     if (failure) {
-      results.push_back(json::object(
-          {{"status", "error"}, {"error", failure->message}, {"code", utils::ErrorClassToken(failure->error_class)}}));
+      json failed = ErrorBodyJson(failure->error_class, failure->message);
+      failed["status"] = "error";
+      results.push_back(std::move(failed));
       continue;
     }
     item_scope.MarkSucceeded();
@@ -1238,7 +1217,6 @@ void HttpServer::HandleVecset(const httplib::Request& req, httplib::Response& re
   command.type = CommandType::kVecset;
   command.id = std::move(*id);
   command.vector = std::move(vector_result.value());
-  command.dimension = static_cast<int>(command.vector.size());
 
   if (const auto metadata_field = body->find("metadata"); metadata_field != body->end()) {
     auto metadata_result = ParseMetadataJson(*metadata_field);
@@ -1502,7 +1480,7 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  json response = ModeSearchResponse(*outcome, command.mode);
+  json response = ModeSearchResponse(*outcome, ReportedSearchMode(command));
   SendJson(res, kHttpOk, response);
 }
 
@@ -1547,7 +1525,6 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
     return;
   }
   command.vector = std::move(vector_result.value());
-  command.dimension = static_cast<int>(command.vector.size());
 
   auto filter = FilterField(*body, command);
   if (!filter) {
@@ -1566,12 +1543,8 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
     return;
   }
 
-  json response;
-  response["status"] = "ok";
-  response["count"] = outcome->results.size();
+  json response = ModeSearchResponse(*outcome, ReportedSearchMode(command));
   response["dimension"] = command.vector.size();
-  response["mode"] = kSearchModeVectors;
-  response["results"] = SearchResultsJson(outcome->results, {});
   SendJson(res, kHttpOk, response);
 }
 
@@ -1671,7 +1644,7 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  json response = ModeSearchResponse(*outcome, command.mode);
+  json response = ModeSearchResponse(*outcome, ReportedSearchMode(command));
   // The key follows the request, not the rows: an explore with no explored row still answers [].
   if (command.explore.has_value()) {
     response["explored"] = SearchResultsJson(outcome->explored, {});
@@ -1717,7 +1690,7 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  json response = ModeSearchResponse(*outcome, kSearchModePopularity);
+  json response = ModeSearchResponse(*outcome, ReportedSearchMode(command));
   SendJson(res, kHttpOk, response);
 }
 
@@ -1893,12 +1866,10 @@ void HttpServer::HandleDumpVerify(const httplib::Request& req, httplib::Response
       SendFailure(res, result.error());
       return;
     }
-    json response;
-    response["error"] = result.error().message();
-    response["code"] = utils::ErrorClassToken(error_class);
+    json response = ErrorBodyJson(error_class, result.error().message());
     response["filepath"] = *resolved;
     response["valid"] = false;
-    SendJson(res, ErrorCodeToHttpStatus(result.error().code()), response);
+    SendJson(res, ErrorClassHttpStatus(error_class), response);
     return;
   }
 
@@ -1968,7 +1939,7 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
 
   } catch (const std::exception& e) {
     spdlog::error("Unexpected exception in HandleMetrics: {}", e.what());
-    SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Internal server error");
+    SendFailure(res, refusal::Internal());
   }
 }
 
@@ -1986,8 +1957,9 @@ void HttpServer::HandleCacheStats(const httplib::Request& req, httplib::Response
     return;
   }
 
-  json response = handlers::InfoRowsJson(handlers::InfoSection::kCache, handlers::kOnCacheStats,
-                                         handlers::GatherIntrospectionInputs(handler_context_, EffectiveStats()));
+  handlers::IntrospectionInputs inputs;
+  handlers::GatherCacheInputs(*handler_context_, &inputs);
+  json response = handlers::InfoRowsJson(handlers::InfoSection::kCache, handlers::kOnCacheStats, inputs);
   response["status"] = "ok";
   SendJson(res, kHttpOk, response);
 }

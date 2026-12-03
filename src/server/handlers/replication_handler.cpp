@@ -300,7 +300,7 @@ int ControlErrorHttpStatus(ControlError error) {
 utils::Expected<std::string, utils::Error> HandleReplicationStatus(const HandlerContext& ctx) {
   std::ostringstream oss;
   oss << utils::kOkPrefix << utils::kReplyReplicationStatus << "\n\n"
-      << FormatReplicationSection(GatherReplicationStatus(ctx)) << utils::kEndLine << "\r\n";
+      << FormatReplicationSection(GatherReplicationStatus(ctx)) << utils::kEndLineCrlf;
   return oss.str();
 }
 
@@ -317,8 +317,8 @@ utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContex
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyReplicationFollowing) +
-         " source=" + Endpoint(host, *parsed_port) + " sync=" + result.detail + "\r\n";
+  return utils::OkLine(utils::kReplyReplicationFollowing,
+                       "source=" + Endpoint(host, *parsed_port) + " sync=" + result.detail);
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerContext& ctx, bool force) {
@@ -329,8 +329,8 @@ utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerConte
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyReplicationPromoted) +
-         " replication_history_id=" + result.detail + " first_sequence=" + std::to_string(result.sequence) + "\r\n";
+  return utils::OkLine(utils::kReplyReplicationPromoted, "replication_history_id=" + result.detail +
+                                                             " first_sequence=" + std::to_string(result.sequence));
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerContext& ctx, const std::string& host,
@@ -351,9 +351,9 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyReplicationHandedOver) +
-         " final_sequence=" + std::to_string(result.sequence) + " primary=" + Endpoint(host, *parsed_port) +
-         " follow_blocked=" + BoolWord(result.follow_version_blocked) + "\r\n";
+  return utils::OkLine(utils::kReplyReplicationHandedOver,
+                       "final_sequence=" + std::to_string(result.sequence) + " primary=" +
+                           Endpoint(host, *parsed_port) + " follow_blocked=" + BoolWord(result.follow_version_blocked));
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {

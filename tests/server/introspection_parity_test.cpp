@@ -163,7 +163,7 @@ class IntrospectionParity : public ::testing::Test {
     http_config.bind = "127.0.0.1";
     http_config.port = 0;
     http_config.allow_cidrs = {"127.0.0.0/8"};
-    http_server_ = std::make_unique<server::HttpServer>(http_config, &ctx_, &config_, &loading_, &stats_);
+    http_server_ = std::make_unique<server::HttpServer>(http_config, &ctx_);
     auto started = http_server_->Start();
     ASSERT_TRUE(started) << started.error().message();
     client_ = std::make_unique<httplib::Client>("http://127.0.0.1:" + std::to_string(http_server_->GetPort()));

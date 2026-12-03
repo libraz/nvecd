@@ -51,7 +51,7 @@ void SignalHandler(int signal) {
  *
  * Sets spdlog level, structured log format, and optional file output
  * based on the loaded configuration. This mirrors the mappings used by
- * RuntimeVariableManager::ApplyLoggingLevel() and ApplyLoggingFormat().
+ * RuntimeVariableManager::ApplyLoggingLevel() and ApplyLoggingJson().
  *
  * @param config Loaded configuration
  * @param open_file_sink Whether to attach logging.file; a config check must

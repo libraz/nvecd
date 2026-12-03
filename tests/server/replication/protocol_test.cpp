@@ -1295,7 +1295,6 @@ void BuildRecordsRaw(const std::filesystem::path& dir, Bytes* raw) {
   Command vecset;
   vecset.type = CommandType::kVecset;
   vecset.id = "item3";
-  vecset.dimension = 3;
   vecset.vector = {0.0F, 0.0F, 1.0F};
   ASSERT_NO_FATAL_FAILURE(add_command(vecset, storage::WalOpType::kVecSet));
 

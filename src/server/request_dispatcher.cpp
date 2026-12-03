@@ -47,8 +47,7 @@ namespace nvecd::server {
 namespace {
 
 bool IsSnapshotProtectedWrite(CommandType type) {
-  return type == CommandType::kEvent || type == CommandType::kVecset || type == CommandType::kVecdel ||
-         type == CommandType::kMetaset || type == CommandType::kItemdel || type == CommandType::kCtxdel;
+  return ChangesStore(CommandClassOf(type, events::EventType::ADD));
 }
 
 bool IsSearchCommand(CommandType type) {
@@ -807,7 +806,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   if (!cmd) {
     // A rejected request is still a command the client sent: account it under
     // the group its verb names so the failure ratio cannot exceed one.
-    CommandStatsScope parse_failure_scope(ctx_.stats, ClassifyRequest(request));
+    CommandStatsScope::CountFailure(ctx_.stats, ClassifyRequest(request));
     utils::LogCommandParseError(request, cmd.error().message(), 0);
     return FormatErrorReply(cmd.error());
   }
@@ -876,8 +875,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
 
   // Route to appropriate handler. Command counting is owned by stats_scope, so
   // no branch here touches a counter.
-  utils::Expected<std::string, utils::Error> result =
-      utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandUnknown, "Unknown command type"));
+  utils::Expected<std::string, utils::Error> result;
 
   switch (cmd->type) {
     case CommandType::kEvent:
@@ -993,10 +991,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
                                                    cmd->replication_timeout_ms);
       break;
 
-    case CommandType::kAuth:
-      // Handled above before the gate; unreachable here.
-      break;
-
+    case CommandType::kAuth:  // Answered above, before the gate.
     case CommandType::kUnknown:
     case CommandType::kCount:
       result = utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandUnknown, "Unknown command"));
@@ -1012,7 +1007,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
 }
 
 std::string RequestDispatcher::Refuse(const std::string& request, const utils::Error& error) {
-  CommandStatsScope refused_scope(ctx_.stats, ClassifyRequest(request));
+  CommandStatsScope::CountFailure(ctx_.stats, ClassifyRequest(request));
   return FormatErrorReply(error);
 }
 
@@ -1028,17 +1023,17 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const 
   // internal error rather than a silently formatted response.
   switch (outcome->type) {
     case CommandType::kEvent:
-      return FormatOK(utils::kReplyEvent);
+      return utils::OkLine(utils::kReplyEvent);
     case CommandType::kVecset:
-      return FormatOK(utils::kReplyVecset);
+      return utils::OkLine(utils::kReplyVecset);
     case CommandType::kVecdel:
-      return FormatOK(utils::kReplyVecdel);
+      return utils::OkLine(utils::kReplyVecdel);
     case CommandType::kMetaset:
-      return FormatOK(utils::kReplyMetaset);
+      return utils::OkLine(utils::kReplyMetaset);
     case CommandType::kItemdel:
-      return FormatOK(utils::kReplyItemdel);
+      return utils::OkLine(utils::kReplyItemdel);
     case CommandType::kCtxdel:
-      return FormatOK(utils::kReplyCtxdel);
+      return utils::OkLine(utils::kReplyCtxdel);
     default:
       break;
   }
@@ -1088,6 +1083,16 @@ std::string FormatExploreBlock(const std::vector<std::pair<std::string, float>>&
 
 }  // namespace
 
+std::string_view ReportedSearchMode(const Command& cmd) {
+  if (cmd.type == CommandType::kSimv) {
+    return kSearchModeVectors;
+  }
+  if (cmd.type == CommandType::kTop) {
+    return kSearchModePopularity;
+  }
+  return cmd.mode;
+}
+
 utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const Command& cmd,
                                                                            ConnectionContext& conn_ctx) const {
   auto outcome = ExecuteSearch(ctx_, cmd);
@@ -1103,17 +1108,11 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleSearch(const
     response += FormatExploreBlock(outcome->explored);
   }
   if (conn_ctx.debug_mode) {
-    std::string mode = cmd.mode;
-    if (cmd.type == CommandType::kSimv) {
-      mode = std::string(kSearchModeVectors);
-    } else if (cmd.type == CommandType::kTop) {
-      mode = std::string(kSearchModePopularity);
-    }
-    response += handlers::FormatSimDebugBlock(mode, outcome->elapsed_ms, static_cast<int>(outcome->candidate_count),
+    response += handlers::FormatSimDebugBlock(std::string(ReportedSearchMode(cmd)), outcome->elapsed_ms,
+                                              static_cast<int>(outcome->candidate_count),
                                               static_cast<int>(outcome->results.size()));
   }
-  response += utils::kEndLine;
-  response += "\r\n";
+  response += utils::kEndLineCrlf;
   return response;
 }
 
@@ -1127,17 +1126,13 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleCtxget(const
   for (const auto& state : *states) {
     oss << state.item_id << ' ' << state.score << ' ' << state.timestamp << "\r\n";
   }
-  oss << utils::kEndLine << "\r\n";
+  oss << utils::kEndLineCrlf;
   return oss.str();
 }
 
 //
 // Format helpers
 //
-
-std::string RequestDispatcher::FormatOK(std::string_view word) {
-  return std::string(utils::kOkPrefix) + std::string(word) + "\r\n";
-}
 
 std::string RequestDispatcher::FormatSimResults(const std::vector<std::pair<std::string, float>>& results) {
   std::ostringstream oss;
@@ -1158,12 +1153,12 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
                                                                          ConnectionContext& conn_ctx) const {
   if (ctx_.requirepass.empty()) {
     // No password configured - auth not needed
-    return std::string(utils::kOkPrefix) + std::string(utils::kReplyAuth) + " no_password_required\r\n";
+    return utils::OkLine(utils::kReplyAuth, "no_password_required");
   }
 
   if (utils::ConstantTimeEquals(cmd.variable_value, ctx_.requirepass)) {
     conn_ctx.authenticated = true;
-    return std::string(utils::kOkPrefix) + std::string(utils::kReplyAuth) + "\r\n";
+    return utils::OkLine(utils::kReplyAuth);
   }
 
   return utils::MakeUnexpected(refusal::WrongPassword());

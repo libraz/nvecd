@@ -16,6 +16,7 @@
 #include "server/error_reply.h"
 #include "server/io_reactor.h"
 #include "server/protocol_framing.h"
+#include "server/refusals.h"
 #include "server/thread_pool.h"
 
 namespace nvecd::server {
@@ -179,14 +180,14 @@ ReactorConnection::FrameStatus ReactorConnection::ExtractFramesLocked(bool& queu
       size_t tail = accumulated_.size();
       if (tail > 0 && accumulated_.back() == '\r')
         --tail;
-      return tail > config_.max_query_length ? FrameStatus::kNoNewline : FrameStatus::kDrained;
+      return tail > config_.max_query_bytes ? FrameStatus::kNoNewline : FrameStatus::kDrained;
     }
     // Stop before the hard limits: the remaining bytes wait in accumulated_ with reads paused.
     if (OverHighWatermarkLocked())
       return FrameStatus::kWatermark;
     const size_t end = frame->request_size;
     const size_t delimiter = frame->delimiter_size;
-    if (end > config_.max_query_length)
+    if (end > config_.max_query_bytes)
       return FrameStatus::kTooLarge;
     if (request_bytes_ + end > config_.max_accumulated_bytes)
       return request_bytes_ > 0 ? FrameStatus::kWatermark : FrameStatus::kTooLarge;
@@ -286,10 +287,10 @@ void ReactorConnection::DrainRequests() {
       response = processor_(request, context_);
     } catch (const std::exception& error) {
       spdlog::error("Request processor failed on fd {}: {}", Fd(), error.what());
-      response = FormatErrorReply(utils::ErrorClass::kInternal, "Internal server error");
+      response = FormatErrorReply(refusal::Internal());
     } catch (...) {
       spdlog::error("Request processor failed on fd {} with an unknown exception", Fd());
-      response = FormatErrorReply(utils::ErrorClass::kInternal, "Internal server error");
+      response = FormatErrorReply(refusal::Internal());
     }
     const bool enqueued = EnqueueResponse(response);
     // Idle time starts when a request completes, not when it was read.

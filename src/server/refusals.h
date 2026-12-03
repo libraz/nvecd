@@ -71,6 +71,10 @@ inline utils::Error RateLimited() {
   return utils::MakeError(utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded");
 }
 
+inline utils::Error Internal() {
+  return utils::MakeError(utils::ErrorCode::kInternalError, "Internal server error");
+}
+
 /// The storage layer cannot include this header and sends the code's default text, which is this one.
 inline utils::Error SnapshotBusy() {
   return utils::MakeError(utils::ErrorCode::kSnapshotAlreadyInProgress, "Another snapshot is already in progress");

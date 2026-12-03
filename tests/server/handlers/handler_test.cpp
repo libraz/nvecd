@@ -184,7 +184,6 @@ class HandlerAnnTest : public HandlerTest, public ::testing::WithParamInterface<
     Command command;
     command.type = CommandType::kVecset;
     command.id = id;
-    command.dimension = static_cast<int>(vector.size());
     command.vector = std::move(vector);
     return command;
   }

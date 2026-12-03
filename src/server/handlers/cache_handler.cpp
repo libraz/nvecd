@@ -24,7 +24,7 @@ utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, 
   if (!result) {
     return utils::MakeUnexpected(result.error());
   }
-  return std::string(utils::kOkPrefix) + std::string(word) + "\n";
+  return utils::OkLine(word);
 }
 
 }  // namespace
@@ -36,8 +36,10 @@ utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext
   }
   std::string out;
   out.append(utils::kOkPrefix).append(utils::kReplyCacheStats).append("\n");
-  out.append(FormatInfoRows(InfoSection::kCache, kOnCacheStats, GatherIntrospectionInputs(&ctx, ctx.stats)));
-  out.append(utils::kEndLine).append("\r\n");
+  IntrospectionInputs inputs;
+  GatherCacheInputs(ctx, &inputs);
+  out.append(FormatInfoRows(InfoSection::kCache, kOnCacheStats, inputs));
+  out.append(utils::kEndLineCrlf);
   return out;
 }
 
@@ -50,7 +52,7 @@ utils::Expected<std::string, utils::Error> HandleCacheClear(HandlerContext& ctx)
   if (!result) {
     return utils::MakeUnexpected(result.error());
   }
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyCacheCleared) + "\n";
+  return utils::OkLine(utils::kReplyCacheCleared);
 }
 
 utils::Expected<std::string, utils::Error> HandleCacheEnable(HandlerContext& ctx) {

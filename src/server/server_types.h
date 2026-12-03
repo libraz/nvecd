@@ -68,8 +68,6 @@ constexpr bool IsIpPeer(std::string_view client_ip) {
 // Default constants
 constexpr uint16_t kDefaultPort = 11017;       // nvecd default port
 constexpr int kDefaultMaxConnections = 10000;  // Maximum concurrent connections
-constexpr int kDefaultRecvBufferSize = 4096;   // Receive buffer size
-constexpr int kDefaultSendBufferSize = 65536;  // Send buffer size
 
 /**
  * @brief TCP server configuration
@@ -80,8 +78,8 @@ struct ServerConfig {
   int max_connections = kDefaultMaxConnections;
   int max_connections_per_ip = 100;  ///< Maximum connections per IP (0 = unlimited)
   int worker_threads = 0;            // Number of worker threads (0 = CPU count)
-  int recv_buffer_size = kDefaultRecvBufferSize;
-  int send_buffer_size = kDefaultSendBufferSize;
+  int recv_buffer_bytes = config::defaults::kRecvBufferBytes;
+  int send_buffer_bytes = config::defaults::kSendBufferBytes;
   std::vector<std::string> allow_cidrs;
   std::vector<utils::CIDR> parsed_allow_cidrs;
   std::string unix_socket_path;  ///< Unix socket path (empty = TCP mode)
@@ -331,6 +329,9 @@ class CommandStatsScope {
       stats_.failed_by_group[GroupIndex(group_)].fetch_add(1, std::memory_order_relaxed);
     }
   }
+
+  /// Count one failed @p type that never reached a handler.
+  static void CountFailure(ServerStats& stats, CommandType type) { CommandStatsScope counted(stats, type); }
 
   /// Record that the client receives a success response for this command.
   void MarkSucceeded() { succeeded_ = true; }

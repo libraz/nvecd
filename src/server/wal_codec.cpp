@@ -373,7 +373,6 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         return utils::MakeUnexpected(
             utils::MakeError(utils::ErrorCode::kStorageCorrupted, "VECSET dimension exceeds payload bounds"));
       }
-      cmd.dimension = static_cast<int>(dim);
       cmd.vector.reserve(dim);
       for (uint64_t i = 0; i < dim; ++i) {
         float value = 0.0F;

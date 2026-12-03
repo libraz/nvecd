@@ -20,7 +20,7 @@ inline constexpr size_t kDefaultMaxAccumulatedBytes = 2 * 1024 * 1024;  // 2MB
  * @brief Configuration for connection I/O handling
  */
 struct IOConfig {
-  size_t max_query_length = kDefaultMaxQueryLength;
+  size_t max_query_bytes = kDefaultMaxQueryLength;
   size_t max_accumulated_bytes = kDefaultMaxAccumulatedBytes;
 };
 

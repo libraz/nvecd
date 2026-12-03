@@ -64,9 +64,12 @@ struct MaintenanceFigures {
 /// Read the maintenance figures from @p ctx; absent stores count as zero.
 MaintenanceFigures GatherMaintenanceFigures(const HandlerContext& ctx);
 
+/// Microseconds in a millisecond.
+inline constexpr double kMicrosPerMilli = 1000.0;
+
 /// decay_last_duration_us in milliseconds, as INFO and /info report it.
 inline double DecayLastDurationMs(const MaintenanceFigures& figures) {
-  return static_cast<double>(figures.decay_last_duration_us) / 1000.0;
+  return static_cast<double>(figures.decay_last_duration_us) / kMicrosPerMilli;
 }
 
 /**

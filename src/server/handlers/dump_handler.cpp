@@ -226,7 +226,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
     }
 
     utils::LogStorageInfo("dump_save", "Background snapshot started: " + resolved_path);
-    return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpSaveStarted) + " " + resolved_path + "\r\n";
+    return utils::OkLine(utils::kReplyDumpSaveStarted, resolved_path);
 
   } else {
     // Lock mode: synchronous save. Store writes are refused and drained for
@@ -256,7 +256,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
 
     RecordCompletedSnapshot(ctx, write_result);
     utils::LogStorageInfo("dump_save", "Successfully saved snapshot to: " + resolved_path);
-    return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpSaved) + " " + resolved_path + "\r\n";
+    return utils::OkLine(utils::kReplyDumpSaved, resolved_path);
   }
 }
 
@@ -351,7 +351,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     }
   }
   utils::LogStorageInfo("dump_load", "Successfully loaded snapshot from: " + resolved_path);
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpLoaded) + " " + resolved_path + "\r\n";
+  return utils::OkLine(utils::kReplyDumpLoaded, resolved_path);
 }
 
 utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
@@ -470,7 +470,7 @@ utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& d
 
   if (result) {
     utils::LogStorageInfo("dump_verify", "Snapshot verification succeeded: " + resolved_path);
-    return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpVerified) + " " + resolved_path + "\r\n";
+    return utils::OkLine(utils::kReplyDumpVerified, resolved_path);
   }
 
   std::string error_msg = "Snapshot verification failed for " + resolved_path + ": " + result.error().message();
@@ -508,7 +508,7 @@ utils::Expected<std::string, utils::Error> HandleDumpInfo(const std::string& dum
   result << "file_size: " << info.file_size << "\r\n";
   result << "timestamp: " << info.timestamp << "\r\n";
   result << "has_statistics: " << (info.has_statistics ? "true" : "false") << "\r\n";
-  result << utils::kEndLine << "\r\n";
+  result << utils::kEndLineCrlf;
 
   return result.str();
 }
@@ -517,7 +517,7 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
   if (ctx.fork_snapshot_writer == nullptr) {
     // No fork writer — return idle status
     std::ostringstream idle;
-    idle << utils::kOkPrefix << utils::kReplyDumpStatus << "\r\nstatus: idle\r\n" << utils::kEndLine << "\r\n";
+    idle << utils::kOkPrefix << utils::kReplyDumpStatus << "\r\nstatus: idle\r\n" << utils::kEndLineCrlf;
     return idle.str();
   }
 
@@ -555,7 +555,7 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
       break;
   }
 
-  result << utils::kEndLine << "\r\n";
+  result << utils::kEndLineCrlf;
   return result.str();
 }
 

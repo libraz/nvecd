@@ -69,7 +69,7 @@ utils::Expected<std::string, utils::Error> HandleSet(config::RuntimeVariableMana
     return utils::MakeUnexpected(result.error());
   }
 
-  return std::string(utils::kOkPrefix) + std::string(utils::kReplySet) + "\r\n";
+  return utils::OkLine(utils::kReplySet);
 }
 
 utils::Expected<std::string, utils::Error> HandleShowVariables(config::RuntimeVariableManager* manager,
@@ -90,8 +90,7 @@ utils::Expected<std::string, utils::Error> HandleShowVariables(config::RuntimeVa
   }
 
   std::ostringstream oss;
-  oss << utils::kOkPrefix << utils::kReplyVariables << " " << count << "\r\n"
-      << lines.str() << utils::kEndLine << "\r\n";
+  oss << utils::kOkPrefix << utils::kReplyVariables << " " << count << "\r\n" << lines.str() << utils::kEndLineCrlf;
   return oss.str();
 }
 
@@ -110,7 +109,7 @@ utils::Expected<std::string, utils::Error> HandleGet(config::RuntimeVariableMana
   std::ostringstream oss;
   oss << utils::kOkPrefix << utils::kReplyVariables << " 1\r\n";
   AppendVariableLine(oss, variable_name, *result, config::RuntimeVariableManager::IsMutable(variable_name));
-  oss << utils::kEndLine << "\r\n";
+  oss << utils::kEndLineCrlf;
   return oss.str();
 }
 

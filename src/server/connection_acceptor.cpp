@@ -632,7 +632,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   }
 
   // SO_RCVBUF: Set receive buffer size
-  int rcvbuf = config_.recv_buffer_size;
+  int rcvbuf = config_.recv_buffer_bytes;
   if (setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
     nvecd::utils::StructuredLog()
         .Event("server_warning")
@@ -644,7 +644,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   }
 
   // SO_SNDBUF: Set send buffer size
-  int sndbuf = config_.send_buffer_size;
+  int sndbuf = config_.send_buffer_bytes;
   if (setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
     nvecd::utils::StructuredLog()
         .Event("server_warning")
@@ -659,12 +659,12 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
 }
 
 void ConnectionAcceptor::SetClientSocketOptions(int socket_fd) const {
-  if (config_.recv_buffer_size > 0 &&
-      setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &config_.recv_buffer_size, sizeof(config_.recv_buffer_size)) < 0) {
+  if (config_.recv_buffer_bytes > 0 &&
+      setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &config_.recv_buffer_bytes, sizeof(config_.recv_buffer_bytes)) < 0) {
     spdlog::warn("Failed to set SO_RCVBUF on accepted socket: {}", strerror(errno));
   }
-  if (config_.send_buffer_size > 0 &&
-      setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &config_.send_buffer_size, sizeof(config_.send_buffer_size)) < 0) {
+  if (config_.send_buffer_bytes > 0 &&
+      setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &config_.send_buffer_bytes, sizeof(config_.send_buffer_bytes)) < 0) {
     spdlog::warn("Failed to set SO_SNDBUF on accepted socket: {}", strerror(errno));
   }
 #ifdef __APPLE__

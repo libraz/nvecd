@@ -16,7 +16,7 @@
   table's option list, alone or followed by "=".
 * A reply word is spelled in one place, src/utils/response_words.h: no other
   string literal in src/ is the "OK " prefix or starts with it and an
-  upper-case word, and FormatOK() is never handed a literal.
+  upper-case word, and OkLine() is never handed a literal word.
 * An HTTP command route is named after its command: "/" plus the command type
   in lower case, one path segment per word; reads are GET, the rest POST.
 * The C client header keeps one shape: every struct is tagged, every options
@@ -58,7 +58,7 @@ STRING_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"')
 REPLY_WORD_OWNER = Path("src/utils/response_words.h")
 # Built by concatenation so this file does not match its own patterns.
 REPLY_WORD_LITERAL = re.compile(r'(?<![\\\w])"' + "OK" + r' (?:[A-Z]|")')
-FORMAT_OK_LITERAL = re.compile(r"\bFormat" + r'OK\(\s*"')
+OK_LINE_LITERAL = re.compile(r"\bOk" + r'Line\(\s*"')
 
 HTTP_SERVER = Path("src/server/http_server.cpp")
 ROUTE = re.compile(r'Register(Batch)?Route\(\s*RouteMethod::k(\w+),\s*"([^"]+)",\s*CommandType::k(\w+)')
@@ -238,7 +238,7 @@ def check_reply_word_owner(root: Path) -> None:
         if relative == REPLY_WORD_OWNER:
             continue
         code = strip_comments(path.read_text(encoding="utf-8"))
-        for pattern in (REPLY_WORD_LITERAL, FORMAT_OK_LITERAL):
+        for pattern in (REPLY_WORD_LITERAL, OK_LINE_LITERAL):
             for match in pattern.finditer(code):
                 line = code.count("\n", 0, match.start()) + 1
                 fail(f"{relative}:{line}: reply word spelled outside {REPLY_WORD_OWNER}")
