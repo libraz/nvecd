@@ -49,7 +49,7 @@ A host that installed nvecd from source should run `make uninstall` first. Other
 
 ## Container image
 
-The image is published as `ghcr.io/libraz/nvecd` for `linux/amd64` and `linux/arm64`. Each release is tagged `X.Y.Z` and `X.Y`, and `latest` follows the newest release; there is no major-only tag while the version is 0.x. The image runs as the user `nvecd` (uid 1000) and starts the server with `/etc/nvecd/config.yaml`.
+The image is published as `ghcr.io/libraz/nvecd` for `linux/amd64` and `linux/arm64`. Each release is tagged `X.Y.Z` and `X.Y`, and `latest` follows the highest released version; there is no major-only tag while the version is 0.x. The image runs as the user `nvecd` (uid 1000) and starts the server with `/etc/nvecd/config.yaml`.
 
 The image reads no environment variable for configuration; configuration is a file. The default file is the one the image ships, and it sets four keys:
 
