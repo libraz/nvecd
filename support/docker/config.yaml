@@ -1,0 +1,13 @@
+# Container defaults: everything not set here keeps the server default.
+api:
+  tcp:
+    # Listen on every interface so a published port reaches the server.
+    bind: "0.0.0.0"
+  http:
+    # Enabled for the image's health check.
+    enabled: true
+    bind: "0.0.0.0"
+network:
+  # Lets the health probe from 127.0.0.1 reach /health/live.
+  monitoring_allow_cidrs:
+    - "127.0.0.1/32"

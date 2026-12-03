@@ -1,0 +1,11 @@
+.git
+.github
+.claude
+backup
+build
+build-*
+dist
+Testing
+e2e/.venv
+**/__pycache__
+*.log
