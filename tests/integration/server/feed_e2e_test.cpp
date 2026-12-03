@@ -8,7 +8,6 @@
 // diversify{none,cap_1,cap_ge_candidates} x explain{omitted,on} x seed_vectors{all,some,none}
 
 #include <gtest/gtest.h>
-#include <httplib.h>
 
 #include <algorithm>
 #include <array>
@@ -32,6 +31,7 @@
 #include "../test_tcp_client.h"
 #include "client/protocol_transport.h"
 #include "server/argument_validation.h"
+#include "server/httplib_compat.h"
 #include "server/score_format.h"
 
 namespace {

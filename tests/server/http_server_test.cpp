@@ -14,7 +14,6 @@
 
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -46,6 +45,7 @@
 #include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "server/handlers/replication_handler.h"
+#include "server/httplib_compat.h"
 #include "server/replication/control.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"

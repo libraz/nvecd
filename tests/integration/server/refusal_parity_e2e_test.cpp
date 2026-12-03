@@ -5,7 +5,6 @@
 
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -17,6 +16,7 @@
 #include <string>
 
 #include "../replication/replication_fixture.h"
+#include "server/httplib_compat.h"
 
 namespace nvecd::test {
 namespace {

@@ -4,7 +4,6 @@
  */
 
 #include <gtest/gtest.h>
-#include <httplib.h>
 
 #include <algorithm>
 #include <atomic>
@@ -31,6 +30,7 @@
 #include "server/handlers/info_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/http_server.h"
+#include "server/httplib_compat.h"
 #include "server/replication/control.h"
 #include "server/server_types.h"
 #include "vectors/vector_store.h"

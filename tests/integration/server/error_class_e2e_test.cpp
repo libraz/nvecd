@@ -4,7 +4,6 @@
  */
 
 #include <gtest/gtest.h>
-#include <httplib.h>
 
 #include <fstream>
 #include <memory>
@@ -15,6 +14,7 @@
 
 #include "../test_server_fixture.h"
 #include "../test_tcp_client.h"
+#include "server/httplib_compat.h"
 
 namespace {
 

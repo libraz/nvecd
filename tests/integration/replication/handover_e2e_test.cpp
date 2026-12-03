@@ -15,7 +15,6 @@
 
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -36,6 +35,7 @@
 
 #include "client/nvecdclient.h"
 #include "replication_fixture.h"
+#include "server/httplib_compat.h"
 #include "switching_proxy.h"
 
 namespace nvecd::test {

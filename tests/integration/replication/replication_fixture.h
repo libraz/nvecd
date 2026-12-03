@@ -13,7 +13,6 @@
 #pragma once
 
 #include <gtest/gtest.h>
-#include <httplib.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -31,6 +30,7 @@
 
 #include "../test_tcp_client.h"
 #include "config/config.h"
+#include "server/httplib_compat.h"
 #include "server/nvecd_server.h"
 #include "state_equivalence.h"
 

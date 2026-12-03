@@ -11,16 +11,6 @@
 #define NI_MAXHOST 1025
 #endif
 
-#include <httplib.h>
-
-// httplib pulls in glibc's nameser macros; drop the ones that collide with EventType.
-#ifdef ADD
-#undef ADD
-#endif
-#ifdef DELETE
-#undef DELETE
-#endif
-
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -38,6 +28,7 @@
 #include "server/command_parser.h"
 #include "server/command_types.h"
 #include "server/http_dump_reply.h"
+#include "server/httplib_compat.h"
 #include "server/rate_limiter.h"
 #include "server/server_types.h"
 #include "utils/error.h"
