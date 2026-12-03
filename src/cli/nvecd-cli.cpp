@@ -620,17 +620,43 @@ class NvecdClient {
   }
 
   /**
+   * @brief Read one trimmed line from standard input without line editing
+   *
+   * @param terminal Whether standard input is a terminal; the prompt and the newline at end of input are shown only
+   * then
+   * @return false at end of input
+   */
+  [[nodiscard]] bool ReadPlainLine(bool terminal, std::string& line) const {
+    if (terminal) {
+      std::cout << Endpoint() << "> ";
+      std::cout.flush();
+    }
+    if (!std::getline(std::cin, line)) {
+      if (terminal) {
+        std::cout << '\n';
+      }
+      return false;
+    }
+    TrimWhitespace(line);
+    return true;
+  }
+
+  /**
    * @brief Read commands until quit, exit or end of input
    *
    * @return 0 when the session ends normally, 3 when the connection was lost and reconnecting failed
    */
   [[nodiscard]] int RunInteractive() {
-    std::cout << "nvecd-cli " << Endpoint() << '\n';
-    std::cout << "Type 'quit' or 'exit' to exit, 'help' for help" << '\n';
+    // Piped input gets no banner, prompt or line editing, so stdout carries the replies alone.
+    const bool terminal = ::isatty(STDIN_FILENO) != 0;
+    if (terminal) {
+      std::cout << "nvecd-cli " << Endpoint() << '\n';
+      std::cout << "Type 'quit' or 'exit' to exit, 'help' for help" << '\n';
 #ifdef USE_READLINE
-    std::cout << "Use TAB for context-aware command completion" << '\n';
+      std::cout << "Use TAB for context-aware command completion" << '\n';
 #endif
-    std::cout << '\n';
+      std::cout << '\n';
+    }
 
 #ifdef USE_READLINE
     // Setup readline completion
@@ -642,40 +668,35 @@ class NvecdClient {
       std::string line;
 
 #ifdef USE_READLINE
-      // Use readline for better line editing and history
-      std::string prompt = Endpoint() + "> ";
-      // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
-      char* raw_input = readline(prompt.c_str());
+      if (terminal) {
+        std::string prompt = Endpoint() + "> ";
+        // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+        char* raw_input = readline(prompt.c_str());
 
-      if (raw_input == nullptr) {
-        // EOF (Ctrl-D)
-        std::cout << '\n';
+        if (raw_input == nullptr) {
+          // EOF (Ctrl-D)
+          std::cout << '\n';
+          break;
+        }
+
+        // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+        std::unique_ptr<char, decltype(&free)> input(raw_input, &free);
+
+        line = input.get();
+
+        TrimWhitespace(line);
+
+        // A password must never reach the history.
+        if (!line.empty() && !IsAuthLine(line)) {
+          add_history(input.get());
+        }
+      } else if (!ReadPlainLine(terminal, line)) {
         break;
       }
-
-      // Use RAII to ensure memory is freed even if exception occurs
-      // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
-      std::unique_ptr<char, decltype(&free)> input(raw_input, &free);
-
-      line = input.get();
-
-      TrimWhitespace(line);
-
-      // A password must never reach the history.
-      if (!line.empty() && !IsAuthLine(line)) {
-        add_history(input.get());
-      }
-      // input is automatically freed by unique_ptr destructor
 #else
-      // Fallback to std::getline
-      std::cout << Endpoint() << "> ";
-      std::cout.flush();
-
-      if (!std::getline(std::cin, line)) {
-        break;  // EOF
+      if (!ReadPlainLine(terminal, line)) {
+        break;
       }
-
-      TrimWhitespace(line);
 #endif
 
       if (line.empty()) {
@@ -683,7 +704,9 @@ class NvecdClient {
       }
 
       if (transport::EqualsAsciiIgnoreCase(line, "quit") || transport::EqualsAsciiIgnoreCase(line, "exit")) {
-        std::cout << "Bye!" << '\n';
+        if (terminal) {
+          std::cout << "Bye!" << '\n';
+        }
         break;
       }
 

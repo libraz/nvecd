@@ -1356,6 +1356,8 @@ $ NVECD_PASSWORD=s3cret nvecd-cli --password-env NVECD_PASSWORD VECSET item1 0.1
 VECSET
 ```
 
+標準入力が端末でない場合、`nvecd-cli` はバナー・プロンプト・行編集・履歴なしで 1 行ずつ読み込み、標準出力には応答だけを書きます。
+
 readline が利用できる環境でビルドした場合、対話モードには履歴と、コマンド名・サブコマンド・`mode=` の値・`events_norm=popularity`・`fusion_method=rrf` に対する文脈依存のタブ補完が付きます。
 
 検索の応答は件数と番号付きの行で表示されます。`# EXPLAIN` と `# DEBUG` のブロックは 1 行ずつそのまま表示され、`# EXPLORE` の行は結果と同じように番号付きで表示されます。

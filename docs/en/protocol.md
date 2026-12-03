@@ -1356,6 +1356,8 @@ $ NVECD_PASSWORD=s3cret nvecd-cli --password-env NVECD_PASSWORD VECSET item1 0.1
 VECSET
 ```
 
+When standard input is not a terminal, `nvecd-cli` reads it line by line without a banner, a prompt, line editing or history, so stdout carries the replies alone.
+
 When built with readline available, interactive mode has history and context-aware tab completion for command names, subcommands, `mode=` values, `events_norm=popularity` and `fusion_method=rrf`.
 
 Search replies are printed as a count and numbered rows. A `# EXPLAIN` or `# DEBUG` block is printed line by line, and the `# EXPLORE` rows are numbered the same way as the results:

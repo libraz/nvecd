@@ -961,7 +961,8 @@ TEST(NvecdCliTest, GeneratedHelpAndQuitIgnoreLetterCase) {
   const CliRun run = RunCliArgs({"-h", "127.0.0.1", "-p", std::to_string(server.Port())}, "HeLp\nQUIT\nPING\n");
   EXPECT_EQ(run.exit_code, 0) << run.output;
   EXPECT_NE(run.out.find("Commands:\n"), std::string::npos) << run.output;
-  EXPECT_NE(run.out.find("Bye!"), std::string::npos) << run.output;
+  // Piped input: no farewell on stdout, and QUIT ends the session before PING is sent.
+  EXPECT_EQ(run.out.find("Bye!"), std::string::npos) << run.output;
   EXPECT_TRUE(server.Commands().empty());
 }
 
