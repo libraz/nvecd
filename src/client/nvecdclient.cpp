@@ -22,6 +22,7 @@
 #include <limits>
 #include <locale>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -151,6 +152,18 @@ utils::Expected<void, Error> CheckOkResponse(const std::string& response) {
   return {};
 }
 
+/// The text after "OK <word> " when @p reply opens with exactly that; nullopt otherwise.
+std::optional<std::string> ReplyPayload(std::string_view reply, std::string_view word) {
+  if (reply.substr(0, utils::kOkPrefix.size()) != utils::kOkPrefix) {
+    return std::nullopt;
+  }
+  reply.remove_prefix(utils::kOkPrefix.size());
+  if (reply.substr(0, word.size()) != word || reply.size() == word.size() || reply[word.size()] != ' ') {
+    return std::nullopt;
+  }
+  return std::string(reply.substr(word.size() + 1));
+}
+
 /// Success only when the reply is "OK <word>", the line UpdateDebugMode latches on, so a reconnect restores the state.
 utils::Expected<void, Error> CheckDebugToggleResponse(const std::string& response, std::string_view word) {
   if (auto ok = CheckOkResponse(response); !ok) {
@@ -168,6 +181,13 @@ std::ostringstream MakeCommandStream() {
   oss.imbue(std::locale::classic());
   oss << std::setprecision(kFloatRoundTripPrecision);
   return oss;
+}
+
+/// Append each component of @p vector as a space-separated token.
+void AppendVector(std::ostringstream& cmd, const std::vector<float>& vector) {
+  for (float val : vector) {
+    cmd << ' ' << val;
+  }
 }
 
 /// The server's identifier rule and text for @p label ("Context" or "ID").
@@ -416,8 +436,7 @@ std::optional<Explain> ParseExplainRow(std::string_view row) {
   }
   explain.seeds = std::move(*seeds);
 
-  constexpr std::string_view kSeedsField = " seeds=";
-  const size_t seeds_at = row.find(kSeedsField, id.size());
+  const size_t seeds_at = row.find(transport::kSeedsField, id.size());
   std::string_view components =
       row.substr(id.size(), seeds_at == std::string_view::npos ? seeds_at : seeds_at - id.size());
   for (std::string_view token = transport::NextToken(components); !token.empty();
@@ -560,11 +579,29 @@ utils::Expected<std::vector<ContextState>, Error> ParseContextStates(std::string
 }
 
 /// Parse the INFO reply; unknown keys are skipped and a malformed number reads as 0.
-ServerInfo ParseServerInfo(const std::string& response) {
+ServerInfo ParseServerInfo(std::string_view response) {
+  struct CounterField {
+    std::string_view key;
+    uint64_t ServerInfo::*member;
+  };
+  static constexpr CounterField kCounters[] = {
+      {"uptime_seconds", &ServerInfo::uptime_seconds},
+      {"total_commands_processed", &ServerInfo::total_commands_processed},
+      {"failed_commands", &ServerInfo::failed_commands},
+      {"total_connections_received", &ServerInfo::total_connections_received},
+      {"active_connections", &ServerInfo::active_connections},
+      {"total_events", &ServerInfo::total_events},
+      {"vectors", &ServerInfo::vectors},
+      {"tracked_ids", &ServerInfo::tracked_ids},
+      {"contexts", &ServerInfo::contexts},
+      {"deleted_items", &ServerInfo::deleted_items},
+      {"deleted_item_events_dropped", &ServerInfo::deleted_item_events_dropped},
+  };
+
   ServerInfo info;
-  std::istringstream iss(response);
-  std::string line;
-  while (std::getline(iss, line)) {
+  std::string_view line;
+  size_t next = 0;
+  for (size_t start = 0; transport::ReadResponseLine(response, start, line, next); start = next) {
     if (line.empty() || line[0] == '#') {
       continue;
     }
@@ -573,34 +610,19 @@ ServerInfo ParseServerInfo(const std::string& response) {
     if (!SplitFieldLine(line, key, value)) {
       continue;
     }
+    // ReadResponseLine drops one CR; a doubled one is trimmed here with the padding.
     while (!value.empty() && (value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) {
       value.remove_suffix(1);
     }
-    const uint64_t number = transport::ParseNumber<uint64_t>(value).value_or(0);
     if (key == "version") {
       info.version = std::string(value);
-    } else if (key == "uptime_seconds") {
-      info.uptime_seconds = number;
-    } else if (key == "total_commands_processed") {
-      info.total_commands_processed = number;
-    } else if (key == "failed_commands") {
-      info.failed_commands = number;
-    } else if (key == "total_connections_received") {
-      info.total_connections_received = number;
-    } else if (key == "active_connections") {
-      info.active_connections = number;
-    } else if (key == "total_events") {
-      info.total_events = number;
-    } else if (key == "vectors") {
-      info.vectors = number;
-    } else if (key == "tracked_ids") {
-      info.tracked_ids = number;
-    } else if (key == "contexts") {
-      info.contexts = number;
-    } else if (key == "deleted_items") {
-      info.deleted_items = number;
-    } else if (key == "deleted_item_events_dropped") {
-      info.deleted_item_events_dropped = number;
+      continue;
+    }
+    for (const auto& field : kCounters) {
+      if (field.key == key) {
+        info.*field.member = transport::ParseNumber<uint64_t>(value).value_or(0);
+        break;
+      }
     }
   }
   return info;
@@ -787,11 +809,7 @@ Expected<void> SendMetaset(const NvecdClient& client, const std::string& id, con
   if (!command) {
     return utils::MakeUnexpected(command.error());
   }
-  auto reply = client.SendCommand(*command);
-  if (!reply) {
-    return utils::MakeUnexpected(reply.error());
-  }
-  return CheckOkResponse(*reply);
+  return client.SendCommand(*command).and_then([](const std::string& reply) { return CheckOkResponse(reply); });
 }
 
 }  // namespace detail
@@ -1009,7 +1027,7 @@ class NvecdClient::Impl {
       response_buffer_.append(receive_buffer_.data(), static_cast<size_t>(received));
       if (response_buffer_.size() > transport::kMaxBufferedResponseBytes) {
         DisconnectUnlocked();
-        return ProtocolError("Response exceeds 64 MiB limit");
+        return ProtocolError("Response exceeds " + std::to_string(transport::kMaxBufferedResponseMiB) + " MiB limit");
       }
     }
 
@@ -1062,9 +1080,7 @@ class NvecdClient::Impl {
 
     std::ostringstream cmd = MakeCommandStream();
     cmd << "VECSET " << id;
-    for (float val : vector) {
-      cmd << ' ' << val;
-    }
+    AppendVector(cmd, vector);
     return SendExpectingOk(cmd.str());
   }
 
@@ -1079,11 +1095,7 @@ class NvecdClient::Impl {
     if (auto err = ValidateId(ctx, kContextLabel)) {
       return InvalidArgument(*err);
     }
-    auto result = SendCommand("CTXGET " + ctx);
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return ParseContextStates(*result);
+    return SendCommand("CTXGET " + ctx).and_then([](const std::string& reply) { return ParseContextStates(reply); });
   }
 
   Expected<SearchResponse> Sim(const std::string& id, uint32_t top_k, SearchMode mode,
@@ -1122,9 +1134,7 @@ class NvecdClient::Impl {
     AppendFilter(cmd, options);
     AppendMinScore(cmd, options);
     AppendExcludeAndDiversify(cmd, options);
-    for (float val : vector) {
-      cmd << ' ' << val;
-    }
+    AppendVector(cmd, vector);
     return SendSearchCommand(cmd.str());
   }
 
@@ -1174,11 +1184,7 @@ class NvecdClient::Impl {
   //
 
   Expected<ServerInfo> Info() const {
-    auto result = SendCommand("INFO");
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return ParseServerInfo(*result);
+    return SendCommand("INFO").transform([](const std::string& reply) { return ParseServerInfo(reply); });
   }
 
   Expected<SaveResult> Save(const std::string& filepath) const {
@@ -1197,13 +1203,11 @@ class NvecdClient::Impl {
 
     // DUMP_SAVED means the file is complete; DUMP_SAVE_STARTED means a writer
     // child was forked and the file is not readable yet.
-    const std::string saved = std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpSaved) + " ";
-    const std::string started = std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpSaveStarted) + " ";
-    if (result->rfind(saved, 0) == 0) {
-      return SaveResult{result->substr(saved.size()), true};
+    if (auto path = ReplyPayload(*result, utils::kReplyDumpSaved)) {
+      return SaveResult{std::move(*path), true};
     }
-    if (result->rfind(started, 0) == 0) {
-      return SaveResult{result->substr(started.size()), false};
+    if (auto path = ReplyPayload(*result, utils::kReplyDumpSaveStarted)) {
+      return SaveResult{std::move(*path), false};
     }
     return ProtocolError("Unexpected DUMP SAVE response: " + *result);
   }
@@ -1217,51 +1221,35 @@ class NvecdClient::Impl {
     if (!result) {
       return utils::MakeUnexpected(result.error());
     }
-    const std::string loaded = std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpLoaded) + " ";
-    if (result->rfind(loaded, 0) == 0) {
-      return result->substr(loaded.size());
+    if (auto path = ReplyPayload(*result, utils::kReplyDumpLoaded)) {
+      return std::move(*path);
     }
     return ProtocolError("Unexpected DUMP LOAD response: " + *result);
   }
 
   Expected<void> DumpVerify(const std::string& filepath) const {
-    auto command = SnapshotPathCommand("VERIFY", filepath);
-    if (!command) {
-      return utils::MakeUnexpected(command.error());
-    }
-    return SendExpectingOk(*command);
+    return SnapshotPathCommand("VERIFY", filepath).and_then([this](const std::string& command) {
+      return SendExpectingOk(command);
+    });
   }
 
   Expected<std::string> DumpInfo(const std::string& filepath) const {
-    auto command = SnapshotPathCommand("INFO", filepath);
-    if (!command) {
-      return utils::MakeUnexpected(command.error());
-    }
-    return SendCommand(*command);
+    return SnapshotPathCommand("INFO", filepath).and_then([this](const std::string& command) {
+      return SendCommand(command);
+    });
   }
 
   Expected<nvecd::client::DumpStatus> GetDumpStatus() const {
-    auto result = SendCommand("DUMP STATUS");
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return ParseDumpStatus(*result);
+    return SendCommand("DUMP STATUS").and_then([](const std::string& reply) { return ParseDumpStatus(reply); });
   }
 
   Expected<CacheStatistics> GetCacheStatistics() const {
-    auto result = SendCommand("CACHE STATS");
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return ParseCacheStatistics(*result);
+    return SendCommand("CACHE STATS").and_then([](const std::string& reply) { return ParseCacheStatistics(reply); });
   }
 
   Expected<void> ToggleDebug(const char* command, std::string_view word) const {
-    auto result = SendCommand(command);
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return CheckDebugToggleResponse(*result, word);
+    return SendCommand(command).and_then(
+        [word](const std::string& reply) { return CheckDebugToggleResponse(reply, word); });
   }
 
   Expected<void> Auth(const std::string& password) const {
@@ -1288,11 +1276,7 @@ class NvecdClient::Impl {
 
   // Send a command whose success reply is a plain "OK ..." line.
   Expected<void> SendExpectingOk(const std::string& command) const {
-    auto result = SendCommand(command);
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return CheckOkResponse(*result);
+    return SendCommand(command).and_then([](const std::string& reply) { return CheckOkResponse(reply); });
   }
 
  private:
@@ -1309,11 +1293,7 @@ class NvecdClient::Impl {
   }
 
   Expected<SearchResponse> SendSearchCommand(const std::string& command) const {
-    auto result = SendCommand(command);
-    if (!result) {
-      return utils::MakeUnexpected(result.error());
-    }
-    return ParseSearchReply(*result);
+    return SendCommand(command).and_then([](const std::string& reply) { return ParseSearchReply(reply); });
   }
 
   ClientConfig config_;

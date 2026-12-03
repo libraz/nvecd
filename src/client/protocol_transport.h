@@ -74,7 +74,8 @@ struct ParsedSearchResponse {
 // completes a frame would otherwise grow the buffer without limit, so both the
 // library and the CLI stop at the same point rather than at two limits that can
 // drift apart.
-constexpr size_t kMaxBufferedResponseBytes = 64U * 1024U * 1024U;
+constexpr size_t kMaxBufferedResponseMiB = 64;
+constexpr size_t kMaxBufferedResponseBytes = kMaxBufferedResponseMiB * 1024U * 1024U;
 
 // Receive deadline for DUMP SAVE, DUMP LOAD, DUMP VERIFY and every REPLICATION subcommand except STATUS, which can
 // outlast a query by far; typed methods, SendCommand and nvecd-cli alike (IsLongRunningCommand).
@@ -376,6 +377,9 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
   return parsed;
 }
 
+/// Field that opens the seed list at the end of an EXPLAIN row.
+constexpr std::string_view kSeedsField = " seeds=";
+
 /**
  * @brief Seed IDs of one EXPLAIN row (an entry of ParsedSearchResponse::explain)
  *
@@ -385,7 +389,6 @@ inline std::optional<ParsedSearchResponse> ParseSearchResponse(std::string_view 
  * @return The IDs in order, empty when the row has no seeds field, or the quoting error
  */
 inline utils::Expected<std::vector<std::string>, utils::Error> ExplainRowSeeds(std::string_view row) {
-  constexpr std::string_view kSeedsField = " seeds=";
   const size_t id_end = row.find(' ');
   const size_t field = id_end == std::string_view::npos ? id_end : row.find(kSeedsField, id_end);
   if (field == std::string_view::npos) {

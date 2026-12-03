@@ -625,7 +625,8 @@ class NvecdClient {
       response_buffer_.append(buffer.data(), static_cast<size_t>(received));
       if (response_buffer_.size() > transport::kMaxBufferedResponseBytes) {
         Disconnect();
-        return {Reply::Kind::kTransportError, "Protocol response exceeds 64 MiB limit"};
+        return {Reply::Kind::kTransportError,
+                "Protocol response exceeds " + std::to_string(transport::kMaxBufferedResponseMiB) + " MiB limit"};
       }
     }
   }
