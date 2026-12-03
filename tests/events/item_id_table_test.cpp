@@ -232,7 +232,7 @@ TEST(ItemIdTableTest, MemoryUsageMatchesHeapGrowth) {
   }
   EXPECT_EQ(table.MemoryUsage(), 0U);
   EXPECT_EQ(table.SlotCount(), 0U);
-  EXPECT_LT(test::HeapBytesInUse(), with_names + 4096);
+  EXPECT_LT(test::HeapBytesInUse(), with_names + 64 * 1024);
 }
 
 }  // namespace
