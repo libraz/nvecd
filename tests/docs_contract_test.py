@@ -58,6 +58,8 @@ WIRE_ERROR_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("src/server/filter_parser.cpp", None),
     ("src/utils/quoted_value.h", None),
     ("src/server/request_dispatcher.cpp", None),
+    ("src/server/write_execution.cpp", None),
+    ("src/server/query_execution.cpp", None),
     ("src/server/reactor_connection.cpp", None),
     ("src/server/nvecd_server.cpp", None),
     ("src/server/snapshot_coordinator.cpp", None),

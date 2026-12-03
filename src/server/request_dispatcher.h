@@ -13,136 +13,17 @@
 
 #include "events/item_state.h"
 #include "server/command_parser.h"
+#include "server/query_execution.h"
 #include "server/server_types.h"
 #include "server/wal_codec.h"
 #include "server/write_admission.h"
+#include "server/write_execution.h"
 #include "similarity/similarity_result.h"
 #include "storage/wal.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
 namespace nvecd::server {
-
-/**
- * @brief Result of a successfully applied write command
- */
-struct WriteOutcome {
-  CommandType type = CommandType::kUnknown;
-
-  /// VECSET only: dimension of the stored vector.
-  size_t dimension = 0;
-};
-
-/**
- * @brief Apply a write command to the live stores
- *
- * The single entry point for every mutation, whatever surface it arrived on.
- * Input validation, the WAL append, the store mutation, the ANN notification,
- * the cache-generation bump and cache invalidation happen here and nowhere
- * else, so the side-effect set of a write cannot depend on whether it came in
- * over TCP or HTTP. Callers do parsing and serialisation only.
- *
- * The command-type switch has no default label: adding a write command that is
- * not classified here is reported by the compiler instead of silently
- * returning "unknown command" at run time.
- *
- * WAL ordering: the mutation and its WAL append are serialised against other
- * writers through HandlerContext::write_serialization_gate, which is acquired
- * here before ApplyWriteLocked runs with WriteOrigin::kClient. Admission
- * (EvaluateWriteAdmission, the loading flag and store access through
- * HandlerContext::snapshot_coordinator) stays with the caller, because a
- * rejected write must be reported in that surface's own wire form.
- *
- * @param ctx Handler context owning the stores, WAL and cache
- * @param cmd Parsed command; must be a write command
- * @return Outcome of the write, or the error the client must be told about
- */
-utils::Expected<WriteOutcome, utils::Error> ApplyWrite(HandlerContext& ctx, const Command& cmd);
-
-/**
- * @brief Apply a write command with the write serialization gate already held
- *
- * Only WriteOrigin::kClient appends to the WAL. kReplicated and kStartupReplay
- * apply a record that is already in this node's WAL and behave identically; an
- * EVENT from either seeds its time window rather than judging it, because the
- * live run already made the dedup decision when it logged the record.
- *
- * @param ctx Handler context owning the stores, WAL and cache
- * @param cmd Parsed command; must be a write command
- * @param origin Where the write comes from
- * @return Outcome of the write, or the error the caller must be told about
- */
-utils::Expected<WriteOutcome, utils::Error> ApplyWriteLocked(HandlerContext& ctx, const Command& cmd,
-                                                             WriteOrigin origin);
-
-/**
- * @brief Apply a co-occurrence maintenance record with the write serialization gate already held
- *
- * Applies the decay, then the prune the record asks for. Only
- * WriteOrigin::kClient appends the record to the WAL first; a client-origin
- * record never asks for a prune, which the live record format cannot carry.
- *
- * @param ctx Handler context owning the index and WAL
- * @param maintenance Decay and prune to apply
- * @param origin Where the maintenance comes from
- */
-utils::Expected<void, utils::Error> ApplyMaintenanceLocked(HandlerContext& ctx, const MaintenanceRecord& maintenance,
-                                                           WriteOrigin origin);
-
-/**
- * @brief Result of a SIM, SIMV, REC or TOP search, before surface formatting
- */
-struct SearchOutcome {
-  /// Results that passed min_score, in rank order.
-  std::vector<std::pair<std::string, float>> results;
-
-  /// Results before min_score was applied (the candidate count DEBUG reports).
-  size_t candidate_count = 0;
-
-  /// Engine search plus post-filter time; 0 when served from the cache.
-  double elapsed_ms = 0.0;
-
-  /// Per-row score breakdown aligned 1:1 with results; empty unless explain was requested.
-  std::vector<similarity::ScoreBreakdown> explain;
-
-  /// REC exploration rows, never cut by min_score and not counted by DEBUG.
-  std::vector<std::pair<std::string, float>> explored;
-};
-
-/**
- * @brief Run a SIM, SIMV, REC or TOP command through the cache and the engine
- *
- * The single search path for both surfaces, so the cache key, the cache
- * admission check and the stored query cost cannot differ by surface. REC and
- * TOP never use the cache; SIM and SIMV skip it when the query excludes ids or
- * asks for an explanation. The caller has already parsed the filter into
- * Command::filter and keeps the snapshot admission, exactly as for ApplyWrite.
- *
- * @param ctx Handler context owning the engine and cache
- * @param cmd Parsed SIM, SIMV, REC or TOP command
- * @return The search outcome, or the error the client must be told about
- */
-utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, const Command& cmd);
-
-/// The mode a search reply reports on both surfaces: SIMV answers "vectors" and TOP "popularity", the rest
-/// their own mode.
-std::string_view ReportedSearchMode(const Command& cmd);
-
-/**
- * @brief Item states a context holds, oldest change first (CTXGET on both surfaces)
- *
- * A copy taken under the store's shared lock: context recency is not touched,
- * the cache is not consulted and nothing reaches the WAL. Score-0 states are
- * included; an unknown context yields an empty list. The caller has already
- * validated the context id and holds the snapshot admission, as for
- * ExecuteSearch.
- *
- * @param ctx Handler context owning the event store
- * @param context_id Context to read
- * @return The states, or the error the client must be told about
- */
-utils::Expected<std::vector<events::ItemState>, utils::Error> ReadContextStates(HandlerContext& ctx,
-                                                                                const std::string& context_id);
 
 /**
  * @brief Why a replicated record was not applied, and whether the WAL already holds it

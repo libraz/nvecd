@@ -42,6 +42,8 @@ add_library(nvecd_server STATIC
   server/filter_parser.cpp
   server/rate_limiter.cpp
   server/request_dispatcher.cpp
+  server/write_execution.cpp
+  server/query_execution.cpp
   server/write_admission.cpp
   server/memory_guard.cpp
   server/wal_codec.cpp
