@@ -17,6 +17,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -24,6 +25,8 @@
 #include "vectors/metadata_filter.h"
 
 namespace nvecd::server {
+
+struct Command;
 
 /**
  * @brief Parse a simple filter expression string into a MetadataFilter
@@ -43,6 +46,17 @@ namespace nvecd::server {
  */
 utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(
     const std::string& expr, utils::QuoteRule rule = utils::QuoteRule::kQuoted);
+
+/**
+ * @brief Store a filter expression and its parsed form on a command
+ *
+ * Sets Command::filter_expr to @p expr, then Command::filter to its
+ * ParseSimpleFilter() result. On a parse error filter_expr is already set
+ * and filter is untouched.
+ *
+ * @return Success or the parse error
+ */
+utils::Expected<void, utils::Error> ApplyFilterExpression(std::string_view expr, Command& cmd);
 
 /**
  * @brief Parse a METASET pair list into metadata

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "server/argument_validation.h"
+#include "server/command_parser.h"
 #include "utils/wire_limits.h"
 
 namespace nvecd::server {
@@ -213,6 +214,16 @@ utils::Expected<vectors::MetadataFilter, utils::Error> ParseSimpleFilter(const s
   vectors::MetadataFilter filter;
   filter.conditions = std::move(*conditions);
   return filter;
+}
+
+utils::Expected<void, utils::Error> ApplyFilterExpression(std::string_view expr, Command& cmd) {
+  cmd.filter_expr = expr;
+  auto filter = ParseSimpleFilter(cmd.filter_expr);
+  if (!filter) {
+    return utils::MakeUnexpected(filter.error());
+  }
+  cmd.filter = std::move(*filter);
+  return {};
 }
 
 utils::Expected<void, utils::Error> ValidateMetadata(const vectors::Metadata& metadata) {

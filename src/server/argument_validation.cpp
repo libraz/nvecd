@@ -67,21 +67,30 @@ bool HasSecondSign(std::string_view text) {
   return text.size() >= 2 && text[0] == '+' && (text[1] == '+' || text[1] == '-');
 }
 
-/// Parse an integer token, saturating values beyond the int64 range.
-utils::Expected<int64_t, utils::Error> ParseSaturatedInteger(std::string_view text) {
+/// A scanned integer token; an out-of-range value is saturated.
+struct ScannedInteger {
+  bool valid = false;
+  bool out_of_range = false;
+  int64_t value = 0;
+};
+
+/// Scan an integer token: optional sign, digits only.
+ScannedInteger ScanInteger(std::string_view text) {
   const size_t start = (!text.empty() && text[0] == '+') ? 1 : 0;
   const char* first = text.data() + start;
   const char* last = text.data() + text.size();
-  int64_t value = 0;
-  const auto [ptr, ec] = std::from_chars(first, last, value);
+  ScannedInteger scanned;
+  const auto [ptr, ec] = std::from_chars(first, last, scanned.value);
   if (ptr == first || ptr != last || HasSecondSign(text)) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid integer: " + std::string(text)));
+    scanned.value = 0;
+    return scanned;
   }
+  scanned.valid = true;
   if (ec == std::errc::result_out_of_range) {
-    return *first == '-' ? std::numeric_limits<int64_t>::min() : std::numeric_limits<int64_t>::max();
+    scanned.out_of_range = true;
+    scanned.value = *first == '-' ? std::numeric_limits<int64_t>::min() : std::numeric_limits<int64_t>::max();
   }
-  return value;
+  return scanned;
 }
 
 /// Largest top_k or diversify limit accepted; no configured maximum falls back to the int range.
@@ -212,7 +221,7 @@ utils::Expected<vectors::FieldCap, utils::Error> ParseDiversify(std::string_view
     return utils::MakeUnexpected(InvalidDiversify(text));
   }
   const auto limit_text = text.substr(colon + 1);
-  const auto limit = ParseSaturatedInteger(limit_text);
+  const auto limit = ParseIntegerToken(limit_text);
   if (!limit) {
     return utils::MakeUnexpected(InvalidDiversify(text));
   }
@@ -295,7 +304,7 @@ utils::Expected<int, utils::Error> ValidateTopK(int64_t value, uint32_t max_top_
 }
 
 utils::Expected<int, utils::Error> ParseTopK(std::string_view text, uint32_t max_top_k) {
-  auto value = ParseSaturatedInteger(text);
+  auto value = ParseIntegerToken(text);
   if (!value) {
     return utils::MakeUnexpected(value.error());
   }
@@ -303,19 +312,30 @@ utils::Expected<int, utils::Error> ParseTopK(std::string_view text, uint32_t max
 }
 
 utils::Expected<int64_t, utils::Error> ParseIntegerToken(std::string_view text) {
-  return ParseSaturatedInteger(text);
+  const ScannedInteger scanned = ScanInteger(text);
+  if (!scanned.valid) {
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, "Invalid integer: " + std::string(text)));
+  }
+  return scanned.value;
 }
 
 std::optional<int64_t> ParseDecimalInteger(std::string_view text) {
-  const size_t start = (!text.empty() && text[0] == '+') ? 1 : 0;
-  const char* first = text.data() + start;
-  const char* last = text.data() + text.size();
-  int64_t value = 0;
-  const auto [ptr, ec] = std::from_chars(first, last, value);
-  if (ptr == first || ptr != last || ec != std::errc() || HasSecondSign(text)) {
+  const ScannedInteger scanned = ScanInteger(text);
+  if (!scanned.valid || scanned.out_of_range) {
     return std::nullopt;
   }
-  return value;
+  return scanned.value;
+}
+
+utils::Expected<void, utils::Error> CheckEventScore(int64_t value, std::string_view spelling) {
+  if (value < utils::kMinEventScore || value > utils::kMaxEventScore) {
+    return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventInvalidScore,
+                                                  "Score must be in range [" + std::to_string(utils::kMinEventScore) +
+                                                      ", " + std::to_string(utils::kMaxEventScore) + "], got " +
+                                                      std::string(spelling)));
+  }
+  return {};
 }
 
 std::optional<double> ParseDecimalNumber(std::string_view text) {
@@ -395,20 +415,21 @@ utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view te
 }
 
 utils::Expected<ExploreOption, utils::Error> ParseExplore(std::string_view text) {
-  const size_t colon = text.find(':');
-  if (colon == std::string_view::npos || text.find(':', colon + 1) != std::string_view::npos) {
+  const auto invalid = [&text] {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
                          "Invalid explore value: " + std::string(text) + " (expected <ratio>:<max_popularity>)"));
+  };
+  const size_t colon = text.find(':');
+  if (colon == std::string_view::npos || text.find(':', colon + 1) != std::string_view::npos) {
+    return invalid();
   }
   const auto ratio_text = text.substr(0, colon);
   const auto max_text = text.substr(colon + 1);
   const auto ratio = ParseDecimalNumber(ratio_text);
   const auto max_popularity = ParseDecimalNumber(max_text);
   if (!ratio || !max_popularity) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                         "Invalid explore value: " + std::string(text) + " (expected <ratio>:<max_popularity>)"));
+    return invalid();
   }
   return ValidateExplore(*ratio, *max_popularity, ratio_text, max_text);
 }

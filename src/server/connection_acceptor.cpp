@@ -70,6 +70,18 @@ class SlotGuard {
  private:
   ConnectionBudget* budget_;
 };
+
+/// Stat @p name under @p parent_fd without following a symlink; true when it is a socket owned by this user.
+bool StatOwnedSocket(int parent_fd, const std::string& name, struct stat& info) {
+  return ::fstatat(parent_fd, name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISSOCK(info.st_mode) &&
+         info.st_uid == ::geteuid();
+}
+
+/// True when @p name under @p parent_fd is still the owned socket with this device and inode.
+bool SameSocket(int parent_fd, const std::string& name, dev_t device, ino_t inode) {
+  struct stat info {};
+  return StatOwnedSocket(parent_fd, name, info) && info.st_dev == device && info.st_ino == inode;
+}
 }  // namespace
 
 ConnectionAcceptor::ConnectionAcceptor(ServerConfig config, ThreadPool* thread_pool)
@@ -134,19 +146,18 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
 
     // Keep the validated parent inode open for all identity checks and unlink.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): POSIX open requires mode only with O_CREAT.
-    unix_socket_parent_fd_ = ::open(canonical_parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    if (unix_socket_parent_fd_ < 0) {
+    const int parent_fd = ::open(canonical_parent.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (parent_fd < 0) {
       return MakeUnexpected(MakeError(ErrorCode::kPermissionDenied, "Failed to securely open Unix socket directory: " +
                                                                         std::string(strerror(errno))));
     }
+    nvecd::utils::FDGuard parent_guard(parent_fd);
 
     // Check for a stale socket without following a replacement symlink. Never
     // remove an arbitrary regular file at the configured path.
     struct stat existing_info {};
-    if (::fstatat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), &existing_info, AT_SYMLINK_NOFOLLOW) == 0) {
+    if (::fstatat(parent_fd, unix_socket_filename_.c_str(), &existing_info, AT_SYMLINK_NOFOLLOW) == 0) {
       if (!S_ISSOCK(existing_info.st_mode) || existing_info.st_uid != ::geteuid()) {
-        ::close(unix_socket_parent_fd_);
-        unix_socket_parent_fd_ = -1;
         return MakeUnexpected(
             MakeError(ErrorCode::kNetworkUnixSocketStale,
                       "Refusing to replace non-socket or foreign-owned Unix socket path: " + unix_socket_path_));
@@ -161,29 +172,20 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
         if (connect(probe_fd, ToSockaddrUn(&probe_addr), sizeof(probe_addr)) == 0) {
           // Connection succeeded -- another server is active
           close(probe_fd);
-          ::close(unix_socket_parent_fd_);
-          unix_socket_parent_fd_ = -1;
           return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
                                           "Another server is already listening on: " + unix_socket_path_));
         }
         close(probe_fd);
       }
 
-      struct stat rechecked_info {};
-      if (::fstatat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), &rechecked_info, AT_SYMLINK_NOFOLLOW) != 0 ||
-          rechecked_info.st_dev != existing_info.st_dev || rechecked_info.st_ino != existing_info.st_ino ||
-          !S_ISSOCK(rechecked_info.st_mode) || rechecked_info.st_uid != ::geteuid() ||
-          ::unlinkat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), 0) != 0) {
-        ::close(unix_socket_parent_fd_);
-        unix_socket_parent_fd_ = -1;
+      if (!SameSocket(parent_fd, unix_socket_filename_, existing_info.st_dev, existing_info.st_ino) ||
+          ::unlinkat(parent_fd, unix_socket_filename_.c_str(), 0) != 0) {
         return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
                                         "Unix socket path changed while removing stale socket: " + unix_socket_path_));
       }
       nvecd::utils::StructuredLog().Event("unix_socket_stale_removed").Field("path", unix_socket_path_).Info();
     } else if (errno != ENOENT) {
       const int saved_errno = errno;
-      ::close(unix_socket_parent_fd_);
-      unix_socket_parent_fd_ = -1;
       return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
                                       "Failed to inspect Unix socket path: " + std::string(strerror(saved_errno))));
     }
@@ -193,11 +195,10 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     // accept thread, and no setup failure path should expose a half-built one.
     const int sfd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (sfd < 0) {
-      ::close(unix_socket_parent_fd_);
-      unix_socket_parent_fd_ = -1;
       return MakeUnexpected(MakeError(ErrorCode::kNetworkSocketCreationFailed,
                                       "Failed to create unix socket: " + std::string(strerror(errno))));
     }
+    nvecd::utils::FDGuard sfd_guard(sfd);
 
     // Bind
     struct sockaddr_un bind_addr {};
@@ -205,20 +206,13 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     std::strncpy(bind_addr.sun_path, unix_socket_path_.c_str(), sizeof(bind_addr.sun_path) - 1);
 
     if (bind(sfd, ToSockaddrUn(&bind_addr), sizeof(bind_addr)) < 0) {
-      close(sfd);
-      ::close(unix_socket_parent_fd_);
-      unix_socket_parent_fd_ = -1;
       return MakeUnexpected(
           MakeError(ErrorCode::kNetworkBindFailed, "Failed to bind unix socket: " + std::string(strerror(errno))));
     }
 
     struct stat bound_info {};
-    if (::fstatat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), &bound_info, AT_SYMLINK_NOFOLLOW) != 0 ||
-        !S_ISSOCK(bound_info.st_mode) || bound_info.st_uid != ::geteuid()) {
-      close(sfd);
-      (void)::unlinkat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), 0);
-      ::close(unix_socket_parent_fd_);
-      unix_socket_parent_fd_ = -1;
+    if (!StatOwnedSocket(parent_fd, unix_socket_filename_, bound_info)) {
+      (void)::unlinkat(parent_fd, unix_socket_filename_.c_str(), 0);
       return MakeUnexpected(MakeError(ErrorCode::kNetworkBindFailed, "Bound Unix socket identity validation failed"));
     }
     unix_socket_device_ = bound_info.st_dev;
@@ -235,26 +229,23 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
           .Warn();
     }
     struct stat chmod_info {};
-    if (::fstatat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), &chmod_info, AT_SYMLINK_NOFOLLOW) != 0 ||
+    if (::fstatat(parent_fd, unix_socket_filename_.c_str(), &chmod_info, AT_SYMLINK_NOFOLLOW) != 0 ||
         chmod_info.st_dev != unix_socket_device_ || chmod_info.st_ino != unix_socket_inode_ ||
         !S_ISSOCK(chmod_info.st_mode)) {
-      close(sfd);
-      ::close(unix_socket_parent_fd_);
-      unix_socket_parent_fd_ = -1;
       return MakeUnexpected(MakeError(ErrorCode::kNetworkBindFailed, "Unix socket changed during chmod"));
     }
 
     // Listen
     if (listen(sfd, config_.max_connections) < 0) {
-      close(sfd);
-      (void)::unlinkat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), 0);
-      ::close(unix_socket_parent_fd_);
-      unix_socket_parent_fd_ = -1;
+      (void)::unlinkat(parent_fd, unix_socket_filename_.c_str(), 0);
       return MakeUnexpected(MakeError(ErrorCode::kNetworkListenFailed,
                                       "Failed to listen on unix socket: " + std::string(strerror(errno))));
     }
 
     actual_port_ = 0;  // UDS has no port
+    unix_socket_parent_fd_ = parent_fd;
+    parent_guard.Release();
+    sfd_guard.Release();
 
     // Start accept thread
     should_stop_.store(false);
@@ -293,7 +284,6 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
 
   // Bind
   struct sockaddr_in address = {};
-  std::memset(&address, 0, sizeof(address));
   address.sin_family = AF_INET;
   address.sin_port = htons(config_.port);
 
@@ -396,12 +386,8 @@ void ConnectionAcceptor::Stop() {
 
   // Remove unix socket file
   if (!unix_socket_path_.empty()) {
-    struct stat current_info {};
-    const bool same_socket =
-        unix_socket_parent_fd_ >= 0 &&
-        ::fstatat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), &current_info, AT_SYMLINK_NOFOLLOW) == 0 &&
-        S_ISSOCK(current_info.st_mode) && current_info.st_uid == ::geteuid() &&
-        current_info.st_dev == unix_socket_device_ && current_info.st_ino == unix_socket_inode_;
+    const bool same_socket = unix_socket_parent_fd_ >= 0 && SameSocket(unix_socket_parent_fd_, unix_socket_filename_,
+                                                                       unix_socket_device_, unix_socket_inode_);
     if (same_socket && ::unlinkat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), 0) == 0) {
       nvecd::utils::StructuredLog().Event("unix_socket_removed").Field("path", unix_socket_path_).Debug();
     } else if (!same_socket) {
@@ -498,8 +484,6 @@ void ConnectionAcceptor::AcceptLoop() {
     // reactor or to a worker task, and only after that transfer succeeded.
     nvecd::utils::FDGuard client_guard(client_fd);
 
-    SetClientSocketOptions(client_fd);
-
     // SECURITY: Check connection limit BEFORE any processing to prevent resource exhaustion
     if (!budget_->TryAcquire()) {
       nvecd::utils::StructuredLog()
@@ -548,6 +532,8 @@ void ConnectionAcceptor::AcceptLoop() {
         continue;
       }
     }
+
+    SetClientSocketOptions(client_fd);
 
     // The legacy worker-per-connection handler uses a short receive timeout.
     // Reactor sockets are non-blocking and use IoReactor's idle reaper instead.

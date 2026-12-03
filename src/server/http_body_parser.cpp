@@ -362,13 +362,7 @@ utils::Expected<void, utils::Error> FilterField(const json& body, Command& comma
     return {};
   }
   if (it->is_string()) {
-    command.filter_expr = it->get<std::string>();
-    auto filter = ParseSimpleFilter(command.filter_expr);
-    if (!filter) {
-      return utils::MakeUnexpected(filter.error());
-    }
-    command.filter = std::move(*filter);
-    return {};
+    return ApplyFilterExpression(it->get<std::string>(), command);
   }
   if (!it->is_object()) {
     return utils::MakeUnexpected(FieldTypeError("filter", "a string or an object"));
@@ -642,9 +636,8 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
     if (!raw_score) {
       return utils::MakeUnexpected(FieldError("Field 'score' must be an integer"));
     }
-    if (*raw_score < utils::kMinEventScore || *raw_score > utils::kMaxEventScore) {
-      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kEventInvalidScore,
-                                                    "Score must be in range [0, 100], got " + score_field->dump()));
+    if (auto checked = CheckEventScore(*raw_score, score_field->dump()); !checked) {
+      return utils::MakeUnexpected(checked.error());
     }
     score = static_cast<int>(*raw_score);
   }
@@ -698,10 +691,9 @@ utils::Expected<QueryArguments, utils::Error> ReadQuery(std::string_view target,
     if (!value) {
       return utils::MakeUnexpected(value.error());
     }
-    if (arguments.count(*key) != 0) {
+    if (const auto inserted = arguments.emplace(*key, std::move(*value)); !inserted.second) {
       return utils::MakeUnexpected(ShapeError("Field given more than once: " + *key));
     }
-    arguments.emplace(std::move(*key), std::move(*value));
   }
   return arguments;
 }

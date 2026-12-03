@@ -407,7 +407,7 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
         expressions: list[str] = []
         for call in re.finditer(
             r"\b(MakeError|refuse|Refuse|FormatErrorReply|Invalid|no_effect|QuotedValueError"
-            r"|ReplicationSyntaxError|ParseConditions)\(",
+            r"|SyntaxError|ParseConditions)\(",
             code,
         ):
             arguments = split_top_level(code[call.end() : balanced(code, call.end()) - 1], ",")
@@ -747,10 +747,6 @@ def check_wire_vocabulary(source_root: Path) -> None:
                     # A bare word only. Placeholders such as "[data]" and
                     # "<path>" stand for a value rather than naming a status.
                     if status is None or not RESPONSE_STATUS.match(status):
-                        continue
-                    if f'"OK {status}' in sources:
-                        continue
-                    if f'FormatOK("{status}")' in sources:
                         continue
                     if status in reply_words or status in constant_words:
                         continue

@@ -50,22 +50,6 @@ void BecomePrimaryState(ReplicationState& state, const LineageEntry& entry) {
   state.lineage.push_back(entry);
 }
 
-const char* RejectCodeName(uint8_t code) {
-  switch (static_cast<RejectCode>(code)) {
-    case RejectCode::kNotFollowing:
-      return "not-following";
-    case RejectCode::kPositionMismatch:
-      return "position-mismatch";
-    case RejectCode::kLoading:
-      return "loading";
-    case RejectCode::kDurabilityFailed:
-      return "durability-failed";
-    case RejectCode::kWindowExceeded:
-      return "window-exceeded";
-  }
-  return "unknown";
-}
-
 /// Numeric addresses @p host resolves to; empty when it does not resolve.
 std::set<std::string> ResolveAddresses(const std::string& host) {
   std::set<std::string> addresses;

@@ -89,6 +89,9 @@ enum class RejectCode : uint8_t {
 /// Wire name of a refusal (`malformed`, `unknown-history`, ...), as shown in link states and errors.
 const char* RefuseCodeName(RefuseCode code);
 
+/// Wire name of a PROMOTE rejection (`not-following`, `loading`, ...); `unknown` for an unassigned code.
+const char* RejectCodeName(uint8_t code);
+
 /// HELLO (replica -> primary): everything a replica tells the primary about itself.
 struct HelloFields {
   uint16_t proto = kProtocolVersion;

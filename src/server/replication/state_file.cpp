@@ -22,7 +22,6 @@ constexpr uint16_t kStateVersion = 1;
 constexpr size_t kFileHeaderSize = 14;  // magic(4) + version(2) + body_len(4) + crc32(4)
 constexpr uint8_t kFlagSyncPending = 0x01;
 constexpr uint8_t kFlagDiscardPending = 0x02;
-constexpr size_t kMaxHostBytes = 255;
 constexpr const char* kTempFileName = "replication.state.tmp";
 
 std::string StatePath(const std::string& dir) {
@@ -49,11 +48,7 @@ std::vector<uint8_t> Serialize(const ReplicationState& state) {
   PutU16(body, state.source_port);
   PutHost(body, state.handover_host);
   PutU16(body, state.handover_port);
-  body.push_back(static_cast<uint8_t>(state.lineage.size()));
-  for (const auto& entry : state.lineage) {
-    PutId(body, entry.history_id);
-    PutU64(body, entry.first_seq);
-  }
+  PutLineage(body, state.lineage);
 
   std::vector<uint8_t> file(kMagic, kMagic + sizeof(kMagic));
   PutU16(file, kStateVersion);
@@ -76,21 +71,14 @@ bool ParseBody(const uint8_t* data, size_t size, ReplicationState& state) {
   state.source_port = r.U16();
   state.handover_host = r.Str(r.U8());
   state.handover_port = r.U16();
-  const uint8_t count = r.U8();
-  if (!r.ok() || role > 1 || (flags & ~(kFlagSyncPending | kFlagDiscardPending)) != 0 || count > kMaxLineageEntries) {
+  if (!r.ok() || role > 1 || (flags & ~(kFlagSyncPending | kFlagDiscardPending)) != 0) {
     return false;
   }
   state.role = role == 1 ? Role::kReplica : Role::kPrimary;
   state.sync_pending = (flags & kFlagSyncPending) != 0;
   state.discard_pending = (flags & kFlagDiscardPending) != 0;
   state.lineage.clear();
-  for (uint8_t i = 0; i < count; ++i) {
-    LineageEntry entry{};
-    entry.history_id = r.Id();
-    entry.first_seq = r.U64();
-    state.lineage.push_back(entry);
-  }
-  return r.ok() && r.remaining() == 0 && ValidLineage(state.lineage);
+  return r.Lineage(state.lineage) && r.remaining() == 0;
 }
 
 utils::Expected<void, utils::Error> WriteFailure(const std::string& what) {
@@ -145,12 +133,13 @@ utils::Expected<StateStore, utils::Error> StateStore::Open(const std::string& wa
   if (file.size() < kFileHeaderSize || std::memcmp(file.data(), kMagic, sizeof(kMagic)) != 0) {
     return Corrupt(path, "Bad replication state magic");
   }
-  const uint16_t version = Reader(file.data() + 4, 2).U16();
+  Reader header(file.data() + sizeof(kMagic), kFileHeaderSize - sizeof(kMagic));
+  const uint16_t version = header.U16();
   if (version != kStateVersion) {
     return Corrupt(path, "Unknown replication state version");
   }
-  const uint32_t body_len = storage::fd_io::ReadU32(file.data() + 6);
-  const uint32_t crc = storage::fd_io::ReadU32(file.data() + 10);
+  const uint32_t body_len = header.U32();
+  const uint32_t crc = header.U32();
   if (body_len != file.size() - kFileHeaderSize) {
     return Corrupt(path, "Replication state length mismatch");
   }
@@ -228,8 +217,8 @@ utils::Expected<void, utils::Error> StateStore::Update(const std::function<void(
   ReplicationState next = impl_->state;
   mutate(next);
   if (next.source_host.size() > kMaxHostBytes || next.handover_host.size() > kMaxHostBytes) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInvalidArgument, "Replication host exceeds 255 bytes"));
+    return utils::MakeUnexpected(utils::MakeError(
+        utils::ErrorCode::kInvalidArgument, "Replication host exceeds " + std::to_string(kMaxHostBytes) + " bytes"));
   }
   if (!ValidLineage(next.lineage)) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInvalidArgument,

@@ -175,6 +175,15 @@ utils::Expected<int, utils::Error> ParseTopK(std::string_view text, uint32_t max
 utils::Expected<int64_t, utils::Error> ParseIntegerToken(std::string_view text);
 
 /**
+ * @brief Check an event score against [kMinEventScore, kMaxEventScore]
+ *
+ * @param value Parsed score
+ * @param spelling The score as the client wrote it, echoed in the error
+ * @return Success or kEventInvalidScore
+ */
+utils::Expected<void, utils::Error> CheckEventScore(int64_t value, std::string_view spelling);
+
+/**
  * @brief Parse a decimal integer (optional sign, digits only)
  *
  * @return The value, or nullopt for a non-integer spelling or int64 overflow

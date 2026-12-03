@@ -48,6 +48,9 @@ struct LineageEntry {
 /// Lineage entries kept; the oldest are dropped beyond this.
 constexpr size_t kMaxLineageEntries = 32;
 
+/// Longest source or handover host the state file can hold, in bytes.
+constexpr size_t kMaxHostBytes = 255;
+
 /// Name of the state file inside the WAL directory.
 constexpr const char* kStateFileName = "replication.state";
 

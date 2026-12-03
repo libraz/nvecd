@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -42,6 +43,16 @@ inline void PutU64(std::vector<uint8_t>& out, uint64_t v) {
 
 inline void PutId(std::vector<uint8_t>& out, const Id128& id) {
   out.insert(out.end(), id.begin(), id.end());
+}
+
+/// Writes count u8 + entries; at most kMaxLineageEntries.
+inline void PutLineage(std::vector<uint8_t>& out, const std::vector<LineageEntry>& lineage) {
+  assert(lineage.size() <= kMaxLineageEntries);
+  PutU8(out, static_cast<uint8_t>(lineage.size()));
+  for (const auto& entry : lineage) {
+    PutId(out, entry.history_id);
+    PutU64(out, entry.first_seq);
+  }
 }
 
 /// Every first_seq is non-zero and none is below the one before it.

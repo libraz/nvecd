@@ -59,7 +59,7 @@ class Reader {
  public:
   Reader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
 
-  /// Read a little-endian integer of type T.
+  /// Read a little-endian unsigned integer of @p bytes bytes into @p out.
   bool ReadLE(uint64_t& out, size_t bytes) {
     if (bytes > remaining()) {
       return false;
@@ -257,6 +257,7 @@ std::vector<uint8_t> EncodeCommand(const Command& cmd) {
     }
     case CommandType::kVecset: {
       // VECSET: str id, u32 dim, dim * f32
+      buf.reserve(sizeof(uint32_t) + cmd.id.size() + sizeof(uint32_t) + cmd.vector.size() * sizeof(float));
       AppendString(buf, cmd.id);
       AppendLE<uint32_t>(buf, static_cast<uint32_t>(cmd.vector.size()));
       for (float value : cmd.vector) {
@@ -290,7 +291,6 @@ std::vector<uint8_t> EncodeCommand(const Command& cmd) {
     }
     default:
       // Unsupported command type: return an empty buffer.
-      buf.clear();
       break;
   }
 
@@ -330,6 +330,7 @@ bool IsIntendedReplayGap(storage::WalOpType op, utils::ErrorCode code) {
 utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord& record) {
   Reader reader(record.payload.data(), record.payload.size());
   Command cmd;
+  const char* op_name = "";
 
   switch (record.op) {
     case WalOpType::kEventAdd:
@@ -356,9 +357,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         return utils::MakeUnexpected(TruncatedError("EVENT timestamp"));
       }
       cmd.timestamp = timestamp;
-      if (auto end = ExpectEnd(reader, "EVENT"); !end) {
-        return utils::MakeUnexpected(end.error());
-      }
+      op_name = "EVENT";
       break;
     }
     case WalOpType::kVecSet: {
@@ -395,9 +394,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
         }
         cmd.metadata = std::move(*metadata);
       }
-      if (auto end = ExpectEnd(reader, "VECSET"); !end) {
-        return utils::MakeUnexpected(end.error());
-      }
+      op_name = "VECSET";
       break;
     }
     case WalOpType::kVecDel: {
@@ -405,9 +402,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
       if (!reader.ReadString(cmd.id)) {
         return utils::MakeUnexpected(TruncatedError("VECDEL id"));
       }
-      if (auto end = ExpectEnd(reader, "VECDEL"); !end) {
-        return utils::MakeUnexpected(end.error());
-      }
+      op_name = "VECDEL";
       break;
     }
     case WalOpType::kItemDel: {
@@ -415,9 +410,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
       if (!reader.ReadString(cmd.id)) {
         return utils::MakeUnexpected(TruncatedError("ITEMDEL id"));
       }
-      if (auto end = ExpectEnd(reader, "ITEMDEL"); !end) {
-        return utils::MakeUnexpected(end.error());
-      }
+      op_name = "ITEMDEL";
       break;
     }
     case WalOpType::kCtxDel: {
@@ -425,9 +418,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
       if (!reader.ReadString(cmd.ctx)) {
         return utils::MakeUnexpected(TruncatedError("CTXDEL ctx"));
       }
-      if (auto end = ExpectEnd(reader, "CTXDEL"); !end) {
-        return utils::MakeUnexpected(end.error());
-      }
+      op_name = "CTXDEL";
       break;
     }
     case WalOpType::kMetaSet: {
@@ -450,9 +441,7 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
           return utils::MakeUnexpected(TruncatedError("METASET filter_expr"));
         }
       }
-      if (auto end = ExpectEnd(reader, "METASET"); !end) {
-        return utils::MakeUnexpected(end.error());
-      }
+      op_name = "METASET";
       break;
     }
     default:
@@ -460,6 +449,9 @@ utils::Expected<Command, utils::Error> DecodeWalRecord(const storage::WalRecord&
           utils::MakeError(utils::ErrorCode::kStorageInvalidFormat, "Unsupported WAL op type for command decode"));
   }
 
+  if (auto end = ExpectEnd(reader, op_name); !end) {
+    return utils::MakeUnexpected(end.error());
+  }
   return cmd;
 }
 

@@ -26,7 +26,7 @@ namespace nvecd::server::handlers {
 inline constexpr uint64_t kMaxHandoverTimeoutMs = 600000;
 
 /// Longest REPLICATION host, in bytes.
-inline constexpr size_t kMaxReplicationHostBytes = 255;
+inline constexpr size_t kMaxReplicationHostBytes = replication::kMaxHostBytes;
 
 /// Status and JSON body of an HTTP replication route.
 struct ReplicationHttpReply {

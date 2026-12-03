@@ -15,15 +15,6 @@ constexpr size_t kMaxNodeVersionBytes = 0xFF;
 constexpr size_t kMaxPasswordFieldBytes = 0xFFFF;
 constexpr size_t kMaxDetailBytes = 0xFFFF;
 
-void PutLineage(std::vector<uint8_t>& out, const std::vector<LineageEntry>& lineage) {
-  assert(lineage.size() <= kMaxLineageEntries);
-  PutU8(out, static_cast<uint8_t>(lineage.size()));
-  for (const auto& entry : lineage) {
-    PutId(out, entry.history_id);
-    PutU64(out, entry.first_seq);
-  }
-}
-
 void PutContinueFields(std::vector<uint8_t>& out, const ContinueFrame& f) {
   PutU16(out, f.proto);
   PutId(out, f.run_id);
@@ -86,6 +77,22 @@ const char* RefuseCodeName(RefuseCode code) {
       return "acl";
     case RefuseCode::kCapacity:
       return "capacity";
+  }
+  return "unknown";
+}
+
+const char* RejectCodeName(uint8_t code) {
+  switch (static_cast<RejectCode>(code)) {
+    case RejectCode::kNotFollowing:
+      return "not-following";
+    case RejectCode::kPositionMismatch:
+      return "position-mismatch";
+    case RejectCode::kLoading:
+      return "loading";
+    case RejectCode::kDurabilityFailed:
+      return "durability-failed";
+    case RejectCode::kWindowExceeded:
+      return "window-exceeded";
   }
   return "unknown";
 }
