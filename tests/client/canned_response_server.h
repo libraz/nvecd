@@ -23,6 +23,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -51,6 +52,13 @@ class CannedResponseServer {
     std::vector<std::string> replies;
     bool close_after_script = false;
   };
+
+  /// Takes a braced list of replies; without it GCC finds such a list ambiguous between the two vector overloads.
+  explicit CannedResponseServer(std::initializer_list<std::string> replies, bool close_after_script = false,
+                                std::chrono::milliseconds reply_delay = std::chrono::milliseconds::zero(),
+                                std::string unix_socket_path = {})
+      : CannedResponseServer(std::vector<std::string>(replies), close_after_script, reply_delay,
+                             std::move(unix_socket_path)) {}
 
   explicit CannedResponseServer(std::vector<std::string> replies, bool close_after_script = false,
                                 std::chrono::milliseconds reply_delay = std::chrono::milliseconds::zero(),
