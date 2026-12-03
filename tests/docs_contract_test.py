@@ -474,6 +474,62 @@ def schema_leaves(schema: dict) -> dict:
     return leaves
 
 
+def config_tree_leaves(display_source: str) -> set:
+    """Dotted leaf paths ConfigToJson builds, read from its initializer lists."""
+    start = display_source.index("nlohmann::json ConfigToJson(")
+    end = display_source.index("\n}\n", start)
+    body = re.sub(r"//[^\n]*", "", display_source[start:end])
+
+    def skip_expression(pos: int) -> int:
+        """Index of the '}' closing the element whose expression starts at pos."""
+        depth = 0
+        while pos < len(body):
+            char = body[pos]
+            if char == '"':
+                pos = body.index('"', pos + 1)
+            elif char in "({[":
+                depth += 1
+            elif char in ")]":
+                depth -= 1
+            elif char == "}":
+                if depth == 0:
+                    return pos
+                depth -= 1
+            pos += 1
+        raise ValueError("unterminated initializer in ConfigToJson")
+
+    def parse_object(pos: int, prefix: str, leaves: set) -> int:
+        """Collect the leaves of the object whose '{' is at pos; return the index after its '}'."""
+        pos += 1
+        while True:
+            while body[pos] in " \n\t,":
+                pos += 1
+            if body[pos] == "}":
+                return pos + 1
+            key = re.compile(r'\{\s*"(\w+)"\s*,\s*').match(body, pos)
+            if key is None:
+                raise ValueError(f"unexpected initializer in ConfigToJson near: {body[pos:pos + 40]!r}")
+            dotted = f"{prefix}.{key.group(1)}" if prefix else key.group(1)
+            pos = key.end()
+            if body[pos] == "{":
+                pos = parse_object(pos, dotted, leaves)
+            else:
+                leaves.add(dotted)
+                pos = skip_expression(pos)
+            while body[pos] != "}":
+                pos += 1
+            pos += 1
+
+    leaves: set = set()
+    for assignment in re.finditer(r'json((?:\["\w+"\])+)\s*=\s*', body):
+        dotted = ".".join(re.findall(r'"(\w+)"', assignment.group(1)))
+        if body[assignment.end()] == "{":
+            parse_object(assignment.end(), dotted, leaves)
+        else:
+            leaves.add(dotted)
+    return leaves
+
+
 def check_generated_docs(source_root: Path) -> None:
     """The configuration reference and example config are current."""
     result = subprocess.run(
@@ -501,17 +557,17 @@ def check_schema_wiring(source_root: Path) -> None:
 
     manager = (config_dir / "runtime_variable_manager.cpp").read_text(encoding="utf-8")
     declared = set(re.findall(r'\{"([\w.]+)",\s*(?:true|false)\}', manager))
-    resolved = set(re.findall(r'variable_name == "([\w.]+)"', manager))
+    display = (config_dir / "config_help.cpp").read_text(encoding="utf-8")
+    tree_leaves = config_tree_leaves(display)
 
     for name in sorted(set(leaves) - declared):
         fail(f"schema key is not declared in kVariableMutability: {name}")
     for name in sorted(declared - set(leaves)):
         fail(f"kVariableMutability declares a key the schema does not define: {name}")
-    for name in sorted(declared - resolved):
-        fail(f"SHOW VARIABLES cannot resolve a value for: {name}")
+    for name in sorted(declared - tree_leaves):
+        fail(f"SHOW VARIABLES cannot resolve a value for (not a ConfigToJson leaf): {name}")
 
     parser = (config_dir / "config.cpp").read_text(encoding="utf-8")
-    display = (config_dir / "config_help.cpp").read_text(encoding="utf-8")
     for dotted in sorted(leaves):
         key = dotted.rsplit(".", 1)[-1]
         if f'"{key}"' not in parser:

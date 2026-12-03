@@ -67,12 +67,8 @@ void AppendRange(std::ostringstream& oss, const std::optional<T>& minimum, const
   oss << "\n";
 }
 
-/**
- * @brief Convert Config struct to JSON for display
- *
- * @param config Configuration object
- * @return JSON representation
- */
+}  // namespace
+
 nlohmann::json ConfigToJson(const Config& config) {
   nlohmann::json json;
 
@@ -235,6 +231,8 @@ nlohmann::json ConfigToJson(const Config& config) {
 
   return json;
 }
+
+namespace {
 
 /// Split a dot-separated path into its non-empty components.
 std::vector<std::string> SplitPath(const std::string& path) {

@@ -16,6 +16,7 @@
 #include <utility>
 
 #include "cache/similarity_cache_controller.h"
+#include "config/config_help.h"
 #include "utils/log_level.h"
 #include "utils/number_format.h"
 #include "utils/structured_log.h"
@@ -66,6 +67,77 @@ Expected<cache::SimilarityCacheController*, Error> RequireCacheController(
     return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
   }
   return controller;
+}
+
+/// The node at a dotted path in the configuration tree, or nullptr.
+const nlohmann::json* FindNode(const nlohmann::json& tree, std::string_view path) {
+  const nlohmann::json* node = &tree;
+  while (!path.empty()) {
+    const size_t dot = path.find('.');
+    const std::string key(path.substr(0, dot));
+    path = dot == std::string_view::npos ? std::string_view{} : path.substr(dot + 1);
+    if (!node->is_object()) {
+      return nullptr;
+    }
+    const auto child = node->find(key);
+    if (child == node->end()) {
+      return nullptr;
+    }
+    node = &*child;
+  }
+  return node;
+}
+
+/// A scalar or string-list leaf as SHOW VARIABLES prints it; nullopt for anything else.
+std::optional<std::string> RenderLeaf(const nlohmann::json& leaf) {
+  if (leaf.is_string()) {
+    return leaf.get<std::string>();
+  }
+  if (leaf.is_boolean()) {
+    return BoolText(leaf.get<bool>());
+  }
+  if (leaf.is_number_unsigned()) {
+    return std::to_string(leaf.get<uint64_t>());
+  }
+  if (leaf.is_number_integer()) {
+    return std::to_string(leaf.get<int64_t>());
+  }
+  if (leaf.is_number_float()) {
+    return utils::FormatShortestDouble(leaf.get<double>());
+  }
+  if (leaf.is_array()) {
+    std::string joined;
+    bool first = true;
+    for (const auto& element : leaf) {
+      if (!element.is_string()) {
+        return std::nullopt;
+      }
+      if (!first) {
+        joined += ',';
+      }
+      first = false;
+      joined += element.get<std::string>();
+    }
+    return joined;
+  }
+  return std::nullopt;
+}
+
+/**
+ * @brief The text of one variable, or nullopt when the tree has no such leaf
+ *
+ * The secrets are rendered from the config, never from the tree that holds them.
+ */
+std::optional<std::string> ResolveVariable(const Config& config, const nlohmann::json& tree,
+                                           const std::string& variable_name) {
+  if (variable_name == "security.requirepass") {
+    return config.security.requirepass.empty() ? "" : "***";
+  }
+  if (variable_name == "replication.password") {
+    return config.replication.password.empty() ? "" : "***";
+  }
+  const nlohmann::json* leaf = FindNode(tree, variable_name);
+  return leaf == nullptr ? std::nullopt : RenderLeaf(*leaf);
 }
 
 }  // namespace
@@ -295,7 +367,7 @@ Expected<std::string, Error> RuntimeVariableManager::GetVariable(const std::stri
   if (kVariableMutability.find(variable_name) == kVariableMutability.end()) {
     return MakeUnexpected(MakeError(ErrorCode::kNotFound, "Unknown variable: " + variable_name));
   }
-  auto value = GetVariableInternal(variable_name);
+  auto value = ResolveVariable(base_config_, ConfigToJson(base_config_), variable_name);
   if (!value) {
     return MakeUnexpected(MakeError(ErrorCode::kInternalError, "No value resolver for variable: " + variable_name));
   }
@@ -310,6 +382,7 @@ Config RuntimeVariableManager::EffectiveConfig() const {
 std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(const std::string& prefix) const {
   std::shared_lock lock(mutex_);
   std::map<std::string, VariableInfo> result;
+  const nlohmann::json tree = ConfigToJson(base_config_);
 
   // Add all known variables
   for (const auto& [name, is_mutable] : kVariableMutability) {
@@ -317,7 +390,7 @@ std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(cons
       continue;  // Skip if doesn't match prefix
     }
 
-    result[name] = {GetVariableInternal(name).value_or(std::string{}), is_mutable};
+    result[name] = {ResolveVariable(base_config_, tree, name).value_or(std::string{}), is_mutable};
   }
 
   return result;
@@ -378,277 +451,6 @@ Expected<void, Error> RuntimeVariableManager::ApplyCacheTtl(int value) {
     return MakeUnexpected(controller.error());
   }
   return (*controller)->SetTtl(value);
-}
-
-std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std::string& variable_name) const {
-  // Mutable variables: base_config_ follows every SET, so it holds the applied value
-  if (variable_name == "logging.level") {
-    return base_config_.logging.level;
-  }
-  if (variable_name == "logging.json") {
-    return BoolText(base_config_.logging.json);
-  }
-  if (variable_name == "cache.enabled") {
-    return BoolText(base_config_.cache.enabled);
-  }
-  if (variable_name == "cache.min_query_cost_ms") {
-    return utils::FormatShortestDouble(base_config_.cache.min_query_cost_ms);
-  }
-  if (variable_name == "cache.ttl_sec") {
-    return std::to_string(base_config_.cache.ttl_sec);
-  }
-  if (variable_name == "replication.wal_retain_mb") {
-    return std::to_string(base_config_.replication.wal_retain_mb);
-  }
-  if (variable_name == "replication.max_lag_mb") {
-    return std::to_string(base_config_.replication.max_lag_mb);
-  }
-  if (variable_name == "memory.limit_mb") {
-    return std::to_string(base_config_.memory.limit_mb);
-  }
-
-  // Logging
-  if (variable_name == "logging.file") {
-    return base_config_.logging.file;
-  }
-
-  // Cache
-  if (variable_name == "cache.max_memory_mb") {
-    return std::to_string(base_config_.cache.max_memory_bytes / defaults::kBytesPerMB);
-  }
-  if (variable_name == "cache.compression_enabled") {
-    return BoolText(base_config_.cache.compression_enabled);
-  }
-  if (variable_name == "cache.eviction_batch_size") {
-    return std::to_string(base_config_.cache.eviction_batch_size);
-  }
-
-  // API TCP
-  if (variable_name == "api.tcp.enabled") {
-    return BoolText(base_config_.api.tcp.enabled);
-  }
-  if (variable_name == "api.tcp.bind") {
-    return base_config_.api.tcp.bind;
-  }
-  if (variable_name == "api.tcp.port") {
-    return std::to_string(base_config_.api.tcp.port);
-  }
-
-  // API HTTP
-  if (variable_name == "api.http.enabled") {
-    return BoolText(base_config_.api.http.enabled);
-  }
-  if (variable_name == "api.http.bind") {
-    return base_config_.api.http.bind;
-  }
-  if (variable_name == "api.http.port") {
-    return std::to_string(base_config_.api.http.port);
-  }
-  if (variable_name == "api.http.cors_enabled") {
-    return BoolText(base_config_.api.http.cors_enabled);
-  }
-  if (variable_name == "api.http.cors_allow_origin") {
-    return base_config_.api.http.cors_allow_origin;
-  }
-
-  // API rate limiting
-  if (variable_name == "api.rate_limiting.enabled") {
-    return BoolText(base_config_.api.rate_limiting.enabled);
-  }
-  if (variable_name == "api.rate_limiting.capacity") {
-    return std::to_string(base_config_.api.rate_limiting.capacity);
-  }
-  if (variable_name == "api.rate_limiting.refill_rate") {
-    return std::to_string(base_config_.api.rate_limiting.refill_rate);
-  }
-  if (variable_name == "api.rate_limiting.max_clients") {
-    return std::to_string(base_config_.api.rate_limiting.max_clients);
-  }
-
-  // Events
-  if (variable_name == "events.context_buffer_size") {
-    return std::to_string(base_config_.events.context_buffer_size);
-  }
-  if (variable_name == "events.max_contexts") {
-    return std::to_string(base_config_.events.max_contexts);
-  }
-  if (variable_name == "events.retract_on_evict") {
-    return BoolText(base_config_.events.retract_on_evict);
-  }
-  if (variable_name == "events.max_neighbors_per_item") {
-    return std::to_string(base_config_.events.max_neighbors_per_item);
-  }
-  if (variable_name == "events.min_support") {
-    return utils::FormatShortestDouble(base_config_.events.min_support);
-  }
-  if (variable_name == "events.decay_factor") {
-    return utils::FormatShortestDouble(base_config_.events.decay_factor);
-  }
-  if (variable_name == "events.decay_interval_sec") {
-    return std::to_string(base_config_.events.decay_interval_sec);
-  }
-  if (variable_name == "events.dedup_window_sec") {
-    return std::to_string(base_config_.events.dedup_window_sec);
-  }
-  if (variable_name == "events.dedup_cache_size") {
-    return std::to_string(base_config_.events.dedup_cache_size);
-  }
-  if (variable_name == "events.temporal_cooccurrence") {
-    return BoolText(base_config_.events.temporal_cooccurrence);
-  }
-  if (variable_name == "events.negative_signals") {
-    return BoolText(base_config_.events.negative_signals);
-  }
-
-  // Vectors
-  if (variable_name == "vectors.index_presize_dimension") {
-    return std::to_string(base_config_.vectors.index_presize_dimension);
-  }
-  if (variable_name == "vectors.distance_metric") {
-    return base_config_.vectors.distance_metric;
-  }
-
-  // Similarity
-  if (variable_name == "similarity.fusion_vector_weight") {
-    return utils::FormatShortestDouble(base_config_.similarity.fusion_vector_weight);
-  }
-  if (variable_name == "similarity.fusion_event_weight") {
-    return utils::FormatShortestDouble(base_config_.similarity.fusion_event_weight);
-  }
-  if (variable_name == "similarity.default_top_k") {
-    return std::to_string(base_config_.similarity.default_top_k);
-  }
-  if (variable_name == "similarity.max_top_k") {
-    return std::to_string(base_config_.similarity.max_top_k);
-  }
-  if (variable_name == "similarity.adaptive_fusion") {
-    return BoolText(base_config_.similarity.adaptive_fusion);
-  }
-  if (variable_name == "similarity.index_type") {
-    return base_config_.similarity.index_type;
-  }
-
-  // Snapshot
-  if (variable_name == "snapshot.dir") {
-    return base_config_.snapshot.dir;
-  }
-  if (variable_name == "snapshot.default_filename") {
-    return base_config_.snapshot.default_filename;
-  }
-  if (variable_name == "snapshot.interval_sec") {
-    return std::to_string(base_config_.snapshot.interval_sec);
-  }
-  if (variable_name == "snapshot.retain") {
-    return std::to_string(base_config_.snapshot.retain);
-  }
-  if (variable_name == "snapshot.mode") {
-    return base_config_.snapshot.mode;
-  }
-
-  // Performance
-  if (variable_name == "performance.thread_pool_size") {
-    return std::to_string(base_config_.perf.thread_pool_size);
-  }
-  if (variable_name == "performance.max_connections") {
-    return std::to_string(base_config_.perf.max_connections);
-  }
-  if (variable_name == "performance.max_connections_per_ip") {
-    return std::to_string(base_config_.perf.max_connections_per_ip);
-  }
-  if (variable_name == "performance.connection_timeout_sec") {
-    return std::to_string(base_config_.perf.connection_timeout_sec);
-  }
-  if (variable_name == "performance.recv_buffer_bytes") {
-    return std::to_string(base_config_.perf.recv_buffer_bytes);
-  }
-  if (variable_name == "performance.send_buffer_bytes") {
-    return std::to_string(base_config_.perf.send_buffer_bytes);
-  }
-  if (variable_name == "performance.max_query_bytes") {
-    return std::to_string(base_config_.perf.max_query_bytes);
-  }
-  if (variable_name == "performance.shutdown_timeout_ms") {
-    return std::to_string(base_config_.perf.shutdown_timeout_ms);
-  }
-  if (variable_name == "performance.reactor_max_total_buffered_bytes") {
-    return std::to_string(base_config_.perf.reactor_max_total_buffered_bytes);
-  }
-
-  // API HTTP timeout
-  if (variable_name == "api.http.timeout_sec") {
-    return std::to_string(base_config_.api.http.timeout_sec);
-  }
-  if (variable_name == "api.unix_socket.path")
-    return base_config_.api.unix_socket.path;
-  if (variable_name == "events.temporal_half_life_sec")
-    return utils::FormatShortestDouble(base_config_.events.temporal_half_life_sec);
-  if (variable_name == "events.seed_recency_floor")
-    return utils::FormatShortestDouble(base_config_.events.seed_recency_floor);
-  if (variable_name == "events.negative_weight")
-    return utils::FormatShortestDouble(base_config_.events.negative_weight);
-  if (variable_name == "similarity.sample_size")
-    return std::to_string(base_config_.similarity.sample_size);
-  if (variable_name == "similarity.adaptive_min_vector_weight")
-    return utils::FormatShortestDouble(base_config_.similarity.adaptive_min_vector_weight);
-  if (variable_name == "similarity.adaptive_max_vector_weight")
-    return utils::FormatShortestDouble(base_config_.similarity.adaptive_max_vector_weight);
-  if (variable_name == "similarity.adaptive_maturity_threshold")
-    return std::to_string(base_config_.similarity.adaptive_maturity_threshold);
-  if (variable_name == "similarity.ivf_nlist")
-    return std::to_string(base_config_.similarity.ivf_nlist);
-  if (variable_name == "similarity.ivf_nprobe")
-    return std::to_string(base_config_.similarity.ivf_nprobe);
-  if (variable_name == "similarity.ivf_train_threshold")
-    return std::to_string(base_config_.similarity.ivf_train_threshold);
-  if (variable_name == "similarity.ivf_seal_threshold")
-    return std::to_string(base_config_.similarity.ivf_seal_threshold);
-  if (variable_name == "similarity.hnsw_m")
-    return std::to_string(base_config_.similarity.hnsw_m);
-  if (variable_name == "similarity.hnsw_ef_construction")
-    return std::to_string(base_config_.similarity.hnsw_ef_construction);
-  if (variable_name == "similarity.hnsw_ef_search")
-    return std::to_string(base_config_.similarity.hnsw_ef_search);
-  if (variable_name == "similarity.hnsw_max_elements")
-    return std::to_string(base_config_.similarity.hnsw_max_elements);
-  if (variable_name == "network.allow_cidrs" || variable_name == "network.monitoring_allow_cidrs") {
-    const auto& cidrs = variable_name == "network.allow_cidrs" ? base_config_.network.allow_cidrs
-                                                               : base_config_.network.monitoring_allow_cidrs;
-    std::string value;
-    for (size_t i = 0; i < cidrs.size(); ++i) {
-      if (i != 0)
-        value += ',';
-      value += cidrs[i];
-    }
-    return value;
-  }
-  if (variable_name == "security.requirepass")
-    return base_config_.security.requirepass.empty() ? "" : "***";
-  if (variable_name == "wal.enabled")
-    return BoolText(base_config_.wal.enabled);
-  if (variable_name == "wal.dir")
-    return base_config_.wal.dir;
-  if (variable_name == "wal.max_file_size_bytes")
-    return std::to_string(base_config_.wal.max_file_size_bytes);
-  if (variable_name == "wal.sync_on_write")
-    return BoolText(base_config_.wal.sync_on_write);
-  if (variable_name == "wal.sync_interval_ms")
-    return std::to_string(base_config_.wal.sync_interval_ms);
-  if (variable_name == "wal.include_vectors")
-    return BoolText(base_config_.wal.include_vectors);
-  if (variable_name == "replication.listen.enabled")
-    return BoolText(base_config_.replication.listen.enabled);
-  if (variable_name == "replication.listen.bind")
-    return base_config_.replication.listen.bind;
-  if (variable_name == "replication.listen.port")
-    return std::to_string(base_config_.replication.listen.port);
-  if (variable_name == "replication.password")
-    return base_config_.replication.password.empty() ? "" : "***";
-  if (variable_name == "replication.timeout_ms")
-    return std::to_string(base_config_.replication.timeout_ms);
-  if (variable_name == "replication.initial_role")
-    return base_config_.replication.initial_role;
-
-  return std::nullopt;  // No resolver for this name
 }
 
 // ========== Parse helpers ==========

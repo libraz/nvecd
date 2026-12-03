@@ -194,16 +194,6 @@ class RuntimeVariableManager {
   utils::Expected<void, utils::Error> ApplyCacheTtl(int value);
 
   /**
-   * @brief Get current value for a variable (internal, no lock)
-   * @return The value, or nullopt when the name has no resolver
-   *
-   * A name declared in the mutability table but left without a resolver would
-   * otherwise answer with an empty string, which a caller cannot tell apart
-   * from a variable that is genuinely unset.
-   */
-  std::optional<std::string> GetVariableInternal(const std::string& variable_name) const;
-
-  /**
    * @brief Parse a boolean SET value: one of kBooleanWords, ASCII case-insensitive
    */
   static utils::Expected<bool, utils::Error> ParseBool(const std::string& name, const std::string& value);
