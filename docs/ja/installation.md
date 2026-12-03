@@ -15,14 +15,14 @@ nvecd は Linux と macOS の x86_64 および 64 ビット ARM でビルドし�
 | ディストリビューション | ファイル名 |
 |---|---|
 | Enterprise Linux 9、10 | `nvecd-<version>-1.el<N>.<arch>.rpm` |
-| Ubuntu 22.04（`jammy`）、24.04（`noble`） | `nvecd_<version>-1~<codename>_<arch>.deb` |
+| Ubuntu 22.04（`jammy`）、24.04（`noble`） | `nvecd_<version>-1.<codename>_<arch>.deb` |
 
 ホストに合うファイルをダウンロードし、`SHA256SUMS` と照合してからインストールします。
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm
-sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+sudo apt install ./nvecd_0.8.0-1.noble_amd64.deb
 ```
 
 1 つ目のインストールコマンドは RPM 用、2 つ目は DEB 用です。パッケージは次のファイルをインストールします。

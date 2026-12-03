@@ -15,14 +15,14 @@ Each release page on [GitHub](https://github.com/libraz/nvecd/releases) carries 
 | Distribution | File name |
 |---|---|
 | Enterprise Linux 9, 10 | `nvecd-<version>-1.el<N>.<arch>.rpm` |
-| Ubuntu 22.04 (`jammy`), 24.04 (`noble`) | `nvecd_<version>-1~<codename>_<arch>.deb` |
+| Ubuntu 22.04 (`jammy`), 24.04 (`noble`) | `nvecd_<version>-1.<codename>_<arch>.deb` |
 
 Download the file for the host, check it against `SHA256SUMS` and install it:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm
-sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+sudo apt install ./nvecd_0.8.0-1.noble_amd64.deb
 ```
 
 The first install command is for the RPM and the second for the DEB. A package installs these files:

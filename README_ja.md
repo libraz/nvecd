@@ -32,7 +32,7 @@
 各[リリース](https://github.com/libraz/nvecd/releases)には、`x86_64` と `aarch64` 向けの RPM パッケージ（Enterprise Linux 9 と 10）と DEB パッケージ（Ubuntu 22.04 と 24.04）を添付しています。
 
 ```bash
-sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm     # DEB の場合: sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm     # DEB の場合: sudo apt install ./nvecd_0.8.0-1.noble_amd64.deb
 sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
 sudo systemctl enable --now nvecd
 ```
