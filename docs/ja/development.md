@@ -173,7 +173,7 @@ make format
 make format-check
 ```
 
-`format` はファイルをその場で書き換えます。`format-check` はその検査専用の対になるターゲットで、同じファイル群を `--dry-run --Werror` で確認します。マージ前のチェックに使う想定のものですが、継続的インテグレーションは現在これを実行していません。
+`format` はファイルをその場で書き換えます。`format-check` はその検査専用の対になるターゲットで、同じファイル群を `--dry-run --Werror` で確認します。`develop` への push ごとに develop 用のワークフローがこれを実行します。
 
 どちらも `src/` と `tests/` の `.cpp` と `.h` をすべて対象にします。マシン上でバイナリ名が `clang-format` でない場合は `CLANG_FORMAT` を使います。
 
@@ -193,9 +193,9 @@ make lint-diff-main
 
 まず、コンパイル済みのビルドが必要です。翻訳単位ごとの正確なフラグを `build/compile_commands.json` から読むためで、ビルドディレクトリかそのファイルがなければエラーで停止します。コンパイルデータベースなしにソースへ直接 `clang-tidy` をかけても動きません。ソースは生成されたヘッダや取得されたヘッダを取り込んでおり、その場所はビルドしか知らないためです。
 
-次に、すべてのファイルに 1 つの設定を適用します。リポジトリ直下の `.clang-tidy` を `--config-file` で明示的に渡します。この設定はコンパイラ診断とアナライザー診断に加えて `cppcoreguidelines`、`modernize`、`performance`、`readability` の各系統を有効にし、ヘッダの診断は `src/` に限定します。警告は助言的な扱いです。スクリプトは警告を表示して件数を報告し、どちらの場合も正常終了するため、lint の出力は失敗を当てにするのではなく読む必要があります。
+次に、すべてのファイルに 1 つの設定を適用します。リポジトリ直下の `.clang-tidy` を `--config-file` で明示的に渡します。この設定はコンパイラ診断とアナライザー診断に加えて `cppcoreguidelines`、`modernize`、`performance`、`readability` の各系統を有効にし、ヘッダの診断は `src/` に限定します。警告は助言的な扱いです。スクリプトは警告を表示して件数を報告しますが失敗はしないため、lint の出力は読む必要があります。`src/` 配下のファイルのエラーは、`clang-tidy` でコンパイルできないファイルも含めて表示され、スクリプトは 1 で終了します。`clang-tidy` が `src/` について何も報告せずに失敗した場合も 1 で終了します。クローンで解決できない `--diff` の基点を渡すと 2 で終了します。
 
-`lint-diff` は `HEAD` との差分がある `src/` 配下の `.cpp` を、ステージ済みかどうかにかかわらず選びます。`lint-diff-main` は `main` との差分を選びます。どちらも逐次実行にフォールバックし、全体の `make lint` は `run-clang-tidy` が使えるときは並列に実行します。3 つとも `format` と `build` に依存するため、確認の前にファイルを書き換えてコンパイルします。
+`lint-diff` は `HEAD` との差分がある `src/` 配下の `.cpp` を、ステージ済みかどうかにかかわらず選びます。`lint-diff-main` は `main` との差分を選びます。どちらも逐次実行にフォールバックし、全体の `make lint` は `run-clang-tidy` が使えるときは並列に実行します。並列数は `JOBS` で指定しない限り 4 です。`clang-tidy` と `run-clang-tidy` は 1 つの規則で探します。`PATH`、Homebrew の `llvm@18`、Homebrew の `llvm` の順で、見つけたバージョンを表示します。3 つとも `format` と `build` に依存するため、確認の前にファイルを書き換えてコンパイルします。
 
 ## 生成されるドキュメント
 
@@ -225,7 +225,7 @@ python3 support/generate_config_docs.py --check
 
 スキーマと食い違っている成果物をすべて挙げ、終了ステータスを 0 以外にします。`--source-root` を使うと、スクリプト自身が置かれている checkout とは別の checkout を対象にできます。
 
-`Makefile` にも、ワークフローファイルのどのステップにも、生成器を実行するものはありません。自動的に実行される唯一の経路は `docs_contract_test` で、そこでは最初のチェックとしてチェックモードで呼ばれます。このテストのラベルは `integration` ではなく `docs` なので、継続的インテグレーションが実行するテストに含まれます。スキーマを変更して再生成せずにコミットすれば、そこで失敗します。
+`Makefile` にも、どのワークフローのステップにも、生成器を実行するものはありません。自動的に実行される唯一の経路は `docs_contract_test` で、そこでは最初のチェックとしてチェックモードで呼ばれます。このテストのラベルは `integration` ではなく `docs` なので、継続的インテグレーションが実行するテストに含まれます。スキーマを変更して再生成せずにコミットすれば、そこで失敗します。
 
 ## 継続的インテグレーション
 
@@ -237,7 +237,7 @@ python3 support/generate_config_docs.py --check
 - `ctest --label-exclude integration` を実行するため、`integration` ラベルのテストは 1 つも走りません。スナップショット、fork、先行書き込みログの復旧に関するテストは、ローカルで検証されるか、まったく検証されないかのどちらかです。
 - `lint`、`format-check`、いずれのサニタイザー、Python のエンドツーエンドスイートも実行しません。
 
-最後の 2 点に挙げたものは、変更を提出する前に貢献者が自分で確認する範囲です。
+`.github/workflows/develop-ci.yml` のワークフローは `develop` への push で、同じパスの除外条件のもとで動きます。同じブランチに新しい push があると、実行中のものは取り消されます。Ubuntu と LLVM 18 で、`make format-check`、カバレッジなしの同じ `Debug` のポータブルビルド、`ctest --label-exclude integration`、`build/bin/nvecd` に対する Python のエンドツーエンドスイート、push で変更された `src/` 配下の `.cpp` に対する `run-clang-tidy.sh --diff` を実行します。どちらのワークフローも、`integration` ラベルのテスト、サニタイザー、push で変更されていないファイルへの `clang-tidy` は実行しません。これらは変更を提出する前に貢献者が自分で確認する範囲です。
 
 ## 取り決め
 

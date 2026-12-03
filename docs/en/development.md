@@ -173,7 +173,7 @@ make format
 make format-check
 ```
 
-`format` rewrites files in place. `format-check` is its check-only counterpart, running the same file set with `--dry-run --Werror`, and is what a pre-merge check would use — continuous integration does not currently run it.
+`format` rewrites files in place. `format-check` is its check-only counterpart, running the same file set with `--dry-run --Werror`, and is what the develop workflow runs on every push to `develop`.
 
 Both cover every `.cpp` and `.h` under `src/` and `tests/`. Use `CLANG_FORMAT` when the binary is not called `clang-format` on the machine:
 
@@ -193,9 +193,9 @@ Each target delegates to `support/dev/run-clang-tidy.sh`. Two things follow from
 
 It needs a compiled build: it reads `build/compile_commands.json` for the exact flags each translation unit was compiled with, and stops with an error if the build directory or that file is missing. Running `clang-tidy` over the sources directly, without a compilation database, does not work — the sources include generated and fetched headers whose locations only the build knows.
 
-It applies one configuration to every file, the `.clang-tidy` at the repository root, passed explicitly with `--config-file`. That configuration enables the `cppcoreguidelines`, `modernize`, `performance` and `readability` families along with the compiler and analyzer diagnostics, and restricts header diagnostics to `src/`. Warnings are advisory: the script prints them, reports a count, and exits successfully either way, so lint output has to be read rather than relied on to fail.
+It applies one configuration to every file, the `.clang-tidy` at the repository root, passed explicitly with `--config-file`. That configuration enables the `cppcoreguidelines`, `modernize`, `performance` and `readability` families along with the compiler and analyzer diagnostics, and restricts header diagnostics to `src/`. Warnings are advisory: the script prints them and reports a count without failing, so lint output has to be read. An error in a file under `src/`, including a file that fails to compile under `clang-tidy`, is printed and makes the script exit 1, as does a `clang-tidy` run that fails without reporting anything from `src/`; a `--diff` base the clone cannot resolve makes it exit 2.
 
-`lint-diff` selects the `.cpp` files under `src/` that differ from `HEAD`, staged or not; `lint-diff-main` selects those that differ from `main`. Both fall back to serial execution, while a full `make lint` uses `run-clang-tidy` in parallel when it is available. All three depend on `format` and `build`, so they rewrite files and compile before checking.
+`lint-diff` selects the `.cpp` files under `src/` that differ from `HEAD`, staged or not; `lint-diff-main` selects those that differ from `main`. Both fall back to serial execution, while a full `make lint` uses `run-clang-tidy` in parallel when it is available, with 4 jobs unless `JOBS` says otherwise. `clang-tidy` and `run-clang-tidy` are found by one rule, `PATH` first, then Homebrew's `llvm@18`, then Homebrew's `llvm`, and the script prints the version it found. All three depend on `format` and `build`, so they rewrite files and compile before checking.
 
 ## Generated documentation
 
@@ -225,7 +225,7 @@ python3 support/generate_config_docs.py --check
 
 It exits non-zero and names every artefact that has fallen out of date with the schema. `--source-root` points it at a checkout other than the one the script lives in.
 
-Nothing in the `Makefile` and no step in the workflow file runs the generator. Its only automatic invocation is from `docs_contract_test`, which runs it in check mode as the first of its checks. That test carries the `docs` label rather than `integration`, so it is one of the tests continuous integration does run — a schema change committed without regenerating fails there.
+Nothing in the `Makefile` and no workflow step runs the generator. Its only automatic invocation is from `docs_contract_test`, which runs it in check mode as the first of its checks. That test carries the `docs` label rather than `integration`, so it is one of the tests continuous integration does run — a schema change committed without regenerating fails there.
 
 ## Continuous integration
 
@@ -237,7 +237,7 @@ The workflow in `.github/workflows/ci.yml` runs on pushes to `main` and on pull 
 - It runs `ctest --label-exclude integration`, so no `integration`-labelled test runs there. The snapshot, fork and write-ahead log recovery tests are verified locally or not at all.
 - It does not run `lint`, `format-check`, either sanitizer, or the Python end-to-end suite.
 
-Anything in those last two points is the contributor's responsibility before opening a change.
+The workflow in `.github/workflows/develop-ci.yml` runs on pushes to `develop`, with the same path filter, and a newer push to the same branch cancels a run in progress. On Ubuntu with LLVM 18 it runs `make format-check`, the same `Debug` portable build without coverage, `ctest --label-exclude integration`, the Python end-to-end suite against `build/bin/nvecd`, and `run-clang-tidy.sh --diff` over the `.cpp` files under `src/` that the push changed. Neither workflow runs the `integration`-labelled tests, a sanitizer, or `clang-tidy` over files the push did not touch; those are the contributor's responsibility before opening a change.
 
 ## Conventions
 

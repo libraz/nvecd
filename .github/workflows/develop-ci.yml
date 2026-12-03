@@ -1,0 +1,62 @@
+name: Develop CI
+
+on:
+  push:
+    branches: [develop]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+
+concurrency:
+  group: develop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev pkg-config libreadline-dev clang-format-18 clang-tidy-18
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          clang-format --version
+          clang-tidy --version
+
+      - name: Format check
+        run: make format-check
+
+      - name: Build
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DNVECD_PORTABLE_BUILD=ON
+          cmake --build build --parallel 4
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure --label-exclude integration
+
+      # The suite starts build/bin/nvecd itself; it needs only pytest and pytest-timeout.
+      - name: End-to-end tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/e2e-venv"
+          "$RUNNER_TEMP/e2e-venv/bin/pip" install 'pytest>=8.0.0' 'pytest-timeout>=2.2.0'
+          cd e2e && "$RUNNER_TEMP/e2e-venv/bin/python" -m pytest tests/ -q
+
+      - name: clang-tidy on changed files
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] &&
+            git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            DIFF_BASE="$BEFORE"
+          else
+            DIFF_BASE="HEAD~1"
+          fi
+          bash support/dev/run-clang-tidy.sh --diff "$DIFF_BASE"
