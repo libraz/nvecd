@@ -195,7 +195,7 @@ make lint-diff-main
 
 次に、すべてのファイルに 1 つの設定を適用します。リポジトリ直下の `.clang-tidy` を `--config-file` で明示的に渡します。この設定はコンパイラ診断とアナライザー診断に加えて `cppcoreguidelines`、`modernize`、`performance`、`readability` の各系統を有効にし、ヘッダの診断は `src/` に限定します。警告は助言的な扱いです。スクリプトは警告を表示して件数を報告しますが失敗はしないため、lint の出力は読む必要があります。`src/` 配下のファイルのエラーは、`clang-tidy` でコンパイルできないファイルも含めて表示され、スクリプトは 1 で終了します。`clang-tidy` が `src/` について何も報告せずに失敗した場合も 1 で終了します。クローンで解決できない `--diff` の基点を渡すと 2 で終了します。
 
-`lint-diff` は `HEAD` との差分がある `src/` 配下の `.cpp` を、ステージ済みかどうかにかかわらず選びます。`lint-diff-main` は `main` との差分を選びます。どちらも逐次実行にフォールバックし、全体の `make lint` は `run-clang-tidy` が使えるときは並列に実行します。並列数は `JOBS` で指定しない限り 4 です。`clang-tidy` と `run-clang-tidy` は 1 つの規則で探します。`PATH`、Homebrew の `llvm@18`、Homebrew の `llvm` の順で、見つけたバージョンを表示します。3 つとも `format` と `build` に依存するため、確認の前にファイルを書き換えてコンパイルします。
+`lint-diff` は `HEAD` との差分がある `src/` 配下の `.cpp` を、ステージ済みかどうかにかかわらず選びます。`lint-diff-main` は `main` との差分を選びます。どちらも逐次実行にフォールバックし、全体の `make lint` は `run-clang-tidy` が使えるときは並列に実行します。並列数は `JOBS` で指定しない限り 4 です。`clang-tidy` と `run-clang-tidy` は 1 つの規則で探します。`PATH`、Homebrew の `llvm@18`、Homebrew の `llvm` の順で、見つけたバージョンを表示します。`LLVM_BIN` にディレクトリを指定すると、両方をそこから取ります。`PATH` 上のものより新しいリリースを SDK が必要とするマシン向けです。3 つとも `format` と `build` に依存するため、確認の前にファイルを書き換えてコンパイルします。
 
 ## 生成されるドキュメント
 

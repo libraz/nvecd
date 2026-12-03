@@ -50,9 +50,13 @@ if ! [[ $JOBS =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
-# One lookup rule for every LLVM tool: PATH, then Homebrew llvm@18, then Homebrew llvm.
+# One lookup rule for every LLVM tool: LLVM_BIN alone when set, else PATH, Homebrew llvm@18, Homebrew llvm.
 find_llvm_tool() {
   local name="$1" dir
+  if [ -n "${LLVM_BIN:-}" ]; then
+    [ -x "$LLVM_BIN/$name" ] && echo "$LLVM_BIN/$name"
+    return
+  fi
   if command -v "$name" >/dev/null 2>&1; then
     command -v "$name"
     return 0
