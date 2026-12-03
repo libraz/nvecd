@@ -206,6 +206,7 @@ target_link_libraries(nvecd_storage PUBLIC
 # Client library (C++ API)
 set(NVECD_CLIENT_SOURCES
   client/nvecdclient.cpp
+  client/reply_parsers.cpp
   client/nvecdclient_c.cpp
 )
 add_library(nvecdclient SHARED ${NVECD_CLIENT_SOURCES})
