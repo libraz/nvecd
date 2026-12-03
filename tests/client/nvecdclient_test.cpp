@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <future>
 #include <limits>
@@ -772,6 +773,9 @@ TEST(NvecdClientMovedFromTest, MovedFromClientIsSafeAndReportsNotConnected) {
   EXPECT_EQ(source.Ctxget("ctx").error().code(), ErrorCode::kNotConnected);
   EXPECT_EQ(source.Metaset("item", Metadata{{"category", std::string("books")}}).error().code(),
             ErrorCode::kNotConnected);
+  // The moved-from state outranks an argument the client would refuse, as it does for the other commands.
+  EXPECT_EQ(source.Sim("", 1, SearchMode::kFusion).error().code(), ErrorCode::kNotConnected);
+  EXPECT_EQ(source.Metaset("item", Metadata{{"price", std::nan("")}}).error().code(), ErrorCode::kNotConnected);
   EXPECT_EQ(source.Sim("item", 1, SearchMode::kFusion).error().code(), ErrorCode::kNotConnected);
   EXPECT_EQ(source.Simv({1.0F, 0.0F, 0.0F}, 1).error().code(), ErrorCode::kNotConnected);
   EXPECT_EQ(source.Rec("ctx", 1, SearchMode::kFusion).error().code(), ErrorCode::kNotConnected);

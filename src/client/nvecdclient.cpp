@@ -973,16 +973,18 @@ Expected<std::vector<ContextState>> NvecdClient::Ctxget(const std::string& ctx) 
 }
 
 Expected<void> NvecdClient::Metaset(const std::string& id, const Metadata& metadata) const {
-  std::vector<detail::MetadataToken> pairs;
-  pairs.reserve(metadata.size());
-  for (const auto& [key, value] : metadata) {
-    auto token = ToMetadataToken(key, value);
-    if (!token) {
-      return utils::MakeUnexpected(token.error());
+  return WithImpl(impl_, [&](Impl& /*impl*/) -> Expected<void> {
+    std::vector<detail::MetadataToken> pairs;
+    pairs.reserve(metadata.size());
+    for (const auto& [key, value] : metadata) {
+      auto token = ToMetadataToken(key, value);
+      if (!token) {
+        return utils::MakeUnexpected(token.error());
+      }
+      pairs.push_back(std::move(*token));
     }
-    pairs.push_back(std::move(*token));
-  }
-  return detail::SendMetaset(*this, id, pairs);
+    return detail::SendMetaset(*this, id, pairs);
+  });
 }
 
 Expected<SearchResponse> NvecdClient::Sim(const std::string& id, uint32_t top_k, SearchMode mode,
