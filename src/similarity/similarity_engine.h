@@ -502,13 +502,13 @@ class SimilarityEngine {
   std::pair<float, float> ResolveFusionWeights(std::optional<bool> adaptive,
                                                const std::function<size_t()>& neighbor_count) const;
 
-  [[maybe_unused]] events::EventStore* event_store_;  ///< Event store (not owned)
-  events::CoOccurrenceIndex* co_index_;               ///< Co-occurrence index (not owned)
-  vectors::VectorStore* vector_store_;                ///< Vector store (not owned)
-  vectors::MetadataStore* metadata_store_;            ///< Metadata store (not owned, may be null)
-  config::SimilarityConfig config_;                   ///< Configuration
-  vectors::DistanceFunc distance_func_;               ///< Raw-pointer distance function for similarity
-  bool use_prenorm_ = false;                          ///< Whether to use pre-computed norm optimization (cosine only)
+  events::EventStore* event_store_;         ///< Event store (not owned)
+  events::CoOccurrenceIndex* co_index_;     ///< Co-occurrence index (not owned)
+  vectors::VectorStore* vector_store_;      ///< Vector store (not owned)
+  vectors::MetadataStore* metadata_store_;  ///< Metadata store (not owned, may be null)
+  config::SimilarityConfig config_;         ///< Configuration
+  vectors::DistanceFunc distance_func_;     ///< Raw-pointer distance function for similarity
+  bool use_prenorm_ = false;                ///< Whether to use pre-computed norm optimization (cosine only)
 
   /// Selected implementation, parsed once from config_.index_type. Dispatch on
   /// it is written as a `default:`-less switch so a new implementation cannot be

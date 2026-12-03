@@ -1424,8 +1424,8 @@ TEST_F(RequestDispatcherTest, ReplayAppliesEveryLoggedEventWhateverTheDedupCache
   ServerStats live_stats;
   std::atomic<bool> live_loading{false};
   std::atomic<bool> live_read_only{false};
-  HandlerContext live_ctx{&live_store, &live_index, nullptr,       nullptr,      nullptr,       {},
-                          nullptr,     live_stats,  config_.get(), live_loading, live_read_only};
+  HandlerContext live_ctx{&live_store, &live_index,   nullptr,      nullptr,        nullptr, {}, nullptr,
+                          live_stats,  config_.get(), live_loading, live_read_only, "",      "", ""};
 
   std::vector<Command> logged;
   for (const auto& [item, ts] : std::vector<std::pair<std::string, uint64_t>>{{"a", 1000}, {"b", 1001}, {"a", 1002}}) {

@@ -85,7 +85,8 @@ struct RecoveryInstance {
                                                    /*.loading=*/loading,
                                                    /*.read_only=*/read_only,
                                                    /*.dump_dir=*/dump_dir,
-                                                   /*.requirepass=*/""};
+                                                   /*.requirepass=*/"",
+                                                   /*.config_dir=*/""};
     ctx->cache.store(cache.get(), std::memory_order_release);
 
     dispatcher = std::make_unique<server::RequestDispatcher>(*ctx);

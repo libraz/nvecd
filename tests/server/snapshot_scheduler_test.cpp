@@ -64,7 +64,7 @@ class SnapshotSchedulerTest : public ::testing::Test {
   storage::ForkSnapshotWriter fork_writer_;
   config::Config full_config_;
   HandlerContext ctx_{&event_store_, &co_index_,    &vector_store_, nullptr,    nullptr, nullptr, nullptr,
-                      stats_,        &full_config_, loading_,       read_only_, "",      ""};
+                      stats_,        &full_config_, loading_,       read_only_, "",      "",      ""};
 
   void SetUp() override {
     temp_dir_ = std::filesystem::temp_directory_path() / ("nvecd_sched_test_" + std::to_string(GetCurrentTimestamp()));
