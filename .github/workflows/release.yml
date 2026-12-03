@@ -172,6 +172,14 @@ jobs:
             exit 1
           fi
 
+      # A release asset name cannot hold '~'; name the files as the release will show them.
+      - name: Name the DEB files as release assets
+        working-directory: packages
+        run: |
+          for f in ./*.deb; do
+            mv "$f" "${f//\~/.}"
+          done
+
       - name: Checksums
         working-directory: packages
         run: sha256sum ./*.rpm ./*.deb > SHA256SUMS && cat SHA256SUMS
@@ -197,7 +205,7 @@ jobs:
           ### Ubuntu 22.04 and 24.04
 
           \`\`\`bash
-          sudo apt-get install -y ./nvecd_${VERSION}-1~\$(. /etc/os-release && echo "\$VERSION_CODENAME")_\$(dpkg --print-architecture).deb
+          sudo apt-get install -y ./nvecd_${VERSION}-1.\$(. /etc/os-release && echo "\$VERSION_CODENAME")_\$(dpkg --print-architecture).deb
           \`\`\`
 
           The package installs a systemd unit but neither enables nor starts it:
