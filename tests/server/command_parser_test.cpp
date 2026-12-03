@@ -744,7 +744,7 @@ TEST(CommandParserTest, OptionNamesAndEnumValuesIgnoreCaseOnTcp) {
 
   auto fusion = ParseCommand("REC u 5 Fusion_Method=RRF");
   ASSERT_TRUE(fusion.has_value()) << fusion.error().message();
-  EXPECT_EQ(fusion->fusion, "rrf");
+  EXPECT_EQ(fusion->fusion_method, "rrf");
 
   // Identifiers and filter text keep their case; an error echoes the value as sent.
   auto filter = ParseCommand("SIM Item1 10 filter=Key:Value");
@@ -924,8 +924,8 @@ TEST(CommandParserTest, ParseRecWithEveryOption) {
   EXPECT_EQ(result->filter.conditions.size(), 1U);
   ASSERT_TRUE(result->min_score.has_value());
   EXPECT_FLOAT_EQ(*result->min_score, 0.25F);
-  ASSERT_TRUE(result->seeds.has_value());
-  EXPECT_EQ(*result->seeds, 12);
+  ASSERT_TRUE(result->max_seeds.has_value());
+  EXPECT_EQ(*result->max_seeds, 12);
   EXPECT_FALSE(result->exclude_seen);
   EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
   ASSERT_TRUE(result->diversify.has_value());
@@ -936,7 +936,7 @@ TEST(CommandParserTest, ParseRecWithEveryOption) {
   auto bare = ParseCommand("REC user1 3");
   ASSERT_TRUE(bare.has_value());
   EXPECT_EQ(bare->type, CommandType::kRec);
-  EXPECT_FALSE(bare->seeds.has_value());
+  EXPECT_FALSE(bare->max_seeds.has_value());
   EXPECT_TRUE(bare->exclude_seen);
   EXPECT_TRUE(bare->exclude_ids.empty());
   EXPECT_FALSE(bare->diversify.has_value());
@@ -1003,7 +1003,7 @@ TEST(CommandParserTest, RankingOptionsBelongToSimAndRec) {
     auto result = ParseCommand(request);
     ASSERT_TRUE(result.has_value()) << request << ": " << result.error().message();
     EXPECT_EQ(result->events_norm, "popularity") << request;
-    EXPECT_EQ(result->fusion, "rrf") << request;
+    EXPECT_EQ(result->fusion_method, "rrf") << request;
   }
   for (const char* option : {"events_norm=popularity", "fusion_method=rrf"}) {
     auto simv = ParseCommand(std::string("SIMV 5 ") + option + " 1 0 0");
@@ -1019,7 +1019,7 @@ TEST(CommandParserTest, RankingOptionsBelongToSimAndRec) {
   auto bare = ParseCommand("SIM item1 5");
   ASSERT_TRUE(bare.has_value());
   EXPECT_EQ(bare->events_norm, "none");
-  EXPECT_EQ(bare->fusion, "linear");
+  EXPECT_EQ(bare->fusion_method, "linear");
   auto repeated = ParseCommand("SIM item1 5 fusion_method=rrf fusion_method=linear");
   ASSERT_FALSE(repeated.has_value());
   EXPECT_EQ(repeated.error().code(), ErrorCode::kCommandSyntaxError);
@@ -1073,12 +1073,12 @@ TEST(CommandParserTest, ParseRecWithEveryRankingOption) {
   EXPECT_EQ(result->type, CommandType::kRec);
   EXPECT_EQ(result->mode, "fusion");
   EXPECT_EQ(result->filter_expr, "category=books");
-  EXPECT_EQ(*result->seeds, 12);
+  EXPECT_EQ(*result->max_seeds, 12);
   EXPECT_FALSE(result->exclude_seen);
   EXPECT_EQ(result->exclude_ids, (std::vector<std::string>{"a", "b"}));
   EXPECT_TRUE(result->explain);
   EXPECT_EQ(result->events_norm, "popularity");
-  EXPECT_EQ(result->fusion, "rrf");
+  EXPECT_EQ(result->fusion_method, "rrf");
   ASSERT_TRUE(result->explore.has_value());
   EXPECT_EQ(result->explore->ratio, 0.5);
   EXPECT_EQ(result->explore->max_popularity, 0.0F);

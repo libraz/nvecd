@@ -366,7 +366,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         if (!seeds) {
           return utils::MakeUnexpected(seeds.error());
         }
-        cmd.seeds = *seeds;
+        cmd.max_seeds = *seeds;
         break;
       }
       case kOptExclude: {
@@ -398,7 +398,7 @@ utils::Expected<size_t, utils::Error> ParseSearchOptions(const std::vector<std::
         if (!fusion) {
           return utils::MakeUnexpected(fusion.error());
         }
-        cmd.fusion = std::move(*fusion);
+        cmd.fusion_method = std::move(*fusion);
         break;
       }
       case kOptExplore: {
@@ -504,6 +504,413 @@ utils::Expected<void, utils::Error> ParseReplication(const std::vector<std::stri
   return {};
 }
 
+utils::Expected<void, utils::Error> ParseEvent(const std::vector<std::string>& tokens, Command& cmd) {
+  // EVENT <ctx> ADD <id> <score>
+  // EVENT <ctx> SET <id> <score>
+  // EVENT <ctx> DEL <id>
+  if (tokens.size() < 4) {
+    return SyntaxError("EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]");
+  }
+
+  cmd.type = CommandType::kEvent;
+  cmd.ctx = tokens[1];
+
+  // Parse event type
+  const auto event_type = ParseEventType(tokens[2]);
+  if (event_type == events::EventType::ADD || event_type == events::EventType::SET) {
+    cmd.event_type = *event_type;
+    if (tokens.size() < 5 || tokens.size() > 6) {
+      return SyntaxError(event_type == events::EventType::ADD
+                             ? "EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]"
+                             : "EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]");
+    }
+    cmd.id = tokens[3];
+    auto score_result = ParseEventScore(tokens[4]);
+    if (!score_result) {
+      return utils::MakeUnexpected(score_result.error());
+    }
+    cmd.score = *score_result;
+    if (auto timestamp = ParseOptionalTimestamp(tokens, 5, cmd); !timestamp) {
+      return utils::MakeUnexpected(timestamp.error());
+    }
+
+  } else if (event_type == events::EventType::DEL) {
+    cmd.event_type = events::EventType::DEL;
+    if (tokens.size() < 4 || tokens.size() > 5) {
+      return SyntaxError("EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]");
+    }
+    cmd.id = tokens[3];
+    cmd.score = 0;  // DEL doesn't use score
+    if (auto timestamp = ParseOptionalTimestamp(tokens, 4, cmd); !timestamp) {
+      return utils::MakeUnexpected(timestamp.error());
+    }
+
+  } else {
+    return SyntaxError("Invalid type value: " + tokens[2] + " (must be ADD, SET or DEL)");
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseVecset(const std::vector<std::string>& tokens, Command& cmd) {
+  // VECSET <id> <f1> <f2> ... <fN>
+  if (tokens.size() < 3) {
+    return SyntaxError("VECSET requires at least 2 arguments: <id> <floats>");
+  }
+  cmd.type = CommandType::kVecset;
+  cmd.id = tokens[1];
+
+  // Parse vector from remaining tokens
+  auto vec = ParseVectorTokens(tokens, 2);
+  if (!vec) {
+    return utils::MakeUnexpected(vec.error());
+  }
+
+  cmd.vector = std::move(*vec);
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseVecdel(const std::vector<std::string>& tokens, Command& cmd) {
+  // VECDEL <id>
+  if (tokens.size() != 2) {
+    return SyntaxError("VECDEL requires 1 argument: <id>");
+  }
+  cmd.type = CommandType::kVecdel;
+  cmd.id = tokens[1];
+  if (auto id_check = ValidateItemId(cmd.id); !id_check) {
+    return utils::MakeUnexpected(id_check.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseItemdel(const std::vector<std::string>& tokens, Command& cmd) {
+  // ITEMDEL <id>
+  if (tokens.size() != 2) {
+    return SyntaxError("ITEMDEL requires 1 argument: <id>");
+  }
+  cmd.type = CommandType::kItemdel;
+  cmd.id = tokens[1];
+  if (auto id_check = ValidateItemId(cmd.id); !id_check) {
+    return utils::MakeUnexpected(id_check.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseCtxdel(const std::vector<std::string>& tokens, Command& cmd) {
+  // CTXDEL <ctx>
+  if (tokens.size() != 2) {
+    return SyntaxError("CTXDEL requires 1 argument: <ctx>");
+  }
+  cmd.type = CommandType::kCtxdel;
+  cmd.ctx = tokens[1];
+  if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
+    return utils::MakeUnexpected(ctx_check.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseCtxget(const std::vector<std::string>& tokens, Command& cmd) {
+  // CTXGET <ctx>
+  if (tokens.size() != 2) {
+    return SyntaxError("CTXGET requires 1 argument: <ctx>");
+  }
+  cmd.type = CommandType::kCtxget;
+  cmd.ctx = tokens[1];
+  if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
+    return utils::MakeUnexpected(ctx_check.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseMetaset(const std::vector<std::string>& tokens, Command& cmd) {
+  // METASET <id> [<key:value[,key:value...]>]; no pair list clears the item's metadata
+  if (tokens.size() < 2) {
+    return SyntaxError("METASET requires at least 1 argument: <id> [<key:value[,key:value...]>]");
+  }
+  if (tokens.size() > 3) {
+    return SyntaxError("METASET takes at most 2 arguments: <id> [<key:value[,key:value...]>]");
+  }
+  cmd.type = CommandType::kMetaset;
+  cmd.id = tokens[1];
+  if (auto id_check = ValidateItemId(cmd.id); !id_check) {
+    return utils::MakeUnexpected(id_check.error());
+  }
+  if (tokens.size() == 2) {
+    cmd.metadata = vectors::Metadata{};
+  } else {
+    auto metadata = ParseMetadataPairs(tokens[2]);
+    if (!metadata) {
+      return utils::MakeUnexpected(metadata.error());
+    }
+    cmd.metadata = std::move(*metadata);
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseSim(const std::vector<std::string>& tokens, uint32_t max_top_k, Command& cmd) {
+  // SIM <id> <top_k> [mode=<mode>]
+  if (tokens.size() < 3) {
+    return SyntaxError("SIM requires at least 2 arguments: <id> <top_k>");
+  }
+  cmd.type = CommandType::kSim;
+  cmd.id = tokens[1];
+  if (auto id_check = ValidateItemId(cmd.id); !id_check) {
+    return utils::MakeUnexpected(id_check.error());
+  }
+
+  auto top_k_result = ParseTopK(tokens[2], max_top_k);
+  if (!top_k_result) {
+    return utils::MakeUnexpected(top_k_result.error());
+  }
+  cmd.top_k = *top_k_result;
+
+  auto next =
+      ParseSearchOptions(tokens, kSimOptionsStart, "SIM", kSimOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
+  if (!next) {
+    return utils::MakeUnexpected(next.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseSimv(const std::vector<std::string>& tokens, uint32_t max_top_k,
+                                              Command& cmd) {
+  // SIMV <top_k> [filter=...] [min_score=...] <f1> <f2> ... <fN>
+  if (tokens.size() < 3) {
+    return SyntaxError("SIMV requires at least 2 arguments: <top_k> <floats>");
+  }
+  cmd.type = CommandType::kSimv;
+
+  auto top_k_result = ParseTopK(tokens[1], max_top_k);
+  if (!top_k_result) {
+    return utils::MakeUnexpected(top_k_result.error());
+  }
+  cmd.top_k = *top_k_result;
+
+  // Options are the leading tokens containing '='; the vector starts at the first other token.
+  auto vec_start_result = ParseSearchOptions(tokens, kSimvOptionsStart, "SIMV", kSimvOptions,
+                                             /*stop_at_non_option=*/true, max_top_k, cmd);
+  if (!vec_start_result) {
+    return utils::MakeUnexpected(vec_start_result.error());
+  }
+  const size_t vec_start = *vec_start_result;
+
+  // Parse vector from remaining tokens
+  auto vec = ParseVectorTokens(tokens, vec_start);
+  if (!vec) {
+    return utils::MakeUnexpected(vec.error());
+  }
+  if (vec->empty()) {
+    return SyntaxError("SIMV requires at least 2 arguments: <top_k> <floats>");
+  }
+
+  cmd.vector = std::move(*vec);
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseRec(const std::vector<std::string>& tokens, uint32_t max_top_k, Command& cmd) {
+  // REC <ctx> <top_k> [options]
+  if (tokens.size() < 3) {
+    return SyntaxError("REC requires at least 2 arguments: <ctx> <top_k>");
+  }
+  cmd.type = CommandType::kRec;
+  cmd.ctx = tokens[1];
+  if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
+    return utils::MakeUnexpected(ctx_check.error());
+  }
+
+  auto top_k_result = ParseTopK(tokens[2], max_top_k);
+  if (!top_k_result) {
+    return utils::MakeUnexpected(top_k_result.error());
+  }
+  cmd.top_k = *top_k_result;
+
+  auto next =
+      ParseSearchOptions(tokens, kRecOptionsStart, "REC", kRecOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
+  if (!next) {
+    return utils::MakeUnexpected(next.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseTop(const std::vector<std::string>& tokens, uint32_t max_top_k, Command& cmd) {
+  // TOP <top_k> [options]
+  if (tokens.size() < 2) {
+    return SyntaxError("TOP requires at least 1 argument: <top_k>");
+  }
+  cmd.type = CommandType::kTop;
+
+  auto top_k_result = ParseTopK(tokens[1], max_top_k);
+  if (!top_k_result) {
+    return utils::MakeUnexpected(top_k_result.error());
+  }
+  cmd.top_k = *top_k_result;
+
+  auto next =
+      ParseSearchOptions(tokens, kTopOptionsStart, "TOP", kTopOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
+  if (!next) {
+    return utils::MakeUnexpected(next.error());
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseInfo(const std::vector<std::string>& tokens, Command& cmd) {
+  if (tokens.size() != 1) {
+    return SyntaxError("INFO takes no arguments");
+  }
+  cmd.type = CommandType::kInfo;
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseConfig(const std::vector<std::string>& tokens, Command& cmd) {
+  // CONFIG HELP|SHOW|VERIFY [path]
+  if (tokens.size() < 2) {
+    return SyntaxError("CONFIG requires subcommand: HELP|SHOW|VERIFY");
+  }
+  std::string subcmd = ToUpper(tokens[1]);
+  if (subcmd == "HELP") {
+    cmd.type = CommandType::kConfigHelp;
+  } else if (subcmd == "SHOW") {
+    cmd.type = CommandType::kConfigShow;
+  } else if (subcmd == "VERIFY") {
+    cmd.type = CommandType::kConfigVerify;
+  } else {
+    return SyntaxError("Unknown CONFIG subcommand: " + subcmd);
+  }
+  if (tokens.size() > 3) {
+    return SyntaxError("CONFIG " + subcmd + " takes at most 1 argument: [path]");
+  }
+  if (cmd.type == CommandType::kConfigVerify && tokens.size() == 2) {
+    return SyntaxError("CONFIG VERIFY requires 1 argument: <filepath>");
+  }
+  if (tokens.size() == 3) {
+    cmd.path = tokens[2];
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseDump(const std::vector<std::string>& tokens, Command& cmd) {
+  // DUMP SAVE|LOAD|VERIFY|INFO [filepath]
+  if (tokens.size() < 2) {
+    return SyntaxError("DUMP requires subcommand: SAVE|LOAD|VERIFY|INFO|STATUS");
+  }
+  std::string subcmd = ToUpper(tokens[1]);
+  if (subcmd == "SAVE") {
+    cmd.type = CommandType::kDumpSave;
+  } else if (subcmd == "LOAD") {
+    cmd.type = CommandType::kDumpLoad;
+  } else if (subcmd == "VERIFY") {
+    cmd.type = CommandType::kDumpVerify;
+  } else if (subcmd == "INFO") {
+    cmd.type = CommandType::kDumpInfo;
+  } else if (subcmd == "STATUS") {
+    cmd.type = CommandType::kDumpStatus;
+  } else {
+    return SyntaxError("Unknown DUMP subcommand: " + subcmd);
+  }
+  if (cmd.type == CommandType::kDumpStatus && tokens.size() != 2) {
+    return SyntaxError("DUMP STATUS takes no arguments");
+  }
+  if (tokens.size() > 3) {
+    return SyntaxError("DUMP " + subcmd + " takes at most 1 argument: <filepath>");
+  }
+  const bool needs_path =
+      cmd.type == CommandType::kDumpLoad || cmd.type == CommandType::kDumpVerify || cmd.type == CommandType::kDumpInfo;
+  if (needs_path && tokens.size() == 2) {
+    return SyntaxError("DUMP " + subcmd + " requires 1 argument: <filepath>");
+  }
+  if (tokens.size() == 3) {
+    cmd.path = tokens[2];
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseDebug(const std::vector<std::string>& tokens, Command& cmd) {
+  // DEBUG ON|OFF
+  if (tokens.size() != 2) {
+    return SyntaxError("DEBUG requires 1 argument: ON|OFF");
+  }
+  std::string arg = ToUpper(tokens[1]);
+  if (arg == "ON") {
+    cmd.type = CommandType::kDebugOn;
+  } else if (arg == "OFF") {
+    cmd.type = CommandType::kDebugOff;
+  } else {
+    return SyntaxError("Invalid DEBUG value: " + tokens[1] + " (must be ON or OFF)");
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseCache(const std::vector<std::string>& tokens, Command& cmd) {
+  // CACHE STATS|CLEAR|ENABLE|DISABLE
+  if (tokens.size() < 2) {
+    return SyntaxError("CACHE requires subcommand: STATS|CLEAR|ENABLE|DISABLE");
+  }
+  std::string subcommand = ToUpper(tokens[1]);
+  if (subcommand == "STATS") {
+    cmd.type = CommandType::kCacheStats;
+  } else if (subcommand == "CLEAR") {
+    cmd.type = CommandType::kCacheClear;
+  } else if (subcommand == "ENABLE") {
+    cmd.type = CommandType::kCacheEnable;
+  } else if (subcommand == "DISABLE") {
+    cmd.type = CommandType::kCacheDisable;
+  } else {
+    return SyntaxError("Unknown CACHE subcommand: " + subcommand);
+  }
+  if (tokens.size() != 2) {
+    return SyntaxError("CACHE " + subcommand + " takes no arguments");
+  }
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseSet(const std::vector<std::string>& tokens, Command& cmd) {
+  // SET <variable_name> <value>
+  if (tokens.size() < 3) {
+    return SyntaxError("SET requires 2 arguments: <variable_name> <value>");
+  }
+  cmd.type = CommandType::kSet;
+  cmd.variable_name = tokens[1];
+  // Join remaining tokens as value (in case value contains spaces)
+  std::string value;
+  for (size_t i = 2; i < tokens.size(); ++i) {
+    if (i > 2) {
+      value += " ";
+    }
+    value += tokens[i];
+  }
+  cmd.variable_value = value;
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseGet(const std::vector<std::string>& tokens, Command& cmd) {
+  // GET <variable_name>
+  if (tokens.size() != 2) {
+    return SyntaxError("GET requires 1 argument: <variable_name>");
+  }
+  cmd.type = CommandType::kGet;
+  cmd.variable_name = tokens[1];
+  return {};
+}
+
+utils::Expected<void, utils::Error> ParseShow(const std::vector<std::string>& tokens, Command& cmd) {
+  // SHOW VARIABLES [LIKE <pattern>]
+  if (tokens.size() < 2) {
+    return SyntaxError("SHOW requires subcommand: VARIABLES");
+  }
+  std::string subcmd = ToUpper(tokens[1]);
+  if (subcmd == "VARIABLES") {
+    cmd.type = CommandType::kShowVariables;
+    // Parse optional LIKE pattern
+    if (tokens.size() == 4 && ToUpper(tokens[2]) == "LIKE") {
+      cmd.pattern = tokens[3];
+    } else if (tokens.size() != 2) {
+      return SyntaxError("SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]");
+    }
+  } else {
+    return SyntaxError("Unknown SHOW subcommand: " + subcmd);
+  }
+  return {};
+}
+
 }  // namespace
 
 utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, uint32_t max_top_k) {
@@ -553,382 +960,52 @@ utils::Expected<Command, utils::Error> ParseCommand(const std::string& request, 
   const std::string& cmd_name = request_tokens.verb;
 
   // Parse command type and arguments
+  utils::Expected<void, utils::Error> parsed;
   if (cmd_name == "EVENT") {
-    // EVENT <ctx> ADD <id> <score>
-    // EVENT <ctx> SET <id> <score>
-    // EVENT <ctx> DEL <id>
-    if (tokens.size() < 4) {
-      return SyntaxError("EVENT requires at least 3 arguments: <ctx> <type> <id> [<score>]");
-    }
-
-    cmd.type = CommandType::kEvent;
-    cmd.ctx = tokens[1];
-
-    // Parse event type
-    const auto event_type = ParseEventType(tokens[2]);
-    if (event_type == events::EventType::ADD || event_type == events::EventType::SET) {
-      cmd.event_type = *event_type;
-      if (tokens.size() < 5 || tokens.size() > 6) {
-        return SyntaxError(event_type == events::EventType::ADD
-                               ? "EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]"
-                               : "EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]");
-      }
-      cmd.id = tokens[3];
-      auto score_result = ParseEventScore(tokens[4]);
-      if (!score_result) {
-        return utils::MakeUnexpected(score_result.error());
-      }
-      cmd.score = *score_result;
-      if (auto timestamp = ParseOptionalTimestamp(tokens, 5, cmd); !timestamp) {
-        return utils::MakeUnexpected(timestamp.error());
-      }
-
-    } else if (event_type == events::EventType::DEL) {
-      cmd.event_type = events::EventType::DEL;
-      if (tokens.size() < 4 || tokens.size() > 5) {
-        return SyntaxError("EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]");
-      }
-      cmd.id = tokens[3];
-      cmd.score = 0;  // DEL doesn't use score
-      if (auto timestamp = ParseOptionalTimestamp(tokens, 4, cmd); !timestamp) {
-        return utils::MakeUnexpected(timestamp.error());
-      }
-
-    } else {
-      return SyntaxError("Invalid type value: " + tokens[2] + " (must be ADD, SET or DEL)");
-    }
-
+    parsed = ParseEvent(tokens, cmd);
   } else if (cmd_name == "VECSET") {
-    // VECSET <id> <f1> <f2> ... <fN>
-    if (tokens.size() < 3) {
-      return SyntaxError("VECSET requires at least 2 arguments: <id> <floats>");
-    }
-    cmd.type = CommandType::kVecset;
-    cmd.id = tokens[1];
-
-    // Parse vector from remaining tokens
-    auto vec = ParseVectorTokens(tokens, 2);
-    if (!vec) {
-      return utils::MakeUnexpected(vec.error());
-    }
-
-    cmd.vector = std::move(*vec);
-
+    parsed = ParseVecset(tokens, cmd);
   } else if (cmd_name == "VECDEL") {
-    // VECDEL <id>
-    if (tokens.size() != 2) {
-      return SyntaxError("VECDEL requires 1 argument: <id>");
-    }
-    cmd.type = CommandType::kVecdel;
-    cmd.id = tokens[1];
-    if (auto id_check = ValidateItemId(cmd.id); !id_check) {
-      return utils::MakeUnexpected(id_check.error());
-    }
-
+    parsed = ParseVecdel(tokens, cmd);
   } else if (cmd_name == "ITEMDEL") {
-    // ITEMDEL <id>
-    if (tokens.size() != 2) {
-      return SyntaxError("ITEMDEL requires 1 argument: <id>");
-    }
-    cmd.type = CommandType::kItemdel;
-    cmd.id = tokens[1];
-    if (auto id_check = ValidateItemId(cmd.id); !id_check) {
-      return utils::MakeUnexpected(id_check.error());
-    }
-
+    parsed = ParseItemdel(tokens, cmd);
   } else if (cmd_name == "CTXDEL") {
-    // CTXDEL <ctx>
-    if (tokens.size() != 2) {
-      return SyntaxError("CTXDEL requires 1 argument: <ctx>");
-    }
-    cmd.type = CommandType::kCtxdel;
-    cmd.ctx = tokens[1];
-    if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
-      return utils::MakeUnexpected(ctx_check.error());
-    }
-
+    parsed = ParseCtxdel(tokens, cmd);
   } else if (cmd_name == "CTXGET") {
-    // CTXGET <ctx>
-    if (tokens.size() != 2) {
-      return SyntaxError("CTXGET requires 1 argument: <ctx>");
-    }
-    cmd.type = CommandType::kCtxget;
-    cmd.ctx = tokens[1];
-    if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
-      return utils::MakeUnexpected(ctx_check.error());
-    }
-
+    parsed = ParseCtxget(tokens, cmd);
   } else if (cmd_name == "METASET") {
-    // METASET <id> [<key:value[,key:value...]>]; no pair list clears the item's metadata
-    if (tokens.size() < 2) {
-      return SyntaxError("METASET requires at least 1 argument: <id> [<key:value[,key:value...]>]");
-    }
-    if (tokens.size() > 3) {
-      return SyntaxError("METASET takes at most 2 arguments: <id> [<key:value[,key:value...]>]");
-    }
-    cmd.type = CommandType::kMetaset;
-    cmd.id = tokens[1];
-    if (auto id_check = ValidateItemId(cmd.id); !id_check) {
-      return utils::MakeUnexpected(id_check.error());
-    }
-    if (tokens.size() == 2) {
-      cmd.metadata = vectors::Metadata{};
-    } else {
-      auto metadata = ParseMetadataPairs(tokens[2]);
-      if (!metadata) {
-        return utils::MakeUnexpected(metadata.error());
-      }
-      cmd.metadata = std::move(*metadata);
-    }
-
+    parsed = ParseMetaset(tokens, cmd);
   } else if (cmd_name == "SIM") {
-    // SIM <id> <top_k> [mode=<mode>]
-    if (tokens.size() < 3) {
-      return SyntaxError("SIM requires at least 2 arguments: <id> <top_k>");
-    }
-    cmd.type = CommandType::kSim;
-    cmd.id = tokens[1];
-    if (auto id_check = ValidateItemId(cmd.id); !id_check) {
-      return utils::MakeUnexpected(id_check.error());
-    }
-
-    auto top_k_result = ParseTopK(tokens[2], max_top_k);
-    if (!top_k_result) {
-      return utils::MakeUnexpected(top_k_result.error());
-    }
-    cmd.top_k = *top_k_result;
-
-    auto next =
-        ParseSearchOptions(tokens, kSimOptionsStart, "SIM", kSimOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
-    if (!next) {
-      return utils::MakeUnexpected(next.error());
-    }
-
+    parsed = ParseSim(tokens, max_top_k, cmd);
   } else if (cmd_name == "SIMV") {
-    // SIMV <top_k> [filter=...] [min_score=...] <f1> <f2> ... <fN>
-    if (tokens.size() < 3) {
-      return SyntaxError("SIMV requires at least 2 arguments: <top_k> <floats>");
-    }
-    cmd.type = CommandType::kSimv;
-
-    auto top_k_result = ParseTopK(tokens[1], max_top_k);
-    if (!top_k_result) {
-      return utils::MakeUnexpected(top_k_result.error());
-    }
-    cmd.top_k = *top_k_result;
-
-    // Options are the leading tokens containing '='; the vector starts at the first other token.
-    auto vec_start_result = ParseSearchOptions(tokens, kSimvOptionsStart, "SIMV", kSimvOptions,
-                                               /*stop_at_non_option=*/true, max_top_k, cmd);
-    if (!vec_start_result) {
-      return utils::MakeUnexpected(vec_start_result.error());
-    }
-    const size_t vec_start = *vec_start_result;
-
-    // Parse vector from remaining tokens
-    auto vec = ParseVectorTokens(tokens, vec_start);
-    if (!vec) {
-      return utils::MakeUnexpected(vec.error());
-    }
-    if (vec->empty()) {
-      return SyntaxError("SIMV requires at least 2 arguments: <top_k> <floats>");
-    }
-
-    cmd.vector = std::move(*vec);
-
+    parsed = ParseSimv(tokens, max_top_k, cmd);
   } else if (cmd_name == "REC") {
-    // REC <ctx> <top_k> [options]
-    if (tokens.size() < 3) {
-      return SyntaxError("REC requires at least 2 arguments: <ctx> <top_k>");
-    }
-    cmd.type = CommandType::kRec;
-    cmd.ctx = tokens[1];
-    if (auto ctx_check = ValidateContextId(cmd.ctx); !ctx_check) {
-      return utils::MakeUnexpected(ctx_check.error());
-    }
-
-    auto top_k_result = ParseTopK(tokens[2], max_top_k);
-    if (!top_k_result) {
-      return utils::MakeUnexpected(top_k_result.error());
-    }
-    cmd.top_k = *top_k_result;
-
-    auto next =
-        ParseSearchOptions(tokens, kRecOptionsStart, "REC", kRecOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
-    if (!next) {
-      return utils::MakeUnexpected(next.error());
-    }
-
+    parsed = ParseRec(tokens, max_top_k, cmd);
   } else if (cmd_name == "TOP") {
-    // TOP <top_k> [options]
-    if (tokens.size() < 2) {
-      return SyntaxError("TOP requires at least 1 argument: <top_k>");
-    }
-    cmd.type = CommandType::kTop;
-
-    auto top_k_result = ParseTopK(tokens[1], max_top_k);
-    if (!top_k_result) {
-      return utils::MakeUnexpected(top_k_result.error());
-    }
-    cmd.top_k = *top_k_result;
-
-    auto next =
-        ParseSearchOptions(tokens, kTopOptionsStart, "TOP", kTopOptions, /*stop_at_non_option=*/false, max_top_k, cmd);
-    if (!next) {
-      return utils::MakeUnexpected(next.error());
-    }
-
+    parsed = ParseTop(tokens, max_top_k, cmd);
   } else if (cmd_name == "INFO") {
-    if (tokens.size() != 1) {
-      return SyntaxError("INFO takes no arguments");
-    }
-    cmd.type = CommandType::kInfo;
-
+    parsed = ParseInfo(tokens, cmd);
   } else if (cmd_name == "CONFIG") {
-    // CONFIG HELP|SHOW|VERIFY [path]
-    if (tokens.size() < 2) {
-      return SyntaxError("CONFIG requires subcommand: HELP|SHOW|VERIFY");
-    }
-    std::string subcmd = ToUpper(tokens[1]);
-    if (subcmd == "HELP") {
-      cmd.type = CommandType::kConfigHelp;
-    } else if (subcmd == "SHOW") {
-      cmd.type = CommandType::kConfigShow;
-    } else if (subcmd == "VERIFY") {
-      cmd.type = CommandType::kConfigVerify;
-    } else {
-      return SyntaxError("Unknown CONFIG subcommand: " + subcmd);
-    }
-    if (tokens.size() > 3) {
-      return SyntaxError("CONFIG " + subcmd + " takes at most 1 argument: [path]");
-    }
-    if (cmd.type == CommandType::kConfigVerify && tokens.size() == 2) {
-      return SyntaxError("CONFIG VERIFY requires 1 argument: <filepath>");
-    }
-    if (tokens.size() == 3) {
-      cmd.path = tokens[2];
-    }
-
+    parsed = ParseConfig(tokens, cmd);
   } else if (cmd_name == "DUMP") {
-    // DUMP SAVE|LOAD|VERIFY|INFO [filepath]
-    if (tokens.size() < 2) {
-      return SyntaxError("DUMP requires subcommand: SAVE|LOAD|VERIFY|INFO|STATUS");
-    }
-    std::string subcmd = ToUpper(tokens[1]);
-    if (subcmd == "SAVE") {
-      cmd.type = CommandType::kDumpSave;
-    } else if (subcmd == "LOAD") {
-      cmd.type = CommandType::kDumpLoad;
-    } else if (subcmd == "VERIFY") {
-      cmd.type = CommandType::kDumpVerify;
-    } else if (subcmd == "INFO") {
-      cmd.type = CommandType::kDumpInfo;
-    } else if (subcmd == "STATUS") {
-      cmd.type = CommandType::kDumpStatus;
-    } else {
-      return SyntaxError("Unknown DUMP subcommand: " + subcmd);
-    }
-    if (cmd.type == CommandType::kDumpStatus && tokens.size() != 2) {
-      return SyntaxError("DUMP STATUS takes no arguments");
-    }
-    if (tokens.size() > 3) {
-      return SyntaxError("DUMP " + subcmd + " takes at most 1 argument: <filepath>");
-    }
-    const bool needs_path = cmd.type == CommandType::kDumpLoad || cmd.type == CommandType::kDumpVerify ||
-                            cmd.type == CommandType::kDumpInfo;
-    if (needs_path && tokens.size() == 2) {
-      return SyntaxError("DUMP " + subcmd + " requires 1 argument: <filepath>");
-    }
-    if (tokens.size() == 3) {
-      cmd.path = tokens[2];
-    }
-
+    parsed = ParseDump(tokens, cmd);
   } else if (cmd_name == "DEBUG") {
-    // DEBUG ON|OFF
-    if (tokens.size() != 2) {
-      return SyntaxError("DEBUG requires 1 argument: ON|OFF");
-    }
-    std::string arg = ToUpper(tokens[1]);
-    if (arg == "ON") {
-      cmd.type = CommandType::kDebugOn;
-    } else if (arg == "OFF") {
-      cmd.type = CommandType::kDebugOff;
-    } else {
-      return SyntaxError("Invalid DEBUG value: " + tokens[1] + " (must be ON or OFF)");
-    }
-
+    parsed = ParseDebug(tokens, cmd);
   } else if (cmd_name == "CACHE") {
-    // CACHE STATS|CLEAR|ENABLE|DISABLE
-    if (tokens.size() < 2) {
-      return SyntaxError("CACHE requires subcommand: STATS|CLEAR|ENABLE|DISABLE");
-    }
-    std::string subcommand = ToUpper(tokens[1]);
-    if (subcommand == "STATS") {
-      cmd.type = CommandType::kCacheStats;
-    } else if (subcommand == "CLEAR") {
-      cmd.type = CommandType::kCacheClear;
-    } else if (subcommand == "ENABLE") {
-      cmd.type = CommandType::kCacheEnable;
-    } else if (subcommand == "DISABLE") {
-      cmd.type = CommandType::kCacheDisable;
-    } else {
-      return SyntaxError("Unknown CACHE subcommand: " + subcommand);
-    }
-    if (tokens.size() != 2) {
-      return SyntaxError("CACHE " + subcommand + " takes no arguments");
-    }
-
+    parsed = ParseCache(tokens, cmd);
   } else if (cmd_name == "REPLICATION") {
-    auto parsed = ParseReplication(tokens, cmd);
-    if (!parsed) {
-      return utils::MakeUnexpected(parsed.error());
-    }
-
+    parsed = ParseReplication(tokens, cmd);
   } else if (cmd_name == "SET") {
-    // SET <variable_name> <value>
-    if (tokens.size() < 3) {
-      return SyntaxError("SET requires 2 arguments: <variable_name> <value>");
-    }
-    cmd.type = CommandType::kSet;
-    cmd.variable_name = tokens[1];
-    // Join remaining tokens as value (in case value contains spaces)
-    std::string value;
-    for (size_t i = 2; i < tokens.size(); ++i) {
-      if (i > 2) {
-        value += " ";
-      }
-      value += tokens[i];
-    }
-    cmd.variable_value = value;
-
+    parsed = ParseSet(tokens, cmd);
   } else if (cmd_name == "GET") {
-    // GET <variable_name>
-    if (tokens.size() != 2) {
-      return SyntaxError("GET requires 1 argument: <variable_name>");
-    }
-    cmd.type = CommandType::kGet;
-    cmd.variable_name = tokens[1];
-
+    parsed = ParseGet(tokens, cmd);
   } else if (cmd_name == "SHOW") {
-    // SHOW VARIABLES [LIKE <pattern>]
-    if (tokens.size() < 2) {
-      return SyntaxError("SHOW requires subcommand: VARIABLES");
-    }
-    std::string subcmd = ToUpper(tokens[1]);
-    if (subcmd == "VARIABLES") {
-      cmd.type = CommandType::kShowVariables;
-      // Parse optional LIKE pattern
-      if (tokens.size() == 4 && ToUpper(tokens[2]) == "LIKE") {
-        cmd.pattern = tokens[3];
-      } else if (tokens.size() != 2) {
-        return SyntaxError("SHOW VARIABLES takes at most 2 arguments: [LIKE <pattern>]");
-      }
-    } else {
-      return SyntaxError("Unknown SHOW subcommand: " + subcmd);
-    }
-
+    parsed = ParseShow(tokens, cmd);
   } else {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandUnknown, "Unknown command: " + cmd_name));
+  }
+  if (!parsed) {
+    return utils::MakeUnexpected(parsed.error());
   }
 
   return cmd;

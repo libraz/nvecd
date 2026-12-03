@@ -37,6 +37,9 @@ utils::Expected<nlohmann::json, utils::Error> ParseObjectBody(const std::string&
 utils::Expected<void, utils::Error> CheckFields(const nlohmann::json& body,
                                                 std::initializer_list<std::string_view> allowed,
                                                 std::string_view parent = {});
+utils::Expected<void, utils::Error> CheckFields(const nlohmann::json& body,
+                                                const std::vector<std::string_view>& allowed,
+                                                std::string_view parent = {});
 
 /// Read an optional string field; absent yields nullopt, any other type is an error.
 utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const nlohmann::json& body, const char* field);

@@ -111,7 +111,7 @@ similarity::SearchOptions MakeSearchOptions(const Command& cmd) {
   options.diversify = cmd.diversify;
   options.explain = cmd.explain;
   options.events_norm = ToEdgeNorm(cmd.events_norm);
-  options.fusion = ToFusionMethod(cmd.fusion);
+  options.fusion = ToFusionMethod(cmd.fusion_method);
   return options;
 }
 
@@ -136,7 +136,7 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
       similarity::ContextQuery query;
       query.mode = ToRecMode(cmd.mode);
       query.adaptive = cmd.adaptive;
-      query.max_seeds = cmd.seeds;
+      query.max_seeds = cmd.max_seeds;
       query.exclude_seen = cmd.exclude_seen;
       if (cmd.explore.has_value()) {
         query.explore = similarity::ExploreSpec{cmd.explore->ratio, cmd.explore->max_popularity};
@@ -172,12 +172,13 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
 
   if (cache_enabled) {
     captured = CaptureGenerations(ctx, by_vector, cmd.mode, depends_on_metadata, cmd.events_norm);
-    cache_key = by_vector
-                    ? cache::GenerateSimvCacheKey({cmd.vector, cmd.top_k, captured.vector, cmd.filter_expr,
-                                                   captured.metadata, captured.dataset, cmd.diversify})
-                    : cache::GenerateSimCacheKey({cmd.id, cmd.top_k, cmd.mode, cmd.adaptive, captured.cooccurrence,
-                                                  captured.vector, cmd.filter_expr, captured.metadata, captured.dataset,
-                                                  cmd.diversify, cmd.events_norm, cmd.fusion, captured.popularity});
+    cache_key =
+        by_vector
+            ? cache::GenerateSimvCacheKey({cmd.vector, cmd.top_k, captured.vector, cmd.filter_expr, captured.metadata,
+                                           captured.dataset, cmd.diversify})
+            : cache::GenerateSimCacheKey({cmd.id, cmd.top_k, cmd.mode, cmd.adaptive, captured.cooccurrence,
+                                          captured.vector, cmd.filter_expr, captured.metadata, captured.dataset,
+                                          cmd.diversify, cmd.events_norm, cmd.fusion_method, captured.popularity});
     auto cached = cache_ptr->Lookup(cache_key, search_type);
     if (cached.has_value()) {
       similarity::SearchResults hit;

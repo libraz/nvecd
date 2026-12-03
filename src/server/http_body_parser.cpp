@@ -208,8 +208,10 @@ utils::Expected<json, utils::Error> ParseObjectBody(const std::string& body, boo
   return parsed;
 }
 
-utils::Expected<void, utils::Error> CheckFields(const json& body, std::initializer_list<std::string_view> allowed,
-                                                std::string_view parent) {
+namespace {
+
+template <typename Allowed>
+utils::Expected<void, utils::Error> CheckFieldsIn(const json& body, const Allowed& allowed, std::string_view parent) {
   for (const auto& item : body.items()) {
     const std::string& key = item.key();
     if (std::find(allowed.begin(), allowed.end(), key) != allowed.end()) {
@@ -219,6 +221,18 @@ utils::Expected<void, utils::Error> CheckFields(const json& body, std::initializ
         ShapeError("Unknown field: " + (parent.empty() ? key : std::string(parent) + "." + key)));
   }
   return {};
+}
+
+}  // namespace
+
+utils::Expected<void, utils::Error> CheckFields(const json& body, std::initializer_list<std::string_view> allowed,
+                                                std::string_view parent) {
+  return CheckFieldsIn(body, allowed, parent);
+}
+
+utils::Expected<void, utils::Error> CheckFields(const json& body, const std::vector<std::string_view>& allowed,
+                                                std::string_view parent) {
+  return CheckFieldsIn(body, allowed, parent);
 }
 
 utils::Expected<std::optional<std::string>, utils::Error> OptionalString(const json& body, const char* field) {
@@ -481,7 +495,7 @@ utils::Expected<void, utils::Error> SeedsField(const json& body, Command& comman
   if (!seeds) {
     return utils::MakeUnexpected(seeds.error());
   }
-  command.seeds = *seeds;
+  command.max_seeds = *seeds;
   return {};
 }
 
@@ -498,7 +512,7 @@ utils::Expected<void, utils::Error> RankingFields(const json& body, Command& com
     return utils::MakeUnexpected(fusion.error());
   }
   if (fusion->has_value()) {
-    command.fusion = std::move(**fusion);
+    command.fusion_method = std::move(**fusion);
   }
   return {};
 }

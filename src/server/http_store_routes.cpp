@@ -413,8 +413,7 @@ void HttpServer::HandleSim(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(req, {"id", "top_k", "mode", "filter", "min_score", "adaptive", "exclude", "diversify",
-                             "explain", "events_norm", "fusion_method"});
+  auto body = ReadBody(req, SearchBodyFields({"id", "top_k"}, command_table::kSimOptions));
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -497,7 +496,7 @@ void HttpServer::HandleSimv(const httplib::Request& req, httplib::Response& res)
     return;
   }
 
-  auto body = ReadBody(req, {"vector", "top_k", "filter", "min_score", "exclude", "diversify"});
+  auto body = ReadBody(req, SearchBodyFields({"vector", "top_k"}, command_table::kSimvOptions));
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -561,8 +560,7 @@ void HttpServer::HandleRec(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(req, {"ctx", "top_k", "mode", "adaptive", "filter", "min_score", "max_seeds", "exclude_seen",
-                             "exclude", "diversify", "explain", "events_norm", "fusion_method", "explore"});
+  auto body = ReadBody(req, SearchBodyFields({"ctx", "top_k"}, command_table::kRecOptions));
   if (!body) {
     SendFailure(res, body.error());
     return;
@@ -665,7 +663,7 @@ void HttpServer::HandleTop(const httplib::Request& req, httplib::Response& res) 
     return;
   }
 
-  auto body = ReadBody(req, {"top_k", "filter", "exclude", "diversify"});
+  auto body = ReadBody(req, SearchBodyFields({"top_k"}, command_table::kTopOptions));
   if (!body) {
     SendFailure(res, body.error());
     return;

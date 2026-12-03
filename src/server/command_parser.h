@@ -57,10 +57,10 @@ struct Command {
   std::vector<std::string> exclude_ids;        // exclude= IDs, deduplicated in first-occurrence order
   std::optional<vectors::FieldCap> diversify;  // diversify=<field>:<n>
   bool explain = false;                        // explain=on (SIM, REC)
-  std::optional<int> seeds;                    // max_seeds=<n> (REC)
+  std::optional<int> max_seeds;                // max_seeds=<n> (REC)
   bool exclude_seen = true;                    // exclude_seen=on|off (REC)
   std::string events_norm{kEventsNormNone};    // events_norm=none|popularity (SIM, REC)
-  std::string fusion{kFusionLinear};           // fusion_method=linear|rrf (SIM, REC)
+  std::string fusion_method{kFusionLinear};    // fusion_method=linear|rrf (SIM, REC)
   std::optional<ExploreOption> explore;        // explore=<ratio>:<max_popularity> (REC)
 
   // VECSET/SIMV fields

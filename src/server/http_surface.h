@@ -8,7 +8,9 @@
 #include <initializer_list>
 #include <nlohmann/json.hpp>
 #include <string_view>
+#include <vector>
 
+#include "server/command_table.h"
 #include "server/http_body_parser.h"
 #include "server/http_server.h"
 #include "server/refusals.h"
@@ -45,9 +47,9 @@ inline bool WriteRefused(const HandlerContext* handler_context, CommandClass com
 }
 
 /// Parse the body as a JSON object that carries only the @p allowed fields.
-inline utils::Expected<nlohmann::json, utils::Error> ReadBody(const httplib::Request& req,
-                                                              std::initializer_list<std::string_view> allowed,
-                                                              bool allow_empty = false) {
+template <typename Allowed>
+inline utils::Expected<nlohmann::json, utils::Error> ReadBodyWith(const httplib::Request& req, const Allowed& allowed,
+                                                                  bool allow_empty) {
   auto body = ParseObjectBody(req.body, allow_empty);
   if (!body) {
     return body;
@@ -56,6 +58,30 @@ inline utils::Expected<nlohmann::json, utils::Error> ReadBody(const httplib::Req
     return utils::MakeUnexpected(fields.error());
   }
   return body;
+}
+
+inline utils::Expected<nlohmann::json, utils::Error> ReadBody(const httplib::Request& req,
+                                                              std::initializer_list<std::string_view> allowed,
+                                                              bool allow_empty = false) {
+  return ReadBodyWith(req, allowed, allow_empty);
+}
+
+inline utils::Expected<nlohmann::json, utils::Error> ReadBody(const httplib::Request& req,
+                                                              const std::vector<std::string_view>& allowed,
+                                                              bool allow_empty = false) {
+  return ReadBodyWith(req, allowed, allow_empty);
+}
+
+/// A search route's body keys: its @p positional keys plus the name of every option whose bit is in @p options.
+inline std::vector<std::string_view> SearchBodyFields(std::initializer_list<std::string_view> positional,
+                                                      unsigned options) {
+  std::vector<std::string_view> fields(positional);
+  for (const auto& option : command_table::kSearchOptions) {
+    if ((options & option.bit) != 0) {
+      fields.push_back(option.name);
+    }
+  }
+  return fields;
 }
 
 }  // namespace nvecd::server
