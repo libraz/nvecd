@@ -1,12 +1,100 @@
 # Installation
 
-This page covers building nvecd from source, installing it, running the server and diagnosing a build or startup that fails.
+This page covers installing nvecd from a package or a container image, building it from source, running the server and diagnosing a build or startup that fails.
 
 ## Supported platforms
 
 nvecd builds and runs on Linux and macOS, on x86_64 and on 64-bit ARM. The build assumes a POSIX system with `epoll` or `kqueue` available to the I/O reactor; there is no Windows build.
 
 Continuous integration builds and tests on Ubuntu only. macOS is supported and the build carries macOS-specific configuration, but no automated job exercises it, so a macOS regression is found by whoever builds there.
+
+## Install from a package
+
+Each release page on [GitHub](https://github.com/libraz/nvecd/releases) carries RPM packages for Enterprise Linux 9 and 10 (`x86_64`, `aarch64`) and DEB packages for Ubuntu 22.04 and 24.04 (`amd64`, `arm64`), with a `SHA256SUMS` file for all of them.
+
+| Distribution | File name |
+|---|---|
+| Enterprise Linux 9, 10 | `nvecd-<version>-1.el<N>.<arch>.rpm` |
+| Ubuntu 22.04 (`jammy`), 24.04 (`noble`) | `nvecd_<version>-1~<codename>_<arch>.deb` |
+
+Download the file for the host, check it against `SHA256SUMS` and install it:
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm
+sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+```
+
+The first install command is for the RPM and the second for the DEB. A package installs these files:
+
+| Path | Contents |
+|---|---|
+| `/usr/bin/nvecd`, `/usr/bin/nvecd-cli` | The server and the CLI |
+| `/usr/lib/systemd/system/nvecd.service` | The service unit, with `ExecStart` pointing at `/usr/bin/nvecd` |
+| `/etc/nvecd/config.yaml.example` | The annotated example configuration |
+| `/etc/nvecd/config-schema.json` | The schema the server validates configuration against |
+
+The package also creates the user and group `nvecd`, the directory `/var/lib/nvecd` with mode `0750`, and `/var/lib/nvecd/snapshots` and `/var/lib/nvecd/wal` with mode `0700`, all owned by `nvecd`. It ships only the server and the CLI: the client library, its headers and the CMake and pkg-config files are installed by building from source.
+
+The package never creates `/etc/nvecd/config.yaml` and never enables, starts or restarts the service. The unit starts the server with `-c /etc/nvecd/config.yaml`, and the server exits when that file is missing. Copy the example into place, edit the copy, then enable the service:
+
+```bash
+sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
+sudo systemctl enable --now nvecd
+```
+
+Upgrading replaces `/etc/nvecd/config.yaml.example` and `/etc/nvecd/config-schema.json` with the new version's files and leaves `/etc/nvecd/config.yaml` alone. If either of the two was edited, the RPM keeps the edited copy as `.rpmsave` and the DEB asks which one to keep. A running service keeps running the old binary until it is restarted. Removing the package stops the service and deletes the binaries and the unit but keeps the `nvecd` user and everything under `/var/lib/nvecd`, so snapshots and write-ahead log segments survive. The DEB also keeps the two files under `/etc/nvecd` until the package is purged.
+
+A host that installed nvecd from source should run `make uninstall` first. Otherwise two copies of the binary sit in `/usr/local/bin` and `/usr/bin`, and whichever comes first on `PATH` runs.
+
+## Container image
+
+The image is published as `ghcr.io/libraz/nvecd` for `linux/amd64` and `linux/arm64`. Each release is tagged `X.Y.Z` and `X.Y`, and `latest` follows the newest release; there is no major-only tag while the version is 0.x. The image runs as the user `nvecd` (uid 1000) and starts the server with `/etc/nvecd/config.yaml`.
+
+The image reads no environment variable for configuration; configuration is a file. The default file is the one the image ships, and it sets four keys:
+
+| Key | Value | Why |
+|---|---|---|
+| `api.tcp.bind` | `0.0.0.0` | A published port reaches the server |
+| `api.http.bind` | `0.0.0.0` | A published port reaches the HTTP API |
+| `api.http.enabled` | `true` | The health check calls the HTTP API |
+| `network.monitoring_allow_cidrs` | `127.0.0.1/32` | The health check connects from loopback |
+
+`network.allow_cidrs` keeps its default of loopback only, so a client outside the container is refused until a configuration that sets `network.allow_cidrs` is mounted at `/etc/nvecd/config.yaml`. Save this as `config.yaml`, replacing the ranges with the networks your clients connect from:
+
+```yaml
+api:
+  tcp:
+    bind: "0.0.0.0"
+  http:
+    enabled: true
+    bind: "0.0.0.0"
+network:
+  allow_cidrs:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+  monitoring_allow_cidrs:
+    - "127.0.0.1/32"
+```
+
+Then run the container with that file and a named volume for the data:
+
+```bash
+docker run -d --name nvecd \
+  -p 11017:11017 -p 8080:8080 \
+  -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" \
+  -v nvecd-data:/var/lib/nvecd \
+  ghcr.io/libraz/nvecd:0.8.0
+```
+
+The image exposes `11017` and `8080`. The replication port is not exposed by default.
+
+- **Passwords.** `-e NVECD_SECURITY_REQUIREPASS=<value>` and `-e NVECD_REPLICATION_PASSWORD=<value>` work as they do outside a container, because the server reads them itself.
+- **Data volume.** A named volume mounted at `/var/lib/nvecd` inherits the owner the image sets. A bind mount must be owned by uid 1000 and not writable by group or others, or the server exits at startup.
+- **Health check.** The image probes the HTTP API on port `8080` from loopback. If a replaced configuration disables HTTP, changes the port or leaves loopback in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, the container reports unhealthy; pass `--health-cmd` with a probe that fits, or `--no-healthcheck`.
+- **CLI.** Run `docker exec -it nvecd nvecd-cli`.
+- **Arguments.** Arguments after the image name go to the server, so `docker run ghcr.io/libraz/nvecd:0.8.0 --version` prints the server's version.
 
 ## Compiler and CMake requirements
 
@@ -290,6 +378,8 @@ ReadWritePaths=/var/lib/nvecd
 [Install]
 WantedBy=multi-user.target
 ```
+
+The packaged unit uses `/usr/bin/nvecd` in `ExecStart`.
 
 `ReadWritePaths` has to cover `snapshot.dir` and, when the write-ahead log is enabled, `wal.dir`. The server creates both at startup, but with `ProtectSystem=strict` and those paths missing it cannot, and it exits with `Error: snapshot.dir <path>: Read-only file system` or the same for `wal.dir`.
 

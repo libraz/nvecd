@@ -78,6 +78,13 @@ make test TEST_DEBUG=1                 # CTest に --debug を渡す
 | `e2e-test` | ビルドしてから Python スイート全体を実行します |
 | `e2e-test-smoke` | ビルドしてから Python のスモークテストだけを実行します |
 | `e2e-test-commands` | ビルドしてから Python のコマンド別テストだけを実行します |
+| `pkg-rpm-el9`、`pkg-rpm-el10`、`pkg-rpm-all` | Enterprise Linux 9 向け、10 向け、またはその両方の RPM パッケージを、コンテナ内でホストのアーキテクチャ向けに `dist/rpm` へビルドします |
+| `pkg-deb-jammy`、`pkg-deb-noble`、`pkg-deb-all` | Ubuntu 22.04 向け、24.04 向け、またはその両方の DEB パッケージを、コンテナ内でホストのアーキテクチャ向けに `dist/deb` へビルドします |
+| `pkg-all` | `pkg-rpm-all` に続けて `pkg-deb-all` を実行します |
+| `pkg-verify-rpm-el9`、`pkg-verify-rpm-el10`、`pkg-verify-deb-jammy`、`pkg-verify-deb-noble`、`pkg-verify-all` | ビルド済みのパッケージをそのディストリビューションのクリーンなコンテナにインストールし、インストールの検査を実行します。`pkg-verify-all` は 4 つすべてを対象にします |
+| `docker-build` | コンテナイメージを `nvecd:latest` としてビルドします |
+
+`pkg-*` ターゲットと `docker-build` は 2 つの変数を読みます。`NVECD_VERSION` はバージョン（既定値は最新の git タグ、なければ `0.0.0`）、`BUILD_JOBS` はビルドの並列度（既定値は `4`）を決めます。パッケージは最後のコミットからビルドするため、コミットしていない変更は入りません。イメージは作業ツリーからビルドします。
 
 既定値を上書きする変数は 3 つあります。インストール先の `PREFIX`、フォーマッターのバイナリを指す `CLANG_FORMAT`、configure への追加引数を渡す `CMAKE_OPTIONS` です。
 

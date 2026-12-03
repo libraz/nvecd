@@ -1,12 +1,100 @@
 # インストール
 
-このページでは、nvecd をソースからビルドしてインストールする手順、サーバーの起動方法、およびビルドや起動に失敗したときの切り分け方を説明します。
+このページでは、nvecd をパッケージやコンテナイメージからインストールする手順、ソースからビルドする手順、サーバーの起動方法、およびビルドや起動に失敗したときの切り分け方を説明します。
 
 ## 対応プラットフォーム
 
 nvecd は Linux と macOS の x86_64 および 64 ビット ARM でビルドして動作します。I/O リアクタが `epoll` または `kqueue` を使うため POSIX 系のシステムが前提であり、Windows 向けのビルドはありません。
 
 継続的インテグレーションがビルドとテストを行うのは Ubuntu だけです。macOS は対応プラットフォームであり、ビルド設定にも macOS 固有の記述がありますが、自動実行されるジョブはないため、macOS でのリグレッションはその環境でビルドした人が見つけることになります。
+
+## パッケージからインストールする
+
+[GitHub](https://github.com/libraz/nvecd/releases) の各リリースページには、Enterprise Linux 9 と 10 向けの RPM パッケージ（`x86_64`、`aarch64`）と、Ubuntu 22.04 と 24.04 向けの DEB パッケージ（`amd64`、`arm64`）、およびそのすべてを対象とする `SHA256SUMS` ファイルを置いています。
+
+| ディストリビューション | ファイル名 |
+|---|---|
+| Enterprise Linux 9、10 | `nvecd-<version>-1.el<N>.<arch>.rpm` |
+| Ubuntu 22.04（`jammy`）、24.04（`noble`） | `nvecd_<version>-1~<codename>_<arch>.deb` |
+
+ホストに合うファイルをダウンロードし、`SHA256SUMS` と照合してからインストールします。
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS
+sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm
+sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+```
+
+1 つ目のインストールコマンドは RPM 用、2 つ目は DEB 用です。パッケージは次のファイルをインストールします。
+
+| パス | 内容 |
+|---|---|
+| `/usr/bin/nvecd`、`/usr/bin/nvecd-cli` | サーバーと CLI |
+| `/usr/lib/systemd/system/nvecd.service` | サービスユニット。`ExecStart` は `/usr/bin/nvecd` を指します |
+| `/etc/nvecd/config.yaml.example` | 注釈付きの設定例 |
+| `/etc/nvecd/config-schema.json` | サーバーが設定を検証するスキーマ |
+
+パッケージはさらに、ユーザーとグループ `nvecd`、モード `0750` のディレクトリ `/var/lib/nvecd`、モード `0700` の `/var/lib/nvecd/snapshots` と `/var/lib/nvecd/wal` を作成し、すべて `nvecd` の所有にします。載せるのはサーバーと CLI だけです。クライアントライブラリ、そのヘッダ、CMake と pkg-config のファイルが必要な場合は、ソースからビルドしてインストールします。
+
+パッケージが `/etc/nvecd/config.yaml` を作成することはなく、サービスを有効化、起動、再起動することもありません。ユニットは `-c /etc/nvecd/config.yaml` を付けてサーバーを起動し、このファイルが無いとサーバーは終了します。設定例を所定の場所にコピーし、コピーの方を編集してから、サービスを有効にします。
+
+```bash
+sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
+sudo systemctl enable --now nvecd
+```
+
+アップグレードでは `/etc/nvecd/config.yaml.example` と `/etc/nvecd/config-schema.json` が新しいバージョンのファイルに置き換わり、`/etc/nvecd/config.yaml` には触れません。2 つのどちらかを編集していた場合、RPM は編集済みのファイルを `.rpmsave` として残し、DEB はどちらを残すかを尋ねます。動作中のサービスは、再起動するまで古いバイナリのまま動き続けます。パッケージを削除するとサービスが停止し、バイナリとユニットは消えますが、`nvecd` ユーザーと `/var/lib/nvecd` 以下のすべてが残るため、スナップショットと先行書き込みログのセグメントは失われません。DEB では、`/etc/nvecd` の 2 つのファイルもパッケージを purge するまで残ります。
+
+ソースから nvecd をインストールしたホストでは、先に `make uninstall` を実行してください。実行しないと `/usr/local/bin` と `/usr/bin` にバイナリが 2 つ並び、`PATH` で先に見つかる方が動きます。
+
+## コンテナイメージ
+
+イメージは `linux/amd64` と `linux/arm64` 向けに `ghcr.io/libraz/nvecd` として公開しています。リリースごとに `X.Y.Z` と `X.Y` のタグを付け、`latest` は最新のリリースを指します。バージョンが 0.x のあいだはメジャーだけのタグはありません。イメージはユーザー `nvecd`（uid 1000）で動き、`/etc/nvecd/config.yaml` を指定してサーバーを起動します。
+
+イメージは設定のために環境変数を読みません。設定はファイルで行います。既定のファイルはイメージに同梱されたもので、設定しているキーは 4 つです。
+
+| キー | 値 | 理由 |
+|---|---|---|
+| `api.tcp.bind` | `0.0.0.0` | 公開したポートからサーバーに届くようにします |
+| `api.http.bind` | `0.0.0.0` | 公開したポートから HTTP API に届くようにします |
+| `api.http.enabled` | `true` | ヘルスチェックが HTTP API を呼びます |
+| `network.monitoring_allow_cidrs` | `127.0.0.1/32` | ヘルスチェックはループバックから接続します |
+
+`network.allow_cidrs` は既定のループバックのみのままなので、コンテナの外のクライアントは、`network.allow_cidrs` を設定した構成を `/etc/nvecd/config.yaml` にマウントするまで拒否されます。次の内容を `config.yaml` として保存し、範囲はクライアントが接続してくるネットワークに置き換えてください。
+
+```yaml
+api:
+  tcp:
+    bind: "0.0.0.0"
+  http:
+    enabled: true
+    bind: "0.0.0.0"
+network:
+  allow_cidrs:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+  monitoring_allow_cidrs:
+    - "127.0.0.1/32"
+```
+
+そのファイルと、データ用の名前付きボリュームを指定してコンテナを起動します。
+
+```bash
+docker run -d --name nvecd \
+  -p 11017:11017 -p 8080:8080 \
+  -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" \
+  -v nvecd-data:/var/lib/nvecd \
+  ghcr.io/libraz/nvecd:0.8.0
+```
+
+イメージが公開するポートは `11017` と `8080` です。レプリケーション用のポートは既定では公開しません。
+
+- **パスワード。** `-e NVECD_SECURITY_REQUIREPASS=<value>` と `-e NVECD_REPLICATION_PASSWORD=<value>` は、サーバー自身が読むため、コンテナの外と同じように使えます。
+- **データボリューム。** `/var/lib/nvecd` にマウントした名前付きボリュームは、イメージが設定した所有者を引き継ぎます。バインドマウントは uid 1000 の所有で、グループとその他に書き込み権限がない必要があり、満たさないとサーバーは起動時に終了します。
+- **ヘルスチェック。** イメージはループバックから、ポート `8080` の HTTP API を確認します。差し替えた設定で HTTP を無効にした場合、ポートを変えた場合、`network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにもループバックがない場合は、コンテナが unhealthy になります。その場合は `--health-cmd` に合う確認コマンドを渡すか、`--no-healthcheck` を指定してください。
+- **CLI。** `docker exec -it nvecd nvecd-cli` を実行します。
+- **引数。** イメージ名の後ろの引数はサーバーに渡るため、`docker run ghcr.io/libraz/nvecd:0.8.0 --version` はサーバーのバージョンを表示します。
 
 ## コンパイラと CMake の要件
 
@@ -290,6 +378,8 @@ ReadWritePaths=/var/lib/nvecd
 [Install]
 WantedBy=multi-user.target
 ```
+
+パッケージ版のユニットは `ExecStart` に `/usr/bin/nvecd` を使います。
 
 `ReadWritePaths` には `snapshot.dir` と、先行書き込みログを有効にしている場合は `wal.dir` を含める必要があります。サーバーは起動時にどちらも作成しますが、`ProtectSystem=strict` のもとでこれらのパスが欠けていると作成できず、`Error: snapshot.dir <path>: Read-only file system`（`wal.dir` でも同様）を出力して終了します。
 

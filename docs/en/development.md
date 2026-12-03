@@ -78,6 +78,13 @@ make test TEST_DEBUG=1                 # pass --debug to CTest
 | `e2e-test` | Builds, then runs the whole Python suite |
 | `e2e-test-smoke` | Builds, then runs the Python smoke tests only |
 | `e2e-test-commands` | Builds, then runs the Python per-command tests only |
+| `pkg-rpm-el9`, `pkg-rpm-el10`, `pkg-rpm-all` | Builds the RPM package for Enterprise Linux 9, for 10, or for both, in a container, into `dist/rpm` for the host architecture |
+| `pkg-deb-jammy`, `pkg-deb-noble`, `pkg-deb-all` | Builds the DEB package for Ubuntu 22.04, for 24.04, or for both, in a container, into `dist/deb` for the host architecture |
+| `pkg-all` | `pkg-rpm-all` followed by `pkg-deb-all` |
+| `pkg-verify-rpm-el9`, `pkg-verify-rpm-el10`, `pkg-verify-deb-jammy`, `pkg-verify-deb-noble`, `pkg-verify-all` | Installs the built package in a clean container of that distribution and runs the install checks; `pkg-verify-all` covers all four |
+| `docker-build` | Builds the container image as `nvecd:latest` |
+
+The `pkg-*` targets and `docker-build` read two variables: `NVECD_VERSION` sets the version (default: the latest git tag, else `0.0.0`) and `BUILD_JOBS` sets the build parallelism (default: `4`). The packages are built from the last commit, so uncommitted changes are left out; the image is built from the working tree.
 
 Three variables override defaults: `PREFIX` for the install prefix, `CLANG_FORMAT` for the formatter binary, and `CMAKE_OPTIONS` for extra configure arguments.
 

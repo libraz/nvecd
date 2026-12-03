@@ -6,6 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/libraz/nvecd/blob/main/LICENSE)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?logo=c%2B%2B)](https://en.cppreference.com/w/cpp/17)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](https://github.com/libraz/nvecd)
+[![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ed?logo=docker&logoColor=white)](https://github.com/libraz/nvecd/pkgs/container/nvecd)
 
 **nvecd answers "what goes with this item" and "what resembles it" from one in-memory server.** It keeps two signals about the same items, the vectors you assign to them and the record of which items were acted on together, and answers a query from either one or from both blended into one ranking. It runs on Linux and macOS as a single process, and it stores vectors without producing them.
 
@@ -28,7 +29,21 @@
 
 ## Installation
 
-nvecd is built from source. It needs a C++17 compiler (GCC 9+ or Clang 10+), CMake 3.15+ and the zlib development files, plus a Python 3 interpreter when tests are built (the default). Every other dependency is fetched during configuration.
+RPM packages (Enterprise Linux 9 and 10) and DEB packages (Ubuntu 22.04 and 24.04) for `x86_64` and `aarch64` are attached to each [release](https://github.com/libraz/nvecd/releases):
+
+```bash
+sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm     # or: sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
+sudo systemctl enable --now nvecd
+```
+
+The container image is `ghcr.io/libraz/nvecd` for `linux/amd64` and `linux/arm64`. It listens on `0.0.0.0` but admits only loopback clients until you mount a configuration that sets `network.allow_cidrs`:
+
+```bash
+docker run -d -p 11017:11017 -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" -v nvecd-data:/var/lib/nvecd ghcr.io/libraz/nvecd:0.8.0
+```
+
+To build from source you need a C++17 compiler (GCC 9+ or Clang 10+), CMake 3.15+ and the zlib development files, plus a Python 3 interpreter when tests are built (the default). Every other dependency is fetched during configuration.
 
 ```bash
 git clone https://github.com/libraz/nvecd.git
@@ -37,7 +52,7 @@ make                 # produces build/bin/nvecd, build/bin/nvecd-cli and build/l
 sudo make install    # optional: installs under /usr/local
 ```
 
-[Installation](docs/en/installation.md) covers system packages, the install prefix and running as a service.
+[Installation](docs/en/installation.md) covers the files a package installs, the image's default configuration and volume, the install prefix and running as a service.
 
 ## Getting started
 

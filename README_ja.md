@@ -6,6 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](https://github.com/libraz/nvecd/blob/main/LICENSE)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-blue?logo=c%2B%2B)](https://en.cppreference.com/w/cpp/17)
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](https://github.com/libraz/nvecd)
+[![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ed?logo=docker&logoColor=white)](https://github.com/libraz/nvecd/pkgs/container/nvecd)
 
 **nvecd は「一緒に扱われたもの」と「内容が近いもの」の両方に、1 つのインメモリサーバーで答えます。** 同じアイテムについて、与えられたベクトルと、どのアイテムが一緒に扱われたかという記録の 2 つを保持し、検索にはどちらか一方でも、両方を 1 つの順位に混ぜても答えます。Linux と macOS で 1 プロセスとして動きます。ベクトルは保存して検索するだけで、生成はしません。
 
@@ -28,7 +29,21 @@
 
 ## インストール
 
-nvecd はソースからビルドします。C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。
+各[リリース](https://github.com/libraz/nvecd/releases)には、`x86_64` と `aarch64` 向けの RPM パッケージ（Enterprise Linux 9 と 10）と DEB パッケージ（Ubuntu 22.04 と 24.04）を添付しています。
+
+```bash
+sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm     # DEB の場合: sudo apt install ./nvecd_0.8.0-1~noble_amd64.deb
+sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
+sudo systemctl enable --now nvecd
+```
+
+コンテナイメージは `linux/amd64` と `linux/arm64` 向けの `ghcr.io/libraz/nvecd` です。`0.0.0.0` で待ち受けますが、`network.allow_cidrs` を設定した構成をマウントするまで、受け付けるのはループバックのクライアントだけです。
+
+```bash
+docker run -d -p 11017:11017 -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" -v nvecd-data:/var/lib/nvecd ghcr.io/libraz/nvecd:0.8.0
+```
+
+ソースからビルドするには、C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。
 
 ```bash
 git clone https://github.com/libraz/nvecd.git
@@ -37,7 +52,7 @@ make                 # build/bin/nvecd、build/bin/nvecd-cli、build/lib/libnvec
 sudo make install    # 任意: /usr/local 以下にインストール
 ```
 
-システムパッケージ、インストール先、サービスとしての起動は[インストール](docs/ja/installation.md)で扱っています。
+パッケージが置くファイル、イメージの既定設定とボリューム、インストール先、サービスとしての起動は[インストール](docs/ja/installation.md)で扱っています。
 
 ## はじめに
 
