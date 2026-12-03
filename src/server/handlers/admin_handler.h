@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include "server/server_types.h"
@@ -27,6 +28,14 @@ utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& p
  * @return Response string or error
  */
 utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config* config, const std::string& path);
+
+/**
+ * @brief The configuration CONFIG SHOW and GET /config display
+ * @param ctx Handler context
+ * @return The running configuration with runtime SETs applied, the startup one when no variable manager
+ *         exists, or nullopt when neither is available
+ */
+std::optional<config::Config> RunningConfig(const HandlerContext& ctx);
 
 /**
  * @brief Handle CONFIG VERIFY command

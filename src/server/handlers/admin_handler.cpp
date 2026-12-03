@@ -13,6 +13,7 @@
 
 #include "config/config.h"
 #include "config/config_help.h"
+#include "config/runtime_variable_manager.h"
 #include "utils/path_utils.h"
 #include "utils/response_words.h"
 #include "utils/structured_log.h"
@@ -74,6 +75,16 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
     return utils::MakeUnexpected(result.error());
   }
   return OkBlock(*result);
+}
+
+std::optional<config::Config> RunningConfig(const HandlerContext& ctx) {
+  if (ctx.variable_manager != nullptr) {
+    return ctx.variable_manager->EffectiveConfig();
+  }
+  if (ctx.config != nullptr) {
+    return *ctx.config;
+  }
+  return std::nullopt;
 }
 
 namespace {

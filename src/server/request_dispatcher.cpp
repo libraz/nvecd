@@ -15,7 +15,6 @@
 #include "cache/cache_key.h"
 #include "cache/cache_key_generator.h"
 #include "cache/similarity_cache.h"
-#include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "events/index_ingest.h"
@@ -911,11 +910,8 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
 
     case CommandType::kConfigShow: {
       // The configuration shown is the running one, with runtime SETs applied.
-      std::optional<config::Config> effective_config;
-      if (ctx_.variable_manager != nullptr) {
-        effective_config = ctx_.variable_manager->EffectiveConfig();
-      }
-      result = handlers::HandleConfigShow(effective_config.has_value() ? &*effective_config : ctx_.config, cmd->path);
+      const std::optional<config::Config> running_config = handlers::RunningConfig(ctx_);
+      result = handlers::HandleConfigShow(running_config.has_value() ? &*running_config : nullptr, cmd->path);
       break;
     }
 

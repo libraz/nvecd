@@ -149,6 +149,15 @@ class HttpServerTest : public ::testing::Test {
 
   virtual void ConfigureHttpServer(server::HttpServerConfig* /* config */) {}
 
+  /// Rebuild the variable manager from *config_, as startup builds it from the final configuration.
+  void RebuildVariableManager() {
+    auto manager = config::RuntimeVariableManager::Create(*config_);
+    ASSERT_TRUE(manager);
+    (*manager)->SetCacheController(cache_controller_.get());
+    handler_ctx_.variable_manager = manager->get();
+    variable_manager_ = std::move(*manager);
+  }
+
   /// Start a second listener on an OS-assigned port with the given ACL lists; @p port receives its port.
   std::unique_ptr<server::HttpServer> StartAclServer(const std::vector<std::string>& allow_cidrs,
                                                      const std::vector<std::string>& monitoring_allow_cidrs,
@@ -358,6 +367,7 @@ TEST_F(HttpServerTest, Config) {
 TEST_F(HttpServerTest, ConfigReturnsTheShowTree) {
   config_->security.requirepass = "never-display-this";
   config_->replication.password = "never-display-either";
+  RebuildVariableManager();
   auto res = client_->Get("/config");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 200);
@@ -380,6 +390,7 @@ TEST_F(HttpServerTest, ConfigReportsWhetherTcpIsEnabled) {
   EXPECT_EQ(json::parse(enabled->body)["api"]["tcp"]["enabled"], true);
 
   config_->api.tcp.enabled = false;
+  RebuildVariableManager();
   auto disabled = client_->Get("/config");
   ASSERT_TRUE(disabled);
   EXPECT_EQ(json::parse(disabled->body)["api"]["tcp"]["enabled"], false);
@@ -999,12 +1010,40 @@ TEST_F(HttpServerTest, ConfigReportsMonitoringListAndRetractionKnobs) {
   config_->network.monitoring_allow_cidrs = {"127.0.0.0/8"};
   config_->events.retract_on_evict = true;
   config_->events.seed_recency_floor = 0.25;
+  RebuildVariableManager();
   auto changed = client_->Get("/config");
   ASSERT_TRUE(changed);
   auto changed_body = json::parse(changed->body);
   EXPECT_EQ(changed_body["network"]["monitoring_allow_cidrs"], json::array({"127.0.0.0/8"}));
   EXPECT_EQ(changed_body["events"]["retract_on_evict"], true);
   EXPECT_DOUBLE_EQ(changed_body["events"]["seed_recency_floor"].get<double>(), 0.25);
+}
+
+TEST_F(HttpServerTest, ConfigShowsRuntimeSetsAsConfigShowDoes) {
+  ASSERT_TRUE(variable_manager_->SetVariable("cache.ttl_sec", "19"));
+
+  auto res = client_->Get("/config");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200);
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body["cache"]["ttl_sec"], 19);
+  EXPECT_EQ(body, config::ConfigToDisplayJson(variable_manager_->EffectiveConfig()));
+
+  server::RequestDispatcher dispatcher(handler_ctx_);
+  server::ConnectionContext conn;
+  EXPECT_EQ(dispatcher.Dispatch("CONFIG SHOW cache.ttl_sec\r\n", conn), "+OK\n19\nEND\r\n");
+}
+
+TEST_F(HttpServerTest, ConfigWithoutVariableManagerShowsTheStartupConfig) {
+  handler_ctx_.variable_manager = nullptr;
+  config_->cache.ttl_sec = 23;
+
+  auto res = client_->Get("/config");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200);
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body["cache"]["ttl_sec"], 23);
+  EXPECT_EQ(body, config::ConfigToDisplayJson(*config_));
 }
 
 // Cache management tests

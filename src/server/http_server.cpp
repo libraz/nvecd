@@ -28,6 +28,7 @@
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
+#include "server/handlers/admin_handler.h"
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/info_fields.h"
@@ -1060,13 +1061,15 @@ void HttpServer::HandleConfig(const httplib::Request& req, httplib::Response& re
     SendFailure(res, query.error());
     return;
   }
-  if (full_config_ == nullptr) {
+  const std::optional<config::Config> running_config =
+      handler_context_ != nullptr ? handlers::RunningConfig(*handler_context_) : std::nullopt;
+  if (!running_config) {
     SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Configuration not available");
     return;
   }
 
   // The same masked view as CONFIG SHOW; /config carries no envelope.
-  const json response = config::ConfigToDisplayJson(*full_config_);
+  const json response = config::ConfigToDisplayJson(*running_config);
   SendJson(res, kHttpOk, response);
 }
 
