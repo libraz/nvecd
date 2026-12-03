@@ -24,9 +24,6 @@
 
 namespace nvecd::server {
 
-// Forward declarations
-class ThreadPool;
-
 /**
  * @brief Network connection acceptor
  *
@@ -36,7 +33,7 @@ class ThreadPool;
  * Key responsibilities:
  * - Create and configure server socket
  * - Accept incoming connections
- * - Dispatch connections to thread pool
+ * - Hand accepted connections to the reactor
  * - Track active connections
  * - Handle graceful shutdown
  *
@@ -48,16 +45,8 @@ class ThreadPool;
  */
 class ConnectionAcceptor {
  public:
-  /**
-   * @brief Connection handler callback type
-   *
-   * Invoked on a pool worker for each accepted connection. The acceptor keeps
-   * ownership of the descriptor and closes it once the handler returns, so the
-   * handler must not close it.
-   */
-  using ConnectionHandler = std::function<void(int client_fd)>;
-
-  /// Invoked inline by the accept thread; true transfers fd ownership to the reactor.
+  /// Invoked inline by the accept thread; true transfers fd ownership to the handler, false leaves it with the
+  /// acceptor.
   using ReactorHandler = std::function<bool(int client_fd)>;
 
   /**
@@ -70,9 +59,8 @@ class ConnectionAcceptor {
   /**
    * @brief Construct a ConnectionAcceptor
    * @param config Server configuration
-   * @param thread_pool Thread pool for connection handling
    */
-  ConnectionAcceptor(ServerConfig config, ThreadPool* thread_pool);
+  explicit ConnectionAcceptor(ServerConfig config);
 
   // Disable copy and move
   ConnectionAcceptor(const ConnectionAcceptor&) = delete;
@@ -92,16 +80,10 @@ class ConnectionAcceptor {
    * @brief Stop accepting connections
    *
    * Closes the listening socket and joins the accept thread. Accepted client
-   * descriptors are shut down but never closed here: each one is owned either
-   * by the reactor connection or by the worker task that is handling it.
+   * descriptors are never closed here: each one is owned by its reactor
+   * connection.
    */
   void Stop();
-
-  /**
-   * @brief Set connection handler callback
-   * @param handler Callback to handle accepted connections
-   */
-  void SetConnectionHandler(ConnectionHandler handler);
 
   /** Install the reactor registration callback before Start(). */
   void SetReactorHandler(ReactorHandler handler);
@@ -155,8 +137,6 @@ class ConnectionAcceptor {
   void SetClientSocketOptions(int socket_fd) const;
 
   ServerConfig config_;
-  ThreadPool* thread_pool_;
-  ConnectionHandler connection_handler_;
   ReactorHandler reactor_handler_;
   RefusalWriter refusal_writer_;
   std::shared_ptr<ConnectionBudget> budget_;

@@ -210,7 +210,7 @@ class SnapshotCoordinatorServerTest : public ::testing::Test {
 
     config_.snapshot.dir = dir_.string();
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = (dir_ / "wal").string();
+    wal_config.dir = (dir_ / "wal").string();
     wal_config.sync_on_write = true;
     ASSERT_TRUE(wal_.Open(wal_config));
     ctx_.wal = &wal_;

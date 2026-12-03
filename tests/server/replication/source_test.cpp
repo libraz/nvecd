@@ -233,8 +233,8 @@ class ReplicationSourceTest : public ::testing::Test {
   void OpenWal(uint64_t max_file_size, bool sync_on_write) {
     wal_.Close();
     storage::WriteAheadLog::Config config;
-    config.directory = (dir_ / "wal").string();
-    config.max_file_size = max_file_size;
+    config.dir = (dir_ / "wal").string();
+    config.max_file_size_bytes = max_file_size;
     config.sync_on_write = sync_on_write;
     config.sync_interval_ms = 60000;
     auto opened = wal_.Open(config, 0);
@@ -663,8 +663,6 @@ TEST_F(ReplicationSourceTest, ContinueStreamsRecordsAndHeartbeats) {
   EXPECT_EQ(replicas[0].listen_port, 11019);
   EXPECT_TRUE(replicas[0].streaming);
   EXPECT_EQ(replicas[0].acked_seq, 7U);
-  EXPECT_EQ(replicas[0].wal_ver_max, storage::kWalVersion);
-  EXPECT_EQ(replicas[0].snap_ver_max, storage::snapshot_format::kMaxSupportedVersion);
 }
 
 TEST_F(ReplicationSourceTest, LagMsTracksTheLastCaughtUpTime) {

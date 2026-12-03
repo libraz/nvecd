@@ -117,8 +117,7 @@ class Manager : public Control {
   HelloFields BaseHello() const;
   HandshakeView View() const;
   LinkCallbacks MakeLinkCallbacks();
-  PromoteReply OnPromote(uint64_t final_seq, const Id128& history_id, uint32_t window_ms,
-                         const std::function<bool()>& session_alive);
+  PromoteReply OnPromote(uint64_t final_seq, const Id128& history_id, const std::function<bool()>& session_alive);
 
   /// Start following @p host:@p port; any previous link is stopped first. Caller holds role_mutex_.
   void StartLink(const std::string& host, uint16_t port);

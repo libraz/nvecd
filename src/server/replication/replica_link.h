@@ -43,8 +43,7 @@ struct LinkCallbacks {
   /// Apply a change to the persistent state and persist it before returning.
   std::function<utils::Expected<void, utils::Error>(const std::function<void(ReplicationState&)>&)> update_state;
   /// Handle a PROMOTE frame; @p session_alive tells whether this session is still open and inside the window.
-  std::function<PromoteReply(uint64_t final_seq, const Id128& history_id, uint32_t window_ms,
-                             const std::function<bool()>& session_alive)>
+  std::function<PromoteReply(uint64_t final_seq, const Id128& history_id, const std::function<bool()>& session_alive)>
       on_promote;
   /// HELLO fields the node owns: run id, fingerprint, dimension, listen port, password and version ranges.
   std::function<HelloFields()> hello;

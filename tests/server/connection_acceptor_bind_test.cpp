@@ -13,7 +13,6 @@
 
 #include "server/connection_acceptor.h"
 #include "server/server_types.h"
-#include "server/thread_pool.h"
 #include "utils/error.h"
 
 namespace {
@@ -31,9 +30,7 @@ class ConnectionAcceptorBindTest : public ::testing::Test {
 };
 
 TEST_F(ConnectionAcceptorBindTest, SecondAcceptorOnTheSamePortReportsAddressInUse) {
-  nvecd::server::ThreadPool pool(2);
-  nvecd::server::ConnectionAcceptor first(MakeTcpConfig(), &pool);
-  first.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor first(MakeTcpConfig());
 
   auto started = first.Start();
   ASSERT_TRUE(started.has_value()) << "Start failed: " << started.error().message();
@@ -42,8 +39,7 @@ TEST_F(ConnectionAcceptorBindTest, SecondAcceptorOnTheSamePortReportsAddressInUs
 
   auto duplicate_config = MakeTcpConfig();
   duplicate_config.port = port;
-  nvecd::server::ConnectionAcceptor duplicate(duplicate_config, &pool);
-  duplicate.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor duplicate(duplicate_config);
 
   auto conflict = duplicate.Start();
   ASSERT_FALSE(conflict.has_value()) << "Second acceptor bound port " << port << " already held by the first";
@@ -57,11 +53,9 @@ TEST_F(ConnectionAcceptorBindTest, SecondAcceptorOnTheSamePortReportsAddressInUs
 }
 
 TEST_F(ConnectionAcceptorBindTest, UnresolvableBindAddressIsNotReportedAsAPortConflict) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeTcpConfig();
   config.host = "not-an-address";
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto started = acceptor.Start();
   ASSERT_FALSE(started.has_value());

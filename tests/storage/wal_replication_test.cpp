@@ -54,8 +54,8 @@ class WalReplicationTest : public ::testing::Test {
   /// Batch sync with an interval long enough that only explicit fsync sites run.
   WriteAheadLog::Config QuietConfig(const std::string& dir, uint64_t max_file_size = 64ULL * 1024 * 1024) const {
     WriteAheadLog::Config config;
-    config.directory = dir;
-    config.max_file_size = max_file_size;
+    config.dir = dir;
+    config.max_file_size_bytes = max_file_size;
     config.sync_on_write = false;
     config.sync_interval_ms = kQuietSyncIntervalMs;
     return config;

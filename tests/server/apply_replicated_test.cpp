@@ -77,7 +77,7 @@ class ApplyReplicatedTest : public ::testing::Test {
     ASSERT_NE(mkdtemp(dir_template.data()), nullptr);
     wal_dir_ = dir_template;
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = wal_dir_;
+    wal_config.dir = wal_dir_;
     ASSERT_TRUE(wal_.Open(wal_config).has_value());
     ctx_->wal = &wal_;
 

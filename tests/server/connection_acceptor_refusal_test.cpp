@@ -27,7 +27,7 @@
 #include "server/replication/socket_io.h"
 #include "server/send_once.h"
 #include "server/server_types.h"
-#include "server/thread_pool.h"
+#include "utils/fd_guard.h"
 #include "utils/network_utils.h"
 
 namespace fs = std::filesystem;
@@ -37,7 +37,6 @@ namespace {
 using nvecd::server::ConnectionAcceptor;
 using nvecd::server::ConnectionBudget;
 using nvecd::server::ServerConfig;
-using nvecd::server::ThreadPool;
 namespace replication = nvecd::server::replication;
 
 constexpr const char* kAclLine = "ERROR NOPERM Access denied by network.allow_cidrs\r\n";
@@ -173,13 +172,15 @@ class ConnectionAcceptorRefusal : public ::testing::Test {
 }  // namespace
 
 TEST_F(ConnectionAcceptorRefusal, AclDenialReadsTheNopermLineThenEof) {
-  ThreadPool pool(2);
   auto config = TcpConfig();
   config.allow_cidrs = {"10.0.0.0/8"};
   config.parsed_allow_cidrs = nvecd::utils::ParseCidrList(config.allow_cidrs);
-  ConnectionAcceptor acceptor(config, &pool);
+  ConnectionAcceptor acceptor(config);
   std::atomic<int> handled{0};
-  acceptor.SetConnectionHandler([&handled](int) { ++handled; });
+  acceptor.SetReactorHandler([&handled](int) {
+    ++handled;
+    return false;
+  });
   ASSERT_TRUE(acceptor.Start().has_value());
 
   const Socket client = ConnectTcp(acceptor.GetPort());
@@ -190,10 +191,12 @@ TEST_F(ConnectionAcceptorRefusal, AclDenialReadsTheNopermLineThenEof) {
 }
 
 TEST_F(ConnectionAcceptorRefusal, FullConnectionBudgetReadsTheMaxConnectionsLineThenEof) {
-  ThreadPool pool(2);
-  ConnectionAcceptor acceptor(TcpConfig(), &pool);
+  ConnectionAcceptor acceptor(TcpConfig());
   std::atomic<int> handled{0};
-  acceptor.SetConnectionHandler([&handled](int) { ++handled; });
+  acceptor.SetReactorHandler([&handled](int) {
+    ++handled;
+    return false;
+  });
   acceptor.SetConnectionBudget(FullBudget());
   ASSERT_TRUE(acceptor.Start().has_value());
 
@@ -205,17 +208,15 @@ TEST_F(ConnectionAcceptorRefusal, FullConnectionBudgetReadsTheMaxConnectionsLine
 }
 
 TEST_F(ConnectionAcceptorRefusal, PerAddressLimitReadsThePerAddressLineThenEof) {
-  ThreadPool pool(2);
   auto config = TcpConfig();
   config.max_connections_per_ip = 1;
-  ConnectionAcceptor acceptor(config, &pool);
+  ConnectionAcceptor acceptor(config);
   std::atomic<int> entered{0};
-  std::atomic<bool> release{false};
-  acceptor.SetConnectionHandler([&](int) {
+  std::vector<nvecd::utils::FDGuard> held;
+  acceptor.SetReactorHandler([&](int fd) {
+    held.emplace_back(fd);
     ++entered;
-    while (!release.load()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
+    return true;
   });
   ASSERT_TRUE(acceptor.Start().has_value());
 
@@ -229,18 +230,14 @@ TEST_F(ConnectionAcceptorRefusal, PerAddressLimitReadsThePerAddressLineThenEof) 
   EXPECT_EQ(refused.ReadUntilClosed(), kPerAddressLine);
   EXPECT_EQ(entered.load(), 1);
 
-  release.store(true);
-  pool.Shutdown();
   acceptor.Stop();
 }
 
 TEST_F(ConnectionAcceptorRefusal, UnixSocketOverBudgetReadsTheMaxConnectionsLine) {
-  ThreadPool pool(2);
   ServerConfig config;
   config.unix_socket_path = socket_path_;
   config.max_connections = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
-  ConnectionAcceptor acceptor(config, &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  ConnectionAcceptor acceptor(config);
   acceptor.SetConnectionBudget(FullBudget());
   ASSERT_TRUE(acceptor.Start().has_value());
 
@@ -251,12 +248,10 @@ TEST_F(ConnectionAcceptorRefusal, UnixSocketOverBudgetReadsTheMaxConnectionsLine
 }
 
 TEST_F(ConnectionAcceptorRefusal, ReplicationWriterSendsAnAclFrameWithoutWaitingForAHello) {
-  ThreadPool pool(2);
   auto config = TcpConfig();
   config.allow_cidrs = {"10.0.0.0/8"};
   config.parsed_allow_cidrs = nvecd::utils::ParseCidrList(config.allow_cidrs);
-  ConnectionAcceptor acceptor(config, &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  ConnectionAcceptor acceptor(config);
   acceptor.SetRefusalWriter(WriteReplicationRefusal);
   ASSERT_TRUE(acceptor.Start().has_value());
 
@@ -268,9 +263,7 @@ TEST_F(ConnectionAcceptorRefusal, ReplicationWriterSendsAnAclFrameWithoutWaiting
 }
 
 TEST_F(ConnectionAcceptorRefusal, ReplicationWriterSendsACapacityFrameWhenTheBudgetIsFull) {
-  ThreadPool pool(2);
-  ConnectionAcceptor acceptor(TcpConfig(), &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  ConnectionAcceptor acceptor(TcpConfig());
   acceptor.SetRefusalWriter(WriteReplicationRefusal);
   acceptor.SetConnectionBudget(FullBudget());
   ASSERT_TRUE(acceptor.Start().has_value());

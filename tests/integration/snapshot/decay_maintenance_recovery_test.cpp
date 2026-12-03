@@ -251,7 +251,7 @@ TEST(DecayMaintenanceRecovery, RestartDoesNotResetTheDecaySchedule) {
         std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     nvecd::storage::WriteAheadLog wal;
     nvecd::storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = config.wal.dir;
+    wal_config.dir = config.wal.dir;
     wal_config.sync_on_write = true;
     ASSERT_TRUE(wal.Open(wal_config));
     const auto payload = nvecd::server::EncodeMaintenance(1.0, now - 3 * kLongIntervalSec - kLongIntervalSec / 2);

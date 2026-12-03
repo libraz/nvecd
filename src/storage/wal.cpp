@@ -297,23 +297,23 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
   }
 
   // Ensure directory exists
-  if (::mkdir(config_.directory.c_str(), 0700) != 0 && errno != EEXIST) {
+  if (::mkdir(config_.dir.c_str(), 0700) != 0 && errno != EEXIST) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalWriteError,
-                         "Failed to create WAL directory: " + std::string(std::strerror(errno)), config_.directory));
+                         "Failed to create WAL directory: " + std::string(std::strerror(errno)), config_.dir));
   }
-  auto directory_valid = utils::ValidatePrivateDirectory(config_.directory);
+  auto directory_valid = utils::ValidatePrivateDirectory(config_.dir);
   if (!directory_valid) {
     return utils::MakeUnexpected(directory_valid.error());
   }
   std::error_code canonical_error;
-  const auto canonical_directory = std::filesystem::canonical(config_.directory, canonical_error);
+  const auto canonical_directory = std::filesystem::canonical(config_.dir, canonical_error);
   if (canonical_error) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError,
                                                   "Failed to resolve WAL directory: " + canonical_error.message(),
-                                                  config_.directory));
+                                                  config_.dir));
   }
-  config_.directory = canonical_directory.string();
+  config_.dir = canonical_directory.string();
 
   // Scan existing files to recover state
   auto scan_result = ScanExistingFiles();
@@ -340,7 +340,7 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
     removed_empty_segment = true;
   }
   files_ = std::move(nonempty_files);
-  if (removed_empty_segment && !fd_io::FsyncDirectory(config_.directory)) {
+  if (removed_empty_segment && !fd_io::FsyncDirectory(config_.dir)) {
     return utils::MakeUnexpected(utils::MakeError(
         utils::ErrorCode::kWalTruncateFailed,
         "Failed to fsync WAL directory after removing empty segments: " + std::string(std::strerror(errno))));
@@ -375,7 +375,7 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
 
   utils::StructuredLog()
       .Event("wal_opened")
-      .Field("directory", config_.directory)
+      .Field("directory", config_.dir)
       .Field("files", static_cast<int64_t>(files_.size()))
       .Field("sequence", static_cast<int64_t>(current_sequence_))
       .Info();
@@ -477,7 +477,7 @@ Expected<void, Error> WriteAheadLog::AppendLocked(uint64_t seq, uint64_t timesta
   const auto record_body_size = static_cast<uint32_t>(kWalRecordHeaderSize + payload_size);
   const uint32_t total_record_size = static_cast<uint32_t>(kRecordFrameSize) + record_body_size;
 
-  if (current_file_size_ + total_record_size > config_.max_file_size && current_file_size_ > kWalFileHeaderSize) {
+  if (current_file_size_ + total_record_size > config_.max_file_size_bytes && current_file_size_ > kWalFileHeaderSize) {
     // Finalize current file info
     if (!files_.empty()) {
       files_.back().max_sequence = current_sequence_;
@@ -693,7 +693,7 @@ Expected<void, Error> WriteAheadLog::Truncate(uint64_t up_to_sequence) {
 
   files_ = std::move(remaining);
 
-  if (deleted_count > 0 && !fd_io::FsyncDirectory(config_.directory)) {
+  if (deleted_count > 0 && !fd_io::FsyncDirectory(config_.dir)) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalTruncateFailed,
                          "Failed to fsync WAL directory after truncate: " + std::string(std::strerror(errno))));
@@ -776,7 +776,7 @@ Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
     }
     files_.pop_back();
   }
-  if (!fd_io::FsyncDirectory(config_.directory)) {
+  if (!fd_io::FsyncDirectory(config_.dir)) {
     return fail("Failed to fsync WAL directory after reset: " + std::string(std::strerror(errno)));
   }
 
@@ -926,7 +926,7 @@ Expected<void, Error> WriteAheadLog::RotateFile() {
         utils::MakeError(utils::ErrorCode::kWalRotationFailed,
                          "Failed to fsync new WAL segment: " + std::string(std::strerror(saved_errno))));
   }
-  if (!fd_io::FsyncDirectory(config_.directory)) {
+  if (!fd_io::FsyncDirectory(config_.dir)) {
     const int saved_errno = errno;
     return abandon_new_segment(
         utils::MakeError(utils::ErrorCode::kWalRotationFailed,
@@ -961,11 +961,11 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
   current_sequence_ = 0;
   current_file_number_ = 0;
 
-  DIR* dir = ::opendir(config_.directory.c_str());
+  DIR* dir = ::opendir(config_.dir.c_str());
   if (dir == nullptr) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalReadError,
                                                   "Failed to open WAL directory: " + std::string(std::strerror(errno)),
-                                                  config_.directory));
+                                                  config_.dir));
   }
 
   std::vector<uint32_t> file_numbers;
@@ -1069,7 +1069,7 @@ Expected<void, Error> WriteAheadLog::ScanExistingFiles() {
 std::string WriteAheadLog::MakeFilePath(uint32_t file_number) const {
   char digits[32];
   std::snprintf(digits, sizeof(digits), "%0*u", kFileNumberDigits, file_number);
-  return config_.directory + "/" + std::string(kSegmentPrefix) + digits + std::string(kSegmentSuffix);
+  return config_.dir + "/" + std::string(kSegmentPrefix) + digits + std::string(kSegmentSuffix);
 }
 
 void WriteAheadLog::SyncLoop() {

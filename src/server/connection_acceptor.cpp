@@ -24,7 +24,6 @@
 #include "server/refusals.h"
 #include "server/send_once.h"
 #include "server/server_types.h"
-#include "server/thread_pool.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
@@ -84,20 +83,11 @@ bool SameSocket(int parent_fd, const std::string& name, dev_t device, ino_t inod
 }
 }  // namespace
 
-ConnectionAcceptor::ConnectionAcceptor(ServerConfig config, ThreadPool* thread_pool)
+ConnectionAcceptor::ConnectionAcceptor(ServerConfig config)
     : config_(std::move(config)),
-      thread_pool_(thread_pool),
       refusal_writer_(
           [](int client_fd, const utils::Error& refusal) { SendOnce(client_fd, FormatErrorReply(refusal)); }),
-      budget_(std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(config_.max_connections, 0)))) {
-  if (thread_pool_ == nullptr) {
-    nvecd::utils::StructuredLog()
-        .Event("server_error")
-        .Field("component", "connection_acceptor")
-        .Field("error", "thread_pool cannot be null")
-        .Error();
-  }
-}
+      budget_(std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(config_.max_connections, 0)))) {}
 
 ConnectionAcceptor::~ConnectionAcceptor() {
   Stop();
@@ -403,23 +393,7 @@ void ConnectionAcceptor::Stop() {
     unix_socket_inode_ = 0;
   }
 
-  // Accepted client fds are never closed here. In reactor mode each one belongs
-  // to a ReactorConnection; otherwise it belongs to the worker task running its
-  // handler. Both release their accounting through RemoveConnection(). Only
-  // shutdown() is issued, so a handler blocked on recv() wakes up and returns
-  // the fd to its owner for closing.
-  if (!reactor_handler_) {
-    std::lock_guard<std::mutex> lock(fds_mutex_);
-    for (int socket_fd : active_fds_) {
-      shutdown(socket_fd, SHUT_RDWR);
-    }
-  }
-
   spdlog::info("ConnectionAcceptor stopped");
-}
-
-void ConnectionAcceptor::SetConnectionHandler(ConnectionHandler handler) {
-  connection_handler_ = std::move(handler);
 }
 
 void ConnectionAcceptor::SetReactorHandler(ReactorHandler handler) {
@@ -481,7 +455,7 @@ void ConnectionAcceptor::AcceptLoop() {
     // From here on the accept loop is the descriptor's owner. Every rejection
     // path below simply leaves the loop body; the guard closes the socket
     // exactly once. Ownership is given up only where it is handed to the
-    // reactor or to a worker task, and only after that transfer succeeded.
+    // reactor, and only after that transfer succeeded.
     nvecd::utils::FDGuard client_guard(client_fd);
 
     // SECURITY: Check connection limit BEFORE any processing to prevent resource exhaustion
@@ -535,22 +509,6 @@ void ConnectionAcceptor::AcceptLoop() {
 
     SetClientSocketOptions(client_fd);
 
-    // The legacy worker-per-connection handler uses a short receive timeout.
-    // Reactor sockets are non-blocking and use IoReactor's idle reaper instead.
-    if (!reactor_handler_) {
-      struct timeval timeout {};
-      timeout.tv_sec = 1;
-      timeout.tv_usec = 0;
-      if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0) {
-        nvecd::utils::StructuredLog()
-            .Event("server_warning")
-            .Field("type", "setsockopt_failed")
-            .Field("option", "SO_RCVTIMEO")
-            .Field("error", strerror(errno))
-            .Warn();
-      }
-    }
-
     // Track connection (global and per-IP)
     {
       std::lock_guard<std::mutex> lock(fds_mutex_);
@@ -563,41 +521,11 @@ void ConnectionAcceptor::AcceptLoop() {
     }
 
     // Registration is intentionally done on the accept thread: it is a small
-    // map insertion plus one poller call, and must not consume a worker for an
-    // idle socket's lifetime.
-    if (reactor_handler_) {
-      if (reactor_handler_(client_fd)) {
-        // The reactor connection is now the sole closer.
-        client_guard.Release();
-      } else {
-        RemoveConnection(client_fd);
-      }
-    } else if (thread_pool_ != nullptr && connection_handler_) {
-      // The task takes over close responsibility; its own guard closes the fd
-      // once the handler returns, however the handler exits.
-      bool submitted = thread_pool_->Submit([this, client_fd]() {
-        nvecd::utils::FDGuard owned(client_fd);
-        connection_handler_(client_fd);
-        RemoveConnection(client_fd);
-      });
-
-      if (submitted) {
-        client_guard.Release();
-      } else {
-        // Queue is full - reject connection to prevent FD leak
-        nvecd::utils::StructuredLog()
-            .Event("server_warning")
-            .Field("type", "thread_pool_queue_full")
-            .Field("client_fd", static_cast<uint64_t>(client_fd))
-            .Warn();
-        RemoveConnection(client_fd);
-      }
+    // map insertion plus one poller call.
+    if (reactor_handler_ && reactor_handler_(client_fd)) {
+      // The reactor connection is now the sole closer.
+      client_guard.Release();
     } else {
-      nvecd::utils::StructuredLog()
-          .Event("server_error")
-          .Field("type", "no_connection_handler")
-          .Field("error", "No connection handler or thread pool configured")
-          .Error();
       RemoveConnection(client_fd);
     }
   }

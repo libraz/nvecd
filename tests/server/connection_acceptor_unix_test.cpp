@@ -18,8 +18,10 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "config/config.h"
@@ -27,7 +29,6 @@
 #include "server/connection_budget.h"
 #include "server/nvecd_server.h"
 #include "server/server_types.h"
-#include "server/thread_pool.h"
 #include "utils/network_utils.h"
 
 namespace fs = std::filesystem;
@@ -173,11 +174,8 @@ int ConnectionAcceptorUnixTest::test_counter_ = 0;
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, StartAndStopUnixSocket) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   ASSERT_TRUE(result.has_value()) << "Start failed: " << result.error().message();
@@ -197,11 +195,8 @@ TEST_F(ConnectionAcceptorUnixTest, StartAndStopUnixSocket) {
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, IsUnixSocket_True) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   ASSERT_TRUE(result.has_value()) << "Start failed: " << result.error().message();
@@ -216,11 +211,8 @@ TEST_F(ConnectionAcceptorUnixTest, IsUnixSocket_True) {
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, IsUnixSocket_False) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeTcpConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   ASSERT_TRUE(result.has_value()) << "Start failed: " << result.error().message();
@@ -241,11 +233,8 @@ TEST_F(ConnectionAcceptorUnixTest, RegularFileAtSocketPathIsPreservedAndRejected
   }
   ASSERT_TRUE(fs::exists(socket_path_));
 
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   EXPECT_FALSE(result.has_value());
@@ -262,10 +251,8 @@ TEST_F(ConnectionAcceptorUnixTest, OwnedStaleSocketIsRemovedByIdentity) {
   ASSERT_EQ(::bind(stale_fd, reinterpret_cast<sockaddr*>(&stale_address), sizeof(stale_address)), 0);
   ::close(stale_fd);
 
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   ASSERT_TRUE(result.has_value()) << result.error().message();
@@ -276,10 +263,8 @@ TEST_F(ConnectionAcceptorUnixTest, OwnedStaleSocketIsRemovedByIdentity) {
 }
 
 TEST_F(ConnectionAcceptorUnixTest, StopPreservesReplacementAtSocketPath) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
   ASSERT_TRUE(acceptor.Start());
 
   ASSERT_EQ(::unlink(socket_path_.c_str()), 0);
@@ -298,8 +283,6 @@ TEST_F(ConnectionAcceptorUnixTest, StopPreservesReplacementAtSocketPath) {
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, PathTooLongError) {
-  nvecd::server::ThreadPool pool(2);
-
   // Create a path longer than sockaddr_un.sun_path (typically 104 on macOS, 108 on Linux)
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers)
   std::string long_path = "/tmp/" + std::string(200, 'x') + ".sock";
@@ -308,8 +291,7 @@ TEST_F(ConnectionAcceptorUnixTest, PathTooLongError) {
   config.unix_socket_path = long_path;
   config.max_connections = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
 
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   EXPECT_FALSE(result.has_value()) << "Start should fail for path exceeding sun_path limit";
@@ -320,11 +302,8 @@ TEST_F(ConnectionAcceptorUnixTest, PathTooLongError) {
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, SocketFileRemovedOnStop) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   ASSERT_TRUE(result.has_value()) << "Start failed: " << result.error().message();
@@ -404,11 +383,8 @@ TEST_F(ConnectionAcceptorUnixTest, UnixConnectionsDoNotUseBogusIpRateLimitKey) {
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, SocketPermissions) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
-
-  acceptor.SetConnectionHandler([](int) {});
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   auto result = acceptor.Start();
   ASSERT_TRUE(result.has_value()) << "Start failed: " << result.error().message();
@@ -429,12 +405,16 @@ TEST_F(ConnectionAcceptorUnixTest, SocketPermissions) {
 // ============================================================================
 
 TEST_F(ConnectionAcceptorUnixTest, SharedBudgetGatesAdmissionAndIsReturnedOnClose) {
-  nvecd::server::ThreadPool pool(2);
   auto config = MakeUdsConfig();
-  nvecd::server::ConnectionAcceptor acceptor(config, &pool);
+  nvecd::server::ConnectionAcceptor acceptor(config);
 
   std::atomic<int> handled{0};
-  acceptor.SetConnectionHandler([&handled](int) { ++handled; });
+  acceptor.SetReactorHandler([&](int fd) {
+    ++handled;
+    close(fd);
+    acceptor.RemoveConnection(fd);
+    return true;
+  });
   // Another listener already holds the whole budget.
   auto budget = std::make_shared<nvecd::server::ConnectionBudget>(2);
   ASSERT_TRUE(budget->TryAcquire());
@@ -470,34 +450,36 @@ TEST_F(ConnectionAcceptorUnixTest, SharedBudgetGatesAdmissionAndIsReturnedOnClos
 TEST_F(ConnectionAcceptorUnixTest, RacingAcceptorsNeverExceedTheSharedBudget) {
   constexpr size_t kMax = 4;
   constexpr int kClients = 24;
-  nvecd::server::ThreadPool pool(8);
   auto budget = std::make_shared<nvecd::server::ConnectionBudget>(kMax);
 
   std::atomic<int> current{0};
   std::atomic<int> peak{0};
   std::atomic<int> handled{0};
-  std::atomic<bool> release{false};
-  auto handler = [&](int) {
-    const int now = ++current;
-    int seen = peak.load();
-    while (now > seen && !peak.compare_exchange_weak(seen, now)) {
-    }
-    ++handled;
-    while (!release.load()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    --current;
+  // Admitted connections stay parked, holding their budget slot, until the end of the test.
+  std::mutex parked_mutex;
+  std::vector<std::pair<nvecd::server::ConnectionAcceptor*, int>> parked;
+  auto make_handler = [&](nvecd::server::ConnectionAcceptor& acceptor) {
+    return [&, acceptor_ptr = &acceptor](int fd) {
+      const int now = ++current;
+      int seen = peak.load();
+      while (now > seen && !peak.compare_exchange_weak(seen, now)) {
+      }
+      ++handled;
+      std::lock_guard<std::mutex> lock(parked_mutex);
+      parked.emplace_back(acceptor_ptr, fd);
+      return true;
+    };
   };
 
   auto tcp_config = MakeTcpConfig();
   tcp_config.allow_cidrs = {"127.0.0.1/32"};
   tcp_config.parsed_allow_cidrs = nvecd::utils::ParseCidrList(tcp_config.allow_cidrs);
-  nvecd::server::ConnectionAcceptor tcp(tcp_config, &pool);
-  nvecd::server::ConnectionAcceptor uds(MakeUdsConfig(), &pool);
+  nvecd::server::ConnectionAcceptor tcp(tcp_config);
+  nvecd::server::ConnectionAcceptor uds(MakeUdsConfig());
   tcp.SetConnectionBudget(budget);
   uds.SetConnectionBudget(budget);
-  tcp.SetConnectionHandler(handler);
-  uds.SetConnectionHandler(handler);
+  tcp.SetReactorHandler(make_handler(tcp));
+  uds.SetReactorHandler(make_handler(uds));
   ASSERT_TRUE(tcp.Start().has_value());
   ASSERT_TRUE(uds.Start().has_value());
 
@@ -521,14 +503,18 @@ TEST_F(ConnectionAcceptorUnixTest, RacingAcceptorsNeverExceedTheSharedBudget) {
   EXPECT_LE(peak.load(), static_cast<int>(kMax));
   EXPECT_EQ(budget->Used(), kMax);
 
-  release.store(true);
   for (int sock : sockets) {
     if (sock >= 0) {
       close(sock);
     }
   }
-  // Worker tasks reference the acceptors and the locals above; drain them first.
-  pool.Shutdown();
+  {
+    std::lock_guard<std::mutex> lock(parked_mutex);
+    for (const auto& [acceptor, fd] : parked) {
+      close(fd);
+      acceptor->RemoveConnection(fd);
+    }
+  }
   tcp.Stop();
   uds.Stop();
 }

@@ -173,7 +173,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     server_config.worker_threads = worker_threads;
     ApplyAllowList(server_config, config_);
 
-    acceptor_ = std::make_unique<ConnectionAcceptor>(server_config, thread_pool_.get());
+    acceptor_ = std::make_unique<ConnectionAcceptor>(server_config);
     acceptor_->SetConnectionBudget(connection_budget);
     acceptor_->SetReactorHandler(register_connection);
 
@@ -199,7 +199,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     uds_config.unix_socket_path = config_.api.unix_socket.path;
     uds_config.max_connections = config_.perf.max_connections;
 
-    unix_acceptor_ = std::make_unique<ConnectionAcceptor>(uds_config, thread_pool_.get());
+    unix_acceptor_ = std::make_unique<ConnectionAcceptor>(uds_config);
     unix_acceptor_->SetConnectionBudget(connection_budget);
     unix_acceptor_->SetReactorHandler(register_connection);
 
@@ -569,8 +569,8 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
 
   if (config_.wal.enabled) {
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = config_.wal.dir;
-    wal_config.max_file_size = config_.wal.max_file_size_bytes;
+    wal_config.dir = config_.wal.dir;
+    wal_config.max_file_size_bytes = config_.wal.max_file_size_bytes;
     wal_config.sync_on_write = config_.wal.sync_on_write;
     wal_config.sync_interval_ms = config_.wal.sync_interval_ms;
 
@@ -786,7 +786,7 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
     listen_config.max_connections = static_cast<int>(kReplicationConnectionBudget);
     ApplyAllowList(listen_config, config_);
 
-    replication_acceptor_ = std::make_unique<ConnectionAcceptor>(listen_config, /*thread_pool=*/nullptr);
+    replication_acceptor_ = std::make_unique<ConnectionAcceptor>(listen_config);
     replication_acceptor_->SetConnectionBudget(std::make_shared<ConnectionBudget>(kReplicationConnectionBudget));
     replication_acceptor_->SetReactorHandler(
         [this](int client_fd) { return replication_manager_->AcceptReplica(client_fd, PeerIpv4(client_fd)); });

@@ -80,8 +80,8 @@ class WalReaderTest : public ::testing::Test {
 
   WriteAheadLog::Config MakeConfig(uint64_t max_file_size = kSegmentBytes) const {
     WriteAheadLog::Config config;
-    config.directory = test_dir_;
-    config.max_file_size = max_file_size;
+    config.dir = test_dir_;
+    config.max_file_size_bytes = max_file_size;
     config.sync_on_write = true;
     return config;
   }

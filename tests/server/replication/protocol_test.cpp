@@ -1338,7 +1338,7 @@ void BuildRecordsRaw(const std::filesystem::path& dir, Bytes* raw) {
   std::filesystem::create_directories(dir);
   storage::WriteAheadLog wal;
   storage::WriteAheadLog::Config wal_cfg;
-  wal_cfg.directory = dir.string();
+  wal_cfg.dir = dir.string();
   wal_cfg.sync_on_write = true;
   ASSERT_TRUE(wal.Open(wal_cfg).has_value());
   for (size_t i = 0; i < entries.size(); ++i) {

@@ -149,7 +149,6 @@ struct Source::Session {
   bool registered = false;  ///< Past the handshake; listed by Replicas()
   bool streaming = false;
   uint16_t listen_port = 0;
-  uint16_t wal_ver_min = 0, wal_ver_max = 0, snap_ver_min = 0, snap_ver_max = 0;
   uint64_t stream_start = 0;   ///< First record sequence this session sends
   uint64_t last_sent_seq = 0;  ///< Highest record sequence sent; ACKs beyond it are ignored
   uint64_t acked_seq = 0;
@@ -223,10 +222,6 @@ std::vector<ReplicaInfo> Source::Replicas() const {
     }
     info.config_mismatch = session->config_mismatch;
     info.streaming = session->streaming;
-    info.wal_ver_min = session->wal_ver_min;
-    info.wal_ver_max = session->wal_ver_max;
-    info.snap_ver_min = session->snap_ver_min;
-    info.snap_ver_max = session->snap_ver_max;
     replicas.push_back(std::move(info));
   }
   return replicas;
@@ -551,10 +546,6 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
   {
     std::lock_guard state(session->mu);
     session->listen_port = hello->listen_port;
-    session->wal_ver_min = hello->wal_ver_min;
-    session->wal_ver_max = hello->wal_ver_max;
-    session->snap_ver_min = hello->snap_ver_min;
-    session->snap_ver_max = hello->snap_ver_max;
     session->config_mismatch = config_mismatch;
   }
 

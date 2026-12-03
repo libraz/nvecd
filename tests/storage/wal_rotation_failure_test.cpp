@@ -52,7 +52,7 @@ class WalRotationFailureTest : public ::testing::Test {
 
   WriteAheadLog::Config MakeConfig() const {
     WriteAheadLog::Config config;
-    config.directory = test_dir_;
+    config.dir = test_dir_;
     config.sync_on_write = true;
     return config;
   }

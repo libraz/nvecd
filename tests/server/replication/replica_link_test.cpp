@@ -283,7 +283,7 @@ struct FakeManager {
   bool fail_updates = false;
   int updates = 0;
   std::optional<SnapshotCoordinator::Load> slot;
-  std::function<PromoteReply(uint64_t, const std::array<uint8_t, 16>&, uint32_t, const std::function<bool()>&)> promote;
+  std::function<PromoteReply(uint64_t, const std::array<uint8_t, 16>&, const std::function<bool()>&)> promote;
   std::function<void()> on_update;
 
   ReplicationState Get() {
@@ -312,9 +312,9 @@ struct FakeManager {
       ++updates;
       return {};
     };
-    callbacks.on_promote = [this](uint64_t final_seq, const std::array<uint8_t, 16>& history, uint32_t window,
+    callbacks.on_promote = [this](uint64_t final_seq, const std::array<uint8_t, 16>& history,
                                   const std::function<bool()>& alive) {
-      return promote ? promote(final_seq, history, window, alive) : PromoteReply{};
+      return promote ? promote(final_seq, history, alive) : PromoteReply{};
     };
     callbacks.hello = [] {
       HelloFields hello;
@@ -373,7 +373,7 @@ class ReplicaLinkTest : public ::testing::Test {
     ctx_->replica_role.store(true);
 
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = (root_ / "wal").string();
+    wal_config.dir = (root_ / "wal").string();
     ASSERT_TRUE(wal_.Open(wal_config).has_value());
     ctx_->wal = &wal_;
   }
@@ -819,11 +819,10 @@ TEST_F(ReplicaLinkTest, CorruptRecordFailsBeforeAppend) {
 
 TEST_F(ReplicaLinkTest, PromotedAnswerEndsTheLink) {
   std::atomic<bool> alive_during_promote{false};
-  manager_.promote = [&](uint64_t final_seq, const std::array<uint8_t, 16>& history, uint32_t window,
+  manager_.promote = [&](uint64_t final_seq, const std::array<uint8_t, 16>& history,
                          const std::function<bool()>& alive) {
     EXPECT_EQ(final_seq, 1U);
     EXPECT_EQ(history, MakeId(0x30));
-    EXPECT_EQ(window, 2000U);
     alive_during_promote = alive();
     PromoteReply reply;
     reply.outcome = PromoteReply::kPromoted;
@@ -858,7 +857,7 @@ TEST_F(ReplicaLinkTest, PromotedAnswerEndsTheLink) {
 
 TEST_F(ReplicaLinkTest, RejectedAnswerKeepsStreamingAndNoReplySendsNothing) {
   std::atomic<int> calls{0};
-  manager_.promote = [&](uint64_t, const std::array<uint8_t, 16>&, uint32_t, const std::function<bool()>&) {
+  manager_.promote = [&](uint64_t, const std::array<uint8_t, 16>&, const std::function<bool()>&) {
     PromoteReply reply;
     reply.outcome = ++calls == 1 ? PromoteReply::kRejected : PromoteReply::kNoReply;
     reply.reject_code = static_cast<uint8_t>(RejectCode::kPositionMismatch);

@@ -319,7 +319,7 @@ TEST(WalServerRestartRecovery, LoggedVecdelOfAbsentVectorRecoversWithoutAGapRepo
   {
     storage::WriteAheadLog wal;
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = (root / "wal").string();
+    wal_config.dir = (root / "wal").string();
     ASSERT_TRUE(wal.Open(wal_config).has_value());
     // The lifetime's maintenance record and the VECDEL; the VECSET is not logged.
     ASSERT_EQ(wal.CurrentSequence(), 2U);
@@ -348,7 +348,7 @@ TEST(WalServerRestartRecovery, LegacyMetasetRecordReplaysUnderTheOldRules) {
     // A record written before METASET carried typed pairs: the text stays in filter_expr.
     storage::WriteAheadLog wal;
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = (root / "wal").string();
+    wal_config.dir = (root / "wal").string();
     ASSERT_TRUE(wal.Open(wal_config).has_value());
     Command legacy;
     legacy.type = CommandType::kMetaset;

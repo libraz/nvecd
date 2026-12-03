@@ -162,7 +162,7 @@ class FullSyncRestartE2ETest : public ReplicationFixture {
 
     storage::WriteAheadLog wal;
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = node.wal_dir.string();
+    wal_config.dir = node.wal_dir.string();
     ASSERT_TRUE(wal.Open(wal_config).has_value());
     ctx.wal = &wal;
 

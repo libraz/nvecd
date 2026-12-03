@@ -104,7 +104,7 @@ struct RecoveryInstance {
 
   void OpenWal(const std::string& wal_dir) {
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = wal_dir;
+    wal_config.dir = wal_dir;
     wal_config.sync_on_write = true;
     auto opened = wal.Open(wal_config);
     ASSERT_TRUE(opened.has_value()) << opened.error().message();

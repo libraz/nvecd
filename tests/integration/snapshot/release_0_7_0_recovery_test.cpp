@@ -148,7 +148,7 @@ class Release070RecoveryTest : public ::testing::Test {
     const fs::path copy = CopyFixture(fixture, fixture + "_decoded");
     storage::WriteAheadLog wal;
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = (copy / "wal").string();
+    wal_config.dir = (copy / "wal").string();
     auto opened = wal.Open(wal_config);
     EXPECT_TRUE(opened) << opened.error().message();
     std::map<std::string, int> counts;

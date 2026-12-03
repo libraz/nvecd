@@ -273,8 +273,8 @@ TEST_F(SnapshotSchedulerTest, RetentionWithWalCountsOnlySnapshotsWhoseSidecarVal
   namespace fs = std::filesystem;
   storage::WriteAheadLog wal;
   storage::WriteAheadLog::Config wal_config;
-  wal_config.directory = (temp_dir_ / "wal").string();
-  fs::create_directories(wal_config.directory);
+  wal_config.dir = (temp_dir_ / "wal").string();
+  fs::create_directories(wal_config.dir);
   ASSERT_TRUE(wal.Open(wal_config));
   ASSERT_TRUE(wal.Append(storage::WalOpType::kVecSet, nullptr, 0));
   ctx_.wal = &wal;

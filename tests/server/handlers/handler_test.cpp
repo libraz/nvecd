@@ -996,7 +996,7 @@ TEST_F(HandlerTest, DumpLoadWithWalMakesLoadedSnapshotTheRecoveryBase) {
 
   nvecd::storage::WriteAheadLog wal;
   nvecd::storage::WriteAheadLog::Config wal_config;
-  wal_config.directory = root + "/wal";
+  wal_config.dir = root + "/wal";
   ASSERT_TRUE(wal.Open(wal_config).has_value());
   ctx_->wal = &wal;
   config_->snapshot.mode = "lock";
@@ -1026,7 +1026,7 @@ TEST_F(HandlerTest, DumpLoadDurabilityFailureEntersFailStop) {
   const std::string dump_path = (dump_dir_ / "fail_stop.dmp").string();
   nvecd::storage::WriteAheadLog wal;
   nvecd::storage::WriteAheadLog::Config wal_config;
-  wal_config.directory = (dump_dir_ / "wal").string();
+  wal_config.dir = (dump_dir_ / "wal").string();
   ASSERT_TRUE(wal.Open(wal_config).has_value());
   ctx_->wal = &wal;
   config_->snapshot.mode = "lock";

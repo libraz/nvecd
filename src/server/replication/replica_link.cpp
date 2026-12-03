@@ -651,8 +651,7 @@ struct ReplicaLink::Impl {
       return !link.closed.load(std::memory_order_acquire) && PeerStillOpen(link.fd) &&
              Clock::now() - received_at <= window;
     };
-    const PromoteReply reply =
-        callbacks.on_promote(promote.final_seq, promote.history_id, promote.window_ms, session_alive);
+    const PromoteReply reply = callbacks.on_promote(promote.final_seq, promote.history_id, session_alive);
     switch (reply.outcome) {
       case PromoteReply::kPromoted: {
         PromotedFrame promoted;

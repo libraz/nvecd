@@ -156,8 +156,8 @@ class SnapshotSessionTest : public ::testing::Test {
   /// Open a WAL with small segments and fill it so truncation is observable.
   void OpenAndFillWal(storage::WriteAheadLog& wal, const std::filesystem::path& wal_dir) const {
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = wal_dir.string();
-    wal_config.max_file_size = 256;
+    wal_config.dir = wal_dir.string();
+    wal_config.max_file_size_bytes = 256;
     wal_config.sync_on_write = true;
     ASSERT_TRUE(wal.Open(wal_config).has_value());
     for (int index = 0; index < 20; ++index) {

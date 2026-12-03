@@ -164,7 +164,7 @@ class RecoveryWithoutSidecar : public ::testing::TestWithParam<Case> {
     uint64_t second = 0;
     storage::WriteAheadLog wal;
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = (root_ / "wal").string();
+    wal_config.dir = (root_ / "wal").string();
     EXPECT_TRUE(wal.Open(wal_config).has_value());
     auto scanned = wal.Replay(1, [&](const storage::WalRecord& record) {
       const std::string body(record.payload.begin(), record.payload.end());

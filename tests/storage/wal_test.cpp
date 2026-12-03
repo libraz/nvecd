@@ -82,8 +82,8 @@ class WalTest : public ::testing::Test {
 
   WriteAheadLog::Config MakeConfig(uint64_t max_file_size = 64 * 1024 * 1024) {
     WriteAheadLog::Config cfg;
-    cfg.directory = test_dir_;
-    cfg.max_file_size = max_file_size;
+    cfg.dir = test_dir_;
+    cfg.max_file_size_bytes = max_file_size;
     cfg.sync_on_write = true;  // Deterministic in tests
     return cfg;
   }
@@ -858,7 +858,7 @@ TEST_F(WalTest, RecoveryRejectsSegmentSymlinkWithoutModifyingItsTarget) {
   const std::filesystem::path target_dir = fs::path(test_dir_) / "target";
   fs::create_directories(target_dir);
   auto target_config = MakeConfig();
-  target_config.directory = target_dir.string();
+  target_config.dir = target_dir.string();
   {
     WriteAheadLog target_wal;
     ASSERT_TRUE(target_wal.Open(target_config));

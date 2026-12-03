@@ -63,7 +63,6 @@ struct ReplicaInfo {
   uint64_t lag_ms = 0;
   bool config_mismatch = false;  ///< The replica's events fingerprint differs from this node's
   bool streaming = false;        ///< Snapshot transfer (if any) is done and records are flowing
-  uint16_t wal_ver_min = 0, wal_ver_max = 0, snap_ver_min = 0, snap_ver_max = 0;
 };
 
 /// Answer to a PROMOTE frame.

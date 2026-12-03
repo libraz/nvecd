@@ -175,7 +175,7 @@ class Node {
 
   void OpenWal() {
     storage::WriteAheadLog::Config wal_config;
-    wal_config.directory = config_.wal.dir;
+    wal_config.dir = config_.wal.dir;
     wal_config.sync_on_write = true;
     ASSERT_TRUE(wal_.Open(wal_config, 0).has_value());
     fork_writer_.SetWal(&wal_);
@@ -313,7 +313,6 @@ class ReplicationManagerTest : public ::testing::Test {
     const ControlResult followed = replica_->manager().Follow("127.0.0.1", primary_->port(), false);
     ASSERT_EQ(followed.error, ControlError::kNone) << followed.detail;
     EXPECT_EQ(followed.detail, "fullsync");
-    EXPECT_EQ(followed.peer, "127.0.0.1:" + std::to_string(primary_->port()));
     ASSERT_TRUE(WaitFor([&] { return replica_->manager().GetStatus().replication_link_state == "streaming"; }))
         << replica_->manager().GetStatus().replication_link_state;
     EXPECT_TRUE(replica_->vectors().HasVector("a"));

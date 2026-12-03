@@ -9,7 +9,7 @@
  *   [length:u32] [crc32:u32] [sequence:u64] [timestamp_us:u64] [op:u8] [payload...]
  *
  * File naming: wal-NNNNNN.log (6-digit zero-padded sequence)
- * Rotation: at max_file_size bytes per file
+ * Rotation: at max_file_size_bytes per file
  */
 
 #pragma once
@@ -142,10 +142,10 @@ Expected<void, Error> ValidateSegmentHeader(int fd, const std::string& path);
 class WriteAheadLog {
  public:
   struct Config {
-    std::string directory;
-    uint64_t max_file_size = config::defaults::kDefaultWalSegmentBytes;  ///< 64MB per file
-    bool sync_on_write = false;                                          ///< fsync every write (high durability)
-    uint32_t sync_interval_ms = 100;                                     ///< Batch fsync interval
+    std::string dir;
+    uint64_t max_file_size_bytes = config::defaults::kDefaultWalSegmentBytes;  ///< 64MB per file
+    bool sync_on_write = false;                                                ///< fsync every write (high durability)
+    uint32_t sync_interval_ms = 100;                                           ///< Batch fsync interval
   };
 
   WriteAheadLog() = default;

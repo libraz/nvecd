@@ -371,7 +371,6 @@ ControlResult Manager::Follow(const std::string& host, uint16_t port, bool disca
 
   ControlResult result;
   result.detail = probe.kind == ProbeResult::kContinue ? "continue" : "fullsync";
-  result.peer = Endpoint(host, port);
   return result;
 }
 
@@ -530,7 +529,6 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
       StartLink(host, port);
       ControlResult result;
       result.sequence = final_seq;
-      result.peer = peer;
       result.follow_version_blocked =
           probe.kind == ProbeResult::kRefused && static_cast<RefuseCode>(probe.refuse_code) == RefuseCode::kVersion;
       record("ok final_sequence=" + std::to_string(final_seq) + " primary=" + peer +
@@ -626,16 +624,16 @@ LinkCallbacks Manager::MakeLinkCallbacks() {
       ClearHandover(next);
     });
   };
-  callbacks.on_promote = [this](uint64_t final_seq, const Id128& history_id, uint32_t window_ms,
+  callbacks.on_promote = [this](uint64_t final_seq, const Id128& history_id,
                                 const std::function<bool()>& session_alive) {
-    return OnPromote(final_seq, history_id, window_ms, session_alive);
+    return OnPromote(final_seq, history_id, session_alive);
   };
   callbacks.hello = [this] { return BaseHello(); };
   callbacks.load_slot = [this]() -> std::optional<SnapshotCoordinator::Load>& { return load_slot_; };
   return callbacks;
 }
 
-PromoteReply Manager::OnPromote(uint64_t final_seq, const Id128& history_id, uint32_t /*window_ms*/,
+PromoteReply Manager::OnPromote(uint64_t final_seq, const Id128& history_id,
                                 const std::function<bool()>& session_alive) {
   // An operator role change holding the mutex may be stopping this very link; waiting in slices lets
   // the closed session end the wait instead of deadlocking the join.
