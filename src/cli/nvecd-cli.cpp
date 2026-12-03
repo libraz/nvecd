@@ -577,58 +577,41 @@ class NvecdClient {
 
     // Receive response. A single recv() may return only part of a multi-line
     // SIM/SIMV response, so loop until length-aware framing reports completion.
-    std::vector<char> buffer(kReceiveBufferSize);
-
-    const bool long_running = transport::IsLongRunningCommand(command);
-    transport::ResponseScanner scanner;
     // Long-running commands can legitimately outlast the interactive deadline.
-    if (long_running) {
-      transport::SetReceiveTimeout(sock_.Get(), transport::AdminReceiveTimeoutMs(kCliTimeoutMs));
+    std::vector<char> buffer(kReceiveBufferSize);
+    const transport::ReceiveResult received =
+        transport::ReceiveResponseFrame(sock_.Get(), response_buffer_, buffer.data(), buffer.size(),
+                                        transport::IsLongRunningCommand(command), kCliTimeoutMs);
+    if (received.status == transport::ReceiveStatus::kFrame) {
+      Reply reply{Reply::Kind::kReply, response_buffer_.substr(0, received.frame_length)};
+      response_buffer_.erase(0, received.frame_length);
+      return reply;
     }
-    const nvecd::utils::ScopeGuard restore_timeout([this, long_running]() {
-      if (long_running && IsConnected()) {
-        transport::SetReceiveTimeout(sock_.Get(), kCliTimeoutMs);
-      }
-    });
-    while (true) {
-      if (const auto response_length = transport::ScanResponseLength(response_buffer_, scanner)) {
-        Reply reply{Reply::Kind::kReply, response_buffer_.substr(0, *response_length)};
-        response_buffer_.erase(0, *response_length);
-        return reply;
-      }
-      const ssize_t received = transport::ReceiveRetryingEintr(sock_.Get(), buffer.data(), buffer.size(), &io_error);
-      if (received <= 0) {
-        const bool has_incomplete_response = !response_buffer_.empty();
-        Disconnect();
-        if (received == 0) {
-          if (has_incomplete_response) {
-            return {Reply::Kind::kTransportError, "Protocol response ended before its frame was complete"};
-          }
-          return {Reply::Kind::kTransportError,
-                  "SERVER_DISCONNECTED: Server closed the connection. This usually means:\n"
-                  "  1. Server was shut down gracefully\n"
-                  "  2. Server crashed or encountered a fatal error\n"
-                  "  3. Server restarted and dropped all connections"};
-        }
-        const int saved_errno = io_error;
-        if (saved_errno == ECONNRESET) {
-          return {Reply::Kind::kTransportError,
-                  "SERVER_DISCONNECTED: Connection reset by server. The server may have crashed."};
-        }
-        if (transport::IsReceiveTimeout(saved_errno)) {
-          return {Reply::Kind::kTransportError,
-                  "SERVER_TIMEOUT: Server did not respond in time. It may be under heavy load or frozen."};
-        }
-        return {Reply::Kind::kTransportError, "Failed to receive response: " + std::string(strerror(saved_errno))};
-      }
-
-      response_buffer_.append(buffer.data(), static_cast<size_t>(received));
-      if (response_buffer_.size() > transport::kMaxBufferedResponseBytes) {
-        Disconnect();
+    Disconnect();
+    switch (received.status) {
+      case transport::ReceiveStatus::kClosedIncomplete:
+        return {Reply::Kind::kTransportError, "Protocol response ended before its frame was complete"};
+      case transport::ReceiveStatus::kClosed:
+        return {Reply::Kind::kTransportError,
+                "SERVER_DISCONNECTED: Server closed the connection. This usually means:\n"
+                "  1. Server was shut down gracefully\n"
+                "  2. Server crashed or encountered a fatal error\n"
+                "  3. Server restarted and dropped all connections"};
+      case transport::ReceiveStatus::kOverflow:
         return {Reply::Kind::kTransportError,
                 "Protocol response exceeds " + std::to_string(transport::kMaxBufferedResponseMiB) + " MiB limit"};
-      }
+      default:
+        break;
     }
+    if (received.error == ECONNRESET) {
+      return {Reply::Kind::kTransportError,
+              "SERVER_DISCONNECTED: Connection reset by server. The server may have crashed."};
+    }
+    if (transport::IsReceiveTimeout(received.error)) {
+      return {Reply::Kind::kTransportError,
+              "SERVER_TIMEOUT: Server did not respond in time. It may be under heavy load or frozen."};
+    }
+    return {Reply::Kind::kTransportError, "Failed to receive response: " + std::string(strerror(received.error))};
   }
 
   /// Server address shown to the user: the socket path, or host:port.

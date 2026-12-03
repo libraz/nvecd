@@ -599,48 +599,30 @@ class NvecdClient::Impl {
 
     // A single recv() may deliver only part of a multi-line response (or
     // coalesce several), so loop until framing reports a complete response.
-    std::string response;
-    const bool long_running = transport::IsLongRunningCommand(command);
-    transport::ResponseScanner scanner;
     // Long-running commands wait at least an hour, longer when timeout_ms asks for more.
-    if (long_running) {
-      transport::SetReceiveTimeout(sock_, transport::AdminReceiveTimeoutMs(config_.timeout_ms));
-    }
-    const utils::ScopeGuard restore_timeout([this, long_running]() {
-      if (long_running && sock_ >= 0) {
-        transport::SetReceiveTimeout(sock_, config_.timeout_ms);
-      }
-    });
-    while (true) {
-      if (const auto response_length = transport::ScanResponseLength(response_buffer_, scanner)) {
-        response.assign(response_buffer_.data(), *response_length);
-        response_buffer_.erase(0, *response_length);
-        break;
-      }
-      const ssize_t received =
-          transport::ReceiveRetryingEintr(sock_, receive_buffer_.data(), receive_buffer_.size(), &io_error);
-      if (received <= 0) {
-        const bool has_incomplete_response = !response_buffer_.empty();
-        DisconnectUnlocked();
-        if (received == 0) {
-          if (has_incomplete_response) {
-            return ProtocolError("Server closed during an incomplete response");
-          }
+    const transport::ReceiveResult received =
+        transport::ReceiveResponseFrame(sock_, response_buffer_, receive_buffer_.data(), receive_buffer_.size(),
+                                        transport::IsLongRunningCommand(command), config_.timeout_ms);
+    if (received.status != transport::ReceiveStatus::kFrame) {
+      DisconnectUnlocked();
+      switch (received.status) {
+        case transport::ReceiveStatus::kClosedIncomplete:
+          return ProtocolError("Server closed during an incomplete response");
+        case transport::ReceiveStatus::kClosed:
           return Fail(ErrorCode::kConnectionClosed, "Connection closed by server");
-        }
-        // A caller that retries on a timeout but not on a receive failure needs them apart.
-        if (transport::IsReceiveTimeout(io_error)) {
-          return Fail(ErrorCode::kTimeout, std::string("Timed out waiting for response: ") + strerror(io_error));
-        }
-        return Fail(ErrorCode::kReceiveFailed, std::string("Failed to receive response: ") + strerror(io_error));
+        case transport::ReceiveStatus::kOverflow:
+          return ProtocolError("Response exceeds " + std::to_string(transport::kMaxBufferedResponseMiB) + " MiB limit");
+        default:
+          break;
       }
-
-      response_buffer_.append(receive_buffer_.data(), static_cast<size_t>(received));
-      if (response_buffer_.size() > transport::kMaxBufferedResponseBytes) {
-        DisconnectUnlocked();
-        return ProtocolError("Response exceeds " + std::to_string(transport::kMaxBufferedResponseMiB) + " MiB limit");
+      // A caller that retries on a timeout but not on a receive failure needs them apart.
+      if (transport::IsReceiveTimeout(received.error)) {
+        return Fail(ErrorCode::kTimeout, std::string("Timed out waiting for response: ") + strerror(received.error));
       }
+      return Fail(ErrorCode::kReceiveFailed, std::string("Failed to receive response: ") + strerror(received.error));
     }
+    std::string response(response_buffer_.data(), received.frame_length);
+    response_buffer_.erase(0, received.frame_length);
 
     while (!response.empty() && (response.back() == '\n' || response.back() == '\r')) {
       response.pop_back();

@@ -575,4 +575,65 @@ inline ssize_t ReceiveRetryingEintr(int socket_fd, void* buffer, size_t length, 
   }
 }
 
+/// Outcome of ReceiveResponseFrame.
+enum class ReceiveStatus {
+  kFrame,             ///< One complete frame sits at the front of the pending buffer
+  kClosed,            ///< The peer closed the connection with nothing pending
+  kClosedIncomplete,  ///< The peer closed the connection inside a frame
+  kOverflow,          ///< The pending buffer passed kMaxBufferedResponseBytes
+  kError,             ///< recv() failed; ReceiveResult::error holds errno
+};
+
+struct ReceiveResult {
+  ReceiveStatus status = ReceiveStatus::kError;
+  size_t frame_length = 0;  ///< Bytes of the frame at the front of the pending buffer (kFrame only)
+  int error = 0;            ///< errno of the failed recv() (kError only)
+};
+
+/**
+ * @brief Receive until @p pending starts with one complete response frame.
+ *
+ * A long-running command gets the extended receive deadline for the duration of the call, and the
+ * socket is back at @p configured_timeout_ms before this returns, on every status. The caller
+ * copies the frame out of @p pending and erases it, and disconnects on any status but kFrame.
+ *
+ * @param scratch Receive buffer, @p scratch_size bytes
+ */
+inline ReceiveResult ReceiveResponseFrame(int socket_fd, std::string& pending, char* scratch, size_t scratch_size,
+                                          bool long_running, uint32_t configured_timeout_ms) {
+  if (long_running) {
+    SetReceiveTimeout(socket_fd, AdminReceiveTimeoutMs(configured_timeout_ms));
+  }
+  ReceiveResult result;
+  ResponseScanner scanner;
+  while (true) {
+    if (const auto response_length = ScanResponseLength(pending, scanner)) {
+      result.status = ReceiveStatus::kFrame;
+      result.frame_length = *response_length;
+      break;
+    }
+    const bool has_incomplete_response = !pending.empty();
+    int io_error = 0;
+    const ssize_t received = ReceiveRetryingEintr(socket_fd, scratch, scratch_size, &io_error);
+    if (received < 0) {
+      result.status = ReceiveStatus::kError;
+      result.error = io_error;
+      break;
+    }
+    if (received == 0) {
+      result.status = has_incomplete_response ? ReceiveStatus::kClosedIncomplete : ReceiveStatus::kClosed;
+      break;
+    }
+    pending.append(scratch, static_cast<size_t>(received));
+    if (pending.size() > kMaxBufferedResponseBytes) {
+      result.status = ReceiveStatus::kOverflow;
+      break;
+    }
+  }
+  if (long_running) {
+    SetReceiveTimeout(socket_fd, configured_timeout_ms);
+  }
+  return result;
+}
+
 }  // namespace nvecd::client::transport
