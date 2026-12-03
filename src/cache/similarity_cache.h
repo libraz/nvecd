@@ -43,7 +43,7 @@ static constexpr size_t kSearchTypeCount = 3;
  */
 struct CachePolicy {
   bool enabled = true;  ///< Whether caching is enabled for this type
-  int ttl_seconds = 0;  ///< TTL override (0 = use global TTL)
+  int ttl_sec = 0;      ///< TTL override (0 = use global TTL)
 };
 
 /**
@@ -147,9 +147,9 @@ class SimilarityCache {
    * @brief Constructor
    * @param max_memory_bytes Maximum memory usage in bytes
    * @param min_query_cost_ms Minimum query cost to cache (ms)
-   * @param ttl_seconds TTL for cache entries (0 = no expiration)
+   * @param ttl_sec TTL for cache entries (0 = no expiration)
    */
-  explicit SimilarityCache(size_t max_memory_bytes, double min_query_cost_ms, int ttl_seconds = 0,
+  explicit SimilarityCache(size_t max_memory_bytes, double min_query_cost_ms, int ttl_sec = 0,
                            bool compression_enabled = true, size_t eviction_batch_size = 1);
 
   [[nodiscard]] bool CompressionEnabled() const { return compression_enabled_; }
@@ -274,15 +274,15 @@ class SimilarityCache {
 
   /**
    * @brief Set TTL for cache entries (runtime configuration)
-   * @param ttl_seconds TTL in seconds (0 = no expiration)
+   * @param ttl_sec TTL in seconds (0 = no expiration)
    */
-  void SetTtl(int ttl_seconds) { ttl_seconds_.store(ttl_seconds, std::memory_order_relaxed); }
+  void SetTtl(int ttl_sec) { ttl_sec_.store(ttl_sec, std::memory_order_relaxed); }
 
   /**
    * @brief Get current TTL setting
    * @return TTL in seconds (0 = no expiration)
    */
-  [[nodiscard]] int GetTtl() const { return ttl_seconds_.load(std::memory_order_relaxed); }
+  [[nodiscard]] int GetTtl() const { return ttl_sec_.load(std::memory_order_relaxed); }
 
   /**
    * @brief Set minimum query cost threshold (runtime configuration)
@@ -460,7 +460,7 @@ class SimilarityCache {
   bool compression_enabled_ = true;
   size_t eviction_batch_size_ = 1;
   std::atomic<double> min_query_cost_ms_;
-  std::atomic<int> ttl_seconds_{0};  ///< TTL in seconds (0 = no expiration)
+  std::atomic<int> ttl_sec_{0};      ///< TTL in seconds (0 = no expiration)
   std::atomic<bool> enabled_{true};  ///< Cache enabled flag
 
   /// Reverse index: item_id -> set of CacheKeys containing that item in results
@@ -486,10 +486,10 @@ class SimilarityCache {
 
   /**
    * @brief Compute the absolute expiry time for an effective TTL
-   * @param effective_ttl_seconds TTL in seconds (<= 0 means no expiration)
+   * @param effective_ttl_sec TTL in seconds (<= 0 means no expiration)
    * @return Absolute expiry time, or time_point::max() when there is no expiration
    */
-  static std::chrono::steady_clock::time_point ComputeExpiry(int effective_ttl_seconds);
+  static std::chrono::steady_clock::time_point ComputeExpiry(int effective_ttl_sec);
 
   /**
    * @brief Lookup cache entry using a precomputed effective TTL
@@ -498,11 +498,10 @@ class SimilarityCache {
    * override without mutating shared cache state.
    *
    * @param key Cache key
-   * @param effective_ttl_seconds Effective TTL in seconds (<= 0 means no expiration)
+   * @param effective_ttl_sec Effective TTL in seconds (<= 0 means no expiration)
    * @return Cached results if found and not expired/invalidated, nullopt otherwise
    */
-  std::optional<std::vector<similarity::SimilarityResult>> LookupWithTtl(const CacheKey& key,
-                                                                         int effective_ttl_seconds);
+  std::optional<std::vector<similarity::SimilarityResult>> LookupWithTtl(const CacheKey& key, int effective_ttl_sec);
 
   /**
    * @brief Insert cache entry using a precomputed effective TTL
@@ -513,12 +512,11 @@ class SimilarityCache {
    * @param key Cache key
    * @param results Search results to cache
    * @param query_cost_ms Query execution time
-   * @param effective_ttl_seconds Effective TTL in seconds (<= 0 means no expiration)
+   * @param effective_ttl_sec Effective TTL in seconds (<= 0 means no expiration)
    * @return true if inserted, false if not cached
    */
   bool InsertWithTtl(const CacheKey& key, const std::vector<similarity::SimilarityResult>& results,
-                     double query_cost_ms, int effective_ttl_seconds,
-                     const std::vector<std::string>* item_ids = nullptr);
+                     double query_cost_ms, int effective_ttl_sec, const std::vector<std::string>* item_ids = nullptr);
 
   /// Enabled and @p query_cost_ms at or above the threshold; the cost half of the admission rule.
   [[nodiscard]] bool AdmitsCost(double query_cost_ms) const;
@@ -531,9 +529,8 @@ class SimilarityCache {
    */
   std::optional<int> ResolveEffectiveTtl(SearchType search_type) const;
 
-  /// True when the stored expiry has passed or, for a positive @p ttl_seconds, the entry's age has reached it.
-  [[nodiscard]] static bool IsExpired(const CachedEntry& entry, std::chrono::steady_clock::time_point now,
-                                      int ttl_seconds);
+  /// True when the stored expiry has passed or, for a positive @p ttl_sec, the entry's age has reached it.
+  [[nodiscard]] static bool IsExpired(const CachedEntry& entry, std::chrono::steady_clock::time_point now, int ttl_sec);
 
   /// Count a cache miss and the specific @p reason counter.
   void CountMiss(std::atomic<uint64_t>& reason);

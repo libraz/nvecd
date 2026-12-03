@@ -62,7 +62,7 @@ TEST_F(CachePolicyTest, DefaultVectorSearchDisabled) {
 TEST_F(CachePolicyTest, DefaultFilteredSearchEnabled) {
   auto policy = cache_->GetSearchTypePolicy(SearchType::kFilteredSearch);
   EXPECT_TRUE(policy.enabled);
-  EXPECT_EQ(policy.ttl_seconds, 60);
+  EXPECT_EQ(policy.ttl_sec, 60);
 }
 
 // ============================================================================
@@ -106,7 +106,7 @@ TEST_F(CachePolicyTest, VectorSearchLookupReturnsNullopt) {
 TEST_F(CachePolicyTest, VectorSearchEnabledAfterPolicyChange) {
   CachePolicy policy;
   policy.enabled = true;
-  policy.ttl_seconds = 0;
+  policy.ttl_sec = 0;
   cache_->SetSearchTypePolicy(SearchType::kVectorSearch, policy);
 
   auto key = MakeKey("simv_vec3");

@@ -12,10 +12,10 @@
 
 namespace nvecd::cache {
 
-SimilarityCacheController::SimilarityCacheController(size_t max_memory_bytes, double min_query_cost_ms, int ttl_seconds,
+SimilarityCacheController::SimilarityCacheController(size_t max_memory_bytes, double min_query_cost_ms, int ttl_sec,
                                                      bool compression_enabled, size_t eviction_batch_size, bool enabled,
                                                      std::atomic<SimilarityCache*>* publication)
-    : cache_(std::make_unique<SimilarityCache>(max_memory_bytes, min_query_cost_ms, ttl_seconds, compression_enabled,
+    : cache_(std::make_unique<SimilarityCache>(max_memory_bytes, min_query_cost_ms, ttl_sec, compression_enabled,
                                                eviction_batch_size)),
       publication_(publication),
       enabled_(enabled) {
@@ -47,14 +47,14 @@ utils::Expected<void, utils::Error> SimilarityCacheController::SetMinQueryCost(d
   return {};
 }
 
-utils::Expected<void, utils::Error> SimilarityCacheController::SetTtl(int ttl_seconds) {
-  if (ttl_seconds < 0) {
+utils::Expected<void, utils::Error> SimilarityCacheController::SetTtl(int ttl_sec) {
+  if (ttl_sec < 0) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInvalidArgument,
-                         "Invalid cache.ttl_sec: " + std::to_string(ttl_seconds) + " (must be 0 or greater)"));
+                         "Invalid cache.ttl_sec: " + std::to_string(ttl_sec) + " (must be 0 or greater)"));
   }
   std::scoped_lock lock(mutex_);
-  cache_->SetTtl(ttl_seconds);
+  cache_->SetTtl(ttl_sec);
   return {};
 }
 

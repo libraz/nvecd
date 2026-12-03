@@ -23,13 +23,13 @@ constexpr size_t kNodeOverheadBytes = 2 * sizeof(void*);
 
 }  // namespace
 
-SimilarityCache::SimilarityCache(size_t max_memory_bytes, double min_query_cost_ms, int ttl_seconds,
+SimilarityCache::SimilarityCache(size_t max_memory_bytes, double min_query_cost_ms, int ttl_sec,
                                  bool compression_enabled, size_t eviction_batch_size)
     : max_memory_bytes_(max_memory_bytes),
       compression_enabled_(compression_enabled),
       eviction_batch_size_(std::max<size_t>(1, eviction_batch_size)),
       min_query_cost_ms_(min_query_cost_ms),
-      ttl_seconds_(ttl_seconds) {
+      ttl_sec_(ttl_sec) {
   // Default policies: item_search enabled, vector_search disabled, filtered_search enabled with 60s TTL
   policies_[static_cast<size_t>(SearchType::kItemSearch)] = {true, 0};
   policies_[static_cast<size_t>(SearchType::kVectorSearch)] = {false, 0};
@@ -47,27 +47,27 @@ bool SimilarityCache::WouldAdmit(double query_cost_ms, SearchType search_type) c
 
 std::optional<int> SimilarityCache::ResolveEffectiveTtl(SearchType search_type) const {
   // A positive per-type override wins, otherwise the global TTL applies.
-  int effective_ttl = ttl_seconds_.load(std::memory_order_relaxed);
+  int effective_ttl = ttl_sec_.load(std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(policy_mutex_);
   const auto& policy = policies_[static_cast<size_t>(search_type)];
   if (!policy.enabled) {
     return std::nullopt;
   }
-  if (policy.ttl_seconds > 0) {
-    effective_ttl = policy.ttl_seconds;
+  if (policy.ttl_sec > 0) {
+    effective_ttl = policy.ttl_sec;
   }
   return effective_ttl;
 }
 
-bool SimilarityCache::IsExpired(const CachedEntry& entry, std::chrono::steady_clock::time_point now, int ttl_seconds) {
+bool SimilarityCache::IsExpired(const CachedEntry& entry, std::chrono::steady_clock::time_point now, int ttl_sec) {
   if (now >= entry.expires_at) {
     return true;
   }
-  if (ttl_seconds <= 0) {
+  if (ttl_sec <= 0) {
     return false;
   }
   const auto age_seconds = std::chrono::duration_cast<std::chrono::seconds>(now - entry.created_at).count();
-  return age_seconds >= ttl_seconds;
+  return age_seconds >= ttl_sec;
 }
 
 void SimilarityCache::CountMiss(std::atomic<uint64_t>& reason) {
@@ -97,19 +97,19 @@ void SimilarityCache::RecordMissLatency(std::chrono::high_resolution_clock::time
   stats_.total_cache_miss_time_ms += miss_time_ms;
 }
 
-std::chrono::steady_clock::time_point SimilarityCache::ComputeExpiry(int effective_ttl_seconds) {
-  if (effective_ttl_seconds <= 0) {
+std::chrono::steady_clock::time_point SimilarityCache::ComputeExpiry(int effective_ttl_sec) {
+  if (effective_ttl_sec <= 0) {
     return std::chrono::steady_clock::time_point::max();
   }
-  return std::chrono::steady_clock::now() + std::chrono::seconds(effective_ttl_seconds);
+  return std::chrono::steady_clock::now() + std::chrono::seconds(effective_ttl_sec);
 }
 
 std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup(const CacheKey& key) {
-  return LookupWithTtl(key, ttl_seconds_.load(std::memory_order_relaxed));
+  return LookupWithTtl(key, ttl_sec_.load(std::memory_order_relaxed));
 }
 
 std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::LookupWithTtl(const CacheKey& key,
-                                                                                        int effective_ttl_seconds) {
+                                                                                        int effective_ttl_sec) {
   if (!enabled_.load(std::memory_order_relaxed)) {
     return std::nullopt;
   }
@@ -137,7 +137,7 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
   // effective TTL at insert time) has passed, or the caller-supplied effective
   // TTL would expire it relative to its creation time. The latter covers a
   // global TTL that was set or lowered after the entry was inserted.
-  if (IsExpired(iter->second.first, std::chrono::steady_clock::now(), effective_ttl_seconds)) {
+  if (IsExpired(iter->second.first, std::chrono::steady_clock::now(), effective_ttl_sec)) {
     // Entry has expired - treat as miss
     CountMiss(stats_.cache_misses_not_found);
     stats_.ttl_expirations++;
@@ -205,11 +205,11 @@ std::optional<std::vector<similarity::SimilarityResult>> SimilarityCache::Lookup
 
 bool SimilarityCache::Insert(const CacheKey& key, const std::vector<similarity::SimilarityResult>& results,
                              double query_cost_ms) {
-  return InsertWithTtl(key, results, query_cost_ms, ttl_seconds_.load(std::memory_order_relaxed));
+  return InsertWithTtl(key, results, query_cost_ms, ttl_sec_.load(std::memory_order_relaxed));
 }
 
 bool SimilarityCache::InsertWithTtl(const CacheKey& key, const std::vector<similarity::SimilarityResult>& results,
-                                    double query_cost_ms, int effective_ttl_seconds,
+                                    double query_cost_ms, int effective_ttl_sec,
                                     const std::vector<std::string>* item_ids) {
   if (!AdmitsCost(query_cost_ms)) {
     return false;
@@ -264,7 +264,7 @@ bool SimilarityCache::InsertWithTtl(const CacheKey& key, const std::vector<simil
   entry.created_at = std::chrono::steady_clock::now();
   // Store an absolute expiry from the effective TTL so per-type expiration is
   // honored independently of the global TTL and works in the background purge.
-  entry.expires_at = ComputeExpiry(effective_ttl_seconds);
+  entry.expires_at = ComputeExpiry(effective_ttl_sec);
   entry.invalidated.store(false);
 
   // Insert into LRU list (front = most recent)
@@ -446,7 +446,7 @@ size_t SimilarityCache::PurgeExpired() {
   // The global TTL covers entries inserted with no per-type override. Per-type
   // entries carry their own absolute expiry, so the scan runs even when the
   // global TTL is disabled.
-  const int global_ttl = ttl_seconds_.load(std::memory_order_relaxed);
+  const int global_ttl = ttl_sec_.load(std::memory_order_relaxed);
 
   std::unique_lock lock(mutex_);
 

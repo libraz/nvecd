@@ -1268,7 +1268,7 @@ TEST_F(HttpServerTest, VecsetInvalidatesWarmSimvCacheViaVectorGeneration) {
   cache_->SetMinQueryCost(0.0);
   cache::CachePolicy vector_policy;
   vector_policy.enabled = true;
-  vector_policy.ttl_seconds = 0;
+  vector_policy.ttl_sec = 0;
   cache_->SetSearchTypePolicy(cache::SearchType::kVectorSearch, vector_policy);
 
   json first_vector;
