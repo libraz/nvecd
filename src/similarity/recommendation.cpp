@@ -246,7 +246,6 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   if (event_rows.size() > static_cast<size_t>(fusion_fetch_count)) {
     event_rows.resize(static_cast<size_t>(fusion_fetch_count));
   }
-  std::vector<SimilarityResult> event_candidates = std::move(event_rows);
 
   const auto [alpha, beta] = ResolveFusionWeights(query.adaptive, [&] {
     double weighted_neighbor_count = 0.0;
@@ -260,7 +259,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
   });
 
   auto fused =
-      FuseCandidates(std::move(event_candidates), std::move(vector_rows), alpha, beta, options.explain, options.fusion);
+      FuseCandidates(std::move(event_rows), std::move(vector_rows), alpha, beta, options.explain, options.fusion);
   auto results = SelectFusionResults(std::move(fused), top_k, options);
   add_seed_explanations(results);
   ApplyExploration(results, query, rec_options, seeds, explore_vector, top_k, ctx);

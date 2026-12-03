@@ -34,6 +34,40 @@ const char* BoolText(bool value) {
   return value ? "true" : "false";
 }
 
+/// A megabyte-valued variable: its upper bound and the typed field it feeds.
+struct MegabyteVariable {
+  std::string_view name;
+  uint64_t max;
+  uint64_t& (*field)(Config&);
+};
+
+constexpr MegabyteVariable kMegabyteVariables[] = {
+    {"replication.wal_retain_mb", defaults::kReplicationMbMax,
+     [](Config& config) -> uint64_t& { return config.replication.wal_retain_mb; }},
+    {"replication.max_lag_mb", defaults::kReplicationMbMax,
+     [](Config& config) -> uint64_t& { return config.replication.max_lag_mb; }},
+    {"memory.limit_mb", defaults::kMemoryLimitMbMax,
+     [](Config& config) -> uint64_t& { return config.memory.limit_mb; }},
+};
+
+const MegabyteVariable* FindMegabyteVariable(std::string_view name) {
+  for (const auto& variable : kMegabyteVariables) {
+    if (variable.name == name) {
+      return &variable;
+    }
+  }
+  return nullptr;
+}
+
+/// The cache controller, or the error every cache variable reports without one.
+Expected<cache::SimilarityCacheController*, Error> RequireCacheController(
+    cache::SimilarityCacheController* controller) {
+  if (controller == nullptr) {
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
+  }
+  return controller;
+}
+
 }  // namespace
 
 // Mutable variables (can be changed at runtime)
@@ -231,18 +265,14 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
     canonical_value = std::to_string(*ttl);
     result = ApplyCacheTtl(*ttl);
     store_typed_value = [this, ttl = *ttl] { base_config_.cache.ttl_sec = ttl; };
-  } else if (variable_name == "replication.wal_retain_mb" || variable_name == "replication.max_lag_mb" ||
-             variable_name == "memory.limit_mb") {
+  } else if (const MegabyteVariable* megabyte_variable = FindMegabyteVariable(variable_name)) {
     // Taken up by the listener; the bounds are the schema's.
-    const uint64_t max = variable_name == "memory.limit_mb" ? defaults::kMemoryLimitMbMax : defaults::kReplicationMbMax;
-    auto megabytes = ParseInt(variable_name, value, 0, static_cast<int>(max));
+    auto megabytes = ParseInt(variable_name, value, 0, static_cast<int>(megabyte_variable->max));
     if (!megabytes) {
       return MakeUnexpected(megabytes.error());
     }
     canonical_value = std::to_string(*megabytes);
-    uint64_t* target = variable_name == "replication.wal_retain_mb" ? &base_config_.replication.wal_retain_mb
-                       : variable_name == "replication.max_lag_mb"  ? &base_config_.replication.max_lag_mb
-                                                                    : &base_config_.memory.limit_mb;
+    uint64_t* target = &megabyte_variable->field(base_config_);
     store_typed_value = [target, stored_megabytes = static_cast<uint64_t>(*megabytes)] { *target = stored_megabytes; };
   } else {
     return MakeUnexpected(MakeError(ErrorCode::kInvalidArgument, "Variable not implemented: " + variable_name));
@@ -349,24 +379,27 @@ Expected<void, Error> RuntimeVariableManager::ApplyLoggingFormat(const std::stri
 }
 
 Expected<void, Error> RuntimeVariableManager::ApplyCacheEnabled(bool value) {
-  if (cache_controller_ == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
+  auto controller = RequireCacheController(cache_controller_);
+  if (!controller) {
+    return MakeUnexpected(controller.error());
   }
-  return cache_controller_->SetEnabled(value);
+  return (*controller)->SetEnabled(value);
 }
 
 Expected<void, Error> RuntimeVariableManager::ApplyCacheMinQueryCost(double value) {
-  if (cache_controller_ == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
+  auto controller = RequireCacheController(cache_controller_);
+  if (!controller) {
+    return MakeUnexpected(controller.error());
   }
-  return cache_controller_->SetMinQueryCost(value);
+  return (*controller)->SetMinQueryCost(value);
 }
 
 Expected<void, Error> RuntimeVariableManager::ApplyCacheTtl(int value) {
-  if (cache_controller_ == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Cache controller is not initialized"));
+  auto controller = RequireCacheController(cache_controller_);
+  if (!controller) {
+    return MakeUnexpected(controller.error());
   }
-  return cache_controller_->SetTtl(value);
+  return (*controller)->SetTtl(value);
 }
 
 std::optional<std::string> RuntimeVariableManager::GetVariableInternal(const std::string& variable_name) const {

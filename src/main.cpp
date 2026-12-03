@@ -32,6 +32,7 @@ volatile std::sig_atomic_t g_shutdown_requested = 0;
 constexpr int kShutdownPollIntervalMs = 100;  // Main loop poll interval
 constexpr int kExitUsage = 2;                 // Command-line usage error
 constexpr std::string_view kConfigEquals = "--config=";
+constexpr const char* kLogPattern = "[%Y-%m-%d %H:%M:%S.%e] [%l] %v";
 
 /**
  * @brief Signal handler for graceful shutdown
@@ -80,7 +81,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ApplyLoggingConfig(const nvecd
     auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
     auto logger = std::make_shared<spdlog::logger>("", spdlog::sinks_init_list{console_sink, file_sink});
     logger->set_level(level);
-    logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+    logger->set_pattern(kLogPattern);
     spdlog::set_default_logger(logger);
   }
   return {};
@@ -125,7 +126,7 @@ int main(int argc, char* argv[]) {
 
   // Setup logging
   spdlog::set_level(spdlog::level::info);  // Use info level for normal operation
-  spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%l] %v");
+  spdlog::set_pattern(kLogPattern);
 
   // Parse command line arguments
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)

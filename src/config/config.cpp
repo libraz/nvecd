@@ -14,23 +14,25 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <nlohmann/json-schema.hpp>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 
-#include "config/config_schema_embedded.h"
+#include "config/embedded_schema.h"
 #include "events/co_occurrence_index.h"
 #include "storage/snapshot_format.h"
 #include "utils/error.h"
 #include "utils/log_level.h"
 #include "utils/network_utils.h"
+#include "utils/number_format.h"
 #include "utils/structured_log.h"
 #include "utils/wire_limits.h"
+#include "vectors/ann_index_factory.h"
 
 using nlohmann::json;
 using nlohmann::json_schema::json_validator;
@@ -47,10 +49,29 @@ bool OutsideRange(T value, T low, T high) {
   return value < low || value > high;
 }
 
+/// A numeric bound as SET and the schema check word it.
+template <typename T>
+std::string RangeBound(T bound) {
+  if constexpr (std::is_floating_point_v<T>) {
+    return utils::FormatShortestDouble(bound);
+  } else {
+    return std::to_string(bound);
+  }
+}
+
 /// A value outside its range, worded as SET and the schema check word it.
 utils::Error RangeError(std::string_view name, const nlohmann::json& given, std::string_view low,
                         std::string_view high = {}) {
   return utils::MakeError(utils::ErrorCode::kConfigInvalidValue, InvalidRangeText(name, given.dump(), low, high));
+}
+
+/// The range error for @p value outside [@p low, @p high], or nullopt when it lies inside.
+template <typename T>
+std::optional<utils::Error> CheckRange(std::string_view name, T value, T low, T high) {
+  if (!OutsideRange(value, low, high)) {
+    return std::nullopt;
+  }
+  return RangeError(name, value, RangeBound(low), RangeBound(high));
 }
 
 /// A value outside a closed set, worded as SET and the schema check word it.
@@ -553,12 +574,11 @@ MemoryConfig ParseMemoryConfig(const YAML::Node& node) {
  * @return Expected<void, Error> with success or validation error
  */
 utils::Expected<void, utils::Error> ValidateConfigSchema(const nlohmann::json& config_json) {
-  // Parse embedded schema using non-throwing variant
-  auto schema_json = json::parse(kConfigSchemaJson, nullptr, false);
-  if (schema_json.is_discarded()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Failed to parse embedded JSON schema"));
+  auto parsed_schema = ParseEmbeddedSchema();
+  if (!parsed_schema) {
+    return utils::MakeUnexpected(parsed_schema.error());
   }
+  const json& schema_json = *parsed_schema;
 
   // The validator throws on a schema it cannot read, not on a failing document — library boundary catch
   ConfigSchemaErrorHandler handler(schema_json);
@@ -736,12 +756,12 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "events.temporal_half_life_sec must be greater than 0"));
   }
-  if (OutsideRange(config.events.seed_recency_floor, defaults::kSeedRecencyFloor, 1.0)) {
-    return utils::MakeUnexpected(
-        RangeError("events.seed_recency_floor", config.events.seed_recency_floor, "1e-06", "1"));
+  if (auto error =
+          CheckRange("events.seed_recency_floor", config.events.seed_recency_floor, defaults::kSeedRecencyFloor, 1.0)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.events.negative_weight, 0.0, 1.0)) {
-    return utils::MakeUnexpected(RangeError("events.negative_weight", config.events.negative_weight, "0", "1"));
+  if (auto error = CheckRange("events.negative_weight", config.events.negative_weight, 0.0, 1.0)) {
+    return utils::MakeUnexpected(*error);
   }
 
   // Validate vectors configuration
@@ -763,26 +783,24 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "similarity.max_top_k must be >= default_top_k"));
   }
-  if (OutsideRange(config.similarity.fusion_vector_weight, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        RangeError("similarity.fusion_vector_weight", config.similarity.fusion_vector_weight, "0", "1"));
+  if (auto error = CheckRange("similarity.fusion_vector_weight", config.similarity.fusion_vector_weight, 0.0, 1.0)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.similarity.fusion_event_weight, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        RangeError("similarity.fusion_event_weight", config.similarity.fusion_event_weight, "0", "1"));
+  if (auto error = CheckRange("similarity.fusion_event_weight", config.similarity.fusion_event_weight, 0.0, 1.0)) {
+    return utils::MakeUnexpected(*error);
   }
   if (config.similarity.fusion_vector_weight + config.similarity.fusion_event_weight <= 0.0) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                          "similarity.fusion_vector_weight and fusion_event_weight must not both be 0"));
   }
-  if (OutsideRange(config.similarity.adaptive_min_vector_weight, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        RangeError("similarity.adaptive_min_vector_weight", config.similarity.adaptive_min_vector_weight, "0", "1"));
+  if (auto error =
+          CheckRange("similarity.adaptive_min_vector_weight", config.similarity.adaptive_min_vector_weight, 0.0, 1.0)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.similarity.adaptive_max_vector_weight, 0.0, 1.0)) {
-    return utils::MakeUnexpected(
-        RangeError("similarity.adaptive_max_vector_weight", config.similarity.adaptive_max_vector_weight, "0", "1"));
+  if (auto error =
+          CheckRange("similarity.adaptive_max_vector_weight", config.similarity.adaptive_max_vector_weight, 0.0, 1.0)) {
+    return utils::MakeUnexpected(*error);
   }
   if (config.similarity.adaptive_min_vector_weight > config.similarity.adaptive_max_vector_weight) {
     return utils::MakeUnexpected(
@@ -795,13 +813,14 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   }
 
   // Validate index_type
-  const auto& idx_type = config.similarity.index_type;
-  if (idx_type != "flat" && idx_type != "ivf" && idx_type != "hnsw") {
-    return utils::MakeUnexpected(EnumError("similarity.index_type", idx_type, {"hnsw", "ivf", "flat"}));
+  const auto index_type = vectors::AnnIndexTypeFromString(config.similarity.index_type);
+  if (!index_type) {
+    return utils::MakeUnexpected(
+        EnumError("similarity.index_type", config.similarity.index_type, {"hnsw", "ivf", "flat"}));
   }
 
   // Validate IVF configuration
-  if (idx_type == "ivf") {
+  if (*index_type == vectors::AnnIndexType::kIvf) {
     if (config.similarity.ivf_nprobe == 0) {
       return utils::MakeUnexpected(RangeError("similarity.ivf_nprobe", config.similarity.ivf_nprobe, "1"));
     }
@@ -816,7 +835,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   }
 
   // Validate HNSW configuration
-  if (idx_type == "hnsw") {
+  if (*index_type == vectors::AnnIndexType::kHnsw) {
     if (config.similarity.hnsw_m < 2) {
       return utils::MakeUnexpected(RangeError("similarity.hnsw_m", config.similarity.hnsw_m, "2"));
     }
@@ -860,41 +879,41 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         RangeError("performance.connection_timeout_sec", config.perf.connection_timeout_sec, "1"));
   }
-  if (OutsideRange(config.perf.recv_buffer_bytes, 1024, 1048576)) {
-    return utils::MakeUnexpected(
-        RangeError("performance.recv_buffer_bytes", config.perf.recv_buffer_bytes, "1024", "1048576"));
+  if (auto error = CheckRange("performance.recv_buffer_bytes", config.perf.recv_buffer_bytes, 1024, 1048576)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.perf.send_buffer_bytes, 1024, 16777216)) {
-    return utils::MakeUnexpected(
-        RangeError("performance.send_buffer_bytes", config.perf.send_buffer_bytes, "1024", "16777216"));
+  if (auto error = CheckRange("performance.send_buffer_bytes", config.perf.send_buffer_bytes, 1024, 16777216)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.perf.max_query_bytes, 1024, 16777216)) {
-    return utils::MakeUnexpected(
-        RangeError("performance.max_query_bytes", config.perf.max_query_bytes, "1024", "16777216"));
+  if (auto error = CheckRange("performance.max_query_bytes", config.perf.max_query_bytes, 1024, 16777216)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.perf.shutdown_timeout_ms, 100, 60000)) {
-    return utils::MakeUnexpected(
-        RangeError("performance.shutdown_timeout_ms", config.perf.shutdown_timeout_ms, "100", "60000"));
+  if (auto error = CheckRange("performance.shutdown_timeout_ms", config.perf.shutdown_timeout_ms, 100, 60000)) {
+    return utils::MakeUnexpected(*error);
   }
-  if (OutsideRange(config.perf.reactor_max_total_buffered_bytes, static_cast<int>(defaults::kBytesPerMB),
-                   1024 * static_cast<int>(defaults::kBytesPerMB))) {
-    return utils::MakeUnexpected(RangeError("performance.reactor_max_total_buffered_bytes",
-                                            config.perf.reactor_max_total_buffered_bytes, "1048576", "1073741824"));
+  if (auto error =
+          CheckRange("performance.reactor_max_total_buffered_bytes", config.perf.reactor_max_total_buffered_bytes,
+                     static_cast<int>(defaults::kBytesPerMB), 1024 * static_cast<int>(defaults::kBytesPerMB))) {
+    return utils::MakeUnexpected(*error);
   }
 
   // Validate API configuration
-  if (config.api.tcp.enabled && (config.api.tcp.port <= 0 || config.api.tcp.port > kMaxPortNumber)) {
-    return utils::MakeUnexpected(RangeError("api.tcp.port", config.api.tcp.port, "1", "65535"));
+  if (config.api.tcp.enabled) {
+    if (auto error = CheckRange("api.tcp.port", config.api.tcp.port, 1, kMaxPortNumber)) {
+      return utils::MakeUnexpected(*error);
+    }
   }
-  if (config.api.http.enabled && (config.api.http.port <= 0 || config.api.http.port > kMaxPortNumber)) {
-    return utils::MakeUnexpected(RangeError("api.http.port", config.api.http.port, "1", "65535"));
+  if (config.api.http.enabled) {
+    if (auto error = CheckRange("api.http.port", config.api.http.port, 1, kMaxPortNumber)) {
+      return utils::MakeUnexpected(*error);
+    }
   }
   if (!config.api.tcp.enabled && !config.api.http.enabled && config.api.unix_socket.path.empty()) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
                                                   "api: at least one of tcp, http or unix_socket must be enabled"));
   }
-  if (OutsideRange(config.api.http.timeout_sec, 1, 300)) {
-    return utils::MakeUnexpected(RangeError("api.http.timeout_sec", config.api.http.timeout_sec, "1", "300"));
+  if (auto error = CheckRange("api.http.timeout_sec", config.api.http.timeout_sec, 1, 300)) {
+    return utils::MakeUnexpected(*error);
   }
   if (config.api.rate_limiting.enabled) {
     if (config.api.rate_limiting.capacity <= 0) {
@@ -974,18 +993,17 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must be ASCII"));
   }
-  if (OutsideRange(replication.listen.port, 0, kMaxPortNumber)) {
-    return utils::MakeUnexpected(RangeError("replication.listen.port", replication.listen.port, "0", "65535"));
+  if (auto error = CheckRange("replication.listen.port", replication.listen.port, 0, kMaxPortNumber)) {
+    return utils::MakeUnexpected(*error);
   }
   // The handshake carries the password behind a 16-bit length.
   if (replication.password.size() > std::numeric_limits<uint16_t>::max()) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.password exceeds 65535 bytes"));
   }
-  if (OutsideRange(replication.timeout_ms, defaults::kReplicationTimeoutMinMs, defaults::kReplicationTimeoutMaxMs)) {
-    return utils::MakeUnexpected(RangeError("replication.timeout_ms", replication.timeout_ms,
-                                            std::to_string(defaults::kReplicationTimeoutMinMs),
-                                            std::to_string(defaults::kReplicationTimeoutMaxMs)));
+  if (auto error = CheckRange("replication.timeout_ms", replication.timeout_ms, defaults::kReplicationTimeoutMinMs,
+                              defaults::kReplicationTimeoutMaxMs)) {
+    return utils::MakeUnexpected(*error);
   }
   for (const auto& [value, name] : {std::pair{replication.wal_retain_mb, "replication.wal_retain_mb"},
                                     std::pair{replication.max_lag_mb, "replication.max_lag_mb"}}) {

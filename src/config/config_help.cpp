@@ -12,7 +12,7 @@
 #include <optional>
 #include <sstream>
 
-#include "config/config_schema_embedded.h"
+#include "config/embedded_schema.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -375,13 +375,11 @@ std::string JsonToYaml(const nlohmann::json& json, int indent = 0) {
 // ConfigSchemaExplorer implementation
 
 utils::Expected<ConfigSchemaExplorer, utils::Error> ConfigSchemaExplorer::Create() {
-  // Use non-throwing parse variant
-  auto schema = nlohmann::json::parse(kConfigSchemaJson, nullptr, false);
-  if (schema.is_discarded()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Failed to parse embedded JSON schema"));
+  auto schema = ParseEmbeddedSchema();
+  if (!schema) {
+    return utils::MakeUnexpected(schema.error());
   }
-  return ConfigSchemaExplorer(std::move(schema));
+  return ConfigSchemaExplorer(std::move(*schema));
 }
 
 std::optional<ConfigHelpInfo> ConfigSchemaExplorer::GetHelp(const std::string& path) const {
@@ -608,8 +606,8 @@ nlohmann::json ConfigToDisplayJson(const Config& config) {
 }
 
 utils::Expected<std::string, utils::Error> FormatConfigForDisplay(const Config& config, const std::string& path) {
-  // A sub-path needs the unmasked tree so the path-prefixed rule below applies.
-  nlohmann::json config_json = path.empty() ? ConfigToDisplayJson(config) : ConfigToJson(config);
+  // Masking runs once below, on the tree as navigated, so path-prefixed rules apply.
+  nlohmann::json config_json = ConfigToJson(config);
 
   // Navigate to specified path if provided
   if (!path.empty()) {

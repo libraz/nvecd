@@ -354,7 +354,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   const bool has_vector_candidates = vector_results && !vector_results->results.empty();
 
   // An unknown ID is an empty vector result, so a failure here is a genuine one.
-  if (!has_event_candidates && !has_vector_candidates && !vector_results) {
+  if (!has_event_candidates && !vector_results) {
     return utils::MakeUnexpected(vector_results.error());
   }
 
@@ -630,13 +630,13 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
   const float* query_ptr = query.data;
   float query_norm = query.norm;
   size_t excluded_idx = std::numeric_limits<size_t>::max();
+  if (snap.Empty()) {
+    return std::vector<SimilarityResult>{};
+  }
   if (query.excluded_id != nullptr) {
     // The caller's snapshot was released before publication, so re-resolve the
     // query by ID inside the snapshot being scanned.
     // Deleted after the caller resolved it: an absent ID, so an empty result.
-    if (snap.Empty()) {
-      return std::vector<SimilarityResult>{};
-    }
     const auto query_it = snap.id_to_idx->find(*query.excluded_id);
     if (query_it == snap.id_to_idx->end()) {
       return std::vector<SimilarityResult>{};
@@ -645,9 +645,6 @@ utils::Expected<std::vector<SimilarityResult>, utils::Error> SimilarityEngine::S
     query_ptr = snap.matrix + excluded_idx * snap.dim;
     query_norm = snap.norms[excluded_idx];
   } else {
-    if (snap.Empty()) {
-      return std::vector<SimilarityResult>{};
-    }
     // The scan strides the matrix at snap.dim and reads the query at the same
     // width, so agreement is established here, from the snapshot being scanned
     // and under the read lock it holds. A concurrent Clear/SetVector cannot move
