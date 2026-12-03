@@ -126,18 +126,17 @@ std::optional<std::string> RenderLeaf(const nlohmann::json& leaf) {
 /**
  * @brief The text of one variable, or nullopt when the tree has no such leaf
  *
- * The secrets are rendered from the config, never from the tree that holds them.
+ * A secret (IsSensitiveField, as CONFIG SHOW masks) reads "" when unset and "***" otherwise.
  */
-std::optional<std::string> ResolveVariable(const Config& config, const nlohmann::json& tree,
-                                           const std::string& variable_name) {
-  if (variable_name == "security.requirepass") {
-    return config.security.requirepass.empty() ? "" : "***";
-  }
-  if (variable_name == "replication.password") {
-    return config.replication.password.empty() ? "" : "***";
-  }
+std::optional<std::string> ResolveVariable(const nlohmann::json& tree, const std::string& variable_name) {
   const nlohmann::json* leaf = FindNode(tree, variable_name);
-  return leaf == nullptr ? std::nullopt : RenderLeaf(*leaf);
+  if (leaf == nullptr) {
+    return std::nullopt;
+  }
+  if (IsSensitiveField(variable_name)) {
+    return leaf->is_string() && leaf->get_ref<const std::string&>().empty() ? "" : "***";
+  }
+  return RenderLeaf(*leaf);
 }
 
 }  // namespace
@@ -367,7 +366,7 @@ Expected<std::string, Error> RuntimeVariableManager::GetVariable(const std::stri
   if (kVariableMutability.find(variable_name) == kVariableMutability.end()) {
     return MakeUnexpected(MakeError(ErrorCode::kNotFound, "Unknown variable: " + variable_name));
   }
-  auto value = ResolveVariable(base_config_, ConfigToJson(base_config_), variable_name);
+  auto value = ResolveVariable(ConfigToJson(base_config_), variable_name);
   if (!value) {
     return MakeUnexpected(MakeError(ErrorCode::kInternalError, "No value resolver for variable: " + variable_name));
   }
@@ -390,7 +389,7 @@ std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(cons
       continue;  // Skip if doesn't match prefix
     }
 
-    result[name] = {ResolveVariable(base_config_, tree, name).value_or(std::string{}), is_mutable};
+    result[name] = {ResolveVariable(tree, name).value_or(std::string{}), is_mutable};
   }
 
   return result;

@@ -13,11 +13,13 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "cache/similarity_cache_controller.h"
+#include "config/config_help.h"
 #include "utils/error.h"
 
 using namespace nvecd::config;
@@ -960,6 +962,29 @@ TEST(RuntimeVariableManagerTest, GetAllVariables_GoldenTextFollowsARuntimeSet) {
   expected.at("logging.level") = "debug";
   expected.at("logging.json") = "true";
   ExpectVariablesEqual(*manager, expected);
+}
+
+/**
+ * @brief Variables mask exactly the names CONFIG SHOW masks
+ *
+ * A new key the masking rule matches lands in the expected set here, so its
+ * author has to confirm it is masked on every surface.
+ */
+TEST(RuntimeVariableManagerTest, GetAllVariables_EverySensitiveVariableIsMasked) {
+  auto manager = *RuntimeVariableManager::Create(MakeGoldenConfig());
+
+  std::set<std::string> sensitive;
+  for (const auto& [name, info] : manager->GetAllVariables()) {
+    if (!IsSensitiveField(name)) {
+      continue;
+    }
+    sensitive.insert(name);
+    EXPECT_EQ(info.value, "***") << "SHOW VARIABLES discloses " << name;
+    auto value = manager->GetVariable(name);
+    ASSERT_TRUE(value) << name;
+    EXPECT_EQ(*value, "***") << "CONFIG GET discloses " << name;
+  }
+  EXPECT_EQ(sensitive, (std::set<std::string>{"replication.password", "security.requirepass"}));
 }
 
 TEST(RuntimeVariableManagerTest, GetAllVariables_MutabilityFlagCorrect) {
