@@ -52,6 +52,9 @@ add_library(nvecd_server STATIC
   server/decay_scheduler.cpp
   server/http_body_parser.cpp
   server/http_server.cpp
+  server/http_store_routes.cpp
+  server/http_admin_routes.cpp
+  server/http_dump_reply.cpp
   server/nvecd_server.cpp
   server/replication/protocol.cpp
   server/replication/state_file.cpp

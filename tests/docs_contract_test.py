@@ -1076,7 +1076,7 @@ def check_metric_naming(source_root: Path) -> None:
 def check_cache_stats_fields(source_root: Path) -> None:
     """CACHE STATS samples and the /cache/stats body match the table rows."""
     rows = info_field_rows(source_root)
-    http_code = source_code(source_root, "src/server/http_server.cpp")
+    http_code = source_code(source_root, "src/server/http_admin_routes.cpp")
     extra = re.findall(r'response\["(\w+)"\]', function_body(http_code, "HandleCacheStats"))
     if not rows or not extra:
         fail("cannot locate the fields the CACHE STATS surfaces emit")
