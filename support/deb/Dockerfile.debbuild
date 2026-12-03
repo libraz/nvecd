@@ -1,0 +1,80 @@
+# DEB builder image; UBUNTU_VERSION selects 22.04 (jammy) or 24.04 (noble).
+ARG UBUNTU_VERSION=22.04
+FROM ubuntu:${UBUNTU_VERSION}
+
+ARG UBUNTU_VERSION=22.04
+ARG TARGETPLATFORM
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN echo "Platform: ${TARGETPLATFORM:-unknown}, arch: $(dpkg --print-architecture), Ubuntu ${UBUNTU_VERSION}"
+
+RUN apt-get update && apt-get install -y \
+    build-essential \
+    cmake \
+    git \
+    pkg-config \
+    debhelper \
+    fakeroot \
+    zlib1g-dev \
+    libreadline-dev \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+COPY support/deb/debian/ /workspace/debian-template/
+
+# The source tarball is created on the host and mounted at /sources.
+RUN cat > /build-deb.sh << 'SCRIPT' && chmod +x /build-deb.sh
+#!/bin/bash
+set -euo pipefail
+
+if [ -z "${NVECD_VERSION:-}" ]; then
+    echo "NVECD_VERSION must be set" >&2
+    exit 1
+fi
+VERSION="${NVECD_VERSION}"
+BUILD_JOBS="${BUILD_JOBS:-4}"
+CODENAME="$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release)"
+ARCH="$(dpkg --print-architecture)"
+TARBALL="nvecd-${VERSION}.tar.gz"
+
+echo "Building nvecd ${VERSION} for ${CODENAME} ${ARCH} with ${BUILD_JOBS} jobs"
+
+if [ ! -f "/sources/${TARBALL}" ]; then
+    echo "Source tarball not found: /sources/${TARBALL}" >&2
+    exit 1
+fi
+
+BUILD_DIR="/tmp/build-deb"
+mkdir -p "${BUILD_DIR}"
+cd "${BUILD_DIR}"
+tar xzf "/sources/${TARBALL}"
+cd "nvecd-${VERSION}"
+cp -r /workspace/debian-template debian
+
+cat > debian/changelog << EOF
+nvecd (${VERSION}-1~${CODENAME}) ${CODENAME}; urgency=medium
+
+  * Release ${VERSION}
+
+ -- libraz <libraz@libraz.net>  $(date -R)
+EOF
+
+export NVECD_VERSION="${VERSION}"
+dpkg-buildpackage -us -uc -b --jobs="${BUILD_JOBS}"
+
+# Only the main package; the dbgsym package stays behind.
+PACKAGE="${BUILD_DIR}/nvecd_${VERSION}-1~${CODENAME}_${ARCH}.deb"
+if [ ! -f "${PACKAGE}" ]; then
+    echo "Expected package not found: ${PACKAGE}" >&2
+    ls -l "${BUILD_DIR}" >&2
+    exit 1
+fi
+mkdir -p /workspace/dist/deb
+cp "${PACKAGE}" /workspace/dist/deb/
+ls -l /workspace/dist/deb/
+SCRIPT
+
+CMD ["/bin/bash", "/build-deb.sh"]

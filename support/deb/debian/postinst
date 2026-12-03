@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if ! getent group nvecd >/dev/null; then
+            addgroup --system nvecd
+        fi
+        if ! getent passwd nvecd >/dev/null; then
+            adduser --system --ingroup nvecd --home /var/lib/nvecd \
+                --no-create-home --shell /usr/sbin/nologin \
+                --gecos "nvecd service user" nvecd
+        fi
+
+        # Ownership and mode of the three directories only; existing data keeps its owner.
+        chown nvecd:nvecd /var/lib/nvecd /var/lib/nvecd/snapshots /var/lib/nvecd/wal
+        chmod 0750 /var/lib/nvecd
+        chmod 0700 /var/lib/nvecd/snapshots /var/lib/nvecd/wal
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

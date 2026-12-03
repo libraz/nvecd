@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# Removal stops the service; an upgrade leaves it running.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop nvecd.service >/dev/null || true
+fi
+
+#DEBHELPER#
+
+exit 0

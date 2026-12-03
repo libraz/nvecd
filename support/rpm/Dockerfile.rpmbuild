@@ -1,0 +1,72 @@
+# RPM builder image; EL_VERSION selects el9 or el10.
+ARG EL_VERSION=9
+FROM almalinux:${EL_VERSION}
+
+ARG EL_VERSION=9
+ARG TARGETPLATFORM
+
+RUN echo "Platform: ${TARGETPLATFORM:-unknown}, arch: $(uname -m), EL${EL_VERSION}"
+
+RUN dnf -y update && \
+    dnf -y install \
+    rpm-build \
+    rpmdevtools \
+    gcc-c++ \
+    cmake \
+    make \
+    git \
+    zlib-devel \
+    readline-devel \
+    systemd-rpm-macros \
+    tar \
+    gzip && \
+    dnf clean all
+
+RUN rpmdev-setuptree
+
+WORKDIR /workspace
+
+COPY support/rpm/nvecd.spec /root/rpmbuild/SPECS/
+
+# The source tarball is created on the host and mounted at /rpmsources.
+RUN cat > /build-rpm.sh << 'EOF' && chmod +x /build-rpm.sh
+#!/bin/bash
+set -euo pipefail
+
+if [ -z "${NVECD_VERSION:-}" ]; then
+    echo "NVECD_VERSION must be set" >&2
+    exit 1
+fi
+VERSION="${NVECD_VERSION}"
+BUILD_JOBS="${BUILD_JOBS:-4}"
+ARCH="$(rpm --eval '%{_arch}')"
+TARBALL="nvecd-${VERSION}.tar.gz"
+
+echo "Building nvecd ${VERSION} for ${ARCH} with ${BUILD_JOBS} jobs"
+
+if [ ! -f "/rpmsources/${TARBALL}" ]; then
+    echo "Source tarball not found: /rpmsources/${TARBALL}" >&2
+    exit 1
+fi
+cp "/rpmsources/${TARBALL}" "/root/rpmbuild/SOURCES/${TARBALL}"
+
+cd /root/rpmbuild/SPECS
+rpmbuild -bb \
+    --define "nvecd_version ${VERSION}" \
+    --define "_smp_build_ncpus ${BUILD_JOBS}" \
+    nvecd.spec
+
+# Only the main package for this architecture; debuginfo and debugsource stay behind.
+shopt -s nullglob
+packages=(/root/rpmbuild/RPMS/"${ARCH}"/nvecd-"${VERSION}"-*."${ARCH}".rpm)
+if [ "${#packages[@]}" -ne 1 ]; then
+    echo "Expected one main package, found ${#packages[@]}" >&2
+    ls -l /root/rpmbuild/RPMS/*/ >&2
+    exit 1
+fi
+mkdir -p /workspace/dist/rpm
+cp "${packages[0]}" /workspace/dist/rpm/
+ls -l /workspace/dist/rpm/
+EOF
+
+CMD ["/bin/bash", "/build-rpm.sh"]

@@ -1,0 +1,25 @@
+Source: nvecd
+Section: database
+Priority: optional
+Maintainer: libraz <libraz@libraz.net>
+Build-Depends: debhelper-compat (= 13),
+               cmake,
+               git,
+               pkg-config,
+               zlib1g-dev,
+               libreadline-dev,
+               ca-certificates
+Standards-Version: 4.6.2
+Homepage: https://github.com/libraz/nvecd
+
+Package: nvecd
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, adduser
+Description: In-memory vector search engine with event-based co-occurrence tracking
+ nvecd is an in-memory vector search engine that tracks event-based item
+ co-occurrence and fuses it with vector similarity. It serves a line-based TCP
+ protocol and an HTTP API, persists through a write-ahead log and snapshots,
+ and supports primary/replica replication.
+ .
+ This package holds the server (nvecd), the command-line client (nvecd-cli)
+ and a systemd unit. The service is neither enabled nor started on install.

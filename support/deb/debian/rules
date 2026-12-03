@@ -1,0 +1,44 @@
+#!/usr/bin/make -f
+
+# The tarball has no .git, so CMake would otherwise fall back to its built-in version.
+ifeq ($(strip $(NVECD_VERSION)),)
+$(error NVECD_VERSION must be set)
+endif
+
+STAGE := debian/nvecd
+
+%:
+	dh $@ --buildsystem=cmake --builddirectory=obj-build
+
+# FetchContent downloads the bundled dependencies, which debhelper disconnects by default.
+override_dh_auto_configure:
+	dh_auto_configure -- \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DBUILD_TESTS=OFF \
+		-DBUILD_SHARED_LIBS=OFF \
+		-DNVECD_PORTABLE_BUILD=ON \
+		-DFETCHCONTENT_FULLY_DISCONNECTED=OFF
+
+override_dh_auto_test:
+
+# Only the server and the CLI ship; the client library and its development files do not.
+override_dh_auto_install:
+	dh_auto_install
+	install -d $(STAGE)/etc/nvecd
+	mv $(STAGE)/usr/etc/nvecd/config.yaml.example $(STAGE)/usr/etc/nvecd/config-schema.json $(STAGE)/etc/nvecd/
+	rm -rf $(STAGE)/usr/etc $(STAGE)/usr/include $(STAGE)/usr/share/doc/nvecd
+	rm -rf $(STAGE)/usr/lib*/cmake $(STAGE)/usr/lib*/pkgconfig
+	find $(STAGE) -name '*.a' -delete
+	find $(STAGE) -name 'libnvecdclient.so*' -delete
+	find $(STAGE)/usr -type d -empty -delete
+	test "$$(cd $(STAGE) && find . \( -type f -o -type l \) | LC_ALL=C sort | tr '\n' ' ')" = \
+		"./etc/nvecd/config-schema.json ./etc/nvecd/config.yaml.example ./usr/bin/nvecd ./usr/bin/nvecd-cli "
+
+# The unit is generated from the source tree's copy with the packaged binary path.
+execute_before_dh_installsystemd:
+	sed 's|/usr/local/bin|/usr/bin|' support/systemd/nvecd.service > debian/nvecd.service
+	grep -q '/usr/bin/nvecd' debian/nvecd.service
+	! grep -q '/usr/local' debian/nvecd.service
+
+override_dh_installsystemd:
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade

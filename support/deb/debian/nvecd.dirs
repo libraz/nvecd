@@ -1,0 +1,4 @@
+etc/nvecd
+var/lib/nvecd
+var/lib/nvecd/snapshots
+var/lib/nvecd/wal
