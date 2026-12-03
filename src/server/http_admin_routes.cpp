@@ -20,6 +20,7 @@
 #include "server/http_server.h"
 #include "server/http_status.h"
 #include "server/http_surface.h"
+#include "server/refusals.h"
 #include "utils/path_utils.h"
 
 using json = nlohmann::json;
@@ -121,7 +122,7 @@ void HttpServer::HandleConfig(const httplib::Request& req, httplib::Response& re
   const std::optional<config::Config> running_config =
       handler_context_ != nullptr ? handlers::RunningConfig(*handler_context_) : std::nullopt;
   if (!running_config) {
-    SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Configuration not available");
+    SendFailure(res, refusal::ConfigUnavailable());
     return;
   }
 
@@ -265,7 +266,7 @@ void HttpServer::HandleCacheStats(const httplib::Request& req, httplib::Response
     return;
   }
   if (handler_context_ == nullptr || handler_context_->cache_controller == nullptr) {
-    SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Cache controller not initialized");
+    SendFailure(res, refusal::CacheUnavailable());
     return;
   }
 
@@ -279,7 +280,7 @@ void HttpServer::HandleCacheStats(const httplib::Request& req, httplib::Response
 void HttpServer::HandleCacheClear(const httplib::Request& req, httplib::Response& res) {
   auto* controller = (handler_context_ != nullptr) ? handler_context_->cache_controller : nullptr;
   if (controller == nullptr) {
-    SendError(res, kHttpInternalServerError, utils::ErrorClass::kInternal, "Cache controller not initialized");
+    SendFailure(res, refusal::CacheUnavailable());
     return;
   }
 

@@ -1045,6 +1045,34 @@ TEST_F(HttpServerTest, ConfigWithoutVariableManagerShowsTheStartupConfig) {
   EXPECT_EQ(body, config::ConfigToDisplayJson(*config_));
 }
 
+TEST_F(HttpServerTest, ConfigWithoutAnyConfigurationIsRefusedWithTheTcpText) {
+  handler_ctx_.variable_manager = nullptr;
+  handler_ctx_.config = nullptr;
+
+  auto res = client_->Get("/config");
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 500);
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body["code"], "INTERNAL");
+  EXPECT_EQ(body["error"], "Server configuration is not available");
+}
+
+TEST_F(HttpServerTest, CacheRoutesWithoutACacheControllerAreRefusedWithTheTcpText) {
+  handler_ctx_.cache_controller = nullptr;
+
+  auto stats = client_->Get("/cache/stats");
+  ASSERT_TRUE(stats);
+  EXPECT_EQ(stats->status, 500);
+  EXPECT_EQ(json::parse(stats->body)["code"], "INTERNAL");
+  EXPECT_EQ(json::parse(stats->body)["error"], "Cache controller is not initialized");
+
+  auto clear = client_->Post("/cache/clear", "", "application/json");
+  ASSERT_TRUE(clear);
+  EXPECT_EQ(clear->status, 500);
+  EXPECT_EQ(json::parse(clear->body)["code"], "INTERNAL");
+  EXPECT_EQ(json::parse(clear->body)["error"], "Cache controller is not initialized");
+}
+
 // Cache management tests
 TEST_F(HttpServerTest, CacheStats) {
   auto res = client_->Get("/cache/stats");

@@ -8,6 +8,7 @@
 #include "cache/similarity_cache_controller.h"
 #include "config/runtime_variable_manager.h"
 #include "server/handlers/info_fields.h"
+#include "server/refusals.h"
 #include "utils/response_words.h"
 
 namespace nvecd::server::handlers {
@@ -31,8 +32,7 @@ utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, 
 
 utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext& ctx) {
   if (ctx.cache_controller == nullptr) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Cache controller is not initialized"));
+    return utils::MakeUnexpected(refusal::CacheUnavailable());
   }
   std::string out;
   out.append(utils::kOkPrefix).append(utils::kReplyCacheStats).append("\n");
@@ -45,8 +45,7 @@ utils::Expected<std::string, utils::Error> HandleCacheStats(const HandlerContext
 
 utils::Expected<std::string, utils::Error> HandleCacheClear(HandlerContext& ctx) {
   if (ctx.cache_controller == nullptr) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Cache controller is not initialized"));
+    return utils::MakeUnexpected(refusal::CacheUnavailable());
   }
   auto result = ctx.cache_controller->Clear();
   if (!result) {

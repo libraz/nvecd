@@ -75,6 +75,14 @@ inline utils::Error Internal() {
   return utils::MakeError(utils::ErrorCode::kInternalError, "Internal server error");
 }
 
+inline utils::Error ConfigUnavailable() {
+  return utils::MakeError(utils::ErrorCode::kInternalError, "Server configuration is not available");
+}
+
+inline utils::Error CacheUnavailable() {
+  return utils::MakeError(utils::ErrorCode::kInternalError, "Cache controller is not initialized");
+}
+
 /// The storage layer cannot include this header and sends the code's default text, which is this one.
 inline utils::Error SnapshotBusy() {
   return utils::MakeError(utils::ErrorCode::kSnapshotAlreadyInProgress, "Another snapshot is already in progress");

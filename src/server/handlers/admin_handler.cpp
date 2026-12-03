@@ -14,6 +14,7 @@
 #include "config/config.h"
 #include "config/config_help.h"
 #include "config/runtime_variable_manager.h"
+#include "server/refusals.h"
 #include "utils/path_utils.h"
 #include "utils/response_words.h"
 #include "utils/structured_log.h"
@@ -61,8 +62,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
         .Field("operation", "config_show")
         .Field("reason", "config_not_available")
         .Warn();
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kInternalError, "Server configuration is not available"));
+    return utils::MakeUnexpected(refusal::ConfigUnavailable());
   }
 
   auto result = config::FormatConfigForDisplay(*config, path);
