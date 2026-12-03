@@ -83,6 +83,7 @@ logs/
 
 # Python
 __pycache__/
+e2e/uv.lock
 *.pyc
 *.pyo
 
