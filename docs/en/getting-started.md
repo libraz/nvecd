@@ -74,7 +74,7 @@ gasket 8000.0000\r\n
 END\r\n
 ```
 
-Scores are always rendered with four decimal places on the wire. The CLI reprints them at the shell's default float precision, which is why the block above shows `9500` and the wire shows `9500.0000`.
+Scores are always rendered with four decimal places on the wire, and the CLI prints them as it received them.
 
 ## Add vectors
 
@@ -215,7 +215,7 @@ A threshold means different things in different modes: it is a cosine similarity
 INFO
 
 # Server
-version: 0.7.0
+version: 0.8.0
 uptime_seconds: 0
 
 # Stats

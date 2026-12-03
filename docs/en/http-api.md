@@ -615,7 +615,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
   },
   "server": {
     "uptime_seconds": 0,
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "stats": {
     "active_connections": 1,
