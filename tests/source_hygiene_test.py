@@ -14,6 +14,14 @@
 * Client response framing never reads a search option: no string literal in
   src/client/protocol_transport.h is a search option name from the command
   table's option list, alone or followed by "=".
+* A reply word is spelled in one place, src/utils/response_words.h: no other
+  string literal in src/ is the "OK " prefix or starts with it and an
+  upper-case word, and FormatOK() is never handed a literal.
+* An HTTP command route is named after its command: "/" plus the command type
+  in lower case, one path segment per word; reads are GET, the rest POST.
+* The C client header keeps one shape: every struct is tagged, every options
+  or config struct begins with struct_size and has an _init function, every
+  function is exported with NVECDCLIENT_API, and none is an _ex variant.
 """
 
 from collections import defaultdict
@@ -46,6 +54,31 @@ CLIENT_TRANSPORT = Path("src/client/protocol_transport.h")
 # One {"<name>", kOpt..., ...} row of the search option table.
 OPTION_ROW = re.compile(r'\{"(\w+)",\s*kOpt\w+\b')
 STRING_LITERAL = re.compile(r'"((?:\\.|[^"\\\n])*)"')
+
+REPLY_WORD_OWNER = Path("src/utils/response_words.h")
+# Built by concatenation so this file does not match its own patterns.
+REPLY_WORD_LITERAL = re.compile(r'(?<![\\\w])"' + "OK" + r' (?:[A-Z]|")')
+FORMAT_OK_LITERAL = re.compile(r"\bFormat" + r'OK\(\s*"')
+
+HTTP_SERVER = Path("src/server/http_server.cpp")
+ROUTE = re.compile(r'Register(Batch)?Route\(\s*RouteMethod::k(\w+),\s*"([^"]+)",\s*CommandType::k(\w+)')
+# CONFIG SHOW is the only form of CONFIG that HTTP carries, so it takes the bare name.
+ROUTE_PATH_EXCEPTIONS = {"ConfigShow": "/config"}
+# Commands that change nothing; a new GET route is added here deliberately.
+READ_COMMANDS = {
+    "Ctxget",
+    "Info",
+    "ConfigShow",
+    "CacheStats",
+    "DumpVerify",
+    "DumpInfo",
+    "DumpStatus",
+    "ReplicationStatus",
+}
+
+C_CLIENT_HEADER = Path("src/client/nvecdclient_c.h")
+C_STRUCT = re.compile(r"typedef\s+struct\s+(\w+)\s*\{(.*?)\}\s*(\w+)\s*;", re.S)
+C_FUNCTION = re.compile(r"^([^\n#{}]*?)\b(nvecdclient_\w+)\s*\(", re.M)
 
 
 def fail(message: str) -> None:
@@ -199,6 +232,60 @@ def check_duplicate_anonymous_helpers(root: Path) -> None:
             fail(f"{name}({params}) defined in anonymous namespaces of {len(files)} files: {', '.join(places)}")
 
 
+def check_reply_word_owner(root: Path) -> None:
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative == REPLY_WORD_OWNER:
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for pattern in (REPLY_WORD_LITERAL, FORMAT_OK_LITERAL):
+            for match in pattern.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: reply word spelled outside {REPLY_WORD_OWNER}")
+
+
+def check_http_route_names(root: Path) -> None:
+    routes = ROUTE.findall(strip_comments((root / HTTP_SERVER).read_text(encoding="utf-8")))
+    if not routes:
+        fail(f"{HTTP_SERVER}: no command route registration found")
+    for batch, method, path, command in routes:
+        words = re.findall(r"[A-Z][a-z0-9]*", command)
+        expected = ROUTE_PATH_EXCEPTIONS.get(command, "/" + "/".join(word.lower() for word in words))
+        if batch:
+            expected += "s"
+        if path != expected:
+            fail(f"{HTTP_SERVER}: route {path} for {command} should be {expected}")
+        expected_method = "Get" if command in READ_COMMANDS else "Post"
+        if method != expected_method:
+            fail(f"{HTTP_SERVER}: route {path} is {method.upper()}, should be {expected_method.upper()}")
+
+
+def check_c_api_shape(root: Path) -> None:
+    header = strip_comments((root / C_CLIENT_HEADER).read_text(encoding="utf-8"))
+    if re.search(r"typedef\s+struct\s*\{", header):
+        fail(f"{C_CLIENT_HEADER}: struct without a tag")
+    functions = C_FUNCTION.findall(header)
+    names = {name for _, name in functions}
+    for prefix, name in functions:
+        if not prefix.lstrip().startswith("NVECDCLIENT_API"):
+            fail(f"{C_CLIENT_HEADER}: {name} is not declared with NVECDCLIENT_API")
+        if name.endswith("_ex"):
+            fail(f"{C_CLIENT_HEADER}: {name} is an _ex variant; extend the options struct")
+    for tag, body, name in C_STRUCT.findall(header):
+        if tag != name:
+            fail(f"{C_CLIENT_HEADER}: struct tag {tag} differs from its typedef {name}")
+        members = [member.strip() for member in body.split(";") if member.strip()]
+        sized = [bool(re.search(r"\bstruct_size$", member)) for member in members]
+        caller_filled = name.endswith(("Options_C", "Config_C"))
+        if (caller_filled or any(sized)) and not (sized and sized[0]):
+            fail(f"{C_CLIENT_HEADER}: {name} does not begin with struct_size")
+        if caller_filled:
+            stem = re.sub(r"(?<!^)(?=[A-Z])", "_", name[len("Nvecd") : -len("_C")]).lower()
+            init = f"nvecdclient_{stem.replace('client_config', 'config')}_init"
+            if init not in names:
+                fail(f"{C_CLIENT_HEADER}: {name} has no {init}()")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("source hygiene failure: expected <source-root>", file=sys.stderr)
@@ -210,6 +297,9 @@ def main() -> int:
     check_duplicate_anonymous_helpers(root)
     check_error_line_owner(root)
     check_transport_reads_no_option(root)
+    check_reply_word_owner(root)
+    check_http_route_names(root)
+    check_c_api_shape(root)
 
     if failures:
         print(f"source hygiene failures ({len(failures)}):", file=sys.stderr)

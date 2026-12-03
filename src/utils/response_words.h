@@ -38,9 +38,35 @@ inline constexpr std::string_view kReplyReplicationStatus = "REPLICATION_STATUS"
 inline constexpr std::string_view kReplyDumpSaved = "DUMP_SAVED";
 inline constexpr std::string_view kReplyDumpSaveStarted = "DUMP_SAVE_STARTED";
 
+/// One-line DUMP LOAD and DUMP VERIFY replies, each followed by the resolved path.
+inline constexpr std::string_view kReplyDumpLoaded = "DUMP_LOADED";
+inline constexpr std::string_view kReplyDumpVerified = "DUMP_VERIFIED";
+
 /// One-line DEBUG ON / DEBUG OFF replies.
 inline constexpr std::string_view kReplyDebugOn = "DEBUG_ON";
 inline constexpr std::string_view kReplyDebugOff = "DEBUG_OFF";
+
+/// One-line CACHE CLEAR, CACHE ENABLE and CACHE DISABLE replies.
+inline constexpr std::string_view kReplyCacheCleared = "CACHE_CLEARED";
+inline constexpr std::string_view kReplyCacheEnabled = "CACHE_ENABLED";
+inline constexpr std::string_view kReplyCacheDisabled = "CACHE_DISABLED";
+
+/// One-line REPLICATION FOLLOW, PROMOTE and HANDOVER replies, each followed by its fields.
+inline constexpr std::string_view kReplyReplicationFollowing = "REPLICATION_FOLLOWING";
+inline constexpr std::string_view kReplyReplicationPromoted = "REPLICATION_PROMOTED";
+inline constexpr std::string_view kReplyReplicationHandedOver = "REPLICATION_HANDED_OVER";
+
+/// One-line SET and AUTH replies.
+inline constexpr std::string_view kReplySet = "SET";
+inline constexpr std::string_view kReplyAuth = "AUTH";
+
+/// One-line replies to the writes, named after their command.
+inline constexpr std::string_view kReplyEvent = "EVENT";
+inline constexpr std::string_view kReplyVecset = "VECSET";
+inline constexpr std::string_view kReplyVecdel = "VECDEL";
+inline constexpr std::string_view kReplyMetaset = "METASET";
+inline constexpr std::string_view kReplyItemdel = "ITEMDEL";
+inline constexpr std::string_view kReplyCtxdel = "CTXDEL";
 
 /// What a human-facing client shows for an "OK <WORD>" reply.
 struct ReplyWordText {

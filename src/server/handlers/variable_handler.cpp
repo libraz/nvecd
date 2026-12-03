@@ -69,7 +69,7 @@ utils::Expected<std::string, utils::Error> HandleSet(config::RuntimeVariableMana
     return utils::MakeUnexpected(result.error());
   }
 
-  return std::string("OK SET\r\n");
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplySet) + "\r\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleShowVariables(config::RuntimeVariableManager* manager,

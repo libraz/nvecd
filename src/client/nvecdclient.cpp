@@ -151,12 +151,12 @@ utils::Expected<void, Error> CheckOkResponse(const std::string& response) {
   return {};
 }
 
-/// Success only when the reply is the one UpdateDebugMode latches on, so a reconnect restores the confirmed state.
-utils::Expected<void, Error> CheckDebugToggleResponse(const std::string& response, std::string_view confirmed) {
+/// Success only when the reply is "OK <word>", the line UpdateDebugMode latches on, so a reconnect restores the state.
+utils::Expected<void, Error> CheckDebugToggleResponse(const std::string& response, std::string_view word) {
   if (auto ok = CheckOkResponse(response); !ok) {
     return ok;
   }
-  if (response != confirmed) {
+  if (response != std::string(utils::kOkPrefix) + std::string(word)) {
     return ProtocolError("Unexpected response: " + response);
   }
   return {};
@@ -946,7 +946,7 @@ class NvecdClient::Impl {
       }
       if (restore_debug) {
         auto reply = RoundTripUnlocked("DEBUG ON");
-        if (!reply || !CheckDebugToggleResponse(*reply, "OK DEBUG_ON")) {
+        if (!reply || !CheckDebugToggleResponse(*reply, utils::kReplyDebugOn)) {
           continue;
         }
       }
@@ -1217,9 +1217,9 @@ class NvecdClient::Impl {
     if (!result) {
       return utils::MakeUnexpected(result.error());
     }
-    constexpr std::string_view kLoadedPrefix = "OK DUMP_LOADED ";
-    if (result->rfind(kLoadedPrefix, 0) == 0) {
-      return result->substr(kLoadedPrefix.size());
+    const std::string loaded = std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpLoaded) + " ";
+    if (result->rfind(loaded, 0) == 0) {
+      return result->substr(loaded.size());
     }
     return ProtocolError("Unexpected DUMP LOAD response: " + *result);
   }
@@ -1256,12 +1256,12 @@ class NvecdClient::Impl {
     return ParseCacheStatistics(*result);
   }
 
-  Expected<void> ToggleDebug(const char* command, std::string_view confirmed) const {
+  Expected<void> ToggleDebug(const char* command, std::string_view word) const {
     auto result = SendCommand(command);
     if (!result) {
       return utils::MakeUnexpected(result.error());
     }
-    return CheckDebugToggleResponse(*result, confirmed);
+    return CheckDebugToggleResponse(*result, word);
   }
 
   Expected<void> Auth(const std::string& password) const {
@@ -1488,11 +1488,11 @@ Expected<void> NvecdClient::CacheDisable() const {
 }
 
 Expected<void> NvecdClient::EnableDebug() const {
-  return WithImpl(impl_, [](Impl& impl) { return impl.ToggleDebug("DEBUG ON", "OK DEBUG_ON"); });
+  return WithImpl(impl_, [](Impl& impl) { return impl.ToggleDebug("DEBUG ON", utils::kReplyDebugOn); });
 }
 
 Expected<void> NvecdClient::DisableDebug() const {
-  return WithImpl(impl_, [](Impl& impl) { return impl.ToggleDebug("DEBUG OFF", "OK DEBUG_OFF"); });
+  return WithImpl(impl_, [](Impl& impl) { return impl.ToggleDebug("DEBUG OFF", utils::kReplyDebugOff); });
 }
 
 Expected<std::string> NvecdClient::SendCommand(const std::string& command) const {

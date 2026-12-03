@@ -14,7 +14,8 @@ namespace nvecd::server::handlers {
 
 namespace {
 
-utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, const char* value, const char* reply) {
+utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, const char* value,
+                                                           std::string_view word) {
   if (ctx.variable_manager == nullptr) {
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kInternalError, "Runtime variable manager is not initialized"));
@@ -23,7 +24,7 @@ utils::Expected<std::string, utils::Error> SetCacheEnabled(HandlerContext& ctx, 
   if (!result) {
     return utils::MakeUnexpected(result.error());
   }
-  return std::string(reply);
+  return std::string(utils::kOkPrefix) + std::string(word) + "\n";
 }
 
 }  // namespace
@@ -49,15 +50,15 @@ utils::Expected<std::string, utils::Error> HandleCacheClear(HandlerContext& ctx)
   if (!result) {
     return utils::MakeUnexpected(result.error());
   }
-  return std::string("OK CACHE_CLEARED\n");
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyCacheCleared) + "\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleCacheEnable(HandlerContext& ctx) {
-  return SetCacheEnabled(ctx, "true", "OK CACHE_ENABLED\n");
+  return SetCacheEnabled(ctx, "true", utils::kReplyCacheEnabled);
 }
 
 utils::Expected<std::string, utils::Error> HandleCacheDisable(HandlerContext& ctx) {
-  return SetCacheEnabled(ctx, "false", "OK CACHE_DISABLED\n");
+  return SetCacheEnabled(ctx, "false", utils::kReplyCacheDisabled);
 }
 
 }  // namespace nvecd::server::handlers

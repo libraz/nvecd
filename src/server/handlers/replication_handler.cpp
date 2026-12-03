@@ -317,7 +317,8 @@ utils::Expected<std::string, utils::Error> HandleReplicationFollow(HandlerContex
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return "OK REPLICATION_FOLLOWING source=" + Endpoint(host, *parsed_port) + " sync=" + result.detail + "\r\n";
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyReplicationFollowing) +
+         " source=" + Endpoint(host, *parsed_port) + " sync=" + result.detail + "\r\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerContext& ctx, bool force) {
@@ -328,8 +329,8 @@ utils::Expected<std::string, utils::Error> HandleReplicationPromote(HandlerConte
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return "OK REPLICATION_PROMOTED replication_history_id=" + result.detail +
-         " first_sequence=" + std::to_string(result.sequence) + "\r\n";
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyReplicationPromoted) +
+         " replication_history_id=" + result.detail + " first_sequence=" + std::to_string(result.sequence) + "\r\n";
 }
 
 utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerContext& ctx, const std::string& host,
@@ -350,9 +351,9 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
   if (result.error != ControlError::kNone) {
     return utils::MakeUnexpected(ControlFailure(result));
   }
-  return "OK REPLICATION_HANDED_OVER final_sequence=" + std::to_string(result.sequence) +
-         " primary=" + Endpoint(host, *parsed_port) + " follow_blocked=" + BoolWord(result.follow_version_blocked) +
-         "\r\n";
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyReplicationHandedOver) +
+         " final_sequence=" + std::to_string(result.sequence) + " primary=" + Endpoint(host, *parsed_port) +
+         " follow_blocked=" + BoolWord(result.follow_version_blocked) + "\r\n";
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {

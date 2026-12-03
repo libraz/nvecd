@@ -1032,17 +1032,17 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const 
   // internal error rather than a silently formatted response.
   switch (outcome->type) {
     case CommandType::kEvent:
-      return FormatOK("EVENT");
+      return FormatOK(utils::kReplyEvent);
     case CommandType::kVecset:
-      return FormatOK("VECSET");
+      return FormatOK(utils::kReplyVecset);
     case CommandType::kVecdel:
-      return FormatOK("VECDEL");
+      return FormatOK(utils::kReplyVecdel);
     case CommandType::kMetaset:
-      return FormatOK("METASET");
+      return FormatOK(utils::kReplyMetaset);
     case CommandType::kItemdel:
-      return FormatOK("ITEMDEL");
+      return FormatOK(utils::kReplyItemdel);
     case CommandType::kCtxdel:
-      return FormatOK("CTXDEL");
+      return FormatOK(utils::kReplyCtxdel);
     default:
       break;
   }
@@ -1139,8 +1139,8 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleCtxget(const
 // Format helpers
 //
 
-std::string RequestDispatcher::FormatOK(const std::string& msg) {
-  return "OK " + msg + "\r\n";
+std::string RequestDispatcher::FormatOK(std::string_view word) {
+  return std::string(utils::kOkPrefix) + std::string(word) + "\r\n";
 }
 
 std::string RequestDispatcher::FormatSimResults(const std::vector<std::pair<std::string, float>>& results) {
@@ -1162,12 +1162,12 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
                                                                          ConnectionContext& conn_ctx) const {
   if (ctx_.requirepass.empty()) {
     // No password configured - auth not needed
-    return std::string("OK AUTH no_password_required\r\n");
+    return std::string(utils::kOkPrefix) + std::string(utils::kReplyAuth) + " no_password_required\r\n";
   }
 
   if (utils::ConstantTimeEquals(cmd.variable_value, ctx_.requirepass)) {
     conn_ctx.authenticated = true;
-    return std::string("OK AUTH\r\n");
+    return std::string(utils::kOkPrefix) + std::string(utils::kReplyAuth) + "\r\n";
   }
 
   return utils::MakeUnexpected(refusal::WrongPassword());

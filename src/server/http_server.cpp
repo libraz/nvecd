@@ -1768,11 +1768,10 @@ json DumpFieldValue(std::string_view key, const std::string& text) {
 /// keyword ("OK <VERB> <path>\r\n"). The path is the rest of the line, so a
 /// path containing whitespace is returned whole.
 std::string ExtractDumpPath(const std::string& response, const std::string& fallback) {
-  static constexpr std::string_view kOkPrefix = "OK ";
-  if (response.compare(0, kOkPrefix.size(), kOkPrefix) != 0) {
+  if (response.compare(0, utils::kOkPrefix.size(), utils::kOkPrefix) != 0) {
     return fallback;
   }
-  const size_t verb_end = response.find(' ', kOkPrefix.size());
+  const size_t verb_end = response.find(' ', utils::kOkPrefix.size());
   if (verb_end == std::string::npos) {
     return fallback;
   }

@@ -351,7 +351,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     }
   }
   utils::LogStorageInfo("dump_load", "Successfully loaded snapshot from: " + resolved_path);
-  return std::string("OK DUMP_LOADED " + resolved_path + "\r\n");
+  return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpLoaded) + " " + resolved_path + "\r\n";
 }
 
 utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
@@ -470,7 +470,7 @@ utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& d
 
   if (result) {
     utils::LogStorageInfo("dump_verify", "Snapshot verification succeeded: " + resolved_path);
-    return std::string("OK DUMP_VERIFIED " + resolved_path + "\r\n");
+    return std::string(utils::kOkPrefix) + std::string(utils::kReplyDumpVerified) + " " + resolved_path + "\r\n";
   }
 
   std::string error_msg = "Snapshot verification failed for " + resolved_path + ": " + result.error().message();
