@@ -21,8 +21,8 @@ nvecd は Linux と macOS の x86_64 および 64 ビット ARM でビルドし�
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm
-sudo apt install ./nvecd_0.8.0-1.noble_amd64.deb
+sudo dnf install ./nvecd-0.8.1-1.el9.x86_64.rpm
+sudo apt install ./nvecd_0.8.1-1.noble_amd64.deb
 ```
 
 1 つ目のインストールコマンドは RPM 用、2 つ目は DEB 用です。パッケージは次のファイルをインストールします。
@@ -85,7 +85,7 @@ docker run -d --name nvecd \
   -p 11017:11017 -p 8080:8080 \
   -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" \
   -v nvecd-data:/var/lib/nvecd \
-  ghcr.io/libraz/nvecd:0.8.0
+  ghcr.io/libraz/nvecd:0.8.1
 ```
 
 イメージが公開するポートは `11017` と `8080` です。レプリケーション用のポートは既定では公開しません。
@@ -94,7 +94,7 @@ docker run -d --name nvecd \
 - **データボリューム。** `/var/lib/nvecd` にマウントした名前付きボリュームは、イメージが設定した所有者を引き継ぎます。バインドマウントは uid 1000 の所有で、グループとその他に書き込み権限がない必要があり、満たさないとサーバーは起動時に終了します。
 - **ヘルスチェック。** イメージはループバックから、ポート `8080` の HTTP API を確認します。差し替えた設定で HTTP を無効にした場合、ポートを変えた場合、`network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにもループバックがない場合は、コンテナが unhealthy になります。その場合は `--health-cmd` に合う確認コマンドを渡すか、`--no-healthcheck` を指定してください。
 - **CLI。** `docker exec -it nvecd nvecd-cli` を実行します。
-- **引数。** イメージ名の後ろの引数はサーバーに渡るため、`docker run ghcr.io/libraz/nvecd:0.8.0 --version` はサーバーのバージョンを表示します。
+- **引数。** イメージ名の後ろの引数はサーバーに渡るため、`docker run ghcr.io/libraz/nvecd:0.8.1 --version` はサーバーのバージョンを表示します。
 
 ## コンパイラと CMake の要件
 

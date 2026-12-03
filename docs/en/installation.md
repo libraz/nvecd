@@ -21,8 +21,8 @@ Download the file for the host, check it against `SHA256SUMS` and install it:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm
-sudo apt install ./nvecd_0.8.0-1.noble_amd64.deb
+sudo dnf install ./nvecd-0.8.1-1.el9.x86_64.rpm
+sudo apt install ./nvecd_0.8.1-1.noble_amd64.deb
 ```
 
 The first install command is for the RPM and the second for the DEB. A package installs these files:
@@ -85,7 +85,7 @@ docker run -d --name nvecd \
   -p 11017:11017 -p 8080:8080 \
   -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" \
   -v nvecd-data:/var/lib/nvecd \
-  ghcr.io/libraz/nvecd:0.8.0
+  ghcr.io/libraz/nvecd:0.8.1
 ```
 
 The image exposes `11017` and `8080`. The replication port is not exposed by default.
@@ -94,7 +94,7 @@ The image exposes `11017` and `8080`. The replication port is not exposed by def
 - **Data volume.** A named volume mounted at `/var/lib/nvecd` inherits the owner the image sets. A bind mount must be owned by uid 1000 and not writable by group or others, or the server exits at startup.
 - **Health check.** The image probes the HTTP API on port `8080` from loopback. If a replaced configuration disables HTTP, changes the port or leaves loopback in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, the container reports unhealthy; pass `--health-cmd` with a probe that fits, or `--no-healthcheck`.
 - **CLI.** Run `docker exec -it nvecd nvecd-cli`.
-- **Arguments.** Arguments after the image name go to the server, so `docker run ghcr.io/libraz/nvecd:0.8.0 --version` prints the server's version.
+- **Arguments.** Arguments after the image name go to the server, so `docker run ghcr.io/libraz/nvecd:0.8.1 --version` prints the server's version.
 
 ## Compiler and CMake requirements
 

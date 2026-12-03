@@ -617,7 +617,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
   },
   "server": {
     "uptime_seconds": 0,
-    "version": "0.8.0"
+    "version": "0.8.1"
   },
   "stats": {
     "active_connections": 1,

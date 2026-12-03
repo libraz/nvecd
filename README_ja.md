@@ -32,7 +32,7 @@
 各[リリース](https://github.com/libraz/nvecd/releases)には、`x86_64` と `aarch64` 向けの RPM パッケージ（Enterprise Linux 9 と 10）と DEB パッケージ（Ubuntu 22.04 と 24.04）を添付しています。
 
 ```bash
-sudo dnf install ./nvecd-0.8.0-1.el9.x86_64.rpm     # DEB の場合: sudo apt install ./nvecd_0.8.0-1.noble_amd64.deb
+sudo dnf install ./nvecd-0.8.1-1.el9.x86_64.rpm     # DEB の場合: sudo apt install ./nvecd_0.8.1-1.noble_amd64.deb
 sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
 sudo systemctl enable --now nvecd
 ```
@@ -40,7 +40,7 @@ sudo systemctl enable --now nvecd
 コンテナイメージは `linux/amd64` と `linux/arm64` 向けの `ghcr.io/libraz/nvecd` です。`0.0.0.0` で待ち受けますが、`network.allow_cidrs` を設定した構成をマウントするまで、受け付けるのはループバックのクライアントだけです。
 
 ```bash
-docker run -d -p 11017:11017 -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" -v nvecd-data:/var/lib/nvecd ghcr.io/libraz/nvecd:0.8.0
+docker run -d -p 11017:11017 -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" -v nvecd-data:/var/lib/nvecd ghcr.io/libraz/nvecd:0.8.1
 ```
 
 ソースからビルドするには、C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。

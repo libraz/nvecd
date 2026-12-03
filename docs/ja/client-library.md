@@ -22,7 +22,7 @@
 
 ヘッダ同士は `<prefix>/include/nvecd` からの相対で互いを取り込むため、追加すべきインクルードディレクトリは `<prefix>/include` だけで、プログラムは `<nvecd/nvecdclient.h>` または `<nvecd/nvecdclient_c.h>` をインクルードします。
 
-ライブラリはシンボルの可視性を hidden にしてビルドされており、エクスポートされるのは宣言された API、つまり C の関数、`nvecd::client::NvecdClient`、ヘッダのインライン型だけです。マクロ `NVECDCLIENT_VERSION_NUMBER`（`0xMMmmpp` 形式で、`0x000800` は 0.8.0 です）と `NVECDCLIENT_VERSION_STRING` は `nvecd/client/export.h` で定義されます。`nvecdclient_version()` はロードされたライブラリ自身のバージョン文字列を返すため、コンパイル時のヘッダの値と比べられます。
+ライブラリはシンボルの可視性を hidden にしてビルドされており、エクスポートされるのは宣言された API、つまり C の関数、`nvecd::client::NvecdClient`、ヘッダのインライン型だけです。マクロ `NVECDCLIENT_VERSION_NUMBER`（`0xMMmmpp` 形式で、`0x000801` は 0.8.1 です）と `NVECDCLIENT_VERSION_STRING` は `nvecd/client/export.h` で定義されます。`nvecdclient_version()` はロードされたライブラリ自身のバージョン文字列を返すため、コンパイル時のヘッダの値と比べられます。
 
 ## ライブラリに対してビルドする
 

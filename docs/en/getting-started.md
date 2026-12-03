@@ -215,7 +215,7 @@ A threshold means different things in different modes: it is a cosine similarity
 INFO
 
 # Server
-version: 0.8.0
+version: 0.8.1
 uptime_seconds: 0
 
 # Stats
