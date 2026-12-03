@@ -498,9 +498,9 @@ class NvecdClient {
 
       if (!connected) {
         if (saved_errno == 0) {
-          // No candidate survived socket creation; the message is already printed.
-          attempts++;
-          continue;
+          // No candidate survived socket creation; the message is already printed,
+          // and a retry only helps while the server is not ready.
+          return false;
         }
         std::cerr << "Connection failed: " << strerror(saved_errno) << '\n';
 
