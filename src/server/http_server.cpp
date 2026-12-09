@@ -13,6 +13,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -20,6 +21,7 @@
 #include <unordered_map>
 
 #include "config/config.h"
+#include "server/connection_refusal_log.h"
 #include "server/handlers/info_fields.h"
 #include "server/handlers/info_handler.h"
 #include "server/http_body_parser.h"
@@ -44,8 +46,14 @@ constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
 
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
-  AdmissionControlledHttpServer(size_t max_connections, size_t max_connections_per_ip, ServerStats& stats)
-      : max_connections_(max_connections), max_connections_per_ip_(max_connections_per_ip), stats_(stats) {
+  /// @p admits_address decides the allow-list at accept; @p allow_list_empty tags its refusal log.
+  AdmissionControlledHttpServer(std::shared_ptr<ConnectionBudget> budget,
+                                std::function<bool(const std::string&)> admits_address, bool allow_list_empty,
+                                ServerStats& stats)
+      : budget_(std::move(budget)),
+        admits_address_(std::move(admits_address)),
+        allow_list_empty_(allow_list_empty),
+        stats_(stats) {
     set_accept_handler([this](socket_t socket) { return Admit(socket); });
   }
 
@@ -79,19 +87,23 @@ class AdmissionControlledHttpServer final : public httplib::Server {
     httplib::detail::SocketStream strm;
   };
 
-  /// Take a connection slot for @p peer; the refusal when a limit is reached.
+  /// Take a connection slot for @p peer in the order TCP uses: budget, allow-list, per-address limit.
   std::optional<utils::Error> Acquire(const std::string& peer) {
-    std::lock_guard<std::mutex> lock(admission_mutex_);
-    if (max_connections_ != 0 && active_connections_ >= max_connections_) {
+    if (!budget_->TryAcquire()) {
+      refusal_log::ConnectionLimitReached(budget_->Used(), budget_->Max());
       return refusal::TooManyConnections();
     }
-    const auto current = active_by_ip_.find(peer);
-    const size_t peer_count = current == active_by_ip_.end() ? 0 : current->second;
-    if (max_connections_per_ip_ != 0 && peer_count >= max_connections_per_ip_) {
+    if (!admits_address_(peer)) {
+      budget_->Release();
+      auto denied = refusal::AccessDenied();
+      refusal_log::ConnectionRejectedAcl(peer, denied, allow_list_empty_);
+      return denied;
+    }
+    if (!budget_->TryAcquireAddress(peer)) {
+      budget_->Release();
+      refusal_log::PerIpLimitReached(peer, budget_->AddressCount(peer), budget_->MaxPerAddress());
       return refusal::TooManyConnectionsFromAddress();
     }
-    ++active_connections_;
-    ++active_by_ip_[peer];
     stats_.http_active_connections.fetch_add(1, std::memory_order_relaxed);
     return std::nullopt;
   }
@@ -112,15 +124,9 @@ class AdmissionControlledHttpServer final : public httplib::Server {
   }
 
   void Release(const std::string& peer) {
-    std::lock_guard<std::mutex> lock(admission_mutex_);
-    if (active_connections_ > 0) {
-      --active_connections_;
-      stats_.http_active_connections.fetch_sub(1, std::memory_order_relaxed);
-    }
-    auto current = active_by_ip_.find(peer);
-    if (current != active_by_ip_.end() && --current->second == 0) {
-      active_by_ip_.erase(current);
-    }
+    budget_->ReleaseAddress(peer);
+    budget_->Release();
+    stats_.http_active_connections.fetch_sub(1, std::memory_order_relaxed);
   }
 
   // Runs on the event-loop thread, before the request is read. The peer is
@@ -146,12 +152,10 @@ class AdmissionControlledHttpServer final : public httplib::Server {
     return std::make_shared<AdmittedConnection>(socket, *this, std::move(admitted_peer_));
   }
 
-  const size_t max_connections_;
-  const size_t max_connections_per_ip_;
+  const std::shared_ptr<ConnectionBudget> budget_;
+  const std::function<bool(const std::string&)> admits_address_;
+  const bool allow_list_empty_;
   ServerStats& stats_;
-  std::mutex admission_mutex_;
-  size_t active_connections_ = 0;
-  std::unordered_map<std::string, size_t> active_by_ip_;
   /// Peer of the socket Admit() last accepted; event-loop thread only.
   std::string admitted_peer_;
 };
@@ -230,7 +234,8 @@ bool AdmitSearch(const HandlerContext* handler_context, SnapshotCoordinator::Acc
 
 }  // namespace
 
-HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context, RateLimiter* rate_limiter)
+HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context, RateLimiter* rate_limiter,
+                       std::shared_ptr<ConnectionBudget> connection_budget)
     : config_(std::move(config)), handler_context_(handler_context), rate_limiter_(rate_limiter) {
   bound_port_.store(config_.port, std::memory_order_release);
   parsed_allow_cidrs_ = utils::ParseCidrList(config_.allow_cidrs);
@@ -245,8 +250,17 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
     rate_limiter_ = owned_rate_limiter_.get();
   }
 
-  server_ = std::make_unique<AdmissionControlledHttpServer>(config_.max_connections, config_.max_connections_per_ip,
-                                                            EffectiveStats());
+  // Standalone HTTP users have no budget shared with other listeners; build one from the same config.
+  if (connection_budget == nullptr) {
+    connection_budget = std::make_shared<ConnectionBudget>(config_.max_connections, config_.max_connections_per_ip);
+  }
+  // An address in neither list is refused at accept; a monitoring-only address is admitted and judged per route.
+  auto admits_address = [allow = parsed_allow_cidrs_,
+                         monitoring = parsed_monitoring_allow_cidrs_](const std::string& peer) {
+    return utils::IsIPAllowed(peer, allow) || utils::IsIPAllowed(peer, monitoring);
+  };
+  server_ = std::make_unique<AdmissionControlledHttpServer>(std::move(connection_budget), std::move(admits_address),
+                                                            parsed_allow_cidrs_.empty(), EffectiveStats());
   const size_t worker_threads = std::max<size_t>(1, config_.worker_threads);
   const size_t max_worker_threads = std::max(worker_threads, config_.max_worker_threads);
   std::atomic<uint64_t>* const busy_workers = &EffectiveStats().http_busy_workers;

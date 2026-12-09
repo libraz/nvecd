@@ -16,9 +16,9 @@ network:
     - "127.0.0.1/32"
 ```
 
-リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_bytes` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enabled` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
+リスナーは接続を受け付けるときに送信元アドレスを検査します。`network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないアドレスには、リクエストを読む前に `403` を返して切断します。`network.monitoring_allow_cidrs` にだけ入っているアドレスはルートごとに検査し、許可された 6 つのルート以外では `403` を返します。`allow_cidrs` が空の場合は、`monitoring_allow_cidrs` に入っていないすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各接続と各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_bytes` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enabled` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
 
-接続は、受け付けた時点から閉じるまで、リクエストの合間に待機している間も含めて、2 つの接続数の上限の枠を使います。`/health/*` と `/metrics` も同じ枠を使うので、接続を開いたままにする呼び手がいると、これらも `503` を返すことがあります。1 本の接続で送れるリクエストの数に上限はありません。待機中の keep-alive 接続はワーカースレッドを使わず、`performance.connection_timeout_sec` が過ぎると閉じられます。読み取りを送り続ける接続をサーバーが閉じることはないので、L4 のロードバランサーの背後や役割の交代のあとで読み取りを別のノードに移す必要がある呼び手は、自分で接続を張り直します。
+接続は、受け付けた時点から閉じるまで、リクエストの合間に待機している間も含めて、2 つの接続数の上限の枠を使います。HTTP の接続は TCP と Unix ソケットの接続と同じ枠を使い、同じアドレスの TCP と HTTP の接続はアドレスごとの数を共有します。`/health/*` と `/metrics` もこの枠を使うので、どちらかのポートで接続を開いたままにする呼び手がいると、これらも `503` を返すことがあります。`performance.max_connections` は監視の接続の分も見込んで決めます。1 本の接続で送れるリクエストの数に上限はありません。待機中の keep-alive 接続はワーカースレッドを使わず、`performance.connection_timeout_sec` が過ぎると閉じられます。読み取りを送り続ける接続をサーバーが閉じることはないので、L4 のロードバランサーの背後や役割の交代のあとで読み取りを別のノードに移す必要がある呼び手は、自分で接続を張り直します。
 
 リクエストボディはすべて JSON で、ボディを持つ `POST` は `Content-Type: application/json` を宣言する必要があります（[Content-Type](#content-type)を参照）。`/metrics` を除くすべての JSON 応答は `application/json` として返します。
 
@@ -66,7 +66,7 @@ network:
 
 レプリケーションのルートのリクエストボディと応答オブジェクトは、[replication.md の HTTP の節](./replication.md#http)で説明します。
 
-各ルートは自分がどの TCP コマンドの HTTP 形であるかを宣言し、その 1 つの宣言が権限とリクエストの計上先カウンタの両方を決めます。そのため 2 つの面がどちらの点でも食い違うことはありません。コマンドのルートへのリクエストがルーティング前に `403` や `429` で拒否された場合も、そのルートのグループで失敗したコマンド 1 件として計上されます。表にないパスと、ヘルスチェックおよびメトリクスのエンドポイントはコマンドではないので計上されません。
+各ルートは自分がどの TCP コマンドの HTTP 形であるかを宣言し、その 1 つの宣言が権限とリクエストの計上先カウンタの両方を決めます。そのため 2 つの面がどちらの点でも食い違うことはありません。コマンドのルートへのリクエストがルーティング前に `403` や `429` で拒否された場合も、そのルートのグループで失敗したコマンド 1 件として計上されます。接続数の上限によって、またはアドレスが `network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないために、受け付けの時点で拒否された接続はリクエストを送っていないので、TCP と同じく計上されません。表にないパスと、ヘルスチェックおよびメトリクスのエンドポイントはコマンドではないので計上されません。
 
 ## 認証
 
@@ -121,7 +121,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 `api.http.cors_enabled` が true のときは、どちらの値にも `, OPTIONS` が追加されます。表にないパスは、メソッドにかかわらず `{"error":"Not Found","code":"NOTFOUND"}` で `404` です。
 
-`network.allow_cidrs` の検査が最初に走るため、拒否されたアドレスはメソッドが誤っていても `403` になります。`405` は認証の検査なしで返され、コマンドとしては計上されません。
+アドレスの検査が最初に走ります。どちらの許可リストにも入っていないアドレスは接続の時点で `403` になり、`network.monitoring_allow_cidrs` にだけ入っているアドレスは、許可されていないルートではメソッドが誤っていても `403` になります。`405` は認証の検査なしで返され、コマンドとしては計上されません。
 
 ### Content-Type
 
@@ -153,7 +153,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `204` | CORS プリフライト（`OPTIONS`） |
 | `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、未知・重複・欠落したクエリパラメータ、クエリ文字列の不正、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値 |
 | `401` | 対象ルートで資格情報がない（`NOAUTH`）、または誤っている（`WRONGPASS`）。`WWW-Authenticate: Bearer realm="nvecd"` が付く |
-| `403` | 送信元アドレスが `network.allow_cidrs` の外側（`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では `network.monitoring_allow_cidrs` の外側でもある場合）、またはハンドラからの権限エラー |
+| `403` | 送信元アドレスが `network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにも入っていない場合（接続の時点で返す）、`network.monitoring_allow_cidrs` にだけ入っているアドレスから `GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` 以外のルートへのリクエスト、またはハンドラからの権限エラー |
 | `404` | 未知のルート、スナップショットや設定ファイルが見つからない。未知のアイテムやコンテキストの検索は `200` と空の結果を返します |
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`。follow、promote、handover のみ） |
 | `410` | `ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
@@ -220,29 +220,32 @@ JSON として不正なボディは `Invalid JSON body`、JSON としては正�
 
 ### サーバーの状態ごとの拒否
 
-各状態は 1 つの `code` と 1 つの `error` テキストで拒否されます。TCP の行（[サーバーの状態ごとの拒否](./protocol.md#サーバーの状態ごとの拒否)）と同じです。ステータスと `Retry-After` ヘッダは `code` から決まります。
+各状態は 1 つの `code` と 1 つの `error` テキストで拒否されます。TCP の行（[サーバーの状態ごとの拒否](./protocol.md#サーバーの状態ごとの拒否)）と同じです。ステータスと `Retry-After` ヘッダは `code` から決まります。拒否はどれもエラーのステータスで、サーバーはその後に接続を閉じるため、どれにも `Connection: close` が付きます。
 
 | 状態 | ステータス | `code` | `error` | ヘッダ |
 |---|---|---|---|---|
-| 役割の変更中 | `503` | `READONLY` | `Role change in progress` | `Retry-After: 1` |
+| 役割の変更中 | `503` | `READONLY` | `Role change in progress` | `Retry-After: 1`、`Connection: close` |
 | レプリカ | `503` | `READONLY` | `Replica; writes go to the primary` | `Retry-After: 1`、`Connection: close` |
-| lock モードのスナップショット | `503` | `READONLY` | `Snapshot in progress` | `Retry-After: 1` |
-| 永続化の失敗 | `503` | `PERSISTENCE` | `Writes are refused until restart` | なし |
-| メモリ上限 | `507` | `NOMEMORY` | `Memory limit reached; delete data or raise memory.limit_mb` | なし |
-| スナップショットの読み込みの反映中 | `503` | `LOADING` | `Snapshot load in progress` | `Retry-After: 1` |
-| シャットダウン | `503` | `SHUTDOWN` | `Server is shutting down` | なし |
-| レプリカでの `/dump/load` | `409` | `CONFLICT` | `DUMP LOAD is not allowed on a replica` | なし |
-| `Authorization` ヘッダなし | `401` | `NOAUTH` | `Authentication required` | `WWW-Authenticate: Bearer realm="nvecd"` |
-| 資格情報の誤り | `401` | `WRONGPASS` | `Invalid password` | `WWW-Authenticate: Bearer realm="nvecd"` |
-| `network.allow_cidrs` の外のアドレス | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | なし |
+| lock モードのスナップショット | `503` | `READONLY` | `Snapshot in progress` | `Retry-After: 1`、`Connection: close` |
+| 永続化の失敗 | `503` | `PERSISTENCE` | `Writes are refused until restart` | `Connection: close` |
+| メモリ上限 | `507` | `NOMEMORY` | `Memory limit reached; delete data or raise memory.limit_mb` | `Connection: close` |
+| スナップショットの読み込みの反映中 | `503` | `LOADING` | `Snapshot load in progress` | `Retry-After: 1`、`Connection: close` |
+| シャットダウン | `503` | `SHUTDOWN` | `Server is shutting down` | `Connection: close` |
+| レプリカでの `/dump/load` | `409` | `CONFLICT` | `DUMP LOAD is not allowed on a replica` | `Connection: close` |
+| `Authorization` ヘッダなし | `401` | `NOAUTH` | `Authentication required` | `WWW-Authenticate: Bearer realm="nvecd"`、`Connection: close` |
+| 資格情報の誤り | `401` | `WRONGPASS` | `Invalid password` | `WWW-Authenticate: Bearer realm="nvecd"`、`Connection: close` |
+| どちらの許可リストにもないアドレス（接続時） | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | `Connection: close` |
+| `network.monitoring_allow_cidrs` にだけあるアドレス（ルートごと） | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | `Connection: close` |
 | 接続数の上限 | `503` | `SERVER_BUSY` | `Too many connections (performance.max_connections)` | `Retry-After: 1`、`Connection: close` |
 | アドレスごとの接続数の上限 | `503` | `SERVER_BUSY` | `Too many connections from this address (performance.max_connections_per_ip)` | `Retry-After: 1`、`Connection: close` |
-| レート制限 | `429` | `RATELIMIT` | `Rate limit exceeded` | `Retry-After: 1` |
-| スナップショット操作の実行中 | `409` | `SNAPSHOT_BUSY` | `Another snapshot is already in progress` | なし |
+| レート制限 | `429` | `RATELIMIT` | `Rate limit exceeded` | `Retry-After: 1`、`Connection: close` |
+| スナップショット操作の実行中 | `409` | `SNAPSHOT_BUSY` | `Another snapshot is already in progress` | `Connection: close` |
+
+2 つの `403` の行は、応答を送る時点が違います。`network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないアドレスには、接続の時点でリクエストを読む前に返し、コマンドとしては計上しません。`network.monitoring_allow_cidrs` にだけ入っているアドレスには、許可された 6 つのルート以外へのリクエストの後に返し、そのルートで失敗したコマンドとして計上します。
 
 `Retry-After: 1` が付くのはクラス `READONLY`、`LOADING`、`SERVER_BUSY`、`RATELIMIT` だけで、それ以外には付きません。`Retry-After` のない `503`（`PERSISTENCE`、`SHUTDOWN`）は再試行してはいけません。`PERSISTENCE` は再起動が必要で、`SHUTDOWN` はこのノードが止まることを表すため、別のノードへ送ります。`503` は両方の種類を含むため、クライアントはステータスではなく `code` フィールドで判断します。
 
-接続数の上限で拒否された接続には、リクエストを読む前に、固定の応答を送信の完了を待たずに 1 度だけ書いてから閉じます。
+接続数の上限によって、またはアドレスが `network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないために拒否された接続には、受け付けの時点でリクエストを読む前に、固定の応答を送信の完了を待たずに 1 度だけ書いてから閉じます。`403` には `Retry-After` は付きません。
 
 ```text
 HTTP/1.1 503 Service Unavailable
@@ -820,7 +823,7 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 
 5 つあり、いずれも資格情報による認証の対象外で、コマンドとしても計上されません。5 つのプローブと `/metrics` の 6 つのルートが、`network.monitoring_allow_cidrs` の許可の対象です。これらには、[メトリクス](#メトリクス)に記載したアドレスの検査が先に適用されます。
 
-`GET /health` — 素朴な生存確認で、リスナーが受け付けるアドレスには `200` を返します。`network.allow_cidrs` の外側かつ `network.monitoring_allow_cidrs` の外側の送信元には、ハンドラが動く前に `403` を返します。ほかの 4 つのプローブと `/metrics` も同じです。
+`GET /health` — 素朴な生存確認で、リスナーが受け付けるアドレスには `200` を返します。`network.allow_cidrs` の外側かつ `network.monitoring_allow_cidrs` の外側の送信元には、接続の時点でリクエストを読む前に `403` を返すので、どのプローブにも `/metrics` にも届きません。
 
 ```json
 {"status":"ok","timestamp":1788427653}
@@ -880,7 +883,7 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 
 `GET /metrics` は Prometheus のテキスト表現形式を、コンテンツタイプ `text/plain; version=0.0.4; charset=utf-8` で返します。
 
-リクエストは、送信元アドレスが `network.allow_cidrs` に入っていれば受け付けられます。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では、`network.monitoring_allow_cidrs` に入っているアドレスも受け付けられます。これにより、監視のホストは、検索や読み取りを許されないまま取得できます。リストは既定で空で、その場合は `allow_cidrs` だけが効きます。`POST /metrics`、末尾にスラッシュを付けたパス、`OPTIONS` はこの 6 つのルートに含まれないので、`monitoring_allow_cidrs` にだけ入っている送信元には `403` を返します。検索・書き込み・内省の各ルートでも同じです。このリストは TCP ポートと Unix ソケットには適用されません。広い範囲を入れると、その範囲のすべてのアドレスにプローブとメトリクスの値が見えます。
+リクエストは、送信元アドレスが `network.allow_cidrs` に入っていれば受け付けられます。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` では、`network.monitoring_allow_cidrs` に入っているアドレスも受け付けられます。これにより、監視のホストは、検索や読み取りを許されないまま取得できます。リストは既定で空で、その場合は `allow_cidrs` だけが効きます。どちらのリストにも入っていないアドレスには、接続の時点でリクエストを読む前に `403` を返します。`POST /metrics`、末尾にスラッシュを付けたパス、`OPTIONS` はこの 6 つのルートに含まれないので、`monitoring_allow_cidrs` にだけ入っている送信元には `403` を返します。検索・書き込み・内省の各ルートでも同じです。このリストは TCP ポートと Unix ソケットには適用されません。広い範囲を入れると、その範囲のすべてのアドレスにプローブとメトリクスの値が見えます。
 
 ```yaml
 network:
@@ -1126,9 +1129,9 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_commands_failed_total` | counter | — | 成功しなかったコマンドの数。`command` ラベルは同じです |
 | `nvecd_start_time_seconds` | gauge | `uptime_seconds` | サーバーが起動した Unix 時刻（秒） |
 | `nvecd_connections_received_total` | counter | `total_connections_received` | 起動以降に受け付けた TCP と Unix ソケットの接続の数 |
-| `nvecd_active_connections` | gauge | `active_connections` | 現在開いている TCP と Unix ソケットの接続の数。`performance.max_connections` と比べます |
+| `nvecd_active_connections` | gauge | `active_connections` | 現在開いている TCP と Unix ソケットの接続の数。`http_active_connections` と合わせて `performance.max_connections` の枠を使います |
 | `nvecd_http_connections_received_total` | counter | `http_connections_received` | 起動以降に受け付けた HTTP 接続の数 |
-| `nvecd_http_active_connections` | gauge | `http_active_connections` | 現在開いている HTTP 接続の数。待機中の keep-alive 接続も含みます。`performance.max_connections` は TCP とは別にこの数に適用されます |
+| `nvecd_http_active_connections` | gauge | `http_active_connections` | 現在開いている HTTP 接続の数。待機中の keep-alive 接続も含みます。TCP と Unix ソケットの接続と同じ `performance.max_connections` の枠を使います |
 | `nvecd_busy_workers` | gauge | `busy_workers` | TCP と Unix ソケットの接続を処理中のワーカースレッドの数 |
 | `nvecd_queued_connections` | gauge | `queued_connections` | リクエストがワーカースレッドを待っている TCP と Unix ソケットの接続の数 |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP のリクエストを処理中のワーカースレッドの数。`/metrics` を読んでいるリクエスト自身も含みます。HTTP のリクエストは待ち行列で待たないので、HTTP の飽和はこの数で見ます |

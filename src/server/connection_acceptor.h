@@ -94,8 +94,9 @@ class ConnectionAcceptor {
   /**
    * @brief Admit connections against a budget shared with other acceptors
    *
-   * Without it the acceptor enforces max_connections on its own connections only.
-   * Install before Start(). The slot is returned by RemoveConnection().
+   * Without it the acceptor enforces max_connections and max_connections_per_ip on its own
+   * connections only. Install before Start(). The slot and the address count are returned by
+   * RemoveConnection().
    */
   void SetConnectionBudget(std::shared_ptr<ConnectionBudget> budget) { budget_ = std::move(budget); }
 
@@ -151,7 +152,6 @@ class ConnectionAcceptor {
   std::unique_ptr<std::thread> accept_thread_;
 
   std::set<int> active_fds_;
-  std::unordered_map<std::string, int> per_ip_connections_;  ///< Active connections per IP
   std::mutex fds_mutex_;
   std::unordered_map<int, std::string> fd_to_ip_;  ///< Map fd to client IP for cleanup
 

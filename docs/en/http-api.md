@@ -16,9 +16,9 @@ network:
     - "127.0.0.1/32"
 ```
 
-The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address; the server logs the warning `network_acl_empty` once at startup and tags each refused request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_bytes`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enabled` is set, requests are token-bucketed per client address.
+The listener checks the source address when it accepts a connection: an address in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs` is answered `403` before any request is read, and disconnected. An address only in `network.monitoring_allow_cidrs` is checked per route and answered `403` on every route outside the six it admits. An empty `allow_cidrs` denies every address outside `monitoring_allow_cidrs`; the server logs the warning `network_acl_empty` once at startup and tags each refused connection or request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_bytes`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enabled` is set, requests are token-bucketed per client address.
 
-A connection counts against both connection limits from the moment it is accepted until it closes, including while it waits idle between requests, and `/health/*` and `/metrics` draw on the same budget, so a caller that leaves connections open can make them answer `503`. A connection carries any number of requests. An idle keep-alive connection holds no worker thread and is closed after `performance.connection_timeout_sec`. The server does not close a connection that keeps sending reads, so a caller that has to move its reads to another node, behind a layer-4 load balancer or after a role change, opens a new connection itself.
+A connection counts against both connection limits from the moment it is accepted until it closes, including while it waits idle between requests. HTTP connections draw on the same budget as TCP and Unix-socket connections, and an address's TCP and HTTP connections share its per-address count. `/health/*` and `/metrics` draw on that budget too, so a caller that leaves connections open on either port can make them answer `503`; size `performance.max_connections` with the monitoring connections included. A connection carries any number of requests. An idle keep-alive connection holds no worker thread and is closed after `performance.connection_timeout_sec`. The server does not close a connection that keeps sending reads, so a caller that has to move its reads to another node, behind a layer-4 load balancer or after a role change, opens a new connection itself.
 
 All request bodies are JSON, and a `POST` that carries a body must declare `Content-Type: application/json` (see [Content type](#content-type)). Every JSON response is served as `application/json` except `/metrics`.
 
@@ -66,7 +66,7 @@ A path that is not in this table is answered `404`. A path in the table reached 
 
 The replication routes, their request bodies and their reply objects are described in the [HTTP section of replication.md](./replication.md#http).
 
-Each route declares the TCP command it is the HTTP form of, and that single declaration decides both its privilege and which per-command counter the request lands in, so the two surfaces cannot drift apart on either. A request to a command route that is refused with `403` or `429` before routing still counts as one failed command of that route's group. A path outside the table, and the health and metrics endpoints, are not commands and are not counted.
+Each route declares the TCP command it is the HTTP form of, and that single declaration decides both its privilege and which per-command counter the request lands in, so the two surfaces cannot drift apart on either. A request to a command route that is refused with `403` or `429` before routing still counts as one failed command of that route's group. A connection refused when it is accepted, by a connection limit or because its address is in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, has sent no request and is not counted, as on TCP. A path outside the table, and the health and metrics endpoints, are not commands and are not counted.
 
 ## Authentication
 
@@ -119,7 +119,7 @@ Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`.
 
 When `api.http.cors_enabled` is true, `, OPTIONS` is appended to both values. A path outside the table is `404` with `{"error":"Not Found","code":"NOTFOUND"}` whatever the method.
 
-The `network.allow_cidrs` check runs first, so a denied address gets `403` even for a wrong method. A `405` is answered without an authentication check and is not counted as a command.
+The address check runs first: an address in neither allow-list gets `403` when it connects, and an address only in `network.monitoring_allow_cidrs` gets `403` for a wrong method on a route it is not admitted to. A `405` is answered without an authentication check and is not counted as a command.
 
 ### Content type
 
@@ -151,7 +151,7 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 | `204` | CORS preflight (`OPTIONS`) |
 | `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, an unknown, repeated or missing query parameter, a malformed query string, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects |
 | `401` | credentials missing (`NOAUTH`) or wrong (`WRONGPASS`) on a gated route, with `WWW-Authenticate: Bearer realm="nvecd"` |
-| `403` | source address outside `network.allow_cidrs` (for `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, outside `network.monitoring_allow_cidrs` too), or a permission-denied error from a handler |
+| `403` | source address outside `network.allow_cidrs` and `network.monitoring_allow_cidrs` (answered on connect), source address only in `network.monitoring_allow_cidrs` on a route other than `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, or a permission-denied error from a handler |
 | `404` | unknown route; a snapshot or configuration file not found. A search for an unknown item or context answers `200` with no results |
 | `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`, for follow, promote and handover only) |
 | `410` | a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
@@ -218,29 +218,32 @@ A request to an unknown route is `NOTFOUND`, a malformed request or a method the
 
 ### Refusals by server state
 
-Each state is refused with one `code` and one `error` text, the same as the TCP line in [Refusals by server state](./protocol.md#refusals-by-server-state). The status and the `Retry-After` header follow from the `code`.
+Each state is refused with one `code` and one `error` text, the same as the TCP line in [Refusals by server state](./protocol.md#refusals-by-server-state). The status and the `Retry-After` header follow from the `code`. Every refusal is an error status, and the server closes the connection after it, so each one carries `Connection: close`.
 
 | State | Status | `code` | `error` | Headers |
 |---|---|---|---|---|
-| Role change in progress | `503` | `READONLY` | `Role change in progress` | `Retry-After: 1` |
+| Role change in progress | `503` | `READONLY` | `Role change in progress` | `Retry-After: 1`, `Connection: close` |
 | Replica | `503` | `READONLY` | `Replica; writes go to the primary` | `Retry-After: 1`, `Connection: close` |
-| Lock-mode snapshot | `503` | `READONLY` | `Snapshot in progress` | `Retry-After: 1` |
-| Persistence failure | `503` | `PERSISTENCE` | `Writes are refused until restart` | none |
-| Memory limit | `507` | `NOMEMORY` | `Memory limit reached; delete data or raise memory.limit_mb` | none |
-| Snapshot load publishing | `503` | `LOADING` | `Snapshot load in progress` | `Retry-After: 1` |
-| Shutdown | `503` | `SHUTDOWN` | `Server is shutting down` | none |
-| `/dump/load` on a replica | `409` | `CONFLICT` | `DUMP LOAD is not allowed on a replica` | none |
-| No `Authorization` header | `401` | `NOAUTH` | `Authentication required` | `WWW-Authenticate: Bearer realm="nvecd"` |
-| Wrong credential | `401` | `WRONGPASS` | `Invalid password` | `WWW-Authenticate: Bearer realm="nvecd"` |
-| Address outside `network.allow_cidrs` | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | none |
+| Lock-mode snapshot | `503` | `READONLY` | `Snapshot in progress` | `Retry-After: 1`, `Connection: close` |
+| Persistence failure | `503` | `PERSISTENCE` | `Writes are refused until restart` | `Connection: close` |
+| Memory limit | `507` | `NOMEMORY` | `Memory limit reached; delete data or raise memory.limit_mb` | `Connection: close` |
+| Snapshot load publishing | `503` | `LOADING` | `Snapshot load in progress` | `Retry-After: 1`, `Connection: close` |
+| Shutdown | `503` | `SHUTDOWN` | `Server is shutting down` | `Connection: close` |
+| `/dump/load` on a replica | `409` | `CONFLICT` | `DUMP LOAD is not allowed on a replica` | `Connection: close` |
+| No `Authorization` header | `401` | `NOAUTH` | `Authentication required` | `WWW-Authenticate: Bearer realm="nvecd"`, `Connection: close` |
+| Wrong credential | `401` | `WRONGPASS` | `Invalid password` | `WWW-Authenticate: Bearer realm="nvecd"`, `Connection: close` |
+| Address in neither allow-list, on connect | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | `Connection: close` |
+| Address only in `network.monitoring_allow_cidrs`, per route | `403` | `NOPERM` | `Access denied by network.allow_cidrs` | `Connection: close` |
 | Connection limit | `503` | `SERVER_BUSY` | `Too many connections (performance.max_connections)` | `Retry-After: 1`, `Connection: close` |
 | Per-address connection limit | `503` | `SERVER_BUSY` | `Too many connections from this address (performance.max_connections_per_ip)` | `Retry-After: 1`, `Connection: close` |
-| Rate limit | `429` | `RATELIMIT` | `Rate limit exceeded` | `Retry-After: 1` |
-| Snapshot operation already running | `409` | `SNAPSHOT_BUSY` | `Another snapshot is already in progress` | none |
+| Rate limit | `429` | `RATELIMIT` | `Rate limit exceeded` | `Retry-After: 1`, `Connection: close` |
+| Snapshot operation already running | `409` | `SNAPSHOT_BUSY` | `Another snapshot is already in progress` | `Connection: close` |
+
+The two `403` rows differ in when the answer is sent. An address in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs` is answered when it connects, before any request is read, and is not counted as a command. An address only in `network.monitoring_allow_cidrs` is answered after its request, on every route other than the six it admits, and the request counts as a failed command of that route.
 
 `Retry-After: 1` is set on the classes `READONLY`, `LOADING`, `SERVER_BUSY` and `RATELIMIT`, and on nothing else. A `503` without `Retry-After` (`PERSISTENCE`, `SHUTDOWN`) is not to be retried: `PERSISTENCE` needs a restart, and `SHUTDOWN` means this node is going away, so send the request to another node. A client decides on the `code` field, not on the status, because `503` covers both kinds.
 
-A connection refused by a connection limit is answered before the request is read, with one fixed response written once without waiting, and then closed:
+A connection refused by a connection limit, or because its address is in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, is answered when it is accepted, before the request is read, with one fixed response written once without waiting, and then closed. The `403` carries no `Retry-After`:
 
 ```text
 HTTP/1.1 503 Service Unavailable
@@ -818,7 +821,7 @@ The size of the last completed snapshot is also `snapshot_last_size_bytes` in `G
 
 Five probes, none gated by credentials and none counted as commands. The probes and `/metrics` are the six routes that `network.monitoring_allow_cidrs` admits; the address check described under [Metrics](#metrics) applies to them first.
 
-`GET /health` — a plain liveness answer, `200` for every address the listener admits. A source address outside `network.allow_cidrs` and outside `network.monitoring_allow_cidrs` is answered `403` before any handler runs, on this route and on the other four probes and `/metrics`:
+`GET /health` — a plain liveness answer, `200` for every address the listener admits. A source address outside `network.allow_cidrs` and outside `network.monitoring_allow_cidrs` is answered `403` when it connects, before any request is read, so it reaches none of the probes or `/metrics`:
 
 ```json
 {"status":"ok","timestamp":1788427653}
@@ -878,7 +881,7 @@ A node at its memory limit or in a lock-mode save stays `200`, because it is sti
 
 `GET /metrics` serves the Prometheus text exposition format with content type `text/plain; version=0.0.4; charset=utf-8`.
 
-A request is admitted when its source address is in `network.allow_cidrs`. For `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics` an address in `network.monitoring_allow_cidrs` is admitted as well, so a monitoring host can scrape without being allowed to search or read. The list is empty by default, which leaves only `allow_cidrs`. `POST /metrics`, a path with a trailing slash and `OPTIONS` are not among the six routes, so a source that is only in `monitoring_allow_cidrs` gets `403` there, as it does on every search, write and introspection route. The list does not apply to the TCP port or the Unix socket. A broad range in it exposes the probe and metric values to every address in the range.
+A request is admitted when its source address is in `network.allow_cidrs`. For `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics` an address in `network.monitoring_allow_cidrs` is admitted as well, so a monitoring host can scrape without being allowed to search or read. The list is empty by default, which leaves only `allow_cidrs`. An address in neither list is answered `403` when it connects, before any request is read. `POST /metrics`, a path with a trailing slash and `OPTIONS` are not among the six routes, so a source that is only in `monitoring_allow_cidrs` gets `403` there, as it does on every search, write and introspection route. The list does not apply to the TCP port or the Unix socket. A broad range in it exposes the probe and metric values to every address in the range.
 
 ```yaml
 network:
@@ -1124,9 +1127,9 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_commands_failed_total` | counter | — | commands that did not succeed, with the same `command` labels |
 | `nvecd_start_time_seconds` | gauge | `uptime_seconds` | the Unix time the server started, in seconds |
 | `nvecd_connections_received_total` | counter | `total_connections_received` | TCP and Unix-socket connections accepted since start |
-| `nvecd_active_connections` | gauge | `active_connections` | TCP and Unix-socket connections currently open; compare it with `performance.max_connections` |
+| `nvecd_active_connections` | gauge | `active_connections` | TCP and Unix-socket connections currently open; with `http_active_connections`, it takes slots from `performance.max_connections` |
 | `nvecd_http_connections_received_total` | counter | `http_connections_received` | HTTP connections accepted since start |
-| `nvecd_http_active_connections` | gauge | `http_active_connections` | HTTP connections currently open, idle keep-alive connections included; `performance.max_connections` applies to them separately from TCP |
+| `nvecd_http_active_connections` | gauge | `http_active_connections` | HTTP connections currently open, idle keep-alive connections included; they take slots from the same `performance.max_connections` as TCP and Unix-socket connections |
 | `nvecd_busy_workers` | gauge | `busy_workers` | worker threads serving a TCP or Unix-socket connection |
 | `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |

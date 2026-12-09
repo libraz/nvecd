@@ -360,16 +360,16 @@
         },
         "max_connections": {
           "type": "integer",
-          "description": "Maximum concurrent connections, applied to TCP and Unix sockets and to HTTP separately; HTTP counts idle keep-alive connections",
-          "description_ja": "最大同時接続数。TCP・Unix ソケットと HTTP に別々に適用する。HTTP は待機中の keep-alive 接続も数える",
+          "description": "Maximum concurrent connections across TCP, Unix sockets and HTTP; HTTP counts idle keep-alive connections",
+          "description_ja": "最大同時接続数。TCP・Unix ソケット・HTTP を合わせて数える。HTTP は待機中の keep-alive 接続も数える",
           "default": 1000,
           "minimum": 1,
           "maximum": 100000
         },
         "max_connections_per_ip": {
           "type": "integer",
-          "description": "Maximum connections per IP address, idle HTTP keep-alive connections included (0 = unlimited)",
-          "description_ja": "IP アドレスごとの最大接続数。待機中の HTTP keep-alive 接続も数える（0 = 無制限）",
+          "description": "Maximum connections per IP address across TCP and HTTP, idle HTTP keep-alive connections included (0 = unlimited)",
+          "description_ja": "IP アドレスごとの最大接続数。TCP と HTTP を合わせて数え、待機中の HTTP keep-alive 接続も数える（0 = 無制限）",
           "default": 100,
           "minimum": 0,
           "maximum": 100000

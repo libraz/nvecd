@@ -1402,6 +1402,26 @@ gtest_discover_tests(connection_acceptor_unix_test
   PROPERTIES TIMEOUT 60
 )
 
+# Connection slots and per-address count shared by every listener
+add_executable(connection_budget_test
+  server/connection_budget_test.cpp
+)
+target_link_libraries(connection_budget_test
+  nvecd_server
+  nvecd_storage
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(connection_budget_test
+  PROPERTIES TIMEOUT 60
+)
+
 # Refusal written to a connection the acceptor closes
 add_executable(connection_acceptor_refusal_test
   server/connection_acceptor_refusal_test.cpp

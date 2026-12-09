@@ -161,8 +161,8 @@ At startup the server creates `dir` when it is missing, parents included, each c
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `thread_pool_size` | int | 8 | Worker threads (0 = one per detected hardware thread); HTTP starts with this many and adds threads while requests are in progress, up to max_connections when that is larger (0-128) |
-| `max_connections` | int | 1000 | Maximum concurrent connections, applied to TCP and Unix sockets and to HTTP separately; HTTP counts idle keep-alive connections (1-100000) |
-| `max_connections_per_ip` | int | 100 | Maximum connections per IP address, idle HTTP keep-alive connections included (0 = unlimited) (0-100000) |
+| `max_connections` | int | 1000 | Maximum concurrent connections across TCP, Unix sockets and HTTP; HTTP counts idle keep-alive connections (1-100000) |
+| `max_connections_per_ip` | int | 100 | Maximum connections per IP address across TCP and HTTP, idle HTTP keep-alive connections included (0 = unlimited) (0-100000) |
 | `connection_timeout_sec` | int | 300 | Idle timeout, and the deadline for receiving the first complete request, in seconds; idle HTTP keep-alive connections also close after it (1-3600) |
 | `recv_buffer_bytes` | int | 4096 | TCP receive buffer size in bytes (1024-1048576) |
 | `send_buffer_bytes` | int | 65536 | TCP send buffer size in bytes (1024-16777216) |
@@ -173,7 +173,7 @@ At startup the server creates `dir` when it is missing, parents included, each c
 
 `thread_pool_size` must not be negative, and `max_connections` and `connection_timeout_sec` must be greater than zero.
 
-These keys are not TCP-only. The HTTP server takes its limits from them too. `thread_pool_size` is the number of HTTP worker threads it starts with (resolved the same way as for TCP, so `0` means one per detected hardware thread on both); it adds threads while requests are in progress, up to `max_connections` or `thread_pool_size`, whichever is larger. `max_connections` and `max_connections_per_ip` limit HTTP connections separately from TCP and Unix-socket ones. An HTTP connection is counted from the moment it is accepted until it closes, so an idle keep-alive connection holds its slot although it holds no worker thread, and `/health/*` and `/metrics` use the same slots. An idle HTTP keep-alive connection is closed after `connection_timeout_sec`, which is also the TCP idle timeout and the deadline for a TCP connection's first complete request, so lowering it to close idle HTTP connections sooner shortens both of those as well. `max_query_bytes` is the maximum request body on both surfaces, and a body above it is refused.
+These keys are not TCP-only. The HTTP server takes its limits from them too. `thread_pool_size` is the number of HTTP worker threads it starts with (resolved the same way as for TCP, so `0` means one per detected hardware thread on both); it adds threads while requests are in progress, up to `max_connections` or `thread_pool_size`, whichever is larger. `max_connections` counts TCP, Unix-socket and HTTP connections together, and `max_connections_per_ip` counts an address's TCP and HTTP connections together. An HTTP connection is counted from the moment it is accepted until it closes, so an idle keep-alive connection holds its slot although it holds no worker thread. `/health/*` and `/metrics` use the same slots, so TCP clients that take every slot make the probes answer `503`; size `max_connections` with the monitoring connections included. An idle HTTP keep-alive connection is closed after `connection_timeout_sec`, which is also the TCP idle timeout and the deadline for a TCP connection's first complete request, so lowering it to close idle HTTP connections sooner shortens both of those as well. `max_query_bytes` is the maximum request body on both surfaces, and a body above it is refused.
 
 ## `api`
 
@@ -247,13 +247,13 @@ The three numeric keys are checked for positivity only when `enabled` is true. R
 | `monitoring_allow_cidrs` | list | [] | CIDR list admitted to the HTTP health probes and /metrics only (empty = none) |
 <!-- END GENERATED: options network -->
 
-The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener and to every HTTP route, and does not apply to the Unix socket.
+The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener, to each HTTP connection when it is accepted and to each HTTP route, and does not apply to the Unix socket.
 
 When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and every refused connection or request carries the reason `allow_cidrs_empty`.
 
 A server in a container, or any client on another host, is outside the loopback default. Publishing the port does not admit it: set `allow_cidrs` to the clients' ranges, and `api.tcp.bind` and `api.http.bind` to an address the container's network exposes, for the server to be reachable from outside.
 
-`monitoring_allow_cidrs` admits addresses to five HTTP routes only: `GET /health`, `/health/live`, `/health/ready`, `/health/detail` and `/metrics`. An address in this list and not in `allow_cidrs` is answered `403` on every other route. The list is empty by default, the check is fail-closed, and the TCP port and the Unix socket do not consult it. Entries are validated like those of `allow_cidrs`, and the startup warning `network_acl_empty` looks at `allow_cidrs` alone.
+`monitoring_allow_cidrs` admits addresses to six HTTP routes only: `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`. An address in this list and not in `allow_cidrs` is answered `403` on every other route; an address in neither list is answered `403` when it connects, before any request is read, and disconnected. The list is empty by default, the check is fail-closed, and the TCP port and the Unix socket do not consult it. Entries are validated like those of `allow_cidrs`, and the startup warning `network_acl_empty` looks at `allow_cidrs` alone.
 
 To keep the loopback default while adding ranges, list the loopback address too:
 

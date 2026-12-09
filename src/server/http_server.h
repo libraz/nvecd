@@ -27,6 +27,7 @@
 #include "config/config.h"
 #include "server/command_parser.h"
 #include "server/command_types.h"
+#include "server/connection_budget.h"
 #include "server/http_dump_reply.h"
 #include "server/httplib_compat.h"
 #include "server/rate_limiter.h"
@@ -58,10 +59,11 @@ struct HttpServerConfig {
   /// payload are rejected by httplib before reaching a handler. Defaults to 8MB.
   size_t max_payload_bytes = 8UL * 1024UL * 1024UL;
   size_t worker_threads = 8;
-  size_t max_worker_threads = 256;      ///< Thread ceiling; below worker_threads it is worker_threads.
-  int keep_alive_timeout_sec = 300;     ///< An idle keep-alive connection closes after this long.
-  size_t max_connections = 256;         ///< 0 means unlimited.
-  size_t max_connections_per_ip = 100;  ///< 0 means unlimited.
+  size_t max_worker_threads = 256;   ///< Thread ceiling; below worker_threads it is worker_threads.
+  int keep_alive_timeout_sec = 300;  ///< An idle keep-alive connection closes after this long.
+  /// Connection budget of a server built without a shared one; 0 refuses every connection.
+  size_t max_connections = config::defaults::kMaxConnections;
+  size_t max_connections_per_ip = config::defaults::kMaxConnectionsPerIp;  ///< 0 means unlimited.
 };
 
 /**
@@ -81,8 +83,11 @@ class HttpServer {
    *        a server that answers only the health probes
    * @param rate_limiter Limiter shared with the TCP listener; when null and the configuration enables rate
    *        limiting, the server builds its own
+   * @param connection_budget Connection slots shared with the TCP and Unix-socket listeners; when null the
+   *        server builds its own from max_connections and max_connections_per_ip
    */
-  HttpServer(HttpServerConfig config, HandlerContext* handler_context, RateLimiter* rate_limiter = nullptr);
+  HttpServer(HttpServerConfig config, HandlerContext* handler_context, RateLimiter* rate_limiter = nullptr,
+             std::shared_ptr<ConnectionBudget> connection_budget = nullptr);
 
   ~HttpServer();
 

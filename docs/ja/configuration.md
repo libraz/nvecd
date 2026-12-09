@@ -161,8 +161,8 @@ nvecd -t -c /etc/nvecd/config.yaml
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
 | `thread_pool_size` | int | 8 | ワーカースレッド数（0 = 検出したハードウェアスレッドごとに 1 本）。HTTP はこの本数から始まり、処理中のリクエストに応じて、max_connections のほうが大きければその本数まで増やす (0-128) |
-| `max_connections` | int | 1000 | 最大同時接続数。TCP・Unix ソケットと HTTP に別々に適用する。HTTP は待機中の keep-alive 接続も数える (1-100000) |
-| `max_connections_per_ip` | int | 100 | IP アドレスごとの最大接続数。待機中の HTTP keep-alive 接続も数える（0 = 無制限） (0-100000) |
+| `max_connections` | int | 1000 | 最大同時接続数。TCP・Unix ソケット・HTTP を合わせて数える。HTTP は待機中の keep-alive 接続も数える (1-100000) |
+| `max_connections_per_ip` | int | 100 | IP アドレスごとの最大接続数。TCP と HTTP を合わせて数え、待機中の HTTP keep-alive 接続も数える（0 = 無制限） (0-100000) |
 | `connection_timeout_sec` | int | 300 | アイドル接続のタイムアウト、および最初の完全なリクエストを受け取るまでの期限（秒）。待機中の HTTP keep-alive 接続もこの秒数で閉じる (1-3600) |
 | `recv_buffer_bytes` | int | 4096 | TCP 受信バッファサイズ（バイト） (1024-1048576) |
 | `send_buffer_bytes` | int | 65536 | TCP 送信バッファサイズ（バイト） (1024-16777216) |
@@ -173,7 +173,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 `thread_pool_size` は負であってはならず、`max_connections` と `connection_timeout_sec` は 0 より大きい必要があります。
 
-これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから取ります。`thread_pool_size` は HTTP のワーカースレッドの最初の本数です（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 本を意味します）。処理中のリクエストに応じてスレッドを増やし、`max_connections` と `thread_pool_size` の大きいほうの本数まで増えます。`max_connections` と `max_connections_per_ip` は、TCP・Unix ソケットの接続とは別に HTTP の接続を制限します。HTTP の接続は受け付けた時点から閉じるまで数えられるので、待機中の keep-alive 接続はワーカースレッドを使わなくても枠を使い続けます。`/health/*` と `/metrics` も同じ枠を使います。待機中の HTTP keep-alive 接続は `connection_timeout_sec` が過ぎると閉じられます。この値は TCP のアイドルタイムアウトと、TCP の接続が最初の完全なリクエストを送るまでの期限でもあるので、待機中の HTTP 接続を早く閉じるために下げると、その 2 つも短くなります。`max_query_bytes` は両方の面でリクエストボディの上限で、超えるボディは拒否されます。
+これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから取ります。`thread_pool_size` は HTTP のワーカースレッドの最初の本数です（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 本を意味します）。処理中のリクエストに応じてスレッドを増やし、`max_connections` と `thread_pool_size` の大きいほうの本数まで増えます。`max_connections` は TCP・Unix ソケット・HTTP の接続を合わせて数え、`max_connections_per_ip` は同じアドレスの TCP と HTTP の接続を合わせて数えます。HTTP の接続は受け付けた時点から閉じるまで数えられるので、待機中の keep-alive 接続はワーカースレッドを使わなくても枠を使い続けます。`/health/*` と `/metrics` も同じ枠を使うので、TCP のクライアントが枠を使い切るとプローブも `503` を返します。`max_connections` は監視の接続の分も見込んで決めます。待機中の HTTP keep-alive 接続は `connection_timeout_sec` が過ぎると閉じられます。この値は TCP のアイドルタイムアウトと、TCP の接続が最初の完全なリクエストを送るまでの期限でもあるので、待機中の HTTP 接続を早く閉じるために下げると、その 2 つも短くなります。`max_query_bytes` は両方の面でリクエストボディの上限で、超えるボディは拒否されます。
 
 ## `api`
 
@@ -247,13 +247,13 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 | `monitoring_allow_cidrs` | list | [] | HTTP のヘルスプローブと /metrics だけに接続を許可する CIDR のリスト（空 = なし） |
 <!-- END GENERATED: options network -->
 
-このリストの既定値は `["127.0.0.1/32"]` で、設定ファイルの有無によりません。そのため、リストにほかの範囲を載せるまで、サーバーはローカルのクライアントだけを受け付けます。検査はフェイルクローズで、明示的な空のリスト（`allow_cidrs: []`）はすべてのアドレスを拒否しますが、サーバーは起動します。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナーとすべての HTTP ルートに適用され、Unix ソケットには適用されません。
+このリストの既定値は `["127.0.0.1/32"]` で、設定ファイルの有無によりません。そのため、リストにほかの範囲を載せるまで、サーバーはローカルのクライアントだけを受け付けます。検査はフェイルクローズで、明示的な空のリスト（`allow_cidrs: []`）はすべてのアドレスを拒否しますが、サーバーは起動します。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナー、受け付けた時点の各 HTTP 接続、各 HTTP ルートに適用され、Unix ソケットには適用されません。
 
 リストが空で、TCP か HTTP のリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否した接続やリクエストには理由 `allow_cidrs_empty` を付けます。
 
 コンテナ内のサーバーや別ホストのクライアントは、ループバックの既定値の外にいます。ポートを公開しただけでは許可されません。外部から到達できるようにするには、`allow_cidrs` にクライアントの範囲を設定し、`api.tcp.bind` と `api.http.bind` にはコンテナのネットワークが公開するアドレスを設定します。
 
-`monitoring_allow_cidrs` が許可するのは 5 つの HTTP ルートだけです。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/metrics` です。このリストに入っていて `allow_cidrs` に入っていないアドレスには、それ以外のすべてのルートで `403` を返します。リストは既定で空で、検査は fail-closed です。TCP ポートと Unix ソケットは、このリストを参照しません。エントリの検証は `allow_cidrs` と同じで、起動時の警告 `network_acl_empty` が見るのは `allow_cidrs` だけです。
+`monitoring_allow_cidrs` が許可するのは 6 つの HTTP ルートだけです。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` です。このリストに入っていて `allow_cidrs` に入っていないアドレスには、それ以外のすべてのルートで `403` を返します。どちらのリストにも入っていないアドレスには、接続の時点でリクエストを読む前に `403` を返して切断します。リストは既定で空で、検査は fail-closed です。TCP ポートと Unix ソケットは、このリストを参照しません。エントリの検証は `allow_cidrs` と同じで、起動時の警告 `network_acl_empty` が見るのは `allow_cidrs` だけです。
 
 ループバックの既定値を保ったまま範囲を足すには、ループバックアドレスも並べます。
 

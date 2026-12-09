@@ -44,6 +44,7 @@
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/argument_validation.h"
+#include "server/connection_budget.h"
 #include "server/handlers/replication_handler.h"
 #include "server/httplib_compat.h"
 #include "server/replication/control.h"
@@ -160,18 +161,46 @@ class HttpServerTest : public ::testing::Test {
 
   /// Start a second listener on an OS-assigned port with the given ACL lists; @p port receives its port.
   std::unique_ptr<server::HttpServer> StartAclServer(const std::vector<std::string>& allow_cidrs,
-                                                     const std::vector<std::string>& monitoring_allow_cidrs,
-                                                     int* port) {
+                                                     const std::vector<std::string>& monitoring_allow_cidrs, int* port,
+                                                     std::shared_ptr<server::ConnectionBudget> budget = nullptr) {
     server::HttpServerConfig acl_config;
     acl_config.bind = "127.0.0.1";
     acl_config.port = 0;
     acl_config.allow_cidrs = allow_cidrs;
     acl_config.monitoring_allow_cidrs = monitoring_allow_cidrs;
-    auto acl_server = std::make_unique<server::HttpServer>(acl_config, &handler_ctx_);
+    auto acl_server = std::make_unique<server::HttpServer>(acl_config, &handler_ctx_, nullptr, std::move(budget));
     auto started = acl_server->Start();
     EXPECT_TRUE(started) << (started ? "" : started.error().message());
     *port = acl_server->GetPort();
     return acl_server;
+  }
+
+  /// Everything a loopback connection to @p port receives, sending nothing, until the server closes it.
+  static std::string ReadWithoutSending(int port) {
+    const int socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (socket_fd < 0) {
+      return "<socket failed>";
+    }
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(static_cast<uint16_t>(port));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+      ::close(socket_fd);
+      return "<connect failed>";
+    }
+    timeval timeout = {};
+    timeout.tv_sec = 2;
+    ::setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    std::string received;
+    char chunk[512];  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+    ssize_t count = 0;
+    while ((count = ::recv(socket_fd, chunk, sizeof(chunk), 0)) > 0) {
+      received.append(chunk, static_cast<size_t>(count));
+    }
+    ::close(socket_fd);
+    return count == 0 ? received : received + "<not closed>";
   }
 
   /// Base URL of the server on the port the OS assigned.
@@ -895,17 +924,15 @@ TEST_F(HttpServerTest, MonitoringCidrsReachOnlyProbesAndMetrics) {
   };
   expect_denied(monitor, "monitoring-only source");
 
-  // A source in neither list is refused everywhere, probes and metrics included.
+  // A source in neither list is refused when it connects, before any request is read, so on every route.
   int neither_port = 0;
   auto neither = StartAclServer({"10.0.0.0/8"}, {"10.0.0.0/8"}, &neither_port);
   ASSERT_GT(neither_port, 0);
-  httplib::Client outsider("http://127.0.0.1:" + std::to_string(neither_port));
-  for (const char* path : {"/metrics", "/health", "/health/live", "/health/ready", "/health/detail"}) {
-    auto res = outsider.Get(path);
-    ASSERT_TRUE(res) << path;
-    EXPECT_EQ(res->status, 403) << path;
-  }
-  expect_denied(outsider, "outsider");
+  const std::string refused = ReadWithoutSending(neither_port);
+  EXPECT_EQ(refused.rfind("HTTP/1.1 403 Forbidden\r\n", 0), 0U) << refused;
+  EXPECT_NE(refused.find("Connection: close\r\n"), std::string::npos) << refused;
+  EXPECT_NE(refused.find(R"({"code":"NOPERM","error":"Access denied by network.allow_cidrs"})"), std::string::npos)
+      << refused;
 
   neither->Stop();
   monitoring_only->Stop();
@@ -3830,6 +3857,34 @@ TEST_F(HttpServerAdmissionTest, AnswersSecondSlowConnectionFromSameIpWithAFixed5
 
   ::close(second);
   ::close(first);
+}
+
+TEST_F(HttpServerAdmissionTest, AnswersAnAddressOutsideBothListsWith403BeforeParsing) {
+  auto budget = std::make_shared<server::ConnectionBudget>(1, 1);
+  int outside_port = 0;
+  auto outside = StartAclServer({"10.0.0.0/8"}, {"10.0.0.0/8"}, &outside_port, budget);
+  ASSERT_GT(outside_port, 0);
+
+  const std::string body = R"json({"code":"NOPERM","error":"Access denied by network.allow_cidrs"})json";
+  EXPECT_EQ(ReadWithoutSending(outside_port),
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+  // The refused connection holds neither the slot nor the address count.
+  EXPECT_EQ(budget->Used(), 0U);
+  EXPECT_EQ(budget->AddressCount("127.0.0.1"), 0U);
+
+  // With one slot and one connection per address, the next allowed connection is served.
+  int allowed_port = 0;
+  auto allowed = StartAclServer({"127.0.0.0/8"}, {}, &allowed_port, budget);
+  ASSERT_GT(allowed_port, 0);
+  httplib::Client client("http://127.0.0.1:" + std::to_string(allowed_port));
+  auto res = client.Get("/health/live");
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 200);
+
+  client.stop();
+  allowed->Stop();
+  outside->Stop();
 }
 
 class HttpServerPayloadLimitTest : public HttpServerTest {

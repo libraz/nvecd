@@ -58,6 +58,7 @@ constexpr int kHttpPort = 8080;
 // Performance defaults
 constexpr int kThreadPoolSize = 8;
 constexpr int kMaxConnections = 1000;
+constexpr int kMaxConnectionsPerIp = 100;
 constexpr int kConnectionTimeoutSec = 300;
 constexpr int kRecvBufferBytes = 4096;
 constexpr int kSendBufferBytes = 65536;
@@ -158,7 +159,7 @@ struct SnapshotConfig {
 struct PerformanceConfig {
   int thread_pool_size = defaults::kThreadPoolSize;              ///< Worker thread pool size
   int max_connections = defaults::kMaxConnections;               ///< Maximum concurrent connections
-  int max_connections_per_ip = 100;                              ///< Maximum connections per IP (0 = unlimited)
+  int max_connections_per_ip = defaults::kMaxConnectionsPerIp;   ///< Maximum connections per IP (0 = unlimited)
   int connection_timeout_sec = defaults::kConnectionTimeoutSec;  ///< Connection timeout
   int recv_buffer_bytes = defaults::kRecvBufferBytes;            ///< TCP receive buffer size in bytes
   int send_buffer_bytes = defaults::kSendBufferBytes;            ///< TCP send buffer size in bytes

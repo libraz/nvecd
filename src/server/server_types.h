@@ -66,8 +66,7 @@ constexpr bool IsIpPeer(std::string_view client_ip) {
 }
 
 // Default constants
-constexpr uint16_t kDefaultPort = 11017;       // nvecd default port
-constexpr int kDefaultMaxConnections = 10000;  // Maximum concurrent connections
+constexpr uint16_t kDefaultPort = 11017;  // nvecd default port
 
 /**
  * @brief TCP server configuration
@@ -75,9 +74,9 @@ constexpr int kDefaultMaxConnections = 10000;  // Maximum concurrent connections
 struct ServerConfig {
   std::string host = "127.0.0.1";
   uint16_t port = kDefaultPort;
-  int max_connections = kDefaultMaxConnections;
-  int max_connections_per_ip = 100;  ///< Maximum connections per IP (0 = unlimited)
-  int worker_threads = 0;            // Number of worker threads (0 = CPU count)
+  int max_connections = config::defaults::kMaxConnections;
+  int max_connections_per_ip = config::defaults::kMaxConnectionsPerIp;  ///< Maximum connections per IP (0 = unlimited)
+  int worker_threads = 0;                                               // Number of worker threads (0 = CPU count)
   int recv_buffer_bytes = config::defaults::kRecvBufferBytes;
   int send_buffer_bytes = config::defaults::kSendBufferBytes;
   std::vector<std::string> allow_cidrs;
@@ -248,7 +247,7 @@ struct ServerStats {
   // Hot counters - separate cache lines for frequently updated counters
   alignas(64) std::atomic<uint64_t> total_connections{0};
   alignas(64) std::atomic<uint64_t> active_connections{0};
-  /// HTTP connections, counted apart: HTTP admission has its own performance.max_connections budget.
+  /// HTTP connections, reported apart; they take slots from the same performance.max_connections budget.
   alignas(64) std::atomic<uint64_t> http_total_connections{0};
   alignas(64) std::atomic<uint64_t> http_active_connections{0};
   /// TCP and Unix-socket connections being served on, and with requests waiting for, a worker thread.

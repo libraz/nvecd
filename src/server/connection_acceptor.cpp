@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "server/connection_refusal_log.h"
 #include "server/error_reply.h"
 #include "server/refusals.h"
 #include "server/send_once.h"
@@ -54,20 +55,27 @@ inline struct sockaddr* ToSockaddrUn(struct sockaddr_un* addr) {
   return reinterpret_cast<struct sockaddr*>(addr);  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 }
 
-/// Returns an acquired budget slot on scope exit unless Commit() handed it to connection tracking.
+/// Returns an acquired budget slot, and the address count once taken, on scope exit unless Commit()
+/// handed them to connection tracking.
 class SlotGuard {
  public:
   explicit SlotGuard(ConnectionBudget* budget) : budget_(budget) {}
   ~SlotGuard() {
-    if (budget_ != nullptr)
-      budget_->Release();
+    if (budget_ == nullptr)
+      return;
+    if (address_ != nullptr)
+      budget_->ReleaseAddress(*address_);
+    budget_->Release();
   }
   SlotGuard(const SlotGuard&) = delete;
   SlotGuard& operator=(const SlotGuard&) = delete;
+  /// Record that @p address was counted; it must outlive the guard.
+  void HoldAddress(const std::string& address) { address_ = &address; }
   void Commit() { budget_ = nullptr; }
 
  private:
   ConnectionBudget* budget_;
+  const std::string* address_ = nullptr;
 };
 
 /// Stat @p name under @p parent_fd without following a symlink; true when it is a socket owned by this user.
@@ -87,7 +95,8 @@ ConnectionAcceptor::ConnectionAcceptor(ServerConfig config)
     : config_(std::move(config)),
       refusal_writer_(
           [](int client_fd, const utils::Error& refusal) { SendOnce(client_fd, FormatErrorReply(refusal)); }),
-      budget_(std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(config_.max_connections, 0)))) {}
+      budget_(std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(config_.max_connections, 0)),
+                                                 static_cast<size_t>(std::max(config_.max_connections_per_ip, 0)))) {}
 
 ConnectionAcceptor::~ConnectionAcceptor() {
   Stop();
@@ -460,12 +469,7 @@ void ConnectionAcceptor::AcceptLoop() {
 
     // SECURITY: Check connection limit BEFORE any processing to prevent resource exhaustion
     if (!budget_->TryAcquire()) {
-      nvecd::utils::StructuredLog()
-          .Event("server_warning")
-          .Field("type", "connection_limit_reached")
-          .Field("active_connections", static_cast<uint64_t>(budget_->Used()))
-          .Field("max_connections", static_cast<uint64_t>(budget_->Max()))
-          .Warn();
+      refusal_log::ConnectionLimitReached(budget_->Used(), budget_->Max());
       refusal_writer_(client_fd, refusal::TooManyConnections());
       continue;
     }
@@ -476,46 +480,28 @@ void ConnectionAcceptor::AcceptLoop() {
     if (!IsUnixSocket()) {
       if (!utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
         const auto denied = refusal::AccessDenied();
-        nvecd::utils::StructuredLog rejection;
-        rejection.Event("server_warning")
-            .Field("type", "connection_rejected_acl")
-            .Field("client_ip", client_ip.empty() ? "<unknown>" : client_ip)
-            .Field("error", denied.message());
-        if (config_.parsed_allow_cidrs.empty()) {
-          rejection.Field("reason", utils::kAclEmptyReason);
-        }
-        rejection.Warn();
+        refusal_log::ConnectionRejectedAcl(client_ip, denied, config_.parsed_allow_cidrs.empty());
         refusal_writer_(client_fd, denied);
         continue;
       }
     }
 
-    // Per-IP connection limit check
-    if (config_.max_connections_per_ip > 0 && IsIpPeer(client_ip)) {
-      std::lock_guard<std::mutex> lock(fds_mutex_);
-      auto it = per_ip_connections_.find(client_ip);
-      if (it != per_ip_connections_.end() && it->second >= config_.max_connections_per_ip) {
-        nvecd::utils::StructuredLog()
-            .Event("server_warning")
-            .Field("type", "per_ip_limit_reached")
-            .Field("client_ip", client_ip)
-            .Field("connections", static_cast<uint64_t>(it->second))
-            .Field("limit", static_cast<uint64_t>(config_.max_connections_per_ip))
-            .Warn();
-        refusal_writer_(client_fd, refusal::TooManyConnectionsFromAddress());
-        continue;
-      }
+    // Per-address limit, counted across every listener sharing the budget
+    if (!budget_->TryAcquireAddress(client_ip)) {
+      refusal_log::PerIpLimitReached(client_ip, budget_->AddressCount(client_ip), budget_->MaxPerAddress());
+      refusal_writer_(client_fd, refusal::TooManyConnectionsFromAddress());
+      continue;
     }
+    slot.HoldAddress(client_ip);
 
     SetClientSocketOptions(client_fd);
 
-    // Track connection (global and per-IP)
+    // Track connection; RemoveConnection() returns the slot and the address count
     {
       std::lock_guard<std::mutex> lock(fds_mutex_);
       active_fds_.insert(client_fd);
       slot.Commit();
       if (IsIpPeer(client_ip)) {
-        per_ip_connections_[client_ip]++;
         fd_to_ip_[client_fd] = client_ip;
       }
     }
@@ -607,16 +593,9 @@ void ConnectionAcceptor::RemoveConnection(int socket_fd) {
     budget_->Release();
   }
 
-  // Decrement per-IP connection count
   auto ip_it = fd_to_ip_.find(socket_fd);
   if (ip_it != fd_to_ip_.end()) {
-    auto& count = per_ip_connections_[ip_it->second];
-    if (count > 0) {
-      --count;
-    }
-    if (count == 0) {
-      per_ip_connections_.erase(ip_it->second);
-    }
+    budget_->ReleaseAddress(ip_it->second);
     fd_to_ip_.erase(ip_it);
   }
 }

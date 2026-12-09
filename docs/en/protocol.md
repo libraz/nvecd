@@ -4,7 +4,7 @@ nvecd serves a line-delimited text protocol on its TCP port and, when configured
 
 ## Connecting
 
-The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enabled: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is disconnected without a response, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and each refused connection is logged with the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
+The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enabled: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is sent `ERROR NOPERM Access denied by network.allow_cidrs` once and disconnected, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and each refused connection is logged with the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
 
 Any line-oriented client works. With `nc`:
 
@@ -1095,8 +1095,8 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `NOAUTH Authentication required` | write or admin command on an unauthenticated connection |
 | `WRONGPASS Invalid password` | `AUTH` with the wrong password |
 | `NOPERM Access denied by network.allow_cidrs` | a connection from an address outside `network.allow_cidrs`; the line is sent once when the connection is accepted, then the server closes it |
-| `SERVER_BUSY Too many connections (performance.max_connections)` | a connection beyond `performance.max_connections`; the line is sent once, best effort, then the server closes it |
-| `SERVER_BUSY Too many connections from this address (performance.max_connections_per_ip)` | a connection beyond `performance.max_connections_per_ip` for one address; sent and closed the same way |
+| `SERVER_BUSY Too many connections (performance.max_connections)` | a connection beyond `performance.max_connections`, counted across TCP, Unix-socket and HTTP connections; the line is sent once, best effort, then the server closes it |
+| `SERVER_BUSY Too many connections from this address (performance.max_connections_per_ip)` | a connection beyond `performance.max_connections_per_ip` for one address, counted across its TCP and HTTP connections; sent and closed the same way |
 | `LOADING Snapshot load in progress` | `DUMP LOAD` is publishing |
 | `READONLY Snapshot in progress` | `EVENT`, `VECSET`, `VECDEL`, `METASET`, `ITEMDEL` or `CTXDEL` while a lock-mode `DUMP SAVE` holds the stores |
 | `PERSISTENCE Writes are refused until restart` | the same writes after a WAL append failed; only a restart clears it |

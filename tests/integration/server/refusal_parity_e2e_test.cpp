@@ -31,7 +31,7 @@ constexpr const char* kHttpReadBody = R"({"id":"seed","top_k":5,"mode":"vectors"
 constexpr const char* kHttpWriteBody = R"({"id":"probe","vector":[0.0,1.0,0.0]})";
 constexpr const char* kHttpDumpLoadBody = R"({"filepath":"missing.nvec"})";
 
-enum class State : uint8_t { kOpen, kSecured, kReplica, kSyncing, kMemory, kAcl, kRate };
+enum class State : uint8_t { kOpen, kSecured, kReplica, kSyncing, kMemory, kAcl, kMonitorOnly, kRate };
 enum class Surface : uint8_t { kTcp, kHttp };
 enum class Creds : uint8_t { kNa, kNone, kWrong, kRight };
 enum class Kind : uint8_t { kRead, kWrite, kDumpLoad };
@@ -50,21 +50,21 @@ struct Refusal {
   bool retry_after;
   bool challenge;
   bool tcp_closes;
-  bool http_closes;
 };
 
-constexpr Refusal kReplicaWrite{"READONLY", "Replica; writes go to the primary", 503, true, false, true, true};
-constexpr Refusal kDumpLoadOnReplica{"CONFLICT", "DUMP LOAD is not allowed on a replica", 409, false, false, false,
-                                     false};
-constexpr Refusal kLoading{"LOADING", "Snapshot load in progress", 503, true, false, false, false};
-constexpr Refusal kNoMemory{
-    "NOMEMORY", "Memory limit reached; delete data or raise memory.limit_mb", 507, false, false, false, false};
-constexpr Refusal kNoAuth{"NOAUTH", "Authentication required", 401, false, true, false, false};
-constexpr Refusal kWrongPass{"WRONGPASS", "Invalid password", 401, false, true, false, false};
-constexpr Refusal kAccessDenied{"NOPERM", "Access denied by network.allow_cidrs", 403, false, false, true, false};
-constexpr Refusal kRateLimited{"RATELIMIT", "Rate limit exceeded", 429, true, false, false, false};
+constexpr Refusal kReplicaWrite{"READONLY", "Replica; writes go to the primary", 503, true, false, true};
+constexpr Refusal kDumpLoadOnReplica{"CONFLICT", "DUMP LOAD is not allowed on a replica", 409, false, false, false};
+constexpr Refusal kLoading{"LOADING", "Snapshot load in progress", 503, true, false, false};
+constexpr Refusal kNoMemory{"NOMEMORY", "Memory limit reached; delete data or raise memory.limit_mb", 507, false, false,
+                            false};
+constexpr Refusal kNoAuth{"NOAUTH", "Authentication required", 401, false, true, false};
+constexpr Refusal kWrongPass{"WRONGPASS", "Invalid password", 401, false, true, false};
+// The same refusal whether it is sent at accept (an address in neither allow-list) or per route (a
+// monitoring-only address asking for a route other than the probes and /metrics).
+constexpr Refusal kAccessDenied{"NOPERM", "Access denied by network.allow_cidrs", 403, false, false, true};
+constexpr Refusal kRateLimited{"RATELIMIT", "Rate limit exceeded", 429, true, false, false};
 
-constexpr std::array<Row, 22> kRows = {{
+constexpr std::array<Row, 25> kRows = {{
     {State::kReplica, Surface::kTcp, Creds::kNa, Kind::kDumpLoad},
     {State::kReplica, Surface::kHttp, Creds::kNa, Kind::kDumpLoad},
     {State::kRate, Surface::kHttp, Creds::kNa, Kind::kRead},
@@ -87,6 +87,9 @@ constexpr std::array<Row, 22> kRows = {{
     {State::kSecured, Surface::kHttp, Creds::kRight, Kind::kWrite},
     {State::kMemory, Surface::kTcp, Creds::kNa, Kind::kRead},
     {State::kSecured, Surface::kTcp, Creds::kNone, Kind::kWrite},
+    {State::kMonitorOnly, Surface::kTcp, Creds::kNa, Kind::kRead},
+    {State::kMonitorOnly, Surface::kHttp, Creds::kNa, Kind::kWrite},
+    {State::kMonitorOnly, Surface::kHttp, Creds::kNa, Kind::kDumpLoad},
 }};
 
 std::optional<Refusal> ExpectedRefusal(const Row& row) {
@@ -115,6 +118,8 @@ std::optional<Refusal> ExpectedRefusal(const Row& row) {
       return row.kind == Kind::kWrite ? std::optional<Refusal>(kNoMemory) : std::nullopt;
     case State::kAcl:
       return kAccessDenied;
+    case State::kMonitorOnly:
+      return kAccessDenied;
     case State::kRate:
       return kRateLimited;
   }
@@ -135,6 +140,8 @@ const char* StateName(State state) {
       return "Memory";
     case State::kAcl:
       return "Acl";
+    case State::kMonitorOnly:
+      return "MonitorOnly";
     case State::kRate:
       return "Rate";
   }
@@ -250,6 +257,12 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
         Node(node).config.network.allow_cidrs = {"10.0.0.0/8"};
         ASSERT_TRUE(StartNode(node));
         return;
+      case State::kMonitorOnly:
+        node = AddNode(NodeRole::kStandalone);
+        Node(node).config.network.allow_cidrs = {"10.0.0.0/8"};
+        Node(node).config.network.monitoring_allow_cidrs = {"127.0.0.0/8"};
+        ASSERT_TRUE(StartNode(node));
+        return;
       case State::kRate:
         node = AddNode(NodeRole::kStandalone);
         Node(node).config.api.rate_limiting.enabled = true;
@@ -262,7 +275,8 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
 
   TcpObservation ProbeTcp(size_t node, const Row& row) {
     TcpObservation observed;
-    if (row.state == State::kAcl) {
+    // The TCP listener does not consult the monitoring list, so both states refuse at accept.
+    if (row.state == State::kAcl || row.state == State::kMonitorOnly) {
       observed.reply = ReadUntilClose(Node(node).tcp_port);
       observed.closed_after = true;
       return observed;
@@ -284,7 +298,13 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
   }
 
   HttpObservation ProbeHttp(size_t node, const Row& row) {
+    // Refused at accept, before any request is read: read what arrives without sending.
+    if (row.state == State::kAcl) {
+      return ParseRawResponse(ReadUntilClose(Node(node).http_port));
+    }
     httplib::Client http(kLoopback, Node(node).http_port);
+    // Without keep-alive the client asks for Connection: close, which would hide whether the refusal closes.
+    http.set_keep_alive(true);
     if (row.creds == Creds::kRight) {
       http.set_bearer_token_auth(kPassword);
     } else if (row.creds == Creds::kWrong) {
@@ -306,6 +326,31 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
       observed.challenge = result->get_header_value("WWW-Authenticate");
       observed.connection = result->get_header_value("Connection");
     }
+    return observed;
+  }
+
+  /// Status, headers and body of one raw HTTP/1.1 response.
+  static HttpObservation ParseRawResponse(const std::string& raw) {
+    HttpObservation observed;
+    const size_t head_end = raw.find("\r\n\r\n");
+    if (raw.rfind("HTTP/1.1 ", 0) != 0 || head_end == std::string::npos) {
+      observed.body = raw;
+      return observed;
+    }
+    observed.status = std::stoi(raw.substr(9, 3));
+    observed.body = raw.substr(head_end + 4);
+    auto header = [&](const std::string& name) {
+      const std::string key = "\r\n" + name + ": ";
+      const size_t at = raw.find(key);
+      if (at == std::string::npos || at > head_end) {
+        return std::string();
+      }
+      const size_t value = at + key.size();
+      return raw.substr(value, raw.find("\r\n", value) - value);
+    };
+    observed.retry_after = header("Retry-After");
+    observed.challenge = header("WWW-Authenticate");
+    observed.connection = header("Connection");
     return observed;
   }
 
@@ -334,9 +379,8 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
     EXPECT_EQ(body["error"], std::string(expected->text));
     EXPECT_EQ(observed.retry_after, std::string(expected->retry_after ? "1" : ""));
     EXPECT_EQ(observed.challenge, std::string(expected->challenge ? kChallenge : ""));
-    if (expected->http_closes) {
-      EXPECT_EQ(observed.connection, "close");
-    }
+    // Every refusal is an error status, after which the HTTP library never keeps the connection.
+    EXPECT_EQ(observed.connection, "close");
   }
 };
 

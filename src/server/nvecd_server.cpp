@@ -161,16 +161,16 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
         .Warn();
   }
 
-  // TCP and Unix socket listeners admit against one connection budget.
+  // TCP, Unix-socket and HTTP listeners admit against one connection budget and one per-address count.
   auto connection_budget =
-      std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(0, config_.perf.max_connections)));
+      std::make_shared<ConnectionBudget>(static_cast<size_t>(std::max(0, config_.perf.max_connections)),
+                                         static_cast<size_t>(std::max(0, config_.perf.max_connections_per_ip)));
 
   if (config_.api.tcp.enabled) {
     ServerConfig server_config = BaseServerConfig(config_);
     server_config.host = config_.api.tcp.bind;
     server_config.port = static_cast<uint16_t>(config_.api.tcp.port);
     server_config.max_connections = config_.perf.max_connections;
-    server_config.max_connections_per_ip = config_.perf.max_connections_per_ip;
     server_config.worker_threads = worker_threads;
     ApplyAllowList(server_config, config_);
 
@@ -229,8 +229,6 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     http_config.monitoring_allow_cidrs = config_.network.monitoring_allow_cidrs;
     http_config.requirepass = config_.security.requirepass;
     http_config.worker_threads = static_cast<size_t>(worker_threads);
-    http_config.max_connections = static_cast<size_t>(std::max(0, config_.perf.max_connections));
-    http_config.max_connections_per_ip = static_cast<size_t>(std::max(0, config_.perf.max_connections_per_ip));
     // A connection runs at most one request at a time, so with as many threads
     // as connections admitted no request waits for a worker.
     http_config.max_worker_threads = static_cast<size_t>(std::max(worker_threads, config_.perf.max_connections));
@@ -240,7 +238,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       http_config.max_payload_bytes = static_cast<size_t>(config_.perf.max_query_bytes);
     }
 
-    http_server_ = std::make_unique<HttpServer>(http_config, &handler_ctx_, rate_limiter_.get());
+    http_server_ = std::make_unique<HttpServer>(http_config, &handler_ctx_, rate_limiter_.get(), connection_budget);
 
     auto http_start_result = http_server_->Start();
     if (!http_start_result) {

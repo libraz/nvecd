@@ -534,13 +534,15 @@ TEST_F(HttpMethodContentTypeE2E, MethodNotAllowedNeedsNoCredentialsAndIsNotAComm
   EXPECT_EQ(FailedCommands(), failed_before);
 }
 
-TEST_F(HttpMethodContentTypeE2E, AclDeniedClientGets403BeforeMethodCheck) {
+TEST_F(HttpMethodContentTypeE2E, AclDeniedClientGets403BeforeItsRequestIsRead) {
   StartHttp([](nvecd::config::Config& config) { config.network.allow_cidrs = {"10.0.0.0/8"}; });
   ASSERT_FALSE(HasFailure());
 
-  const RawReply reply = JsonRequest("PUT", "/sim", kSimBody);
+  // The refusal is sent when the connection is accepted, so it arrives without a request and names no method.
+  const RawReply reply = Exchange(server_->GetHttpPort(), "");
   EXPECT_EQ(reply.status, 403) << reply.body;
   EXPECT_EQ(reply.Header("allow"), "");
+  EXPECT_EQ(reply.Header("connection"), "close");
   const json body = json::parse(reply.body, nullptr, false);
   ASSERT_TRUE(body.is_object()) << reply.body;
   EXPECT_EQ(body.value("code", ""), "NOPERM");

@@ -557,6 +557,212 @@ TEST_F(ConnectionAcceptorUnixTest, ServerSharesMaxConnectionsBetweenTcpAndUnixLi
   server->Stop();
 }
 
+namespace {
+
+/// Listener a test connection goes through.
+enum class Surface { kTcp, kUnix, kHttp };
+
+const char* SurfaceName(Surface surface) {
+  switch (surface) {
+    case Surface::kTcp:
+      return "tcp";
+    case Surface::kUnix:
+      return "unix";
+    case Surface::kHttp:
+      return "http";
+  }
+  return "";
+}
+
+constexpr const char* kBudgetText = "Too many connections (performance.max_connections)";
+constexpr const char* kPerAddressText = "Too many connections from this address (performance.max_connections_per_ip)";
+
+}  // namespace
+
+/// A server with TCP, the Unix socket and HTTP all enabled, sharing one connection budget.
+class SharedConnectionBudgetTest : public ConnectionAcceptorUnixTest {
+ protected:
+  std::unique_ptr<nvecd::server::NvecdServer> StartServer(int max_connections, int max_connections_per_ip) {
+    nvecd::config::Config config;
+    config.snapshot.dir = (test_directory_ / "snapshots").string();
+    config.api.tcp.port = 0;
+    config.api.http.enabled = true;
+    config.api.http.port = 0;
+    config.api.unix_socket.path = socket_path_;
+    config.perf.max_connections = max_connections;
+    config.perf.max_connections_per_ip = max_connections_per_ip;
+    config.network.allow_cidrs = {"127.0.0.1/32"};
+    config.perf.thread_pool_size = 2;
+    config.vectors.index_presize_dimension = 3;
+    auto server = std::make_unique<nvecd::server::NvecdServer>(config);
+    if (!server->Start().has_value()) {
+      return nullptr;
+    }
+    return server;
+  }
+
+  int Connect(const nvecd::server::NvecdServer& server, Surface surface) {
+    switch (surface) {
+      case Surface::kTcp:
+        return ConnectTcp(server.GetPort());
+      case Surface::kUnix:
+        return ConnectUds(socket_path_);
+      case Surface::kHttp:
+        return ConnectTcp(server.GetHttpPort());
+    }
+    return -1;
+  }
+
+  /// Send one request and return the first reply bytes; empty when none arrives.
+  static std::string Exchange(int sock, Surface surface) {
+    const std::string request =
+        surface == Surface::kHttp ? "GET /health/live HTTP/1.1\r\nHost: localhost\r\n\r\n" : "INFO\r\n";
+    if (send(sock, request.data(), request.size(), 0) < 0) {
+      return "";
+    }
+    pollfd poll_fd{sock, POLLIN, 0};
+    if (poll(&poll_fd, 1, 2000) <= 0) {  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+      return "";
+    }
+    char buffer[512];  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+    const ssize_t count = recv(sock, buffer, sizeof(buffer), 0);
+    return count > 0 ? std::string(buffer, static_cast<size_t>(count)) : std::string();
+  }
+
+  /// True when @p reply is the answer of an admitted connection rather than a refusal.
+  static bool Served(const std::string& reply, Surface surface) {
+    if (surface == Surface::kHttp) {
+      return reply.rfind("HTTP/1.1 200", 0) == 0;
+    }
+    return !reply.empty() && reply.rfind("ERROR", 0) != 0;
+  }
+
+  /// Connect on @p surface and complete one request; the socket, or -1 when it was not served.
+  int OpenServed(const nvecd::server::NvecdServer& server, Surface surface) {
+    const int sock = Connect(server, surface);
+    if (sock < 0) {
+      return -1;
+    }
+    if (!Served(Exchange(sock, surface), surface)) {
+      close(sock);
+      return -1;
+    }
+    return sock;
+  }
+
+  /// Retry OpenServed() until a released slot reaches the listener; -1 when none does within two seconds.
+  int OpenServedEventually(const nvecd::server::NvecdServer& server, Surface surface) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const int sock = OpenServed(server, surface);
+      if (sock >= 0) {
+        return sock;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    }
+    return -1;
+  }
+
+  /// Connect on @p surface without sending and expect the refusal carrying @p text, then EOF.
+  void ExpectRefused(const nvecd::server::NvecdServer& server, Surface surface, const std::string& text) {
+    const int sock = Connect(server, surface);
+    ASSERT_GE(sock, 0) << SurfaceName(surface);
+    const std::string received = ReadUntilClosed(sock);
+    close(sock);
+    if (surface == Surface::kHttp) {
+      EXPECT_EQ(received.rfind("HTTP/1.1 503 Service Unavailable\r\n", 0), 0U) << received;
+      EXPECT_NE(received.find("\"error\":\"" + text + "\""), std::string::npos) << received;
+      EXPECT_NE(received.find("Connection: close\r\n"), std::string::npos) << received;
+    } else {
+      EXPECT_EQ(received, "ERROR SERVER_BUSY " + text + "\r\n") << SurfaceName(surface);
+    }
+  }
+};
+
+TEST_F(SharedConnectionBudgetTest, ServerSharesMaxConnectionsAcrossTcpUnixAndHttp) {
+  const std::vector<Surface> surfaces = {Surface::kTcp, Surface::kUnix, Surface::kHttp};
+  // Every pair of open connections, repeats included, against a third connection on every surface.
+  for (size_t first = 0; first < surfaces.size(); ++first) {
+    for (size_t second = first; second < surfaces.size(); ++second) {
+      for (const Surface third : surfaces) {
+        const std::string label = std::string(SurfaceName(surfaces[first])) + "+" + SurfaceName(surfaces[second]) +
+                                  " then " + SurfaceName(third);
+        auto server = StartServer(2, 0);
+        ASSERT_NE(server, nullptr) << label;
+
+        const int held_first = OpenServed(*server, surfaces[first]);
+        ASSERT_GE(held_first, 0) << label;
+        const int held_second = OpenServed(*server, surfaces[second]);
+        ASSERT_GE(held_second, 0) << label;
+
+        ExpectRefused(*server, third, kBudgetText);
+
+        // Closing one returns its slot, so the next connection is served.
+        close(held_first);
+        const int next = OpenServedEventually(*server, third);
+        EXPECT_GE(next, 0) << label;
+        if (next >= 0) {
+          close(next);
+        }
+        close(held_second);
+        server->Stop();
+      }
+    }
+  }
+}
+
+TEST_F(SharedConnectionBudgetTest, TcpAtTheLimitRefusesTheHealthProbe) {
+  auto server = StartServer(2, 0);
+  ASSERT_NE(server, nullptr);
+  const int first = OpenServed(*server, Surface::kTcp);
+  ASSERT_GE(first, 0);
+  const int second = OpenServed(*server, Surface::kTcp);
+  ASSERT_GE(second, 0);
+
+  // No slot is kept for monitoring: the probe's connection is refused like any other.
+  ExpectRefused(*server, Surface::kHttp, kBudgetText);
+
+  close(first);
+  close(second);
+  server->Stop();
+}
+
+TEST_F(SharedConnectionBudgetTest, ServerSharesPerAddressLimitBetweenTcpAndHttp) {
+  auto server = StartServer(10, 1);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  ASSERT_NE(server, nullptr);
+
+  const int tcp = OpenServed(*server, Surface::kTcp);
+  ASSERT_GE(tcp, 0);
+  ExpectRefused(*server, Surface::kHttp, kPerAddressText);
+  close(tcp);
+
+  const int http = OpenServedEventually(*server, Surface::kHttp);
+  ASSERT_GE(http, 0);
+  ExpectRefused(*server, Surface::kTcp, kPerAddressText);
+  close(http);
+  server->Stop();
+}
+
+TEST_F(SharedConnectionBudgetTest, UnixConnectionsAreNotCountedPerAddress) {
+  auto server = StartServer(10, 1);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+  ASSERT_NE(server, nullptr);
+
+  const int first = OpenServed(*server, Surface::kUnix);
+  ASSERT_GE(first, 0);
+  const int second = OpenServed(*server, Surface::kUnix);
+  EXPECT_GE(second, 0) << "a second Unix-socket connection was refused";
+  // The address limit of 1 is still free for the loopback address.
+  const int tcp = OpenServed(*server, Surface::kTcp);
+  EXPECT_GE(tcp, 0) << "Unix-socket connections were counted against the TCP peer's address";
+
+  for (const int sock : {first, second, tcp}) {
+    if (sock >= 0) {
+      close(sock);
+    }
+  }
+  server->Stop();
+}
+
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {
   nvecd::config::Config config;
   config.snapshot.dir = (test_directory_ / "snapshots").string();

@@ -189,7 +189,7 @@ bytes ≈ vectors × dimension × 4      （行列。float32）
 nvecd-cli INFO
 ```
 
-応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`active_connections` と `performance.max_connections` の対比が TCP と Unix ソケットの接続の余裕を、`http_active_connections` と同じ上限の対比が待機中の keep-alive 接続を含む HTTP の接続の余裕を、`busy_workers` と `queued_connections` が TCP の接続がワーカーを待っているかを、CPU コア数と比べた `http_busy_workers` が HTTP の飽和を（HTTP のリクエストは待ち行列で待たないため）、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `tracked_ids`、`contexts`、`vectors`、`total_events` が他の数値の前提となるデータ量を示します。
+応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`performance.max_connections` から `active_connections` と `http_active_connections` の和を引いた値が、待機中の HTTP keep-alive 接続を含めた接続の余裕を、`busy_workers` と `queued_connections` が TCP の接続がワーカーを待っているかを、CPU コア数と比べた `http_busy_workers` が HTTP の飽和を（HTTP のリクエストは待ち行列で待たないため）、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `tracked_ids`、`contexts`、`vectors`、`total_events` が他の数値の前提となるデータ量を示します。
 
 ### メトリクスエンドポイント
 
