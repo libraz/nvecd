@@ -77,7 +77,10 @@ constexpr uint32_t kReplicationTimeoutMaxMs = 600000;
 constexpr uint64_t kReplicationWalRetainMb = 1024;
 constexpr uint64_t kReplicationMaxLagMb = 4096;
 constexpr uint64_t kReplicationMbMax = 1048576;  ///< Upper bound of wal_retain_mb and max_lag_mb
-constexpr const char* kReplicationInitialRole = "primary";
+/// replication.initial_role words; server/replication/control.h pins them to its role words.
+constexpr const char* kReplicationRolePrimary = "primary";
+constexpr const char* kReplicationRoleReplica = "replica";
+constexpr const char* kReplicationInitialRole = kReplicationRolePrimary;
 
 // Memory guard defaults
 constexpr uint64_t kMemoryLimitMbMax = 16777216;

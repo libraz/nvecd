@@ -585,7 +585,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "available_system_memory_human": "71.4GB",
     "cooccurrence_bytes": 296,
     "events_bytes": 960,
-    "memory_health": "HEALTHY",
+    "memory_health": "healthy",
     "memory_limit_bytes": 0,
     "memory_limited": false,
     "process_rss_bytes": 12189696,
@@ -876,7 +876,7 @@ The top-level `status` is `degraded` while a snapshot is loading and `healthy` o
 {"status":"primary","timestamp":1788427653}
 ```
 
-and `503` elsewhere, with `reason` `replica`, `role change in progress` or `durability failed`:
+and `503` elsewhere, with `reason` `replica`, `role_change_in_progress` or `durability_failed`:
 
 ```json
 {"reason":"replica","status":"not_primary","timestamp":1788427653}

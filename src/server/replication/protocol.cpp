@@ -62,7 +62,7 @@ const char* RefuseCodeName(RefuseCode code) {
     case RefuseCode::kSelf:
       return "self";
     case RefuseCode::kNotPrimary:
-      return "not-primary";
+      return "not_primary";
     case RefuseCode::kVersion:
       return "version";
     case RefuseCode::kDimension:
@@ -70,7 +70,7 @@ const char* RefuseCodeName(RefuseCode code) {
     case RefuseCode::kDiverged:
       return "diverged";
     case RefuseCode::kUnknownHistory:
-      return "unknown-history";
+      return "unknown_history";
     case RefuseCode::kBusy:
       return "busy";
     case RefuseCode::kAcl:
@@ -84,15 +84,15 @@ const char* RefuseCodeName(RefuseCode code) {
 const char* RejectCodeName(uint8_t code) {
   switch (static_cast<RejectCode>(code)) {
     case RejectCode::kNotFollowing:
-      return "not-following";
+      return "not_following";
     case RejectCode::kPositionMismatch:
-      return "position-mismatch";
+      return "position_mismatch";
     case RejectCode::kLoading:
       return "loading";
     case RejectCode::kDurabilityFailed:
-      return "durability-failed";
+      return "durability_failed";
     case RejectCode::kWindowExceeded:
-      return "window-exceeded";
+      return "window_exceeded";
   }
   return "unknown";
 }

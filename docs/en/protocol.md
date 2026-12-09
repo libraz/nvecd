@@ -690,7 +690,7 @@ ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
 memory_limited: 0
-memory_health: HEALTHY
+memory_health: healthy
 process_rss_bytes: 12189696
 process_rss_human: 11.6MB
 process_rss_peak_bytes: 12189696
@@ -918,7 +918,7 @@ Controls this node's role in a primary and replica set. [replication.md](./repli
 
 `<host>` is 1 to 255 printable ASCII bytes without spaces, `<port>` a decimal from 1 to 65535, and `<timeout_ms>` a decimal from 1 to 600000; these are checked before anything else and are refused as `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`, `Invalid port: <v> (must be 1 to 65535)` and `Invalid timeout_ms: <v> (must be 1 to 600000)`. A word other than `DISCARD` or `FORCE` where one belongs is `Invalid REPLICATION FOLLOW option: <t>` or `Invalid REPLICATION PROMOTE option: <t>`, and an extra argument is refused by the subcommand's own arity text. `DISCARD` and `FORCE` are case-insensitive. `STATUS` is a read command; the other three are admin commands.
 
-A node without `wal.enabled` and `wal.include_vectors` answers `STATUS` with a primary that has no link and no `replica<N>:` lines, and answers `FOLLOW`, `PROMOTE` and `HANDOVER` with `ERROR CONFLICT replication is not enabled`. A second role change while one is running is refused with `ERROR CONFLICT role change in progress`. The other refusals are listed under [Error responses](#error-responses).
+A node without `wal.enabled` and `wal.include_vectors` answers `STATUS` with a primary that has no link and no `replica<N>:` lines, and answers `FOLLOW`, `PROMOTE` and `HANDOVER` with `ERROR CONFLICT replication is not enabled`. A second role change while one is running is refused with `ERROR CONFLICT Role change in progress`. The other refusals are listed under [Error responses](#error-responses).
 
 ### `CACHE`
 
@@ -1222,7 +1222,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Invalid port: <v> (must be 1 to 65535)` | port that is not a decimal from 1 to 65535 |
 | `Invalid timeout_ms: <v> (must be 1 to 600000)` | `REPLICATION HANDOVER` timeout that is not a decimal from 1 to 600000 |
 | `replication is not enabled` | `REPLICATION FOLLOW`, `PROMOTE` or `HANDOVER` on a server without `wal.enabled` and `wal.include_vectors` |
-| `role change in progress` | a `REPLICATION` command while another one is running |
+| `Role change in progress` | a `REPLICATION` command while another one is running |
 | `cannot change role: <reason>` | `FOLLOW`, `PROMOTE` or `HANDOVER` refused because the server has latched a durability failure (`durability failed`), is in a lock-mode save (`snapshot in progress`) or is loading a snapshot as a primary (`loading`), or because `FOLLOW` could not write the state file |
 | `cannot connect: <detail>` | `FOLLOW` could not reach the primary's replication listener |
 | `follow refused: <code>` | the primary refused `FOLLOW`; `<code>` is one of the refuse codes in [replication.md](./replication.md#when-the-link-fails) |
@@ -1234,7 +1234,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `not primary` | `HANDOVER` on a replica |
 | `handover target is not a streaming replica` | `HANDOVER` naming no replica the primary lists with `state=streaming` at that address and port |
 | `handover timed out; still primary` | the target did not acknowledge the final sequence within `<timeout_ms>` |
-| `handover rejected: <code>; still primary` | the target refused to become primary; `<code>` is `not-following`, `position-mismatch`, `loading`, `durability-failed` or `window-exceeded` |
+| `handover rejected: <code>; still primary` | the target refused to become primary; `<code>` is `not_following`, `position_mismatch`, `loading`, `durability_failed` or `window_exceeded` |
 | `handover failed: <reason>; still primary` | the primary could not make its WAL durable or write its state file during the handover |
 | `handover unresolved; this node is now a replica` | the target did not answer the promotion within the window; this node now follows it |
 | `CACHE requires subcommand: STATS\|CLEAR\|ENABLE\|DISABLE` | `CACHE` arity |

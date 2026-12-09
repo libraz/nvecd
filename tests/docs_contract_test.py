@@ -1527,9 +1527,25 @@ def check_stale_text(all_docs: str) -> None:
         "not thread-safe",
         "one client instance per thread",
         "スレッドセーフではありません",
+        # Closed reply values are lower snake_case; these are the spellings they replaced.
+        "in-progress",
+        "not-primary",
+        "unknown-history",
+        "not-following",
+        "position-mismatch",
+        "durability-failed",
+        "window-exceeded",
+        "failed:durability",
+        "failed:snapshot",
     ):
         if stale in all_docs:
             fail(f"stale text remains: {stale}")
+    # "follow refused: <code>" is still a reply; the old link state had no space after the colon.
+    if re.search(r"refused:[a-z<]", all_docs):
+        fail("stale text remains: refused:<code> link state")
+    # The C enumerator NVECDCLIENT_MEMORY_HEALTHY keeps its name; the memory_health value is healthy.
+    if re.search(r"(?<![A-Z_])HEALTHY", all_docs):
+        fail("stale text remains: HEALTHY memory_health value")
 
     for pattern, description in (
         (r"DUMP\s+(?:SAVE|LOAD)\s+/backup(?:\s|$)", "snapshot directory used as a file"),

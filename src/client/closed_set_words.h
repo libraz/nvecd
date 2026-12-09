@@ -31,14 +31,14 @@ inline constexpr WordValue<ReplicationRole> kReplicationRoles[] = {
 };
 inline constexpr WordValue<HandoverState> kHandoverStates[] = {
     {"none", HandoverState::kNone},
-    {"in-progress", HandoverState::kInProgress},
+    {"in_progress", HandoverState::kInProgress},
     {"unresolved", HandoverState::kUnresolved},
 };
 inline constexpr WordValue<MemoryHealth> kMemoryHealths[] = {
-    {"HEALTHY", MemoryHealth::kHealthy},
-    {"WARNING", MemoryHealth::kWarning},
-    {"CRITICAL", MemoryHealth::kCritical},
-    {"UNKNOWN", MemoryHealth::kUnknown},
+    {"healthy", MemoryHealth::kHealthy},
+    {"warning", MemoryHealth::kWarning},
+    {"critical", MemoryHealth::kCritical},
+    {"unknown", MemoryHealth::kUnknown},
 };
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 

@@ -587,7 +587,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "available_system_memory_human": "71.4GB",
     "cooccurrence_bytes": 296,
     "events_bytes": 960,
-    "memory_health": "HEALTHY",
+    "memory_health": "healthy",
     "memory_limit_bytes": 0,
     "memory_limited": false,
     "process_rss_bytes": 12189696,
@@ -878,7 +878,7 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 {"status":"primary","timestamp":1788427653}
 ```
 
-それ以外のノードでは、`reason` に `replica`、`role change in progress`、`durability failed` のいずれかを入れて `503` を返します。
+それ以外のノードでは、`reason` に `replica`、`role_change_in_progress`、`durability_failed` のいずれかを入れて `503` を返します。
 
 ```json
 {"reason":"replica","status":"not_primary","timestamp":1788427653}

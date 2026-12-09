@@ -364,9 +364,10 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
       return utils::MakeUnexpected(RangeError(name, value, "0", std::to_string(defaults::kReplicationMbMax)));
     }
   }
-  if (replication.initial_role != "primary" && replication.initial_role != "replica") {
-    return utils::MakeUnexpected(
-        EnumError("replication.initial_role", replication.initial_role, {"primary", "replica"}));
+  if (replication.initial_role != defaults::kReplicationRolePrimary &&
+      replication.initial_role != defaults::kReplicationRoleReplica) {
+    return utils::MakeUnexpected(EnumError("replication.initial_role", replication.initial_role,
+                                           {defaults::kReplicationRolePrimary, defaults::kReplicationRoleReplica}));
   }
   // The stream ships WAL records as they are, so a replica can only rebuild
   // what the log holds.

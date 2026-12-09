@@ -86,10 +86,10 @@ enum class RejectCode : uint8_t {
   kWindowExceeded = 5,
 };
 
-/// Wire name of a refusal (`malformed`, `unknown-history`, ...), as shown in link states and errors.
+/// Name of a refusal (`malformed`, `unknown_history`, ...), as link states, errors and logs show it; never encoded.
 const char* RefuseCodeName(RefuseCode code);
 
-/// Wire name of a PROMOTE rejection (`not-following`, `loading`, ...); `unknown` for an unassigned code.
+/// Name of a PROMOTE rejection (`not_following`, `loading`, ...); `unknown` for an unassigned code; never encoded.
 const char* RejectCodeName(uint8_t code);
 
 /// HELLO (replica -> primary): everything a replica tells the primary about itself.

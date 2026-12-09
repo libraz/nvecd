@@ -70,7 +70,7 @@ OK REPLICATION_FOLLOWING source=10.0.0.11:11019 sync=fullsync
 | `ERROR ARG cannot follow self` | 指定したアドレスがこのノード自身のリスナーだった |
 | `ERROR CONFLICT cannot change role: <reason>` | このノードが今は役割を変えられない。`durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。または状態ファイルを書けなかった。役割の変更中にシャットダウンが始まった場合は、代わりに `ERROR SHUTDOWN Server is shutting down` を返す |
 
-プライマリに `FOLLOW` を送ると、そのプライマリ自身のレプリカは切断されます。それらは、それぞれをプライマリに向けるまで `not-primary` で拒否されます。
+プライマリに `FOLLOW` を送ると、そのプライマリ自身のレプリカは切断されます。それらは、それぞれをプライマリに向けるまで `not_primary` で拒否されます。
 
 一度も同期を終えていないレプリカは、返せるデータを持っていません。最初の全体同期を取り込むまでは `loading` を報告します。`GET /health/ready` は 503 を返し、TCP の検索は `ERROR LOADING Snapshot load in progress` で拒否されます。HTTP の `/sim`、`/simv`、`/rec`、`/top`、`/ctxget` は、`{"code":"LOADING","error":"Snapshot load in progress"}` とともに 503 を返し、`Retry-After: 1` が付きます。
 
@@ -107,12 +107,12 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 
 昇格のたびに新しい履歴 ID が始まり、どのノードの状態ファイルにも、その履歴が始まったシーケンスとともに記録されます。レプリカがプライマリから継続できるのは、レプリカの最後の履歴をプライマリが知っていて、レプリカの位置がその履歴の終わりを越えていないときだけです。次の 2 つは拒否されます。
 
-- `unknown-history`: プライマリが一度も持ったことのない履歴のデータをレプリカが持っている。たとえば、単独でプライマリだったノード。
+- `unknown_history`: プライマリが一度も持ったことのない履歴のデータをレプリカが持っている。たとえば、単独でプライマリだったノード。
 - `diverged`: プライマリがその履歴を離れた位置より後で、レプリカが書き込みを受けていた。たとえば、レプリカが昇格した後も書き込みを受け続けた元のプライマリ。
 
 `REPLICATION FOLLOW <host> <port> DISCARD` は、どちらも全体同期に変えます。レプリカ自身のデータは捨てられ、プライマリのデータに置き換わります。DISCARD は、それを付けた 1 回の `FOLLOW` に対する同意です。レプリカがプライマリの履歴を引き継いだ時点、つまり継続が受け入れられたときか全体同期のインストールが終わったときに消えます。それより前の再接続には DISCARD が付いたままです。それより後の再接続で見つかった食い違いは、運用者がもう一度 `DISCARD` を付けるまで拒否されます。
 
-プライマリでの `DUMP LOAD` はデータを置き換え、新しい履歴を始めます。接続中のレプリカは切断され、再接続は `FOLLOW ... DISCARD` を受けるまで `unknown-history` で拒否されます。レプリカでの `DUMP LOAD` は `ERROR CONFLICT DUMP LOAD is not allowed on a replica` で拒否されます。`FOLLOW`、`PROMOTE`、`HANDOVER` のいずれかが実行中の間、プライマリでの `DUMP LOAD` は `ERROR READONLY Role change in progress` で拒否されます。ファイルを読んでいる途中で役割の変更が始まったときは `ERROR CONFLICT Role change in progress` で拒否されます。
+プライマリでの `DUMP LOAD` はデータを置き換え、新しい履歴を始めます。接続中のレプリカは切断され、再接続は `FOLLOW ... DISCARD` を受けるまで `unknown_history` で拒否されます。レプリカでの `DUMP LOAD` は `ERROR CONFLICT DUMP LOAD is not allowed on a replica` で拒否されます。`FOLLOW`、`PROMOTE`、`HANDOVER` のいずれかが実行中の間、プライマリでの `DUMP LOAD` は `ERROR READONLY Role change in progress` で拒否されます。ファイルを読んでいる途中で役割の変更が始まったときは `ERROR CONFLICT Role change in progress` で拒否されます。
 
 プライマリと異なる次元のベクトルを持つレプリカは `dimension` で拒否されます。空のレプリカは、設定上の次元が何であっても比較されません。
 
@@ -146,7 +146,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 
 3. クライアントの通信を移します。`GET /health/primary` で振り分ける仮想 IP やプロキシは自動で追従します。それ以外は、ここで向け先を変えます。
 
-4. 他のレプリカを新しいプライマリに向けます。ハンドオーバーが成功すると、元のプライマリの他のレプリカはすべて切断され、それぞれに `FOLLOW` を送るまで `not-primary` で拒否されます。
+4. 他のレプリカを新しいプライマリに向けます。ハンドオーバーが成功すると、元のプライマリの他のレプリカはすべて切断され、それぞれに `FOLLOW` を送るまで `not_primary` で拒否されます。
 
    ```bash
    nvecd-cli -h 10.0.0.13 REPLICATION FOLLOW 10.0.0.12 11019
@@ -160,10 +160,10 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 |---|---|---|
 | `ERROR CONFLICT handover target is not a streaming replica` | 変化なし。プライマリのまま | `REPLICATION STATUS` で移行先の行を確かめる。`state=streaming` で、ポートが `<port>` と等しく、`<host>` がそのアドレスに解決される必要がある |
 | `ERROR INTERNAL handover timed out; still primary` | プライマリのまま。書き込みを再開する | 移行先が `timeout_ms` の間に `final_sequence` へ届かなかった。`lag_records` を確かめ、長いタイムアウトでやり直す |
-| `ERROR CONFLICT handover rejected: <code>; still primary` | プライマリのまま。書き込みを再開する | 移行先が拒否した（`not-following`、`position-mismatch`、`loading`、`durability-failed`、`window-exceeded`）。移行先を直し、再び `state=streaming` になるのを待ってやり直す |
-| `ERROR CONFLICT handover failed: <reason>; still primary` | プライマリのままだが、再起動まで書き込みは `PERSISTENCE Writes are refused until restart` で拒否され、`/health/primary` は `durability failed` を報告する | WAL の同期か状態ファイルの書き込みに失敗した。ディスクを直し、再起動してからやり直す |
+| `ERROR CONFLICT handover rejected: <code>; still primary` | プライマリのまま。書き込みを再開する | 移行先が拒否した（`not_following`、`position_mismatch`、`loading`、`durability_failed`、`window_exceeded`）。移行先を直し、再び `state=streaming` になるのを待ってやり直す |
+| `ERROR CONFLICT handover failed: <reason>; still primary` | プライマリのままだが、再起動まで書き込みは `PERSISTENCE Writes are refused until restart` で拒否され、`/health/primary` は `durability_failed` を報告する | WAL の同期か状態ファイルの書き込みに失敗した。ディスクを直し、再起動してからやり直す |
 | `ERROR INTERNAL handover unresolved; this node is now a replica` | 移行先のレプリカ。`replication_handover_state: unresolved` | 下記を参照 |
-| `ERROR CONFLICT role change in progress` | 変化なし | 別の `REPLICATION` コマンドが実行中。終わってからやり直す |
+| `ERROR CONFLICT Role change in progress` | 変化なし | 別の `REPLICATION` コマンドが実行中。終わってからやり直す |
 | `ERROR CONFLICT not primary` | 変化なし | `HANDOVER` をレプリカに送った。プライマリに送る |
 | `ERROR CONFLICT cannot change role: <reason>` | 変化なし | `durability failed`、`snapshot in progress`（`lock` モードの `DUMP SAVE` が実行中）、`loading`（`DUMP LOAD` が実行中）のいずれか。終わってからやり直す。`durability failed` は再起動が要る。役割の変更中にシャットダウンが始まった場合は `ERROR SHUTDOWN Server is shutting down` を返す |
 | `ERROR ARG Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`、`ERROR ARG Invalid port: <v> (must be 1 to 65535)`、`ERROR ARG Invalid timeout_ms: <v> (must be 1 to 600000)` | 変化なし | 引数が範囲外。文言は拒否した値をそのまま含む |
@@ -176,7 +176,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 
 新しいプライマリが、元のプライマリではフォローできない新しいバージョンで動いているとき、応答に `follow_blocked=true` が付きます。そうでなければ `follow_blocked=false` です。ハンドオーバー自体は成功しています。フォローするには、元のプライマリを更新します。
 
-元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed out`、`rejected: position-mismatch`、`unresolved` です。
+元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed out`、`rejected: position_mismatch`、`unresolved` です。
 
 ## 計画外のフェイルオーバー
 
@@ -280,7 +280,7 @@ END
 | `replication_connections_refused_limit` | 16 の接続枠が埋まっていたため、レプリケーションのリスナーが受け付けの時点でコード `capacity` で拒否した接続の数 |
 | `replication_connections_refused_acl` | `network.allow_cidrs` が接続元を許可しないため、レプリケーションのリスナーが受け付けの時点でコード `acl` で拒否した接続の数 |
 | `replication_handshakes_refused` | 相手の hello を読んだあと、レプリケーションのリスナーが `refuse` フレームで断ったハンドシェイクの数。`acl` と `capacity` 以外のすべての拒否のコードが対象（下の拒否のコードを参照）。受け付けの時点で拒否した接続はここに数えない |
-| `replication_handover_state` | `none`、`in-progress`、`unresolved` のいずれか |
+| `replication_handover_state` | `none`、`in_progress`、`unresolved` のいずれか |
 | `replication_last_handover_result` | このノードでの最後の `HANDOVER`。一度も実行していなければ空 |
 
 プライマリは、接続中のレプリカごとに 1 行を足します。
@@ -297,7 +297,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 振り分けには 2 つのヘルスエンドポイントを使います。
 
-- `GET /health/primary` は、書き込みを受けているノードでは 200 を返し、それ以外では `reason` に `replica`、`role change in progress`、`durability failed` のいずれかを入れて 503 を返します。書き込み用の仮想 IP やロードバランサーはこれに向けます。
+- `GET /health/primary` は、書き込みを受けているノードでは 200 を返し、それ以外では `reason` に `replica`、`role_change_in_progress`、`durability_failed` のいずれかを入れて 503 を返します。書き込み用の仮想 IP やロードバランサーはこれに向けます。
 - `GET /health/ready` は、ノードが `loading` の間は 503 を返します。全体同期を取り込んでいるレプリカも含みます。データを持つレプリカは、全体同期の転送中は 200 を返し、取り込みが始まるまで以前のデータを返します。
 
 ### イベント設定は一致させる
@@ -321,13 +321,13 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 | `syncing` | 全体同期を受け取り、取り込んでいる | 取り込んだら流し始める |
 | `streaming` | レコードを適用している | — |
 | `disconnected` | 接続が切れたか、開けなかった | 1 秒後に接続し直す。間隔は 30 秒まで延びる |
-| `refused:<code>` | プライマリがハンドシェイクを拒否した。または受け付け時に接続を拒否した（`acl`、`capacity`） | 同じ間隔で接続し直し、原因が直るまで拒否され続ける |
-| `failed:snapshot-verify` | 受け取った全体同期のスナップショットが整合性検査に通らなかった | 捨てて、30 秒後に新しい全体同期を求める |
-| `failed:snapshot-load` | 検証済みのスナップショットを取り込めなかった | データを持たず `loading` のまま、30 秒後に新しい全体同期を求める |
-| `failed:durability` | 自分の WAL か状態ファイルに書けなかったか、レコードを適用できなかった | リンクを止め、再起動まで書き込みを拒否する。[永続化](./persistence.md)を参照 |
+| `refused_<code>` | プライマリがハンドシェイクを拒否した。または受け付け時に接続を拒否した（`acl`、`capacity`） | 同じ間隔で接続し直し、原因が直るまで拒否され続ける |
+| `failed_snapshot_verify` | 受け取った全体同期のスナップショットが整合性検査に通らなかった | 捨てて、30 秒後に新しい全体同期を求める |
+| `failed_snapshot_load` | 検証済みのスナップショットを取り込めなかった | データを持たず `loading` のまま、30 秒後に新しい全体同期を求める |
+| `failed_durability` | 自分の WAL か状態ファイルに書けなかったか、レコードを適用できなかった | リンクを止め、再起動まで書き込みを拒否する。[永続化](./persistence.md)を参照 |
 | `none` | 接続先が無い。プライマリか、`--standby` で起動したレプリカ | — |
 
-拒否のコードは、`auth`（`replication.password` が違う）、`not-primary`（接続先自身がレプリカ）、`busy`（接続先が役割を変えている途中）、`version`（2 つのビルドに共通する WAL・スナップショット・プロトコルのバージョンが無い）、`dimension`、`unknown-history`、`diverged`、`self`（アドレスがレプリカ自身のリスナー。`FOLLOW` では `ERROR ARG cannot follow self` として報告する）、`malformed`（プライマリがレプリカのハンドシェイクを解読できなかった）、`acl`（レプリカのアドレスがプライマリの `network.allow_cidrs` の外）、`capacity`（プライマリの接続の枠を使い切った）です。プライマリのレプリケーションリスナーは、`acl` と `capacity` を接続の受け付け時に、待たずに 1 度だけ送ってから接続を閉じます。レプリカは失敗を報告する前にそのフレームを読むため、状態は `refused:acl` または `refused:capacity` になります。フレームを読む前にプライマリが接続を閉じた場合は、拒否ではなく接続の失敗（`disconnected`）として表れます。`dimension`、`unknown-history`、`diverged` は[履歴と DISCARD](#履歴と-discard) で説明しています。
+拒否のコードは、`auth`（`replication.password` が違う）、`not_primary`（接続先自身がレプリカ）、`busy`（接続先が役割を変えている途中）、`version`（2 つのビルドに共通する WAL・スナップショット・プロトコルのバージョンが無い）、`dimension`、`unknown_history`、`diverged`、`self`（アドレスがレプリカ自身のリスナー。`FOLLOW` では `ERROR ARG cannot follow self` として報告する）、`malformed`（プライマリがレプリカのハンドシェイクを解読できなかった）、`acl`（レプリカのアドレスがプライマリの `network.allow_cidrs` の外）、`capacity`（プライマリの接続の枠を使い切った）です。プライマリのレプリケーションリスナーは、`acl` と `capacity` を接続の受け付け時に、待たずに 1 度だけ送ってから接続を閉じます。レプリカは失敗を報告する前にそのフレームを読むため、状態は `refused_acl` または `refused_capacity` になります。フレームを読む前にプライマリが接続を閉じた場合は、拒否ではなく接続の失敗（`disconnected`）として表れます。`dimension`、`unknown_history`、`diverged` は[履歴と DISCARD](#履歴と-discard) で説明しています。
 
 最後の全体同期を終えられなかったレプリカは、再起動後に `loading` で始まり、途中のデータを捨てて、最初から同期し直します。
 

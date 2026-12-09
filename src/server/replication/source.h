@@ -51,7 +51,7 @@ struct HandshakeView {
   uint64_t events_fingerprint = 0;
   uint32_t dimension = 0;
   std::string password;    ///< replication.password; empty = no check
-  std::string own_source;  ///< `host:port` this node follows, sent with not-primary
+  std::string own_source;  ///< `host:port` this node follows, sent with not_primary
 };
 
 /// One connected replica that passed the handshake.

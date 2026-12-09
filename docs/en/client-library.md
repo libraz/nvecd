@@ -317,7 +317,7 @@ struct ServerInfo {
   uint64_t wal_sequence;
   uint64_t wal_durable_sequence;
   std::string replication_source;         // host:port of the primary, empty when none
-  std::string replication_link_state;     // e.g. streaming, refused:<code>
+  std::string replication_link_state;     // e.g. streaming, refused_<code>
   uint64_t replication_applied_sequence;
   uint64_t replication_lag_records;
   uint64_t replication_lag_ms;
@@ -338,7 +338,7 @@ struct ServerInfo {
 
 Nine rows can be missing from `INFO`: the four `process_*` rows when the server cannot read its own process figures, and the five `*system_memory*` rows when it cannot read the system's; `system_memory_usage_ratio` is also missing when the total reads as 0. In C++ those members are `std::optional` and stay `std::nullopt`. In C, each of the five numbers is followed by an `int has_<name>` that is `0` when the row was missing, and each of the four texts is `NULL`. Every other text member in C is a copy of the value, `""` when the server sent an empty one (`replication_source` on a primary, for example), so `NULL` always means a missing row.
 
-Three rows have a closed set of values and are typed. `role` is a `ReplicationRole` (`kPrimary`, `kReplica`), `replication_handover_state` a `HandoverState` (`kNone`, `kInProgress`, `kUnresolved`) and `memory_health` a `MemoryHealth` (`kHealthy`, `kWarning`, `kCritical`, `kUnknown`). In C they are `NvecdReplicationRole_C` (`NVECDCLIENT_ROLE_PRIMARY`, `NVECDCLIENT_ROLE_REPLICA`), `NvecdHandoverState_C` (`NVECDCLIENT_HANDOVER_NONE`, `NVECDCLIENT_HANDOVER_IN_PROGRESS`, `NVECDCLIENT_HANDOVER_UNRESOLVED`) and `NvecdMemoryHealth_C` (`NVECDCLIENT_MEMORY_HEALTHY`, `NVECDCLIENT_MEMORY_WARNING`, `NVECDCLIENT_MEMORY_CRITICAL`, `NVECDCLIENT_MEMORY_UNKNOWN`). `replication_link_state` and `replication_last_handover_result` stay text, because their values carry detail such as `refused:<code>` or `failed: <message>`.
+Three rows have a closed set of values and are typed. `role` is a `ReplicationRole` (`kPrimary`, `kReplica`), `replication_handover_state` a `HandoverState` (`kNone`, `kInProgress`, `kUnresolved`) and `memory_health` a `MemoryHealth` (`kHealthy`, `kWarning`, `kCritical`, `kUnknown`). In C they are `NvecdReplicationRole_C` (`NVECDCLIENT_ROLE_PRIMARY`, `NVECDCLIENT_ROLE_REPLICA`), `NvecdHandoverState_C` (`NVECDCLIENT_HANDOVER_NONE`, `NVECDCLIENT_HANDOVER_IN_PROGRESS`, `NVECDCLIENT_HANDOVER_UNRESOLVED`) and `NvecdMemoryHealth_C` (`NVECDCLIENT_MEMORY_HEALTHY`, `NVECDCLIENT_MEMORY_WARNING`, `NVECDCLIENT_MEMORY_CRITICAL`, `NVECDCLIENT_MEMORY_UNKNOWN`). `replication_link_state` and `replication_last_handover_result` stay text, because their values carry detail such as `refused_<code>` or `failed: <message>`.
 
 `Info()` fails with `kProtocolError` when a value does not read as its member's type: a number that is not a number, a flag other than `0` or `1`, or a word outside its set. Comment lines and keys the client does not know are skipped, so rows a newer server adds do not break an older client.
 

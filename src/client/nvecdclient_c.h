@@ -285,7 +285,7 @@ typedef struct NvecdServerInfo_C {
   uint64_t wal_sequence;                   ///< Last sequence written to the WAL
   uint64_t wal_durable_sequence;           ///< Last WAL sequence known to be on disk
   char* replication_source;                ///< host:port of the primary, "" when none
-  char* replication_link_state;            ///< Link to the primary, e.g. streaming or refused:<code>
+  char* replication_link_state;            ///< Link to the primary, e.g. streaming or refused_<code>
   uint64_t replication_applied_sequence;   ///< Last primary sequence this replica applied
   uint64_t replication_lag_records;        ///< Records this replica is behind the primary
   uint64_t replication_lag_ms;             ///< Time since this replica was last caught up

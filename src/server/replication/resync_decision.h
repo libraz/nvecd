@@ -3,7 +3,7 @@
  * @brief How a primary answers a replica's HELLO: continue, full sync or refuse
  *
  * A pure function of the decoded HELLO and a description of the local node,
- * evaluated in a fixed order: malformed, auth, self, not-primary, busy,
+ * evaluated in a fixed order: malformed, auth, self, not_primary, busy,
  * version, dimension, then the lineage checks. Authentication comes before
  * any check whose answer would describe the node to an unauthenticated peer.
  */
@@ -28,7 +28,7 @@ struct ResyncLocal {
   Id128 run_id{};
   bool is_primary = false;
   bool role_change = false;
-  std::string own_source;  ///< `host:port` this node follows, sent with not-primary
+  std::string own_source;  ///< `host:port` this node follows, sent with not_primary
   std::string password;    ///< replication.password; empty = no check
   std::vector<LineageEntry> lineage;
   uint64_t current_seq = 0;  ///< Last sequence written to the WAL

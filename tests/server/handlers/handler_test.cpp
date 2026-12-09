@@ -482,9 +482,9 @@ TEST_F(HandlerTest, Info_ContainsDynamicMemoryHealth) {
   auto result = HandleInfo(*ctx_);
   ASSERT_TRUE(result.has_value());
   EXPECT_THAT(*result, HasSubstr("memory_health:"));
-  bool has_valid_health = result->find("memory_health: HEALTHY") != std::string::npos ||
-                          result->find("memory_health: WARNING") != std::string::npos ||
-                          result->find("memory_health: CRITICAL") != std::string::npos;
+  bool has_valid_health = result->find("memory_health: healthy") != std::string::npos ||
+                          result->find("memory_health: warning") != std::string::npos ||
+                          result->find("memory_health: critical") != std::string::npos;
   EXPECT_TRUE(has_valid_health);
 }
 

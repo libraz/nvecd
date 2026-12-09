@@ -266,7 +266,7 @@ ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
 memory_limited: 0
-memory_health: HEALTHY
+memory_health: healthy
 process_rss_bytes: 12189696
 process_rss_human: 11.6MB
 process_rss_peak_bytes: 12189696

@@ -317,9 +317,9 @@ TEST_F(ResyncE2ETest, ReplicaIsRefusedAfterDumpLoadOnPrimaryAndFollowsAgainWithA
 
   // DUMP LOAD starts a new history; the replica's history is no longer in the primary's lineage.
   ASSERT_EQ(Send(0, "DUMP LOAD loaded.nvec").rfind("OK DUMP_LOADED", 0), 0U);
-  ASSERT_TRUE(WaitForLinkState(1, "refused:unknown-history"));
+  ASSERT_TRUE(WaitForLinkState(1, "refused_unknown_history"));
   EXPECT_EQ(StatusField(1, "role"), "replica");
-  EXPECT_EQ(Follow(1, 0), "ERROR CONFLICT follow refused: unknown-history\r\n");
+  EXPECT_EQ(Follow(1, 0), "ERROR CONFLICT follow refused: unknown_history\r\n");
 
   ASSERT_TRUE(StartsWith(Follow(1, 0, /*discard=*/true), "OK REPLICATION_FOLLOWING"));
   ASSERT_TRUE(WaitForLinkState(1, "streaming"));

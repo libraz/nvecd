@@ -13,8 +13,11 @@
 
 namespace nvecd::server::refusal {
 
+/// Text of every refusal while a FOLLOW, PROMOTE or HANDOVER is running, whatever its class.
+inline constexpr const char* kRoleChangeText = "Role change in progress";
+
 inline utils::Error RoleChange() {
-  return utils::MakeError(utils::ErrorCode::kWriteRefusedReadOnly, "Role change in progress");
+  return utils::MakeError(utils::ErrorCode::kWriteRefusedReadOnly, kRoleChangeText);
 }
 
 inline utils::Error ReplicaWrite() {

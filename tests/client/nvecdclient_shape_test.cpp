@@ -804,8 +804,8 @@ TEST(NvecdClientShapeTest, ServerInfoValueThatDoesNotReadIsAProtocolError) {
       "memory_limited: 2",
       "system_memory_usage_ratio: high",
       "role: leader",
-      "replication_handover_state: in_progress",
-      "memory_health: healthy",
+      "replication_handover_state: in-progress",
+      "memory_health: HEALTHY",
   };
   std::vector<std::string> replies;
   for (const auto& line : unreadable) {
@@ -938,7 +938,7 @@ TEST(NvecdClientShapeTest, PaddingIsTrimmedFromNumbersFlagsAndWordsButNotTexts) 
   const std::string pad = " \t\r\r\n";
 
   const auto info = detail::ParseServerInfo("OK INFO\r\ntotal_commands_processed: 5" + pad + "memory_limited: 1" + pad +
-                                            "memory_health: WARNING" + pad + "version: 1.0 \r\r\nEND\r\n");
+                                            "memory_health: warning" + pad + "version: 1.0 \r\r\nEND\r\n");
   ASSERT_TRUE(info) << info.error().message();
   EXPECT_EQ(info->total_commands_processed, 5U);
   EXPECT_TRUE(info->memory_limited);

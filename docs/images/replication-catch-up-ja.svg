@@ -59,7 +59,7 @@
   <text class="s" x="646" y="150">いいえ</text>
   <rect class="alt" x="680" y="116" width="250" height="102" rx="6"/>
   <text class="h" x="692" y="138">拒否</text>
-  <text class="mono2" x="692" y="158">unknown-history</text>
+  <text class="mono2" x="692" y="158">unknown_history</text>
   <text class="mono2" x="692" y="174">diverged</text>
   <text class="s" x="692" y="190">DISCARD 付きなら全体同期</text>
   <path class="ln" d="M 380 188 V 216" marker-end="url(#a)"/>

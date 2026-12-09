@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <string_view>
 
 #include "server/replication/control.h"
 #include "server/server_types.h"
@@ -43,6 +44,9 @@ utils::Expected<uint16_t, utils::Error> ParseReplicationPort(const std::string& 
 /// Parse a decimal timeout as 64 bits, then accept 1..600000; otherwise `Invalid timeout_ms: <text> (must be 1 to
 /// 600000)`.
 utils::Expected<uint32_t, utils::Error> ParseReplicationTimeout(const std::string& text);
+
+/// Name of each per-replica row of the `# Replication` section, followed by its index: `replica<N>: ...`.
+inline constexpr std::string_view kReplicaRowPrefix = "replica";
 
 /**
  * @brief The `# Replication` section as INFO and REPLICATION STATUS print it

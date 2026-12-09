@@ -231,16 +231,16 @@ enum class ReplicationRole : std::uint8_t {
 /// Handover state (INFO replication_handover_state:).
 enum class HandoverState : std::uint8_t {
   kNone,        ///< none
-  kInProgress,  ///< in-progress
+  kInProgress,  ///< in_progress
   kUnresolved,  ///< unresolved
 };
 
 /// Memory health (INFO memory_health:).
 enum class MemoryHealth : std::uint8_t {
-  kHealthy,   ///< HEALTHY
-  kWarning,   ///< WARNING
-  kCritical,  ///< CRITICAL
-  kUnknown,   ///< UNKNOWN: the system memory could not be read
+  kHealthy,   ///< healthy
+  kWarning,   ///< warning
+  kCritical,  ///< critical
+  kUnknown,   ///< unknown: the system memory could not be read
 };
 
 /// Reply to CACHE STATS; members are the reply's keys.
@@ -347,7 +347,7 @@ struct ServerInfo {
   uint64_t wal_sequence = 0;                         ///< Last sequence written to the WAL
   uint64_t wal_durable_sequence = 0;                 ///< Last WAL sequence known to be on disk
   std::string replication_source;                    ///< host:port of the primary, empty when none
-  std::string replication_link_state;                ///< Link to the primary, e.g. streaming or refused:<code>
+  std::string replication_link_state;                ///< Link to the primary, e.g. streaming or refused_<code>
   uint64_t replication_applied_sequence = 0;         ///< Last primary sequence this replica applied
   uint64_t replication_lag_records = 0;              ///< Records this replica is behind the primary
   uint64_t replication_lag_ms = 0;                   ///< Time since this replica was last caught up

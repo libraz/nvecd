@@ -588,7 +588,7 @@ TEST_F(ReplicaLinkTest, LineageWriteFailureStopsTheLinkBeforeAnyRecord) {
   peer->SendContinue(1, 1, kPrimaryLineage);
   (void)peer->Send(RecordsFor(1, 1));
 
-  ASSERT_TRUE(AwaitState("failed:durability"));
+  ASSERT_TRUE(AwaitState("failed_durability"));
   EXPECT_TRUE(ctx_->durability_failed.load());
   EXPECT_EQ(wal_.CurrentSequence(), 0U);
   EXPECT_EQ(primary_.Accept(kQuietWindow), nullptr) << "a durability failure must not reconnect";
@@ -657,7 +657,7 @@ TEST_F(ReplicaLinkTest, RefusalIsReportedAndRetried) {
   RefuseFrame refuse;
   refuse.code = RefuseCode::kUnknownHistory;
   ASSERT_TRUE(first->Send(EncodeFrame(refuse)));
-  ASSERT_TRUE(AwaitState("refused:unknown-history"));
+  ASSERT_TRUE(AwaitState("refused_unknown_history"));
   first.reset();
   EXPECT_NE(primary_.Accept(), nullptr);
 }
@@ -679,12 +679,12 @@ TEST_P(ReplicaLinkRefuseTest, UnsolicitedFrameIsReportedInTheLinkState) {
   ASSERT_TRUE(peer->Send(EncodeFrame(refuse)));
 
   EXPECT_TRUE(AwaitState(GetParam().state)) << link_->Status().state;
-  EXPECT_STREQ(RefuseCodeName(GetParam().code), GetParam().state + std::string("refused:").size());
+  EXPECT_STREQ(RefuseCodeName(GetParam().code), GetParam().state + std::string("refused_").size());
 }
 
 INSTANTIATE_TEST_SUITE_P(Codes, ReplicaLinkRefuseTest,
-                         ::testing::Values(RefuseRow{RefuseCode::kAcl, "refused:acl"},
-                                           RefuseRow{RefuseCode::kCapacity, "refused:capacity"}),
+                         ::testing::Values(RefuseRow{RefuseCode::kAcl, "refused_acl"},
+                                           RefuseRow{RefuseCode::kCapacity, "refused_capacity"}),
                          [](const ::testing::TestParamInfo<RefuseRow>& info) {
                            return std::string(RefuseCodeName(info.param.code));
                          });
@@ -771,7 +771,7 @@ TEST_F(ReplicaLinkTest, RecordAfterADurabilityFailureFailsTheLink) {
   ASSERT_TRUE(peer->Send(RecordsFor(1, 1)));
 
   ASSERT_TRUE(peer->AwaitClosed());
-  EXPECT_TRUE(AwaitState("failed:durability")) << link_->Status().state;
+  EXPECT_TRUE(AwaitState("failed_durability")) << link_->Status().state;
   EXPECT_EQ(wal_.CurrentSequence(), 0U);
   EXPECT_FALSE(manager_.Get().sync_pending);
   EXPECT_EQ(primary_.Accept(kQuietWindow), nullptr) << "a failed link must not reconnect by itself";
@@ -787,7 +787,7 @@ TEST_F(ReplicaLinkTest, ApplyFailureAfterAppendPersistsSyncPendingAndStops) {
   ASSERT_TRUE(peer->AwaitAck(1));
   ASSERT_TRUE(peer->Send(RecordsFor(2, 2, /*dimension=*/3)));
 
-  ASSERT_TRUE(AwaitState("failed:durability"));
+  ASSERT_TRUE(AwaitState("failed_durability"));
   EXPECT_TRUE(manager_.Get().sync_pending);
   EXPECT_TRUE(ctx_->durability_failed.load());
   EXPECT_EQ(wal_.CurrentSequence(), 2U);
@@ -807,7 +807,7 @@ TEST_F(ReplicaLinkTest, CorruptRecordFailsBeforeAppend) {
   records.raw.back() ^= 0xFFU;  // body no longer matches its CRC
   ASSERT_TRUE(peer->Send(EncodeFrame(records)));
 
-  ASSERT_TRUE(AwaitState("failed:durability"));
+  ASSERT_TRUE(AwaitState("failed_durability"));
   EXPECT_TRUE(ctx_->durability_failed.load());
   EXPECT_EQ(wal_.CurrentSequence(), 0U);
   EXPECT_FALSE(manager_.Get().sync_pending);
@@ -976,7 +976,7 @@ TEST_F(ReplicaLinkTest, UnverifiableSnapshotFailsWithoutTouchingTheDataset) {
   peer->ReadHello();
   peer->SendFullSync(3, kPrimaryLineage, Bytes(64, 0xAB));
 
-  ASSERT_TRUE(AwaitState("failed:snapshot-verify"));
+  ASSERT_TRUE(AwaitState("failed_snapshot_verify"));
   EXPECT_TRUE(vector_store_->HasVector("kept"));
   EXPECT_FALSE(manager_.Get().sync_pending);
   EXPECT_FALSE(fs::exists(TempPath()));

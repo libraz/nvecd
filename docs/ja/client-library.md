@@ -317,7 +317,7 @@ struct ServerInfo {
   uint64_t wal_sequence;
   uint64_t wal_durable_sequence;
   std::string replication_source;         // host:port of the primary, empty when none
-  std::string replication_link_state;     // e.g. streaming, refused:<code>
+  std::string replication_link_state;     // e.g. streaming, refused_<code>
   uint64_t replication_applied_sequence;
   uint64_t replication_lag_records;
   uint64_t replication_lag_ms;
@@ -338,7 +338,7 @@ struct ServerInfo {
 
 `INFO` から欠けることがある行は 9 つです。サーバが自分のプロセスの値を読めないときは `process_*` の 4 行が、システムの値を読めないときは `*system_memory*` の 5 行が欠けます。`system_memory_usage_ratio` は、合計が 0 と読めたときにも欠けます。C++ ではこれらのメンバーは `std::optional` で、欠けたときは `std::nullopt` のままです。C では、5 つの数のそれぞれの後ろに `int has_<name>` があり、行が欠けたときは `0` です。4 つのテキストは `NULL` になります。C のほかのテキストのメンバーは値の複製で、サーバが空の値を送ったとき（たとえばプライマリの `replication_source`）は `""` です。したがって `NULL` は常に行が欠けたことを表します。
 
-値の集合が決まっている 3 つの行は型を持ちます。`role` は `ReplicationRole`（`kPrimary`、`kReplica`）、`replication_handover_state` は `HandoverState`（`kNone`、`kInProgress`、`kUnresolved`）、`memory_health` は `MemoryHealth`（`kHealthy`、`kWarning`、`kCritical`、`kUnknown`）です。C では `NvecdReplicationRole_C`（`NVECDCLIENT_ROLE_PRIMARY`、`NVECDCLIENT_ROLE_REPLICA`）、`NvecdHandoverState_C`（`NVECDCLIENT_HANDOVER_NONE`、`NVECDCLIENT_HANDOVER_IN_PROGRESS`、`NVECDCLIENT_HANDOVER_UNRESOLVED`）、`NvecdMemoryHealth_C`（`NVECDCLIENT_MEMORY_HEALTHY`、`NVECDCLIENT_MEMORY_WARNING`、`NVECDCLIENT_MEMORY_CRITICAL`、`NVECDCLIENT_MEMORY_UNKNOWN`）です。`replication_link_state` と `replication_last_handover_result` は、値が `refused:<code>` や `failed: <message>` のような詳細を含むため、テキストのままです。
+値の集合が決まっている 3 つの行は型を持ちます。`role` は `ReplicationRole`（`kPrimary`、`kReplica`）、`replication_handover_state` は `HandoverState`（`kNone`、`kInProgress`、`kUnresolved`）、`memory_health` は `MemoryHealth`（`kHealthy`、`kWarning`、`kCritical`、`kUnknown`）です。C では `NvecdReplicationRole_C`（`NVECDCLIENT_ROLE_PRIMARY`、`NVECDCLIENT_ROLE_REPLICA`）、`NvecdHandoverState_C`（`NVECDCLIENT_HANDOVER_NONE`、`NVECDCLIENT_HANDOVER_IN_PROGRESS`、`NVECDCLIENT_HANDOVER_UNRESOLVED`）、`NvecdMemoryHealth_C`（`NVECDCLIENT_MEMORY_HEALTHY`、`NVECDCLIENT_MEMORY_WARNING`、`NVECDCLIENT_MEMORY_CRITICAL`、`NVECDCLIENT_MEMORY_UNKNOWN`）です。`replication_link_state` と `replication_last_handover_result` は、値が `refused_<code>` や `failed: <message>` のような詳細を含むため、テキストのままです。
 
 値がメンバーの型として読めないとき、`Info()` は `kProtocolError` で失敗します。数として読めない値、`0` と `1` 以外のフラグ、集合にない語がこれに当たります。コメントの行とクライアントが知らないキーは読み飛ばすので、新しいサーバが足した行で古いクライアントが壊れることはありません。
 

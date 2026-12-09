@@ -690,7 +690,7 @@ ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
 memory_limited: 0
-memory_health: HEALTHY
+memory_health: healthy
 process_rss_bytes: 12189696
 process_rss_human: 11.6MB
 process_rss_peak_bytes: 12189696
@@ -918,7 +918,7 @@ REPLICATION HANDOVER <host> <port> <timeout_ms>
 
 `<host>` は空白を含まない 1 から 255 バイトの印字可能な ASCII、`<port>` は 1 から 65535 の 10 進数、`<timeout_ms>` は 1 から 600000 の 10 進数で、他の何より先に検査し、それぞれ `Invalid host: <v> (must be 1 to 255 printable ASCII bytes)`、`Invalid port: <v> (must be 1 to 65535)`、`Invalid timeout_ms: <v> (must be 1 to 600000)` で拒否します。`DISCARD` や `FORCE` を置くべき位置に別の語があると `Invalid REPLICATION FOLLOW option: <t>` または `Invalid REPLICATION PROMOTE option: <t>` で、余分な引数はそのサブコマンド固有の引数の個数の文言で拒否されます。`DISCARD` と `FORCE` は大文字小文字を区別しません。`STATUS` は読み取りコマンドで、残りの 3 つは管理コマンドです。
 
-`wal.enabled` と `wal.include_vectors` が有効でないノードは、`STATUS` にはリンクも `replica<N>:` の行も無いプライマリを返し、`FOLLOW`、`PROMOTE`、`HANDOVER` には `ERROR CONFLICT replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR CONFLICT role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
+`wal.enabled` と `wal.include_vectors` が有効でないノードは、`STATUS` にはリンクも `replica<N>:` の行も無いプライマリを返し、`FOLLOW`、`PROMOTE`、`HANDOVER` には `ERROR CONFLICT replication is not enabled` を返します。役割の変更が実行中に別の変更を送ると `ERROR CONFLICT Role change in progress` で拒否されます。その他の拒否は[エラー応答](#エラー応答)に一覧があります。
 
 ### `CACHE`
 
@@ -1222,7 +1222,7 @@ END
 | `Invalid port: <v> (must be 1 to 65535)` | 1 から 65535 の 10 進数でないポート |
 | `Invalid timeout_ms: <v> (must be 1 to 600000)` | 1 から 600000 の 10 進数でない `REPLICATION HANDOVER` のタイムアウト |
 | `replication is not enabled` | `wal.enabled` と `wal.include_vectors` が有効でないサーバーでの `REPLICATION FOLLOW`、`PROMOTE`、`HANDOVER` |
-| `role change in progress` | 別の `REPLICATION` コマンドの実行中に送った `REPLICATION` コマンド |
+| `Role change in progress` | 別の `REPLICATION` コマンドの実行中に送った `REPLICATION` コマンド |
 | `cannot change role: <reason>` | 耐久性の失敗を確定している（`durability failed`）、`lock` モードで保存している（`snapshot in progress`）、プライマリとしてスナップショットを読み込んでいる（`loading`）ために拒否された `FOLLOW`・`PROMOTE`・`HANDOVER`、または状態ファイルを書けなかった `FOLLOW` |
 | `cannot connect: <detail>` | `FOLLOW` がプライマリのレプリケーション用リスナーに届かなかった |
 | `follow refused: <code>` | プライマリが `FOLLOW` を拒否した。`<code>` は [replication.md](./replication.md#リンクが失敗したとき) の拒否コードのいずれか |
@@ -1234,7 +1234,7 @@ END
 | `not primary` | レプリカでの `HANDOVER` |
 | `handover target is not a streaming replica` | そのアドレスとポートに `state=streaming` のレプリカをプライマリが持っていない `HANDOVER` |
 | `handover timed out; still primary` | 移行先が `<timeout_ms>` の間に最終シーケンスを確認応答しなかった |
-| `handover rejected: <code>; still primary` | 移行先がプライマリになるのを拒否した。`<code>` は `not-following`、`position-mismatch`、`loading`、`durability-failed`、`window-exceeded` のいずれか |
+| `handover rejected: <code>; still primary` | 移行先がプライマリになるのを拒否した。`<code>` は `not_following`、`position_mismatch`、`loading`、`durability_failed`、`window_exceeded` のいずれか |
 | `handover failed: <reason>; still primary` | ハンドオーバーの途中で、プライマリが WAL を永続化できなかったか、状態ファイルを書けなかった |
 | `handover unresolved; this node is now a replica` | 移行先が時間内に昇格へ応答しなかった。このノードは移行先をフォローしている |
 | `CACHE requires subcommand: STATS\|CLEAR\|ENABLE\|DISABLE` | `CACHE` の引数個数 |

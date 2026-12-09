@@ -2,7 +2,7 @@
  * @file resync_decision_test.cpp
  * @brief DecideResync: one test per decision step, lineage ranges and pairwise tables
  *
- * The decision order is malformed, auth, self, not-primary, busy, version,
+ * The decision order is malformed, auth, self, not_primary, busy, version,
  * dimension, then the lineage checks (known history in range, known history out
  * of range, unknown or no history). Expectations are derived from that order,
  * not from the implementation.
@@ -133,7 +133,7 @@ TEST(ResyncDecisionTest, Step2AuthWinsOverEveryLaterStep) {
   hello.password = "wrong";
   ExpectRefuse(Decide(hello, BaseLocal()), RefuseCode::kAuth);
 
-  // Self, not-primary, busy, version, dimension and diverged all apply too.
+  // Self, not_primary, busy, version, dimension and diverged all apply too.
   ResyncLocal local = BaseLocal();
   local.run_id = hello.run_id;
   local.is_primary = false;
@@ -673,7 +673,7 @@ Arranged Arrange(const Row& row) {
   return a;
 }
 
-/// Check a decision against "F", "C:<start_seq>" or "R:<refuse name>"; only not-primary carries a detail.
+/// Check a decision against "F", "C:<start_seq>" or "R:<refuse name>"; only not_primary carries a detail.
 void ExpectMatches(const ResyncDecision& d, const std::string& expect) {
   if (expect == "F") {
     ExpectFullSync(d);
@@ -684,7 +684,7 @@ void ExpectMatches(const ResyncDecision& d, const std::string& expect) {
     const std::string name = expect.substr(2);
     ASSERT_EQ(d.kind, Kind::kRefuse);
     EXPECT_STREQ(RefuseCodeName(d.refuse), name.c_str());
-    EXPECT_EQ(d.detail, name == "not-primary" ? std::string(kOwnSource) : std::string());
+    EXPECT_EQ(d.detail, name == "not_primary" ? std::string(kOwnSource) : std::string());
   }
 }
 
@@ -701,7 +701,7 @@ TEST(ResyncDecisionTest, PairwiseAllDimensions) {
       {"unknown", "beyond", "not_on_disk", false, "empty", true, "protocol_older", "bad_password", "other", "replica",
        "differs", "R:auth"},
       {"none", "in_range", "on_disk", false, "present", false, "wal_out_of_range", "ok", "other", "replica", "differs",
-       "R:not-primary"},
+       "R:not_primary"},
       {"ancestor", "in_range", "on_disk", false, "present", true, "protocol_older", "bad_password", "other", "primary",
        "equal", "R:auth"},
       {"same_as_tip", "at_upper_bound", "on_disk", true, "empty", false, "protocol_older", "bad_password", "self",
@@ -717,7 +717,7 @@ TEST(ResyncDecisionTest, PairwiseAllDimensions) {
       {"none", "in_range", "not_on_disk", false, "empty", true, "protocol_older", "ok", "self", "primary", "equal",
        "R:self"},
       {"same_as_tip", "in_range", "on_disk", false, "empty", false, "ok", "ok", "other", "replica", "differs",
-       "R:not-primary"},
+       "R:not_primary"},
       {"unknown", "below_range", "not_on_disk", false, "present", false, "snapshot_out_of_range", "ok", "self",
        "primary", "equal", "R:self"},
       {"older_ancestor", "in_range", "not_on_disk", false, "present", false, "snapshot_out_of_range", "ok", "self",
@@ -731,17 +731,17 @@ TEST(ResyncDecisionTest, PairwiseAllDimensions) {
       {"ancestor", "beyond", "on_disk", false, "empty", false, "wal_out_of_range", "ok", "self", "primary", "equal",
        "R:self"},
       {"older_ancestor", "at_upper_bound", "not_on_disk", false, "present", false, "protocol_older", "ok", "other",
-       "replica", "differs", "R:not-primary"},
+       "replica", "differs", "R:not_primary"},
       {"ancestor", "below_range", "on_disk", false, "empty", false, "ok", "bad_password", "self", "replica", "differs",
        "R:auth"},
       {"none", "in_range", "not_on_disk", false, "present", true, "snapshot_out_of_range", "ok", "self", "primary",
        "differs", "R:self"},
       {"older_ancestor", "beyond", "on_disk", false, "present", true, "ok", "ok", "other", "replica", "equal",
-       "R:not-primary"},
+       "R:not_primary"},
       {"ancestor", "at_upper_bound", "not_on_disk", false, "present", false, "ok", "ok", "self", "replica", "equal",
        "R:self"},
       {"same_as_tip", "at_upper_bound", "on_disk", true, "present", false, "ok", "ok", "other", "replica", "equal",
-       "R:not-primary"},
+       "R:not_primary"},
       {"same_as_tip", "below_range", "on_disk", false, "empty", false, "snapshot_out_of_range", "bad_password", "self",
        "replica", "differs", "R:auth"},
   };
@@ -843,9 +843,9 @@ TEST(ResyncDecisionTest, LineageOutcomesByHistoryPositionAndSegment) {
       {"older_ancestor", "at_upper_bound", true, false, "C:151"},
       {"older_ancestor", "at_upper_bound", false, false, "F"},
       {"older_ancestor", "beyond", false, false, "R:diverged"},
-      {"unknown", "in_range", true, false, "R:unknown-history"},
+      {"unknown", "in_range", true, false, "R:unknown_history"},
       {"unknown", "in_range", true, true, "F"},
-      {"none", "in_range", true, false, "R:unknown-history"},
+      {"none", "in_range", true, false, "R:unknown_history"},
       {"none", "in_range", false, true, "F"},
   };
   for (const auto& c : cases) {

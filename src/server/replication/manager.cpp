@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "server/handlers/dump_handler.h"
+#include "server/refusals.h"
 #include "server/replication/config_fingerprint.h"
 #include "server/server_types.h"
 #include "storage/snapshot_format.h"
@@ -87,7 +88,7 @@ utils::Expected<std::unique_ptr<Manager>, utils::Error> Manager::Open(HandlerCon
   }
   std::unique_ptr<Manager> manager(new Manager(ctx, std::move(options), std::move(*store)));
   if (!manager->store_.exists()) {
-    const bool replica = ctx->config->replication.initial_role == "replica";
+    const bool replica = ctx->config->replication.initial_role == kRoleReplica;
     // A primary no replica can reach keeps its root history in memory until its first FOLLOW.
     if (!replica && !ctx->config->replication.listen.enabled) {
       manager->store_.HoldInMemory();
@@ -539,7 +540,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
       result.sequence = final_seq;
       result.follow_version_blocked =
           probe.kind == ProbeResult::kRefused && static_cast<RefuseCode>(probe.refuse_code) == RefuseCode::kVersion;
-      record("ok final_sequence=" + std::to_string(final_seq) + " primary=" + peer +
+      record("ok final_sequence=" + std::to_string(final_seq) + " " + std::string(kHandoverPrimaryKey) + "=" + peer +
              " follow_blocked=" + (result.follow_version_blocked ? "true" : "false"));
       return result;
     }
@@ -564,7 +565,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
   // Unresolved: stay a replica of the target with the pending mark, and keep trying to follow it.
   ctx_->role_change.store(false, std::memory_order_release);
   StartLink(host, port);
-  record("unresolved");
+  record(kHandoverUnresolved);
   return Failure(ControlError::kUnresolved);
 }
 
@@ -572,7 +573,7 @@ utils::Expected<void, utils::Error> Manager::OnDatasetReplaced() {
   std::unique_lock<std::timed_mutex> role(role_mutex_, std::try_to_lock);
   if (!role.owns_lock() || ctx_->role_change.load(std::memory_order_acquire)) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, "Role change in progress"));
+        utils::MakeError(utils::ErrorCode::kReplicationRoleConflict, refusal::kRoleChangeText));
   }
   if (ctx_->replica_role.load(std::memory_order_acquire)) {
     return utils::MakeUnexpected(

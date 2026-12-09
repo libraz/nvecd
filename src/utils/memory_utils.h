@@ -47,7 +47,7 @@ enum class MemoryHealthStatus : std::uint8_t {
 };
 
 /// The word of each MemoryHealthStatus, indexed by the enumerator: the closed set a client reads.
-inline constexpr std::array<std::string_view, 4> kMemoryHealthWords = {"HEALTHY", "WARNING", "CRITICAL", "UNKNOWN"};
+inline constexpr std::array<std::string_view, 4> kMemoryHealthWords = {"healthy", "warning", "critical", "unknown"};
 static_assert(kMemoryHealthWords.size() == static_cast<size_t>(MemoryHealthStatus::UNKNOWN) + 1,
               "one memory health word per MemoryHealthStatus");
 

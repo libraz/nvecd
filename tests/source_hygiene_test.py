@@ -27,6 +27,14 @@
   their constants, in src/utils/network_utils.h and src/server/server_types.h.
 * An HTTP command route is named after its command: "/" plus the command type
   in lower case, one path segment per word; reads are GET, the rest POST.
+* A word of a closed reply set has one owner: every word read from an owner's
+  array (role, handover state, memory health, snapshot status) that has no
+  other meaning in src/ is spelled as a literal only in that owner, in the
+  client's parsing table, and at the few named constants listed beside it.
+  A word that also belongs to another set is listed with that set and skipped.
+* A refusal type word is logged only through src/server/refusal_log.h: a
+  LogType constant that file uses is named in no other src/ file but its
+  declaration in src/utils/log_words.h.
 * The C client header keeps one shape: every struct is tagged, every options
   or config struct begins with struct_size and has an _init function, every
   function is exported with NVECDCLIENT_API, and none is an _ex variant.
@@ -100,6 +108,38 @@ PEER_PLACEHOLDER_OWNERS = {
     '"<unknown>"': Path("src/utils/network_utils.h"),
     '"unix"': Path("src/server/server_types.h"),
 }
+
+# Closed reply sets: owner file and the array of its words. An element is a literal or a constant of the owner.
+CLOSED_SET_ARRAYS = [
+    (Path("src/server/replication/control.h"), "kRoleWords"),
+    (Path("src/server/replication/control.h"), "kHandoverWords"),
+    (Path("src/utils/memory_utils.h"), "kMemoryHealthWords"),
+    (Path("src/storage/snapshot_fork.h"), "kSnapshotStatusWords"),
+]
+# The client reads every closed set through one table of the same words.
+CLOSED_SET_CLIENT_TABLE = Path("src/client/closed_set_words.h")
+# Words that also belong to another set; the literal is not checked, so each names that other set.
+CLOSED_SET_SHARED_WORDS = {
+    "none": "events normalization (server/argument_validation.h) and link state (replication/replica_link.h)",
+    "in_progress": "both the handover state (control.h) and the snapshot status (snapshot_fork.h)",
+    "healthy": "the /health/detail status (server/http_server.cpp)",
+    "unknown": "the refuse and reject code fallback (replication/protocol.cpp)",
+    "completed": "the /dump/status reply key (server/http_admin_routes.cpp)",
+    "failed": "the commandstats reply key (server/http_admin_routes.cpp) and the config_validation log status",
+}
+# Named constants that spell a closed-set word for a related purpose; each is the one owner of that use.
+CLOSED_SET_EXTRA_SPELLERS = {
+    "primary": {
+        Path("src/config/config.h"): "replication.initial_role words, pinned by control.h",
+    },
+    "replica": {
+        Path("src/config/config.h"): "replication.initial_role words, pinned by control.h",
+        Path("src/server/handlers/replication_handler.h"): "replica row prefix kReplicaRowPrefix",
+    },
+}
+
+REFUSAL_LOG = Path("src/server/refusal_log.h")
+LOG_TYPE_DECLARATION = re.compile(r"\bLogType\s+(kLog\w+)\s*\{")
 
 HTTP_SERVER = Path("src/server/http_server.cpp")
 ROUTE = re.compile(r'Register(Batch)?Route\(\s*RouteMethod::k(\w+),\s*"([^"]+)",\s*CommandType::k(\w+)')
@@ -316,6 +356,65 @@ def check_peer_placeholder_owners(root: Path) -> None:
                 fail(f"{relative}:{line}: peer placeholder {literal} spelled outside {owner}")
 
 
+def closed_set_words(root: Path, owner: Path, array: str) -> list[str]:
+    code = strip_comments((root / owner).read_text(encoding="utf-8"))
+    body = re.search(rf"\b{array}\s*=\s*\{{(.*?)\}};", code, re.S)
+    if body is None:
+        return []
+    words = []
+    for element in (e.strip() for e in body.group(1).split(",")):
+        literal = re.fullmatch(r'"([^"]*)"', element)
+        if literal:
+            words.append(literal.group(1))
+            continue
+        constant = re.search(rf"\b{re.escape(element)}\s*=\s*\"([^\"]*)\"", code) if element else None
+        if constant:
+            words.append(constant.group(1))
+        elif element:
+            fail(f"{owner}: {array} element {element} does not resolve to a word in that file")
+    return words
+
+
+def check_closed_set_word_owners(root: Path) -> None:
+    owners: dict[str, Path] = {}
+    for owner, array in CLOSED_SET_ARRAYS:
+        words = closed_set_words(root, owner, array)
+        if not words:
+            fail(f"{owner}: no word read from {array}")
+        for word in words:
+            owners.setdefault(word, owner)
+    checked = {word: owner for word, owner in owners.items() if word not in CLOSED_SET_SHARED_WORDS}
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative == CLOSED_SET_CLIENT_TABLE:
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for word, owner in checked.items():
+            if relative == owner or relative in CLOSED_SET_EXTRA_SPELLERS.get(word, {}):
+                continue
+            for match in re.finditer(rf'"{re.escape(word)}"', code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: closed-set word \"{word}\" spelled outside {owner}; use its constant")
+
+
+def check_refusal_types_logged_once(root: Path) -> None:
+    declared = set(LOG_TYPE_DECLARATION.findall((root / LOG_WORD_OWNER).read_text(encoding="utf-8")))
+    refusal_code = strip_comments((root / REFUSAL_LOG).read_text(encoding="utf-8"))
+    types = {name for name in re.findall(r"\bkLog\w+", refusal_code) if name in declared}
+    if not types:
+        fail(f"{REFUSAL_LOG}: no refusal type word read")
+        return
+    pattern = re.compile(r"\b(?:" + "|".join(sorted(types)) + r")\b")
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative in (REFUSAL_LOG, LOG_WORD_OWNER):
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for match in pattern.finditer(code):
+            line = code.count("\n", 0, match.start()) + 1
+            fail(f"{relative}:{line}: refusal type {match.group(0)} used outside {REFUSAL_LOG}")
+
+
 def check_http_route_names(root: Path) -> None:
     routes = ROUTE.findall(strip_comments((root / HTTP_SERVER).read_text(encoding="utf-8")))
     if not routes:
@@ -372,6 +471,8 @@ def main() -> int:
     check_reply_word_owner(root)
     check_log_word_owner(root)
     check_peer_placeholder_owners(root)
+    check_closed_set_word_owners(root)
+    check_refusal_types_logged_once(root)
     check_http_route_names(root)
     check_c_api_shape(root)
 

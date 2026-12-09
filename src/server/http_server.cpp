@@ -43,6 +43,10 @@ namespace {
 /// Challenge sent with every 401, so a client learns the scheme the server expects.
 constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
 
+/// /health/primary `reason` words besides the replica role word.
+constexpr const char* kHealthPrimaryRoleChange = "role_change_in_progress";
+constexpr const char* kHealthPrimaryDurabilityFailed = "durability_failed";
+
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
   /// @p admits_address decides the allow-list at accept; @p allow_list_empty tags its refusal log.
@@ -868,13 +872,13 @@ void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::R
   if (handler_context_ == nullptr) {
     // Without a handler context there is no replication and nothing that stops writes.
   } else if (handler_context_->replica_role.load(std::memory_order_acquire)) {
-    reason = "replica";
+    reason = replication::kRoleReplica;
   } else if (handler_context_->role_change.load(std::memory_order_acquire)) {
-    reason = "role change in progress";
+    reason = kHealthPrimaryRoleChange;
   } else if (handler_context_->durability_failed.load(std::memory_order_acquire)) {
-    reason = "durability failed";
+    reason = kHealthPrimaryDurabilityFailed;
   }
-  response["status"] = reason.empty() ? "primary" : "not_primary";
+  response["status"] = reason.empty() ? replication::kRolePrimary : "not_primary";
   if (!reason.empty()) {
     response["reason"] = reason;
   }

@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "config/config.h"
 #include "server/replication/state_file.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -27,6 +28,9 @@ constexpr const char* kRoleReplica = "replica";
 /// The word of each Role, indexed by the enumerator: the closed set a client reads.
 inline constexpr std::array<std::string_view, 2> kRoleWords = {kRolePrimary, kRoleReplica};
 static_assert(kRoleWords.size() == static_cast<size_t>(Role::kReplica) + 1, "one role word per Role");
+static_assert(std::string_view(kRolePrimary) == config::defaults::kReplicationRolePrimary &&
+                  std::string_view(kRoleReplica) == config::defaults::kReplicationRoleReplica,
+              "replication.initial_role takes the role words");
 
 /// The INFO word of @p role.
 inline std::string_view RoleWord(Role role) {
@@ -35,11 +39,13 @@ inline std::string_view RoleWord(Role role) {
 
 /// Handover states as the status surfaces report them.
 constexpr const char* kHandoverNone = "none";
-constexpr const char* kHandoverInProgress = "in-progress";
+constexpr const char* kHandoverInProgress = "in_progress";
 constexpr const char* kHandoverUnresolved = "unresolved";
 /// Every kHandover... constant above, the closed set a client reads; a new state is added here too.
 inline constexpr std::array<std::string_view, 3> kHandoverWords = {kHandoverNone, kHandoverInProgress,
                                                                    kHandoverUnresolved};
+/// Key of the new primary's endpoint in the HANDOVER reply and result: TCP `primary=<host:port>`, HTTP `"primary"`.
+inline constexpr std::string_view kHandoverPrimaryKey = "primary";
 
 /// "host:port" as status and log lines spell a peer.
 inline std::string Endpoint(const std::string& host, uint16_t port) {

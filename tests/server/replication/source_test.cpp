@@ -426,7 +426,7 @@ TEST_F(ReplicationSourceTest, RefusesEachRejectedHandshakeAndCloses) {
       {"auth", RefuseCode::kAuth, [](HandshakeView& v) { v.password = "secret"; },
        [](HelloFields& h) { h.password = "wrong"; }, ""},
       {"self", RefuseCode::kSelf, nullptr, nullptr, ""},
-      {"not-primary", RefuseCode::kNotPrimary,
+      {"not_primary", RefuseCode::kNotPrimary,
        [](HandshakeView& v) {
          v.is_primary = false;
          v.own_source = "10.0.0.9:11019";
@@ -442,7 +442,7 @@ TEST_F(ReplicationSourceTest, RefusesEachRejectedHandshakeAndCloses) {
       {"dimension", RefuseCode::kDimension, [](HandshakeView& v) { v.dimension = 8; },
        [](HelloFields& h) { h.dimension = 16; }, ""},
       {"diverged", RefuseCode::kDiverged, nullptr, [](HelloFields& h) { h.applied_seq = 100; }, ""},
-      {"unknown-history", RefuseCode::kUnknownHistory, nullptr,
+      {"unknown_history", RefuseCode::kUnknownHistory, nullptr,
        [](HelloFields& h) { h.lineage = {LineageEntry{RandomId128(), 1}}; }, ""},
   };
 

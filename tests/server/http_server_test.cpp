@@ -4591,7 +4591,7 @@ TEST_F(HttpServerTest, ReplicationRefusalsCarryTheTcpTextAndTheirStatus) {
   };
   // Texts as the TCP handler test asserts them; the kInvalidState rows are the manager's own refusals.
   const Case cases[] = {
-      {ControlError::kBusy, "", "role change in progress", 409},
+      {ControlError::kBusy, "", "Role change in progress", 409},
       {ControlError::kInvalidState, "not primary", "not primary", 409},
       {ControlError::kInvalidState, "already primary", "already primary", 409},
       {ControlError::kInvalidState, "cannot promote: loading", "cannot promote: loading", 409},
@@ -4666,11 +4666,11 @@ TEST_F(HttpServerTest, HealthPrimaryIs200OnlyForAWritablePrimary) {
   handler_ctx_.replica_role.store(false);
 
   handler_ctx_.role_change.store(true);
-  check(503, "role change in progress");
+  check(503, "role_change_in_progress");
   handler_ctx_.role_change.store(false);
 
   handler_ctx_.durability_failed.store(true);
-  check(503, "durability failed");
+  check(503, "durability_failed");
   handler_ctx_.durability_failed.store(false);
 
   check(200, "");

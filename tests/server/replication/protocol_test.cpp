@@ -716,12 +716,12 @@ TEST(ReplicationProtocolTest, RefuseUnknownCodeRejected) {
   }
 }
 
-TEST(ReplicationProtocolTest, RefuseCodeNamesAreWireNames) {
+TEST(ReplicationProtocolTest, RefuseCodeNamesAreSnakeCase) {
   const std::vector<std::pair<RefuseCode, std::string>> names = {
       {RefuseCode::kMalformed, "malformed"}, {RefuseCode::kAuth, "auth"},
-      {RefuseCode::kSelf, "self"},           {RefuseCode::kNotPrimary, "not-primary"},
+      {RefuseCode::kSelf, "self"},           {RefuseCode::kNotPrimary, "not_primary"},
       {RefuseCode::kVersion, "version"},     {RefuseCode::kDimension, "dimension"},
-      {RefuseCode::kDiverged, "diverged"},   {RefuseCode::kUnknownHistory, "unknown-history"},
+      {RefuseCode::kDiverged, "diverged"},   {RefuseCode::kUnknownHistory, "unknown_history"},
       {RefuseCode::kBusy, "busy"},           {RefuseCode::kAcl, "acl"},
       {RefuseCode::kCapacity, "capacity"},
   };

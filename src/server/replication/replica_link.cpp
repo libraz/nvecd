@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "server/handlers/dump_handler.h"
+#include "server/replication/control.h"
 #include "server/replication/socket_io.h"
 #include "server/request_dispatcher.h"
 #include "server/server_types.h"
@@ -418,7 +419,7 @@ struct ReplicaLink::Impl {
     const bool mismatch = primary_fingerprint != hello.events_fingerprint;
     config_mismatch.store(mismatch, std::memory_order_release);
     if (mismatch) {
-      utils::StructuredLog().Event(utils::kLogReplicationConfigMismatch).Field("side", "replica").Warn();
+      utils::StructuredLog().Event(utils::kLogReplicationConfigMismatch).Field("side", kRoleReplica).Warn();
     }
 
     // ACKs go out from here on, independent of whether records are being applied.

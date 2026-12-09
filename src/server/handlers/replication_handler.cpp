@@ -214,7 +214,7 @@ std::string FormatReplicationSection(const replication::ReplicationStatus& statu
   oss << FormatInfoRows(InfoSection::kReplication, kOnInfo, ReplicationInputs(status));
   for (size_t i = 0; i < status.replicas.size(); ++i) {
     const auto& replica = status.replicas[i];
-    oss << "replica" << i << ": addr=" << replica.addr << ",state=" << replica.state
+    oss << kReplicaRowPrefix << i << ": addr=" << replica.addr << ",state=" << replica.state
         << ",acked_sequence=" << replica.acked_sequence << ",lag_records=" << replica.lag_records
         << ",lag_ms=" << replica.lag_ms << "\n";
   }
@@ -241,7 +241,7 @@ std::string ControlErrorMessage(const ControlResult& result) {
       error_msg = "replication is not enabled";
       break;
     case ControlError::kBusy:
-      error_msg = "role change in progress";
+      error_msg = refusal::kRoleChangeText;
       break;
     // The state table has one wording per refused state; the manager, which knows the state, words it.
     case ControlError::kInvalidState:
@@ -352,8 +352,9 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
     return utils::MakeUnexpected(ControlFailure(result));
   }
   return utils::OkLine(utils::kReplyReplicationHandedOver,
-                       "final_sequence=" + std::to_string(result.sequence) + " primary=" +
-                           Endpoint(host, *parsed_port) + " follow_blocked=" + BoolWord(result.follow_version_blocked));
+                       "final_sequence=" + std::to_string(result.sequence) + " " +
+                           std::string(replication::kHandoverPrimaryKey) + "=" + Endpoint(host, *parsed_port) +
+                           " follow_blocked=" + BoolWord(result.follow_version_blocked));
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {
@@ -441,7 +442,7 @@ ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const st
   }
   json response = OkResponse();
   response["final_sequence"] = result.sequence;
-  response["primary"] = EndpointJson(target->host, target->port);
+  response[std::string(replication::kHandoverPrimaryKey)] = EndpointJson(target->host, target->port);
   response["follow_blocked"] = result.follow_version_blocked;
   return {kHttpOk, std::move(response)};
 }

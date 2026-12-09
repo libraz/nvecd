@@ -804,7 +804,7 @@ TEST_F(ReplicationManagerTest, DatasetReplacementStartsANewHistoryAndDropsReplic
   ASSERT_EQ(lineage.size(), 1U);
   EXPECT_NE(lineage[0].history_id, old_lineage.back().history_id);
   // The replica reconnects with a history the primary no longer has.
-  EXPECT_TRUE(WaitFor([&] { return replica_->manager().GetStatus().replication_link_state.rfind("refused:", 0) == 0; }))
+  EXPECT_TRUE(WaitFor([&] { return replica_->manager().GetStatus().replication_link_state.rfind("refused_", 0) == 0; }))
       << replica_->manager().GetStatus().replication_link_state;
 }
 

@@ -57,15 +57,15 @@ constexpr const char* kLinkStateConnecting = "connecting";
 constexpr const char* kLinkStateSyncing = "syncing";
 constexpr const char* kLinkStateStreaming = "streaming";
 constexpr const char* kLinkStateDisconnected = "disconnected";
-constexpr const char* kLinkStateFailedDurability = "failed:durability";
-constexpr const char* kLinkStateFailedSnapshotVerify = "failed:snapshot-verify";
-constexpr const char* kLinkStateFailedSnapshotLoad = "failed:snapshot-load";
+constexpr const char* kLinkStateFailedDurability = "failed_durability";
+constexpr const char* kLinkStateFailedSnapshotVerify = "failed_snapshot_verify";
+constexpr const char* kLinkStateFailedSnapshotLoad = "failed_snapshot_load";
 /// Followed by the RefuseCodeName() of the refusal.
-constexpr const char* kLinkStateRefusedPrefix = "refused:";
+constexpr const char* kLinkStateRefusedPrefix = "refused_";
 
 /// Link state as INFO and REPLICATION STATUS report it.
 struct LinkStatus {
-  std::string state;  ///< none, connecting, syncing, streaming, disconnected, refused:<code>, failed:<reason>
+  std::string state;  ///< none, connecting, syncing, streaming, disconnected, refused_<code>, failed_<reason>
   uint64_t applied_seq = 0;
   uint64_t lag_records = 0;
   uint64_t lag_ms = 0;

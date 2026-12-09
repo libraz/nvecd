@@ -231,7 +231,7 @@ TEST_F(ReplicationHandlerTest, EveryControlErrorMapsToItsTextAndStatus) {
   };
   const Case cases[] = {
       {ControlError::kNotEnabled, "", "replication is not enabled", 409},
-      {ControlError::kBusy, "", "role change in progress", 409},
+      {ControlError::kBusy, "", "Role change in progress", 409},
       {ControlError::kInvalidState, "not primary", "not primary", 409},
       {ControlError::kCannotConnect, "db1:7000", "cannot connect: db1:7000", 502},
       {ControlError::kRefused, "config mismatch", "follow refused: config mismatch", 409},
@@ -308,7 +308,7 @@ TEST_F(ReplicationHandlerTest, ShuttingDownIsShutdownWhileACollisionStaysConflic
   auto busy = HandleReplicationPromote(ctx_, false);
   ASSERT_FALSE(busy.has_value());
   EXPECT_EQ(busy.error().code(), utils::ErrorCode::kReplicationRoleConflict);
-  EXPECT_EQ(FormatErrorReply(busy.error()), "ERROR CONFLICT role change in progress\r\n");
+  EXPECT_EQ(FormatErrorReply(busy.error()), "ERROR CONFLICT Role change in progress\r\n");
   EXPECT_EQ(HandleReplicationPromoteHttp(ctx_, "{}").status, 409);
 
   control_.result = Failure(ControlError::kInvalidState, "cannot change role: snapshot in progress");
