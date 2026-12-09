@@ -80,6 +80,7 @@ class MemoryGuard {
   std::mutex eval_mutex_;
   uint32_t ticks_since_trim_ = 0;  // guarded by eval_mutex_; counts limited ticks after the last trim
 
+  bool running_ = false;  // Start and Stop come from the owning thread only
   utils::PeriodicWorker worker_;
 };
 

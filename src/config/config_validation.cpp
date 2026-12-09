@@ -168,8 +168,9 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   // Validate index_type
   const auto index_type = vectors::AnnIndexTypeFromString(config.similarity.index_type);
   if (!index_type) {
-    return utils::MakeUnexpected(
-        EnumError("similarity.index_type", config.similarity.index_type, {"hnsw", "ivf", "flat"}));
+    return utils::MakeUnexpected(EnumError(
+        "similarity.index_type", config.similarity.index_type,
+        {defaults::kSimilarityIndexTypeHnsw, defaults::kSimilarityIndexTypeIvf, defaults::kSimilarityIndexTypeFlat}));
   }
 
   // Validate IVF configuration
@@ -208,8 +209,9 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
   if (config.snapshot.retain < 0) {
     return utils::MakeUnexpected(RangeError("snapshot.retain", config.snapshot.retain, "0"));
   }
-  if (config.snapshot.mode != "fork" && config.snapshot.mode != "lock") {
-    return utils::MakeUnexpected(EnumError("snapshot.mode", config.snapshot.mode, {"fork", "lock"}));
+  if (config.snapshot.mode != defaults::kSnapshotModeFork && config.snapshot.mode != defaults::kSnapshotModeLock) {
+    return utils::MakeUnexpected(
+        EnumError("snapshot.mode", config.snapshot.mode, {defaults::kSnapshotModeFork, defaults::kSnapshotModeLock}));
   }
   // A default name recovery would not scan could checkpoint the WAL against an unrecoverable file.
   if (!config.snapshot.default_filename.empty() &&

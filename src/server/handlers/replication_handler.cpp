@@ -127,10 +127,6 @@ json EndpointJson(const std::string& host, uint16_t port) {
   return json{{"host", host}, {"port", port}};
 }
 
-const char* BoolWord(bool value) {
-  return value ? "true" : "false";
-}
-
 ReplicationHttpReply HttpControlError(const ControlResult& result) {
   return HttpError(ControlErrorHttpStatus(result.error), ControlFailureCode(result.error), ControlErrorMessage(result));
 }
@@ -355,7 +351,7 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
                        std::string(replication::kHandoverFinalSequenceKey) + "=" + std::to_string(result.sequence) +
                            " " + std::string(replication::kHandoverPrimaryKey) + "=" + Endpoint(host, *parsed_port) +
                            " " + std::string(replication::kHandoverFollowBlockedKey) + "=" +
-                           BoolWord(result.follow_version_blocked));
+                           replication::BoolWord(result.follow_version_blocked));
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {

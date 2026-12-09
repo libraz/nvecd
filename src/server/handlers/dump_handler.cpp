@@ -217,7 +217,7 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
   utils::LogStorageInfo(utils::kLogOpDumpSave, "Attempting to save snapshot to: " + resolved_path);
 
   // Branch on snapshot mode
-  if (ctx.config->snapshot.mode == "fork") {
+  if (ctx.config->snapshot.mode == config::defaults::kSnapshotModeFork) {
     // Fork mode: non-blocking background save
     auto result = StartForkSnapshot(ctx, resolved_path);
     if (!result) {

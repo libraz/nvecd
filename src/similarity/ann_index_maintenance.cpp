@@ -82,9 +82,9 @@ void SimilarityEngine::RebuildAnnFromStore() {
 void SimilarityEngine::LogAnnRebuilt(uint32_t count, uint32_t dim) const {
   utils::StructuredLog()
       .Event(utils::kLogAnnIndexRebuiltFromStore)
-      .Field("index_type", config_.index_type)
-      .Field("count", static_cast<uint64_t>(count))
-      .Field("dimension", static_cast<uint64_t>(dim))
+      .Field(utils::kLogFieldIndexType, vectors::AnnIndexTypeName(index_type_))
+      .Field(utils::kLogFieldVectors, static_cast<uint64_t>(count))
+      .Field(utils::kLogFieldDimension, static_cast<uint64_t>(dim))
       .Info();
 }
 
@@ -415,8 +415,8 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
 
   utils::StructuredLog()
       .Event(utils::kLogIvfTrainingStartAsync)
-      .Field("vector_count", static_cast<int64_t>(valid_count))
-      .Field("sample_size", static_cast<int64_t>(sample_indices.size()))
+      .Field(utils::kLogFieldVectors, static_cast<int64_t>(valid_count))
+      .Field(utils::kLogFieldSamples, static_cast<int64_t>(sample_indices.size()))
       .Info();
 
   // Join any previous training thread before launching a new one
@@ -438,9 +438,9 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
 
         utils::StructuredLog()
             .Event(utils::kLogIvfTrainingCompleteAsync)
-            .Field("trained", ivf_index->IsTrained())
-            .Field("indexed_count", static_cast<int64_t>(ivf_index->GetIndexedCount()))
-            .Field("buffer_size", static_cast<int64_t>(ivf_index->GetBufferSize()))
+            .Field(utils::kLogFieldTrained, ivf_index->IsTrained())
+            .Field(utils::kLogFieldIndexed, static_cast<int64_t>(ivf_index->GetIndexedCount()))
+            .Field(utils::kLogFieldBuffered, static_cast<int64_t>(ivf_index->GetBufferSize()))
             .Info();
 
         ivf_training_.store(false);
@@ -487,7 +487,7 @@ void SimilarityEngine::DrainIvfBuffer(bool only_when_over_threshold) {
     // this, so dropping the retry would strand them for good.
     utils::StructuredLog()
         .Event(utils::kLogIvfSealDeferred)
-        .Field("buffered", static_cast<int64_t>(ivf_index->GetBufferSize()))
+        .Field(utils::kLogFieldBuffered, static_cast<int64_t>(ivf_index->GetBufferSize()))
         .Debug();
   }
 }

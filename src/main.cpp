@@ -34,7 +34,6 @@ volatile std::sig_atomic_t g_shutdown_requested = 0;
 constexpr int kShutdownPollIntervalMs = 100;  // Main loop poll interval
 constexpr int kExitUsage = 2;                 // Command-line usage error
 constexpr std::string_view kConfigEquals = "--config=";
-constexpr const char* kLogPattern = "[%Y-%m-%d %H:%M:%S.%e] [%l] %v";
 
 /**
  * @brief Signal handler for graceful shutdown
@@ -51,9 +50,9 @@ void SignalHandler(int signal) {
 /**
  * @brief Apply logging configuration from config
  *
- * Sets spdlog level, structured log format, and optional file output
- * based on the loaded configuration. This mirrors the mappings used by
- * RuntimeVariableManager::ApplyLoggingLevel() and ApplyLoggingJson().
+ * Sets spdlog level, optional file output and then the log format, so the
+ * format reaches the logger that writes the file. This mirrors the mappings
+ * used by RuntimeVariableManager::ApplyLoggingLevel() and ApplyLoggingJson().
  *
  * @param config Loaded configuration
  * @param open_file_sink Whether to attach logging.file; a config check must
@@ -64,10 +63,6 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ApplyLoggingConfig(const nvecd
                                                                      bool open_file_sink) {
   const auto level = nvecd::utils::ParseLogLevel(config.logging.level).value_or(spdlog::level::info);
   spdlog::set_level(level);
-
-  // Apply structured log format (JSON or text)
-  nvecd::utils::StructuredLog::SetFormat(config.logging.json ? nvecd::utils::LogFormat::JSON
-                                                             : nvecd::utils::LogFormat::TEXT);
 
   // Configure file sink if specified
   if (open_file_sink && !config.logging.file.empty()) {
@@ -83,9 +78,9 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ApplyLoggingConfig(const nvecd
     auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
     auto logger = std::make_shared<spdlog::logger>("", spdlog::sinks_init_list{console_sink, file_sink});
     logger->set_level(level);
-    logger->set_pattern(kLogPattern);
     spdlog::set_default_logger(logger);
   }
+  nvecd::utils::ApplyLogFormat(config.logging.json ? nvecd::utils::LogFormat::JSON : nvecd::utils::LogFormat::TEXT);
   return {};
 }
 
@@ -128,7 +123,7 @@ int main(int argc, char* argv[]) {
 
   // Setup logging
   spdlog::set_level(spdlog::level::info);  // Use info level for normal operation
-  spdlog::set_pattern(kLogPattern);
+  nvecd::utils::ApplyLogFormat(nvecd::utils::StructuredLog::GetFormat());
 
   // Parse command line arguments
   // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
@@ -195,7 +190,11 @@ int main(int argc, char* argv[]) {
 
   using nvecd::utils::StructuredLog;
   const auto log_config_load_failed = [config_path](const std::string& error) {
-    StructuredLog().Event(nvecd::utils::kLogConfigLoadFailed).Field("path", config_path).Field("error", error).Error();
+    StructuredLog()
+        .Event(nvecd::utils::kLogConfigLoadFailed)
+        .Field(nvecd::utils::kLogFieldPath, config_path)
+        .Field(nvecd::utils::kLogFieldError, error)
+        .Error();
   };
 
   // Load configuration
@@ -213,7 +212,7 @@ int main(int argc, char* argv[]) {
       log_config_load_failed(logging.error().message());
       return 1;
     }
-    StructuredLog().Event(nvecd::utils::kLogConfigLoaded).Field("path", config_path).Info();
+    StructuredLog().Event(nvecd::utils::kLogConfigLoaded).Field(nvecd::utils::kLogFieldPath, config_path).Info();
     nvecd::config::LogEnvironmentSecrets(secrets_used);
     // CONFIG VERIFY is rooted here; the handler canonicalises it.
     std::error_code cwd_error;
@@ -241,8 +240,8 @@ int main(int argc, char* argv[]) {
     if (!valid) {
       StructuredLog()
           .Event(nvecd::utils::kLogConfigValidation)
-          .Field("status", "failed")
-          .Field("error", valid.error().message())
+          .Status(nvecd::utils::kLogStatusFailed)
+          .Field(nvecd::utils::kLogFieldError, valid.error().message())
           .Error();
       return 1;
     }
@@ -255,8 +254,8 @@ int main(int argc, char* argv[]) {
   // Written once the logging configuration is applied, so it takes the configured format.
   StructuredLog()
       .Event(nvecd::utils::kLogServerStarting)
-      .Field("version", nvecd::Version::String())
-      .Field("simd", nvecd::vectors::simd::GetImplementationName())
+      .Field(nvecd::utils::kLogFieldVersion, nvecd::Version::String())
+      .Field(nvecd::utils::kLogFieldSimd, nvecd::vectors::simd::GetImplementationName())
       .Info();
 
   // Create and start server
@@ -264,7 +263,10 @@ int main(int argc, char* argv[]) {
 
   auto start_result = server.Start();
   if (!start_result) {
-    StructuredLog().Event(nvecd::utils::kLogServerStartFailed).Field("error", start_result.error().message()).Error();
+    StructuredLog()
+        .Event(nvecd::utils::kLogServerStartFailed)
+        .Field(nvecd::utils::kLogFieldError, start_result.error().message())
+        .Error();
     std::cerr << "Error: " << start_result.error().message() << "\n";
     return 1;
   }

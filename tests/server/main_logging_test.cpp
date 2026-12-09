@@ -27,6 +27,10 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <nlohmann/json.hpp>
+#include <regex>
+#include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -40,6 +44,40 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr const char* kPreviousLog = "previous run log line\n";
+
+/// The non-empty lines of @p contents, in order.
+std::vector<std::string> Lines(const std::string& contents) {
+  std::vector<std::string> lines;
+  std::istringstream stream(contents);
+  for (std::string line; std::getline(stream, line);) {
+    if (!line.empty()) {
+      lines.push_back(line);
+    }
+  }
+  return lines;
+}
+
+/// The line time in both formats: RFC 3339 local time with milliseconds and offset.
+constexpr const char* kLineTime = R"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2})";
+
+/// Whether @p line is one JSON object whose first two keys are time (RFC 3339, milliseconds) and level.
+::testing::AssertionResult IsJsonLogLine(const std::string& line) {
+  const auto parsed = nlohmann::ordered_json::parse(line, nullptr, /*allow_exceptions=*/false);
+  if (parsed.is_discarded() || !parsed.is_object() || parsed.size() < 3) {
+    return ::testing::AssertionFailure() << "not one JSON object: " << line;
+  }
+  auto key = parsed.begin();
+  static const std::regex kTime(kLineTime);
+  if (key.key() != "time" || !key->is_string() || !std::regex_match(key->get<std::string>(), kTime)) {
+    return ::testing::AssertionFailure() << "first key is not an RFC 3339 time: " << line;
+  }
+  ++key;
+  static const std::set<std::string> kLevels{"trace", "debug", "info", "warn", "error"};
+  if (key.key() != "level" || !key->is_string() || kLevels.count(key->get<std::string>()) == 0) {
+    return ::testing::AssertionFailure() << "second key is not a logging.level word: " << line;
+  }
+  return ::testing::AssertionSuccess();
+}
 
 /// An ephemeral loopback port that was free a moment ago.
 int FreePort() {
@@ -68,14 +106,14 @@ class MainLoggingTest : public ::testing::Test {
   void TearDown() override { fs::remove_all(root_); }
 
   fs::path WriteConfig(const fs::path& log_file, const std::string& extra_sections = "",
-                       const fs::path& snapshot_dir = {}) const {
+                       const fs::path& snapshot_dir = {}, const std::string& logging_keys = "") const {
     const fs::path config = root_ / "config.yaml";
     const fs::path snapshots = snapshot_dir.empty() ? root_ / "snapshots" : snapshot_dir;
     std::ofstream(config) << "api:\n  tcp:\n    bind: \"127.0.0.1\"\n    port: " << port_
                           << "\n  http:\n    enabled: false\n"
                           << "snapshot:\n  dir: \"" << snapshots.string() << "\"\n"
                           << "logging:\n  file: \"" << log_file.string() << "\"\n"
-                          << extra_sections;
+                          << logging_keys << extra_sections;
     return config;
   }
 
@@ -340,14 +378,82 @@ TEST_F(MainLoggingTest, EachListenerAndThePoolLogTheirLifecycleOnce) {
   }
   EXPECT_EQ(count(R"("event":"listener_disabled")"), 2U) << contents;
   EXPECT_EQ(count(R"("listener":"unix_socket")"), 0U) << contents;
-  EXPECT_EQ(count(R"({"event":"component_stopped","component":"thread_pool"})"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"component_stopped","component":"thread_pool"})"), 1U) << contents;
 
-  const auto stopped = contents.find(R"({"event":"server_stopped")");
+  const auto stopped = contents.find(R"("event":"server_stopped")");
   ASSERT_NE(stopped, std::string::npos) << contents;
   const std::string line = contents.substr(stopped, contents.find('\n', stopped) - stopped);
   EXPECT_NE(line.find(R"("total_commands_processed":)"), std::string::npos) << line;
   EXPECT_NE(line.find(R"("total_connections_received":)"), std::string::npos) << line;
-  EXPECT_EQ(count(R"({"event":"server_stopped")"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"server_stopped")"), 1U) << contents;
+}
+
+TEST_F(MainLoggingTest, EveryJsonLogLineIsOneObjectLedByTimeAndLevel) {
+  // An empty allow list adds a warn line to the info lines of a normal start.
+  const auto log = root_ / "json.log";
+  const std::string contents = RunUntilAccepting(WriteConfig(log, "network:\n  allow_cidrs: []\n"), log);
+  const auto lines = Lines(contents);
+  ASSERT_GE(lines.size(), 3U) << contents;
+  std::set<std::string> levels;
+  for (const auto& line : lines) {
+    EXPECT_NE(line.front(), '[') << line;
+    EXPECT_TRUE(IsJsonLogLine(line));
+    const auto parsed = nlohmann::json::parse(line, nullptr, /*allow_exceptions=*/false);
+    if (parsed.is_object() && parsed.contains("level") && parsed["level"].is_string()) {
+      levels.insert(parsed["level"].get<std::string>());
+    }
+  }
+  EXPECT_EQ(levels.count("info"), 1U) << contents;
+  EXPECT_EQ(levels.count("warn"), 1U) << contents;
+}
+
+TEST_F(MainLoggingTest, TextLogLinesNameTheLevelWithTheConfigurationWord) {
+  const auto log = root_ / "text.log";
+  const std::string contents =
+      RunUntilAccepting(WriteConfig(log, "network:\n  allow_cidrs: []\n", {}, "  json: false\n"), log);
+  const auto lines = Lines(contents);
+  ASSERT_GE(lines.size(), 3U) << contents;
+  static const std::regex kPrefix(std::string(R"(\[)") + kLineTime +
+                                  R"(\] \[(trace|debug|info|warn|error)\] event=.*)");
+  for (const auto& line : lines) {
+    EXPECT_TRUE(std::regex_match(line, kPrefix)) << line;
+  }
+  EXPECT_NE(contents.find("] [warn] event="), std::string::npos) << contents;
+}
+
+TEST_F(MainLoggingTest, SwitchingLoggingJsonAtRuntimeSwitchesTheLineShape) {
+  const auto log = root_ / "switch.log";
+  const fs::path config = WriteConfig(log);
+  std::string to_text;
+  std::string to_json;
+  RunServer(config, {}, [&] {
+    to_text = Exchange("SET logging.json false\r\n");
+    to_json = Exchange("SET logging.json true\r\n");
+  });
+  EXPECT_EQ(to_text, "OK SET\r\n");
+  EXPECT_EQ(to_json, "OK SET\r\n");
+
+  // Each switch logs its own variable_changed line in the shape it switched to.
+  const auto lines = Lines(Read(log));
+  size_t text_line = lines.size();
+  size_t json_line = lines.size();
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (lines[i].find("variable=logging.json value=false") != std::string::npos) {
+      text_line = i;
+    } else if (lines[i].find(R"("variable":"logging.json","value":"true")") != std::string::npos) {
+      json_line = i;
+    }
+  }
+  ASSERT_LT(text_line, json_line) << Read(log);
+  ASSERT_LT(json_line, lines.size()) << Read(log);
+  for (size_t i = 0; i < text_line; ++i) {
+    EXPECT_TRUE(IsJsonLogLine(lines[i]));
+  }
+  EXPECT_EQ(lines[text_line].front(), '[') << lines[text_line];
+  EXPECT_NE(lines[text_line].find("] [info] event=variable_changed"), std::string::npos) << lines[text_line];
+  for (size_t i = json_line; i < lines.size(); ++i) {
+    EXPECT_TRUE(IsJsonLogLine(lines[i]));
+  }
 }
 
 TEST_F(MainLoggingTest, RepeatedConfigPathIsAnError) {

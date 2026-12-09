@@ -284,6 +284,8 @@ network:
 
 `level` and `json` are both changeable at runtime; `file` is not, because reopening the handle is a restart-level change. The file is opened for appending, so a restart keeps the previous run's log. A `file` that cannot be opened is a startup error reported on standard output, and the server exits with status 1.
 
+With `json: true` each line is one JSON object. Its keys come in this order: `time`, the local time in RFC 3339 with milliseconds and offset (`2026-12-10T12:34:56.789+09:00`); `level`, one of the five `level` words; `event`; `message` when the line has one; then the line's own fields. With `json: false` a line starts with `[<time>] [<level>] `, the same time and level words, and gives the remaining values as `key=value` pairs, so a warning reads `[<time>] [warn] event=...`. Lines written before the configuration is read, such as `config_load_failed`, are always JSON.
+
 ### Log events
 
 Each line names what happened in its `event` field; a line under `server_warning` or `server_error` names the detail in `type`, or names the failed step in `operation`. The table lists the words the guides refer to. Level is the line's own level: the line is written when `logging.level` is that value or a more verbose one.
@@ -295,7 +297,7 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `config_secret_from_env` | info | — | an environment variable supplied a secret key at startup; the line names the key and the variable, never the value |
 | `server_starting` | info | — | the configuration is applied and the server is starting; `version` and `simd` name the build and the distance implementation in use |
 | `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP, HTTP or replication listener is enabled; written once at startup |
-| `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `path` |
+| `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `filepath` |
 | `listener_started` | info | — | one listener is bound; `listener` is `tcp`, `unix_socket`, `http` or `replication` |
 | `listener_start_failed` | error | — | a configured listener could not be opened; a TCP or replication failure ends the start, and a Unix-socket or HTTP failure is tolerated while another listener is up |
 | `server_started` | info | — | the server accepts requests on every listener that started |
@@ -304,7 +306,7 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `snapshot_refused` | warn | — | a snapshot save or load was refused because another snapshot session or a background save was running |
 | `wal_append_failed` | warn | — | a WAL append failed; writes are refused until restart |
 | `replication_config_mismatch` | warn | — | a connected replication peer's event settings differ from this node's |
-| `replication_link_refused` | warn | — | this replica's primary refused its handshake; `code` names the refusal, the link state names it too, and the link retries after a backoff |
+| `replication_link_refused` | warn | — | this replica's primary refused its handshake; `refuse_code` names the refusal, the link state names it too, and the link retries after a backoff |
 | `server_warning` | warn | — | a warning whose detail is in `type`, or in `operation` and `error` for a failed step; the rows below with `server_warning` under Event are some of its types |
 | `server_error` | error | — | an error whose detail is in `type`, or in `operation` and `error` for a failed step |
 | `connection_limit_reached` | warn | `server_warning` | a connection was refused at accept because the listener's connection budget was full: `performance.max_connections` for TCP, Unix socket and HTTP, 16 slots for the replication listener |
@@ -316,9 +318,9 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `response_buffer_limit_reached` | warn | `server_warning` | a reply on a TCP or Unix-socket connection did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes`; the connection is closed and counted in `connections_closed_response_buffer_limit` |
 | `request_rejected_busy` | warn | `server_warning` | a TCP or Unix-socket request was refused with `SERVER_BUSY` because the worker pool did not accept it; it is counted in `failed_commands`, and the connection is closed after its earlier replies are flushed |
 | `request_rejected_auth` | warn | `server_warning` | a TCP, Unix-socket or HTTP request was refused because `security.requirepass` is set and the request carried no password or a wrong one; `code` is `NOAUTH` or `WRONGPASS`, and the request is counted in `failed_commands` |
-| `replication_handshake_refused` | warn | `server_warning` | the replication listener refused a replica's handshake; `code` names the refusal (for example `auth`), and it is counted in `replication_handshakes_refused` |
+| `replication_handshake_refused` | warn | `server_warning` | the replication listener refused a replica's handshake; `refuse_code` names the refusal (for example `auth`), and it is counted in `replication_handshakes_refused` |
 
-Every refusal line under `server_warning` carries `client_ip` and `suppressed_since_last_log`, and `request_rejected_auth` and `replication_handshake_refused` also carry `code`; the replica's `replication_link_refused` line carries `code` and `detail` and no address. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
+Every refusal line under `server_warning` carries `client_ip` and `suppressed_since_last_log`. `request_rejected_auth` also carries `code`, the error class, and `replication_handshake_refused` carries `refuse_code`, the replication refusal; the replica's `replication_link_refused` line carries `refuse_code` and `detail` and no address. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
 
 ## `cache`
 
@@ -519,7 +521,7 @@ Check it before restarting. `--config-test` reads and validates the file only; i
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
-[<time>] [info] {"event":"config_loaded","path":"/etc/nvecd/config.yaml"}
+{"time":"<time>","level":"info","event":"config_loaded","path":"/etc/nvecd/config.yaml"}
 Configuration file is valid
 
 api:

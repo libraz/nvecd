@@ -151,7 +151,7 @@ The scanning path is linear in dimension, so halving the dimension roughly halve
 The distance kernels have AVX2, NEON and scalar implementations, selected at run time from the CPU's reported features. The server logs the selection once at startup, in the `simd` field of the `server_starting` line:
 
 ```text
-[<time>] [info] {"event":"server_starting","version":"<version>","simd":"NEON"}
+{"time":"<time>","level":"info","event":"server_starting","version":"<version>","simd":"NEON"}
 ```
 
 With `logging.json: false` the same fields come as `[<time>] [info] event=server_starting version=<version> simd=NEON`.

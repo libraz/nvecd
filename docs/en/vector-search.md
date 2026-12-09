@@ -93,7 +93,7 @@ always present.
 The active implementation is written to the log at startup, in the `simd` field of the `server_starting` line:
 
 ```text
-[<time>] [info] {"event":"server_starting","version":"<version>","simd":"NEON"}
+{"time":"<time>","level":"info","event":"server_starting","version":"<version>","simd":"NEON"}
 ```
 
 No command reports it. Building with `NVECD_PORTABLE_BUILD` targets the base

@@ -63,8 +63,8 @@ utils::Expected<void, utils::Error> AppendToWal(HandlerContext& ctx, const Comma
     ctx.LatchDurabilityFailure();
     utils::StructuredLog()
         .Event(utils::kLogWalAppendFailed)
-        .Field("command", CommandTypeToString(cmd.type))
-        .Field("error", appended.error().message())
+        .Field(utils::kLogFieldCommand, CommandTypeToString(cmd.type))
+        .Field(utils::kLogFieldError, appended.error().message())
         .Warn();
     return utils::MakeUnexpected(refusal::PersistenceFailed());
   }

@@ -521,7 +521,9 @@ TEST_F(ReplicationSourceTest, RepeatedHandshakeRefusalFromOneAddressIsCountedEac
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
   EXPECT_NE(lines[0].find(R"("event":")" + std::string(utils::kLogServerWarning.text) + "\""), std::string::npos)
       << lines[0];
-  EXPECT_NE(lines[0].find(R"("code":")" + std::string(RefuseCodeName(RefuseCode::kAuth)) + "\""), std::string::npos)
+  EXPECT_NE(lines[0].find("\"" + std::string(utils::kLogFieldRefuseCode.text) + R"(":")" +
+                          std::string(RefuseCodeName(RefuseCode::kAuth)) + "\""),
+            std::string::npos)
       << lines[0];
   EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }

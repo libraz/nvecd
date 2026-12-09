@@ -363,6 +363,6 @@ file_size: 1065
 END
 ```
 
-同じ設定でサーバーを起動し直すと、これが読み込まれます。ログに `path` が `/tmp/nvecd-data/nvecd.dmp` の `recovery_snapshot_loaded` の行が出て、`SIM widget 10 mode=events` は再起動前と同じ答えを返します。自動スナップショット（`snapshot.interval_sec`）、先行書き込みログ、再起動時に何が再生されるかは [永続化](./persistence.md) で扱います。
+同じ設定でサーバーを起動し直すと、これが読み込まれます。ログに `filepath` が `/tmp/nvecd-data/nvecd.dmp` の `recovery_snapshot_loaded` の行が出て、`SIM widget 10 mode=events` は再起動前と同じ答えを返します。自動スナップショット（`snapshot.interval_sec`）、先行書き込みログ、再起動時に何が再生されるかは [永続化](./persistence.md) で扱います。
 
 同じコマンドは `api.http.enabled` を有効にすれば HTTP でも使えます（[HTTP API](./http-api.md)）。C と C++ からはクライアントライブラリを使います（[クライアントライブラリ](./client-library.md)）。

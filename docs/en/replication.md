@@ -45,8 +45,8 @@ replication:
 `initial_role` is read only on the first start, while `<wal.dir>/replication.state` does not exist. From then on the state file decides the role, and a role changes only through the `REPLICATION` commands below. With `listen.enabled` true the configuration is refused at startup with a `config_load_failed` line unless `initial_role` is written out and both WAL settings are true:
 
 ```text
-[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.initial_role must be set when replication.listen.enabled is true"}
-[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.listen.enabled requires wal.enabled and wal.include_vectors to be true"}
+{"time":"<time>","level":"error","event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.initial_role must be set when replication.listen.enabled is true"}
+{"time":"<time>","level":"error","event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.listen.enabled requires wal.enabled and wal.include_vectors to be true"}
 ```
 
 The node creates `wal.dir` itself. When it cannot, startup stops with `Error: wal.dir <dir>: <reason>` and exit status 1.
@@ -176,7 +176,7 @@ Every reply other than `OK` is one of these:
 
 When the new primary runs a newer version the old primary cannot follow, the reply carries `follow_blocked=true`; otherwise it carries `follow_blocked=false`. The handover itself succeeded; upgrade the old primary before it can follow.
 
-`REPLICATION STATUS` on the old primary reports the result as `replication_last_handover_result`, for example `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`, `timed_out`, `rejected: position_mismatch` or `unresolved`.
+`REPLICATION STATUS` on the old primary reports the result as `replication_last_handover_result`, for example `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`, `timed_out`, `not_streaming_replica`, `rejected: position_mismatch`, `failed: <detail>` or `unresolved`.
 
 ## Unplanned failover
 

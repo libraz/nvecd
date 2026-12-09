@@ -303,10 +303,10 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
 
   utils::StructuredLog()
       .Event(utils::kLogIvfIndexTrained)
-      .Field("nlist", static_cast<int64_t>(effective_nlist))
-      .Field("nprobe", static_cast<int64_t>(nprobe))
-      .Field("indexed_count", static_cast<int64_t>(total_indexed))
-      .Field("dimension", static_cast<int64_t>(dimension))
+      .Field(utils::kLogFieldNlist, static_cast<int64_t>(effective_nlist))
+      .Field(utils::kLogFieldNprobe, static_cast<int64_t>(nprobe))
+      .Field(utils::kLogFieldIndexed, static_cast<int64_t>(total_indexed))
+      .Field(utils::kLogFieldDimension, static_cast<int64_t>(dimension))
       .Info();
 }
 
@@ -759,7 +759,7 @@ bool IvfIndex::SealBuffer() {
 
   utils::StructuredLog()
       .Event(utils::kLogIvfBufferSealed)
-      .Field("sealed_count", static_cast<int64_t>(seal_indices.size()))
+      .Field(utils::kLogFieldSealed, static_cast<int64_t>(seal_indices.size()))
       .Info();
   return true;
 }
@@ -922,8 +922,8 @@ void IvfIndex::KMeansTrain(const float* matrix, const size_t* sample_indices, si
     if (max_delta < convergence_threshold) {
       utils::StructuredLog()
           .Event(utils::kLogIvfKmeansConverged)
-          .Field("iterations", static_cast<int64_t>(iter + 1))
-          .Field("max_delta", static_cast<double>(max_delta))
+          .Field(utils::kLogFieldIterations, static_cast<int64_t>(iter + 1))
+          .Field(utils::kLogFieldMaxDelta, static_cast<double>(max_delta))
           .Debug();
       break;
     }

@@ -986,9 +986,9 @@ void EnforceStoreLimits(events::EventStore& event_store, events::CoOccurrenceInd
   const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - started;
   StructuredLog()
       .Event(kLogSnapshotLimitsEnforced)
-      .Field("contexts", contexts)
-      .Field("states", states)
-      .Field("elapsed_ms", elapsed.count())
+      .Field(utils::kLogFieldContexts, contexts)
+      .Field(utils::kLogFieldStates, states)
+      .Field(utils::kLogFieldElapsedMs, elapsed.count())
       .Info();
 }
 

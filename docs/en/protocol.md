@@ -1204,7 +1204,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `Context already holds a state for item: <id>` | reason of a `DUMP LOAD` failure: the snapshot carries the same item twice in one context |
 | `Snapshot verification failed for <path>: <reason>` | every `DUMP VERIFY` failure, with the same optional detail |
 | `Failed to read snapshot info from <path>: <reason>` | `DUMP INFO` could not read the header |
-| `SNAPSHOT_BUSY Another snapshot is already in progress` | a second snapshot operation while one is running: a `DUMP LOAD` or `DUMP SAVE` of either mode during another save or load; the process id and the kind of the running operation go to the `snapshot_refused` log line only |
+| `SNAPSHOT_BUSY Another snapshot is already in progress` | a second snapshot operation while one is running: a `DUMP LOAD` or `DUMP SAVE` of either mode during another save or load; which session held the slot goes to the `snapshot_refused` log line only |
 | `Role change in progress` | `DUMP LOAD` on a primary while a `REPLICATION` command or a handover holds the role; nothing is loaded, so resend once `REPLICATION STATUS` shows the role change finished |
 | `Failed to save snapshot to <path>: <reason>` | a lock-mode `DUMP SAVE` that could not write or publish the file |
 | `SHUTDOWN Server is shutting down` | `DUMP SAVE`, `DUMP LOAD` or a `REPLICATION` command that arrives after shutdown has begun, and a role change that shutdown interrupts |

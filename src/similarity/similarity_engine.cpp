@@ -86,18 +86,18 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
     case vectors::AnnIndexType::kHnsw:
       utils::StructuredLog()
           .Event(utils::kLogHnswIndexCreated)
-          .Field("m", static_cast<int64_t>(config_.hnsw_m))
-          .Field("ef_construction", static_cast<int64_t>(config_.hnsw_ef_construction))
-          .Field("ef_search", static_cast<int64_t>(config_.hnsw_ef_search))
+          .Field(utils::kLogFieldM, static_cast<int64_t>(config_.hnsw_m))
+          .Field(utils::kLogFieldEfConstruction, static_cast<int64_t>(config_.hnsw_ef_construction))
+          .Field(utils::kLogFieldEfSearch, static_cast<int64_t>(config_.hnsw_ef_search))
           .Info();
       break;
     case vectors::AnnIndexType::kIvf:
       utils::StructuredLog()
           .Event(utils::kLogIvfIndexCreated)
-          .Field("nlist", static_cast<int64_t>(config_.ivf_nlist))
-          .Field("nprobe", static_cast<int64_t>(config_.ivf_nprobe))
-          .Field("train_threshold", static_cast<int64_t>(config_.ivf_train_threshold))
-          .Field("seal_threshold", static_cast<int64_t>(config_.ivf_seal_threshold))
+          .Field(utils::kLogFieldNlist, static_cast<int64_t>(config_.ivf_nlist))
+          .Field(utils::kLogFieldNprobe, static_cast<int64_t>(config_.ivf_nprobe))
+          .Field(utils::kLogFieldTrainThreshold, static_cast<int64_t>(config_.ivf_train_threshold))
+          .Field(utils::kLogFieldSealThreshold, static_cast<int64_t>(config_.ivf_seal_threshold))
           .Info();
       break;
     case vectors::AnnIndexType::kCount:
@@ -362,9 +362,9 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   if (!vector_results) {
     utils::StructuredLog()
         .Event(utils::kLogFusionSourceFailed)
-        .Field("item_id", item_id)
-        .Field("source", "vectors")
-        .Field("error", vector_results.error().message())
+        .Field(utils::kLogFieldItemId, item_id)
+        .Field(utils::kLogFieldSource, kSearchModeVectors)
+        .Field(utils::kLogFieldError, vector_results.error().message())
         .Warn();
   }
 

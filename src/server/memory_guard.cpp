@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "utils/memory_utils.h"
+#include "utils/structured_log.h"
 
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -53,11 +54,21 @@ void MemoryGuard::SetLimitBytes(uint64_t bytes) {
 }
 
 void MemoryGuard::Start() {
+  if (running_) {
+    return;
+  }
+  running_ = true;
   worker_.Start(kSamplePeriod, [this]() { Evaluate(); }, std::chrono::milliseconds(0));
+  utils::StructuredLog().Event(utils::kLogComponentStarted).Component(utils::kLogComponentMemoryLimit).Info();
 }
 
 void MemoryGuard::Stop() {
+  if (!running_) {
+    return;
+  }
+  running_ = false;
   worker_.Stop();
+  utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentMemoryLimit).Info();
 }
 
 void MemoryGuard::TickForTest() {

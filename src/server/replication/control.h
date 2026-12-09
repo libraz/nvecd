@@ -48,8 +48,19 @@ inline constexpr std::array<std::string_view, 3> kHandoverWords = {kHandoverNone
 inline constexpr std::string_view kHandoverFinalSequenceKey = "final_sequence";
 inline constexpr std::string_view kHandoverPrimaryKey = "primary";
 inline constexpr std::string_view kHandoverFollowBlockedKey = "follow_blocked";
-/// replication_last_handover_result when the target did not reach the final sequence in time.
+/// replication_last_handover_result words, with kHandoverUnresolved; `failed` and `rejected` are followed by
+/// `: <message>` / `: <code>`.
+inline constexpr std::string_view kHandoverResultOk = "ok";
+inline constexpr std::string_view kHandoverResultRejected = "rejected";
+inline constexpr std::string_view kHandoverResultFailed = "failed";
+inline constexpr std::string_view kHandoverResultNotStreamingReplica = "not_streaming_replica";
+/// The target did not reach the final sequence in time.
 inline constexpr std::string_view kHandoverResultTimedOut = "timed_out";
+
+/// A boolean as the HANDOVER reply and an `ok` handover result spell it.
+constexpr const char* BoolWord(bool value) {
+  return value ? "true" : "false";
+}
 
 /// "host:port" as status and log lines spell a peer.
 inline std::string Endpoint(const std::string& host, uint16_t port) {

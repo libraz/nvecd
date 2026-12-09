@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <regex>
 #include <sstream>
 #include <string>
 
@@ -46,13 +47,13 @@ TEST_F(StructuredLogTest, ParseErrorsLogOnlyTheCommandVerb) {
 
 TEST_F(StructuredLogTest, TextFieldsQuoteAndEscapeAllControlAndBackslashCharacters) {
   StructuredLog::SetFormat(LogFormat::TEXT);
-  StructuredLog().Event(LogEvent("escape")).Field("value", std::string("a\rb\tc\\d")).Info();
+  StructuredLog().Event(LogEvent("escape")).Field(kLogFieldValue, std::string("a\rb\tc\\d")).Info();
   logger_->flush();
   EXPECT_NE(output_.str().find("value=\"a\\rb\\tc\\\\d\""), std::string::npos);
 }
 
 TEST_F(StructuredLogTest, JsonFieldsEscapeQuotesBackslashesAndShorthandControlCharacters) {
-  StructuredLog().Event(LogEvent("escape")).Field("value", std::string("q\"b\\n\nt\tr\rf\fbs\b")).Info();
+  StructuredLog().Event(LogEvent("escape")).Field(kLogFieldValue, std::string("q\"b\\n\nt\tr\rf\fbs\b")).Info();
   logger_->flush();
   const std::string logged = output_.str();
   EXPECT_NE(logged.find(R"("value":"q\"b\\n\nt\tr\rf\fbs\b")"), std::string::npos) << logged;
@@ -65,7 +66,7 @@ TEST_F(StructuredLogTest, JsonFieldsEscapeQuotesBackslashesAndShorthandControlCh
 }
 
 TEST_F(StructuredLogTest, JsonEscapesRemainingControlBytesAsUnicodeEscapes) {
-  StructuredLog().Event(LogEvent("escape")).Field("value", std::string("\x01\x0e\x1f")).Info();
+  StructuredLog().Event(LogEvent("escape")).Field(kLogFieldValue, std::string("\x01\x0e\x1f")).Info();
   logger_->flush();
   const std::string logged = output_.str();
   EXPECT_NE(logged.find(R"("value":"\u0001\u000e\u001f")"), std::string::npos) << logged;
@@ -75,7 +76,7 @@ TEST_F(StructuredLogTest, JsonPassesMultiByteUtf8BytesThroughUnescaped) {
   // Bytes at or above 0x80 are not control characters and must be emitted
   // verbatim so multi-byte UTF-8 survives the JSON encoding intact.
   const std::string value = "\xe6\x97\xa5\xc3\xa9";
-  StructuredLog().Event(LogEvent("escape")).Field("value", value).Info();
+  StructuredLog().Event(LogEvent("escape")).Field(kLogFieldValue, value).Info();
   logger_->flush();
   const std::string logged = output_.str();
   EXPECT_NE(logged.find("\"value\":\"" + value + "\""), std::string::npos) << logged;
@@ -88,11 +89,11 @@ TEST_F(StructuredLogTest, JsonEscapesEventAndMessageFields) {
   StructuredLog().Event(LogEvent("ev\"ent")).Message("mes\\sage\nline").Info();
   logger_->flush();
   const std::string logged = output_.str();
-  EXPECT_NE(logged.find(R"({"event":"ev\"ent","message":"mes\\sage\nline"})"), std::string::npos) << logged;
+  EXPECT_NE(logged.find(R"("event":"ev\"ent","message":"mes\\sage\nline"})"), std::string::npos) << logged;
 }
 
 TEST_F(StructuredLogTest, DoubleFieldsKeepTheirSignificantDigits) {
-  StructuredLog().Event(LogEvent("metric")).Field("small", 1e-9).Field("ratio", 0.25).Info();
+  StructuredLog().Event(LogEvent("metric")).Field(LogField("small"), 1e-9).Field(LogField("ratio"), 0.25).Info();
   logger_->flush();
   const std::string logged = output_.str();
   EXPECT_NE(logged.find(R"("small":1e-09)"), std::string::npos) << logged;
@@ -102,14 +103,14 @@ TEST_F(StructuredLogTest, DoubleFieldsKeepTheirSignificantDigits) {
 TEST_F(StructuredLogTest, NonFiniteDoubleFieldsAreNullInJsonAndNamedInText) {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const double inf = std::numeric_limits<double>::infinity();
-  StructuredLog().Event(LogEvent("metric")).Field("a", nan).Field("b", inf).Info();
+  StructuredLog().Event(LogEvent("metric")).Field(LogField("a"), nan).Field(LogField("b"), inf).Info();
   logger_->flush();
   const std::string json = output_.str();
   EXPECT_NE(json.find(R"("a":null,"b":null)"), std::string::npos) << json;
 
   output_.str("");
   StructuredLog::SetFormat(LogFormat::TEXT);
-  StructuredLog().Event(LogEvent("metric")).Field("b", inf).Info();
+  StructuredLog().Event(LogEvent("metric")).Field(LogField("b"), inf).Info();
   logger_->flush();
   EXPECT_NE(output_.str().find("b=inf"), std::string::npos) << output_.str();
 }
@@ -118,7 +119,7 @@ TEST_F(StructuredLogTest, TypeAndClientIpAreWrittenWhereCalled) {
   StructuredLog().Event(kLogServerWarning).Operation(kLogOpAccept).Type(kLogTimeoutReached).ClientIp("").Warn();
   logger_->flush();
   const std::string logged = output_.str();
-  EXPECT_NE(logged.find(R"({"event":"server_warning","operation":"accept","type":"timeout_reached",)"
+  EXPECT_NE(logged.find(R"("event":"server_warning","operation":"accept","type":"timeout_reached",)"
                         R"("client_ip":"<unknown>"})"),
             std::string::npos)
       << logged;
@@ -130,14 +131,14 @@ TEST_F(StructuredLogTest, TypeAndClientIpAreWrittenWhereCalled) {
 }
 
 TEST_F(StructuredLogTest, OperationComponentAndListenerWriteTheirKeysWhereCalled) {
-  StructuredLog().Event(kLogServerError).Operation(kLogOpAccept).Field("error", "x").Error();
+  StructuredLog().Event(kLogServerError).Operation(kLogOpAccept).Field(kLogFieldError, "x").Error();
   StructuredLog().Event(kLogComponentStarted).Component(kLogComponentThreadPool).Info();
-  StructuredLog().Event(kLogListenerStarted).Listener(kLogListenerTcp).Field("port", uint64_t{11017}).Info();
+  StructuredLog().Event(kLogListenerStarted).Listener(kLogListenerTcp).Field(kLogFieldPort, uint64_t{11017}).Info();
   logger_->flush();
   const std::string json = output_.str();
-  EXPECT_NE(json.find(R"({"event":"server_error","operation":"accept","error":"x"})"), std::string::npos) << json;
-  EXPECT_NE(json.find(R"({"event":"component_started","component":"thread_pool"})"), std::string::npos) << json;
-  EXPECT_NE(json.find(R"({"event":"listener_started","listener":"tcp","port":11017})"), std::string::npos) << json;
+  EXPECT_NE(json.find(R"("event":"server_error","operation":"accept","error":"x"})"), std::string::npos) << json;
+  EXPECT_NE(json.find(R"("event":"component_started","component":"thread_pool"})"), std::string::npos) << json;
+  EXPECT_NE(json.find(R"("event":"listener_started","listener":"tcp","port":11017})"), std::string::npos) << json;
 
   output_.str("");
   StructuredLog::SetFormat(LogFormat::TEXT);
@@ -149,6 +150,36 @@ TEST_F(StructuredLogTest, OperationComponentAndListenerWriteTheirKeysWhereCalled
   EXPECT_NE(text.find("event=server_error operation=accept"), std::string::npos) << text;
   EXPECT_NE(text.find("event=component_started component=thread_pool"), std::string::npos) << text;
   EXPECT_NE(text.find("event=listener_started listener=tcp"), std::string::npos) << text;
+}
+
+TEST_F(StructuredLogTest, JsonLineLeadsWithTimeAndLevelBeforeTheEvent) {
+  StructuredLog().Event(LogEvent("e")).Message("m").Warn();
+  logger_->flush();
+  static const std::regex kLine(
+      R"(\{"time":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}[+-]\d{2}:\d{2}","level":"warn","event":"e","message":"m"\}\n)");
+  EXPECT_TRUE(std::regex_match(output_.str(), kLine)) << output_.str();
+}
+
+TEST_F(StructuredLogTest, EachExitWritesItsLoggingLevelWord) {
+  logger_->set_level(spdlog::level::trace);
+  StructuredLog().Event(LogEvent("e")).Debug();
+  StructuredLog().Event(LogEvent("e")).Info();
+  StructuredLog().Event(LogEvent("e")).Warn();
+  StructuredLog().Event(LogEvent("e")).Error();
+  logger_->flush();
+  const std::string logged = output_.str();
+  for (const char* word : {"debug", "info", "warn", "error"}) {
+    EXPECT_NE(logged.find(std::string(R"(","level":")") + word + R"(","event":"e"})"), std::string::npos)
+        << word << "\n"
+        << logged;
+  }
+}
+
+TEST_F(StructuredLogTest, TextLineCarriesNoTimeOrLevelOfItsOwn) {
+  StructuredLog::SetFormat(LogFormat::TEXT);
+  StructuredLog().Event(LogEvent("e")).Warn();
+  logger_->flush();
+  EXPECT_EQ(output_.str(), "event=e\n");
 }
 
 }  // namespace

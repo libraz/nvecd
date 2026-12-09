@@ -39,6 +39,7 @@
 #include "server/handlers/debug_handler.h"
 #include "server/nvecd_server.h"
 #include "server/replication/control.h"
+#include "similarity/similarity_result.h"
 #include "utils/memory_utils.h"
 
 using namespace nvecd;
@@ -351,7 +352,7 @@ TEST(NvecdClientCFailureTest, NoEffectOptionsAreRefusedWithTheServersText) {
   EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_VECTORS, &adaptive, &raw), -1);
   EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
   EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())),
-            server_text(server::kSearchModeVectors, true, false, false));
+            server_text(similarity::kSearchModeVectors, true, false, false));
 
   NvecdRecOptions_C events_norm;
   nvecdclient_rec_options_init(&events_norm);
@@ -360,7 +361,7 @@ TEST(NvecdClientCFailureTest, NoEffectOptionsAreRefusedWithTheServersText) {
   EXPECT_EQ(nvecdclient_rec(client.get(), "ctx", 1, NVECDCLIENT_MODE_VECTORS, &events_norm, &raw), -1);
   EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
   EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())),
-            server_text(server::kSearchModeVectors, false, true, false));
+            server_text(similarity::kSearchModeVectors, false, true, false));
 
   NvecdSimOptions_C fusion_method;
   nvecdclient_sim_options_init(&fusion_method);
@@ -369,7 +370,7 @@ TEST(NvecdClientCFailureTest, NoEffectOptionsAreRefusedWithTheServersText) {
   EXPECT_EQ(nvecdclient_sim(client.get(), "item", 1, NVECDCLIENT_MODE_EVENTS, &fusion_method, &raw), -1);
   EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
   EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())),
-            server_text(server::kSearchModeEvents, false, false, true));
+            server_text(similarity::kSearchModeEvents, false, false, true));
 
   EXPECT_EQ(raw, nullptr);
   EXPECT_TRUE(server.Commands().empty());

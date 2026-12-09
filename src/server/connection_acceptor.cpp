@@ -111,7 +111,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpConnectionAcceptorStart)
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -181,7 +181,10 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
         return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
                                         "Unix socket path changed while removing stale socket: " + unix_socket_path_));
       }
-      nvecd::utils::StructuredLog().Event(utils::kLogUnixSocketStaleRemoved).Field("path", unix_socket_path_).Info();
+      nvecd::utils::StructuredLog()
+          .Event(utils::kLogUnixSocketStaleRemoved)
+          .Field(utils::kLogFieldPath, unix_socket_path_)
+          .Info();
     } else if (errno != ENOENT) {
       const int saved_errno = errno;
       return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
@@ -222,8 +225,8 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     if (chmod(unix_socket_path_.c_str(), 0770) < 0) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogUnixSocketChmodWarning)
-          .Field("path", unix_socket_path_)
-          .Field("error", strerror(errno))
+          .Field(utils::kLogFieldPath, unix_socket_path_)
+          .Field(utils::kLogFieldError, strerror(errno))
           .Warn();
     }
     struct stat chmod_info {};
@@ -262,7 +265,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSocketCreate)
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -274,7 +277,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSocketSetOptions)
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -295,8 +298,9 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Operation(utils::kLogOpSocketBind)
-          .Field("bind", config_.host)
-          .Field("error", error.to_string())
+          .Field(utils::kLogFieldBind, config_.host)
+          .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.port))
+          .Field(utils::kLogFieldError, error.to_string())
           .Error();
       return MakeUnexpected(error);
     }
@@ -318,8 +322,9 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSocketBind)
-        .Field("port", static_cast<uint64_t>(config_.port))
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldBind, config_.host)
+        .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.port))
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -341,7 +346,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSocketListen)
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -384,11 +389,14 @@ void ConnectionAcceptor::Stop() {
     const bool same_socket = unix_socket_parent_fd_ >= 0 && SameSocket(unix_socket_parent_fd_, unix_socket_filename_,
                                                                        unix_socket_device_, unix_socket_inode_);
     if (same_socket && ::unlinkat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), 0) == 0) {
-      nvecd::utils::StructuredLog().Event(utils::kLogUnixSocketRemoved).Field("path", unix_socket_path_).Debug();
+      nvecd::utils::StructuredLog()
+          .Event(utils::kLogUnixSocketRemoved)
+          .Field(utils::kLogFieldPath, unix_socket_path_)
+          .Debug();
     } else if (!same_socket) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogUnixSocketReplacementPreserved)
-          .Field("path", unix_socket_path_)
+          .Field(utils::kLogFieldPath, unix_socket_path_)
           .Warn();
     }
     if (unix_socket_parent_fd_ >= 0) {
@@ -446,7 +454,7 @@ void ConnectionAcceptor::AcceptLoop() {
           nvecd::utils::StructuredLog()
               .Event(utils::kLogServerError)
               .Operation(utils::kLogOpAcceptFdExhaustion)
-              .Field("error", strerror(errno))
+              .Field(utils::kLogFieldError, strerror(errno))
               .Error();
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
           continue;
@@ -454,7 +462,7 @@ void ConnectionAcceptor::AcceptLoop() {
         nvecd::utils::StructuredLog()
             .Event(utils::kLogServerError)
             .Operation(utils::kLogOpAccept)
-            .Field("error", strerror(errno))
+            .Field(utils::kLogFieldError, strerror(errno))
             .Error();
       }
       continue;
@@ -527,8 +535,8 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSetsockopt)
-        .Field("option", "SO_REUSEADDR")
-        .Field("error", error_msg)
+        .Field(utils::kLogFieldOption, "SO_REUSEADDR")
+        .Field(utils::kLogFieldError, error_msg)
         .Error();
     return false;
   }
@@ -539,8 +547,8 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSetsockopt)
-        .Field("option", "SO_KEEPALIVE")
-        .Field("error", error_msg)
+        .Field(utils::kLogFieldOption, "SO_KEEPALIVE")
+        .Field(utils::kLogFieldError, error_msg)
         .Error();
     return false;
   }
@@ -551,8 +559,8 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(utils::kLogOpSetsockopt)
-        .Field("option", "SO_RCVBUF")
-        .Field("error", strerror(errno))
+        .Field(utils::kLogFieldOption, "SO_RCVBUF")
+        .Field(utils::kLogFieldError, strerror(errno))
         .Warn();
     // Non-fatal, continue
   }
@@ -563,8 +571,8 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(utils::kLogOpSetsockopt)
-        .Field("option", "SO_SNDBUF")
-        .Field("error", strerror(errno))
+        .Field(utils::kLogFieldOption, "SO_SNDBUF")
+        .Field(utils::kLogFieldError, strerror(errno))
         .Warn();
     // Non-fatal, continue
   }
@@ -578,9 +586,9 @@ void ConnectionAcceptor::SetClientSocketOptions(int socket_fd) const {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(utils::kLogOpSetsockopt)
-        .Field("option", "SO_RCVBUF")
-        .Field("fd", static_cast<int64_t>(socket_fd))
-        .Field("error", strerror(errno))
+        .Field(utils::kLogFieldOption, "SO_RCVBUF")
+        .Field(utils::kLogFieldFd, static_cast<int64_t>(socket_fd))
+        .Field(utils::kLogFieldError, strerror(errno))
         .Warn();
   }
   if (config_.send_buffer_bytes > 0 &&
@@ -588,9 +596,9 @@ void ConnectionAcceptor::SetClientSocketOptions(int socket_fd) const {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(utils::kLogOpSetsockopt)
-        .Field("option", "SO_SNDBUF")
-        .Field("fd", static_cast<int64_t>(socket_fd))
-        .Field("error", strerror(errno))
+        .Field(utils::kLogFieldOption, "SO_SNDBUF")
+        .Field(utils::kLogFieldFd, static_cast<int64_t>(socket_fd))
+        .Field(utils::kLogFieldError, strerror(errno))
         .Warn();
   }
 #ifdef __APPLE__

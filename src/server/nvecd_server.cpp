@@ -76,8 +76,8 @@ void LogListenerStopped(utils::LogListener listener, const std::string& bind, ui
   utils::StructuredLog()
       .Event(utils::kLogListenerStopped)
       .Listener(listener)
-      .Field("bind", bind)
-      .Field("port", static_cast<uint64_t>(port))
+      .Field(utils::kLogFieldBind, bind)
+      .Field(utils::kLogFieldPort, static_cast<uint64_t>(port))
       .Info();
 }
 
@@ -86,7 +86,7 @@ void LogUnixListenerStopped(const std::string& path) {
   utils::StructuredLog()
       .Event(utils::kLogListenerStopped)
       .Listener(utils::kLogListenerUnixSocket)
-      .Field("path", path)
+      .Field(utils::kLogFieldPath, path)
       .Info();
 }
 
@@ -178,8 +178,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       utils::StructuredLog()
           .Event(utils::kLogServerWarning)
           .Operation(utils::kLogOpIoReactorRegister)
-          .Field("fd", static_cast<int64_t>(client_fd))
-          .Field("error", result.error().message())
+          .Field(utils::kLogFieldFd, static_cast<int64_t>(client_fd))
+          .Field(utils::kLogFieldError, result.error().message())
           .Warn();
       // Registration did not take the fd; the acceptor remains its only closer.
       return false;
@@ -190,8 +190,11 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
   if (AnyListenerAppliesAllowList(config_) && config_.network.allow_cidrs.empty()) {
     utils::StructuredLog()
         .Event(utils::kLogNetworkAclEmpty)
-        .Field("action", "all connections will be DENIED by default")
-        .Field("hint", "Configure network.allow_cidrs to allow specific IP ranges")
+        .Field(utils::kLogFieldAction,
+               "the TCP and replication listeners refuse every address, and the HTTP listener admits only "
+               "addresses in network.monitoring_allow_cidrs, on the health and metrics routes; the Unix socket is "
+               "not filtered by address")
+        .Field(utils::kLogFieldHint, "Configure network.allow_cidrs to allow specific IP ranges")
         .Warn();
   }
 
@@ -218,9 +221,9 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       utils::StructuredLog()
           .Event(utils::kLogListenerStartFailed)
           .Listener(utils::kLogListenerTcp)
-          .Field("bind", config_.api.tcp.bind)
-          .Field("port", static_cast<uint64_t>(config_.api.tcp.port))
-          .Field("error", start_result.error().message())
+          .Field(utils::kLogFieldBind, config_.api.tcp.bind)
+          .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.api.tcp.port))
+          .Field(utils::kLogFieldError, start_result.error().message())
           .Error();
       AbortStart();
       return start_result;
@@ -228,8 +231,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     utils::StructuredLog()
         .Event(utils::kLogListenerStarted)
         .Listener(utils::kLogListenerTcp)
-        .Field("bind", config_.api.tcp.bind)
-        .Field("port", static_cast<uint64_t>(acceptor_->GetPort()))
+        .Field(utils::kLogFieldBind, config_.api.tcp.bind)
+        .Field(utils::kLogFieldPort, static_cast<uint64_t>(acceptor_->GetPort()))
         .Info();
   } else {
     utils::StructuredLog().Event(utils::kLogListenerDisabled).Listener(utils::kLogListenerTcp).Info();
@@ -256,8 +259,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       utils::StructuredLog()
           .Event(utils::kLogListenerStartFailed)
           .Listener(utils::kLogListenerUnixSocket)
-          .Field("path", config_.api.unix_socket.path)
-          .Field("error", uds_result.error().message())
+          .Field(utils::kLogFieldPath, config_.api.unix_socket.path)
+          .Field(utils::kLogFieldError, uds_result.error().message())
           .Error();
       unix_acceptor_.reset();
       listener_error = uds_result.error();
@@ -265,7 +268,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       utils::StructuredLog()
           .Event(utils::kLogListenerStarted)
           .Listener(utils::kLogListenerUnixSocket)
-          .Field("path", config_.api.unix_socket.path)
+          .Field(utils::kLogFieldPath, config_.api.unix_socket.path)
           .Info();
     }
   }
@@ -299,9 +302,9 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       utils::StructuredLog()
           .Event(utils::kLogListenerStartFailed)
           .Listener(utils::kLogListenerHttp)
-          .Field("bind", config_.api.http.bind)
-          .Field("port", static_cast<uint64_t>(config_.api.http.port))
-          .Field("error", http_start_result.error().message())
+          .Field(utils::kLogFieldBind, config_.api.http.bind)
+          .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.api.http.port))
+          .Field(utils::kLogFieldError, http_start_result.error().message())
           .Error();
       listener_error = http_start_result.error();
       http_server_.reset();
@@ -309,8 +312,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
       utils::StructuredLog()
           .Event(utils::kLogListenerStarted)
           .Listener(utils::kLogListenerHttp)
-          .Field("bind", config_.api.http.bind)
-          .Field("port", static_cast<uint64_t>(http_server_->GetPort()))
+          .Field(utils::kLogFieldBind, config_.api.http.bind)
+          .Field(utils::kLogFieldPort, static_cast<uint64_t>(http_server_->GetPort()))
           .Info();
     }
   } else {
@@ -381,7 +384,7 @@ void NvecdServer::Stop() {
             .Event(utils::kLogServerWarning)
             .Operation(utils::kLogOpServerShutdown)
             .Type(utils::kLogTimeoutReached)
-            .Field("in_flight_requests", static_cast<uint64_t>(in_flight_requests_.load()))
+            .Field(utils::kLogFieldInFlightRequests, static_cast<uint64_t>(in_flight_requests_.load()))
             .Warn();
         break;
       }
@@ -418,8 +421,8 @@ void NvecdServer::Stop() {
 
   utils::StructuredLog()
       .Event(utils::kLogServerStopped)
-      .Field("total_commands_processed", static_cast<uint64_t>(stats_.total_commands.load()))
-      .Field("total_connections_received", static_cast<uint64_t>(stats_.total_connections.load()))
+      .Field(utils::kLogFieldTotalCommandsProcessed, static_cast<uint64_t>(stats_.total_commands.load()))
+      .Field(utils::kLogFieldTotalConnectionsReceived, static_cast<uint64_t>(stats_.total_connections.load()))
       .Info();
 }
 
@@ -504,7 +507,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   utils::StructuredLog()
       .Event(utils::kLogComponentInitialized)
       .Component(utils::kLogComponentEventStore)
-      .Field("context_buffer_size", static_cast<uint64_t>(config_.events.context_buffer_size))
+      .Field(utils::kLogFieldContextBufferSize, static_cast<uint64_t>(config_.events.context_buffer_size))
       .Info();
 
   // Create CoOccurrenceIndex with the pruning policy configured alongside
@@ -518,7 +521,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   utils::StructuredLog()
       .Event(utils::kLogComponentInitialized)
       .Component(utils::kLogComponentVectorStore)
-      .Field("index_presize_dimension", static_cast<uint64_t>(config_.vectors.index_presize_dimension))
+      .Field(utils::kLogFieldIndexPresizeDimension, static_cast<uint64_t>(config_.vectors.index_presize_dimension))
       .Info();
 
   // Create MetadataStore
@@ -532,8 +535,8 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   utils::StructuredLog()
       .Event(utils::kLogComponentInitialized)
       .Component(utils::kLogComponentSimilarityEngine)
-      .Field("fusion_vector_weight", config_.similarity.fusion_vector_weight)
-      .Field("fusion_event_weight", config_.similarity.fusion_event_weight)
+      .Field(utils::kLogFieldFusionVectorWeight, config_.similarity.fusion_vector_weight)
+      .Field(utils::kLogFieldFusionEventWeight, config_.similarity.fusion_event_weight)
       .Info();
 
   // The controller owns a cache instance for the full server lifetime. A
@@ -546,10 +549,11 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   utils::StructuredLog()
       .Event(utils::kLogComponentInitialized)
       .Component(utils::kLogComponentCache)
-      .Field("enabled", config_.cache.enabled)
-      .Field("max_memory_mb", static_cast<uint64_t>(config_.cache.max_memory_bytes / config::defaults::kBytesPerMB))
-      .Field("min_query_cost_ms", config_.cache.min_query_cost_ms)
-      .Field("ttl_sec", static_cast<int64_t>(config_.cache.ttl_sec))
+      .Field(utils::kLogFieldEnabled, config_.cache.enabled)
+      .Field(utils::kLogFieldMaxMemoryMb,
+             static_cast<uint64_t>(config_.cache.max_memory_bytes / config::defaults::kBytesPerMB))
+      .Field(utils::kLogFieldMinQueryCostMs, config_.cache.min_query_cost_ms)
+      .Field(utils::kLogFieldTtlSec, static_cast<int64_t>(config_.cache.ttl_sec))
       .Info();
 
   // Create RuntimeVariableManager
@@ -603,8 +607,8 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   utils::StructuredLog()
       .Event(utils::kLogComponentInitialized)
       .Component(utils::kLogComponentSnapshotWriter)
-      .Field("mode", config_.snapshot.mode)
-      .Field("directory", config_.snapshot.dir)
+      .Field(utils::kLogFieldMode, config_.snapshot.mode)
+      .Field(utils::kLogFieldDirectory, config_.snapshot.dir)
       .Info();
 
   // Create RequestDispatcher
@@ -637,13 +641,16 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     if (!load) {
       utils::StructuredLog()
           .Event(utils::kLogRecoverySnapshotSkipped)
-          .Field("path", snapshot_path)
-          .Field("error", staged.Describe(load.error()))
+          .Field(utils::kLogFieldFilepath, snapshot_path)
+          .Field(utils::kLogFieldError, staged.Describe(load.error()))
           .Warn();
       return utils::MakeUnexpected(load.error());
     }
     staged.Publish(handler_ctx_, /*rebuild_ann=*/false);
-    utils::StructuredLog().Event(utils::kLogRecoverySnapshotLoaded).Field("path", snapshot_path).Info();
+    utils::StructuredLog()
+        .Event(utils::kLogRecoverySnapshotLoaded)
+        .Field(utils::kLogFieldFilepath, snapshot_path)
+        .Info();
     return {};
   };
 
@@ -658,8 +665,8 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       if (!checkpoint) {
         utils::StructuredLog()
             .Event(utils::kLogRecoverySnapshotSkipped)
-            .Field("path", candidate)
-            .Field("error", checkpoint.error().message())
+            .Field(utils::kLogFieldFilepath, candidate)
+            .Field(utils::kLogFieldError, checkpoint.error().message())
             .Warn();
         last_error = checkpoint.error();
         continue;
@@ -691,10 +698,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   // An interrupted full sync left data of no known history; the manager discards it at Start().
   const bool sync_pending = replication_manager_ && replication_manager_->SyncPending();
   if (sync_pending) {
-    utils::StructuredLog()
-        .Event(utils::kLogRecoverySkipped)
-        .Field("reason", "full sync was interrupted; skipping recovery until the replica syncs again")
-        .Warn();
+    utils::StructuredLog().Event(utils::kLogRecoverySkipped).Reason(utils::kLogReasonFullSyncInterrupted).Warn();
   }
 
   if (config_.wal.enabled) {
@@ -713,8 +717,8 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
         // than silently degrading to non-durable operation.
         utils::StructuredLog()
             .Event(utils::kLogWalOpenFailed)
-            .Field("directory", config_.wal.dir)
-            .Field("error", wal_open.error().message())
+            .Field(utils::kLogFieldDirectory, config_.wal.dir)
+            .Field(utils::kLogFieldError, wal_open.error().message())
             .Error();
       }
       return wal_open;
@@ -777,15 +781,15 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       if (!replayed) {
         utils::StructuredLog()
             .Event(utils::kLogWalReplayFailed)
-            .Field("first_sequence", from)
-            .Field("error", replayed.error().message())
+            .Field(utils::kLogFieldFirstSequence, from)
+            .Field(utils::kLogFieldError, replayed.error().message())
             .Error();
         return utils::MakeUnexpected(replayed.error());
       }
       utils::StructuredLog()
           .Event(utils::kLogWalReplayed)
-          .Field("records", static_cast<uint64_t>(*replayed))
-          .Field("first_sequence", from)
+          .Field(utils::kLogFieldRecords, static_cast<uint64_t>(*replayed))
+          .Field(utils::kLogFieldFirstSequence, from)
           .Info();
     }
 
@@ -855,15 +859,15 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
         if (!started && started.error().code() == utils::ErrorCode::kSnapshotAlreadyInProgress) {
           utils::StructuredLog()
               .Event(utils::kLogSnapshotDeferred)
-              .Field("path", maintenance_path)
-              .Field("reason", started.error().message())
+              .Field(utils::kLogFieldFilepath, maintenance_path)
+              .Field(utils::kLogFieldError, started.error().message())
               .Info();
         } else if (!started) {
           utils::StructuredLog()
               .Event(utils::kLogServerError)
               .Operation(utils::kLogOpSnapshotSave)
-              .Field("filepath", maintenance_path)
-              .Field("error", started.error().message())
+              .Field(utils::kLogFieldFilepath, maintenance_path)
+              .Field(utils::kLogFieldError, started.error().message())
               .Error();
         }
         return {};
@@ -900,9 +904,9 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     utils::StructuredLog()
         .Event(utils::kLogComponentInitialized)
         .Component(utils::kLogComponentRateLimiter)
-        .Field("capacity", static_cast<int64_t>(config_.api.rate_limiting.capacity))
-        .Field("refill_rate", static_cast<int64_t>(config_.api.rate_limiting.refill_rate))
-        .Field("max_clients", static_cast<int64_t>(config_.api.rate_limiting.max_clients))
+        .Field(utils::kLogFieldCapacity, static_cast<int64_t>(config_.api.rate_limiting.capacity))
+        .Field(utils::kLogFieldRefillRate, static_cast<int64_t>(config_.api.rate_limiting.refill_rate))
+        .Field(utils::kLogFieldMaxClients, static_cast<int64_t>(config_.api.rate_limiting.max_clients))
         .Info();
   }
 
@@ -928,8 +932,8 @@ utils::Expected<void, utils::Error> NvecdServer::OpenReplicationManager() {
   if (!opened) {
     utils::StructuredLog()
         .Event(utils::kLogReplicationStateOpenFailed)
-        .Field("directory", config_.wal.dir)
-        .Field("error", opened.error().message())
+        .Field(utils::kLogFieldDirectory, config_.wal.dir)
+        .Field(utils::kLogFieldError, opened.error().message())
         .Error();
     return utils::MakeUnexpected(opened.error());
   }
@@ -962,17 +966,17 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
       utils::StructuredLog()
           .Event(utils::kLogListenerStartFailed)
           .Listener(utils::kLogListenerReplication)
-          .Field("bind", replication.listen.bind)
-          .Field("port", static_cast<uint64_t>(replication.listen.port))
-          .Field("error", listening.error().message())
+          .Field(utils::kLogFieldBind, replication.listen.bind)
+          .Field(utils::kLogFieldPort, static_cast<uint64_t>(replication.listen.port))
+          .Field(utils::kLogFieldError, listening.error().message())
           .Error();
       return listening;
     }
     utils::StructuredLog()
         .Event(utils::kLogListenerStarted)
         .Listener(utils::kLogListenerReplication)
-        .Field("bind", replication.listen.bind)
-        .Field("port", static_cast<uint64_t>(GetReplicationPort()))
+        .Field(utils::kLogFieldBind, replication.listen.bind)
+        .Field(utils::kLogFieldPort, static_cast<uint64_t>(GetReplicationPort()))
         .Info();
   } else {
     utils::StructuredLog().Event(utils::kLogListenerDisabled).Listener(utils::kLogListenerReplication).Info();

@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "similarity/similarity_result.h"
+
 namespace nvecd::server {
 namespace {
 
@@ -41,13 +43,13 @@ TEST(ArgumentValidationTest, EventTypeIsCaseInsensitive) {
 }
 
 TEST(ArgumentValidationTest, SearchModesAreExactlyTheNamedSet) {
-  EXPECT_TRUE(ParseSearchMode(kSearchModeEvents).has_value());
-  EXPECT_TRUE(ParseSearchMode(kSearchModeVectors).has_value());
-  EXPECT_TRUE(ParseSearchMode(kSearchModeFusion).has_value());
+  EXPECT_TRUE(ParseSearchMode(similarity::kSearchModeEvents).has_value());
+  EXPECT_TRUE(ParseSearchMode(similarity::kSearchModeVectors).has_value());
+  EXPECT_TRUE(ParseSearchMode(similarity::kSearchModeFusion).has_value());
   EXPECT_FALSE(ParseSearchMode("Fusion").has_value());
   EXPECT_FALSE(ParseSearchMode("").has_value());
   EXPECT_FALSE(ParseSearchMode("vector").has_value());
-  EXPECT_FALSE(ParseSearchMode(kSearchModePopularity).has_value());
+  EXPECT_FALSE(ParseSearchMode(similarity::kSearchModePopularity).has_value());
 }
 
 TEST(ArgumentValidationTest, ParseOnOffAcceptsTheEightBooleanWordsInAnyCase) {

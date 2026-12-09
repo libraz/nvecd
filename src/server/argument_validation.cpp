@@ -19,6 +19,7 @@
 
 #include "config/config.h"
 #include "events/id_validation.h"
+#include "similarity/similarity_result.h"
 #include "utils/quoted_value.h"
 
 namespace nvecd::server {
@@ -260,7 +261,8 @@ utils::Error UnsupportedSearchOption(std::string_view command, std::string_view 
 }
 
 utils::Expected<std::string, utils::Error> ParseSearchMode(std::string_view text) {
-  if (text == kSearchModeEvents || text == kSearchModeVectors || text == kSearchModeFusion) {
+  if (text == similarity::kSearchModeEvents || text == similarity::kSearchModeVectors ||
+      text == similarity::kSearchModeFusion) {
     return std::string(text);
   }
   return utils::MakeUnexpected(
@@ -383,14 +385,14 @@ utils::Expected<void, utils::Error> ValidateOptionEffect(std::string_view effect
   const auto no_effect = [](const char* text) {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kCommandSyntaxError, text));
   };
-  if (adaptive_given && effective_mode != kSearchModeFusion) {
+  if (adaptive_given && effective_mode != similarity::kSearchModeFusion) {
     return no_effect(tcp ? "adaptive= applies only to mode=fusion" : "adaptive applies only to mode fusion");
   }
-  if (events_norm_given && effective_mode == kSearchModeVectors) {
+  if (events_norm_given && effective_mode == similarity::kSearchModeVectors) {
     return no_effect(tcp ? "events_norm= applies only to mode=events or mode=fusion"
                          : "events_norm applies only to mode events or mode fusion");
   }
-  if (fusion_method_given && effective_mode != kSearchModeFusion) {
+  if (fusion_method_given && effective_mode != similarity::kSearchModeFusion) {
     return no_effect(tcp ? "fusion_method= applies only to mode=fusion" : "fusion_method applies only to mode fusion");
   }
   return {};

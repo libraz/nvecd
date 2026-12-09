@@ -15,6 +15,7 @@
 #include "config/config.h"
 #include "server/argument_validation.h"
 #include "server/filter_parser.h"
+#include "similarity/similarity_result.h"
 
 using json = nlohmann::json;
 
@@ -406,11 +407,12 @@ utils::Expected<std::optional<bool>, utils::Error> OptionalBool(const json& body
 }
 
 utils::Expected<void, utils::Error> ModeField(const json& body, Command& command) {
-  auto mode = OptionalEnum(body, "mode", {kSearchModeEvents, kSearchModeVectors, kSearchModeFusion});
+  auto mode = OptionalEnum(
+      body, "mode", {similarity::kSearchModeEvents, similarity::kSearchModeVectors, similarity::kSearchModeFusion});
   if (!mode) {
     return utils::MakeUnexpected(mode.error());
   }
-  command.mode = mode->has_value() ? std::move(**mode) : std::string(kSearchModeFusion);
+  command.mode = mode->has_value() ? std::move(**mode) : std::string(similarity::kSearchModeFusion);
   return {};
 }
 

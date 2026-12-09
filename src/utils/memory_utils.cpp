@@ -37,7 +37,7 @@ constexpr double kWarningThreshold = 0.1;  // 10% available = warning
 /// Write memory_read_failed once per reader per process: the failure lasts, and INFO shows the rows missing.
 void ReportReadFailure(std::atomic<bool>& reported, const char* error) {
   if (!reported.exchange(true)) {
-    StructuredLog().Event(kLogMemoryReadFailed).Field("error", error).Warn();
+    StructuredLog().Event(kLogMemoryReadFailed).Field(utils::kLogFieldError, error).Warn();
   }
 }
 

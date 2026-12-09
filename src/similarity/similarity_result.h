@@ -10,9 +10,18 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nvecd::similarity {
+
+/// Search modes accepted by SIM and REC (mode=) and the HTTP mode field.
+inline constexpr std::string_view kSearchModeEvents = "events";
+inline constexpr std::string_view kSearchModeVectors = "vectors";
+inline constexpr std::string_view kSearchModeFusion = "fusion";
+
+/// Mode TOP reports in DEBUG and the HTTP /top response; a label, not a SIM mode.
+inline constexpr std::string_view kSearchModePopularity = "popularity";
 
 /**
  * @brief Similarity search result

@@ -170,7 +170,8 @@ utils::Expected<void, utils::Error> VectorStore::RestoreDimension(size_t dimensi
   if (dimension == 0 || dimension > kMaxDimension) {
     auto error = utils::MakeError(utils::ErrorCode::kVectorInvalidDimension,
                                   "Restored dimension out of range: " + std::to_string(dimension));
-    utils::LogVectorStoreError(utils::kLogOpRestoreDimension, "", static_cast<int>(dimension), error.message());
+    utils::LogVectorStoreError(utils::kLogOpRestoreDimension, std::nullopt, static_cast<int>(dimension),
+                               error.message());
     return utils::MakeUnexpected(error);
   }
 
@@ -185,7 +186,8 @@ utils::Expected<void, utils::Error> VectorStore::RestoreDimension(size_t dimensi
     auto error = utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
                                   "Cannot restore dimension " + std::to_string(dimension) + " onto a store holding " +
                                       std::to_string(current_dim) + "-dimensional vectors");
-    utils::LogVectorStoreError(utils::kLogOpRestoreDimension, "", static_cast<int>(dimension), error.message());
+    utils::LogVectorStoreError(utils::kLogOpRestoreDimension, std::nullopt, static_cast<int>(dimension),
+                               error.message());
     return utils::MakeUnexpected(error);
   }
 

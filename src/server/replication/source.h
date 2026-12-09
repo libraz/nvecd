@@ -30,11 +30,14 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "server/refusal_log.h"
 #include "server/replication/state_file.h"
+#include "utils/log_words.h"
 
 namespace nvecd::server {
 struct HandlerContext;
@@ -137,16 +140,36 @@ class Source {
  private:
   struct Session;
 
-  // Session helpers return an empty string when the session ended without a fault worth logging.
+  /// Why a session closed, for `replication_session_closed`; empty when there is no fault worth logging.
+  struct CloseCause {
+    std::optional<utils::LogReason> reason;
+    std::string error;
+    std::optional<int64_t> frame_type;
+    std::string filepath;
+    bool Empty() const { return !reason.has_value() && error.empty(); }
+    /// A close named by @p why, with the error text behind it if any.
+    static CloseCause Because(utils::LogReason why, std::string text = {}) {
+      CloseCause cause;
+      cause.reason = why;
+      cause.error = std::move(text);
+      return cause;
+    }
+    /// A close carried by error text alone.
+    static CloseCause Failed(std::string text) {
+      CloseCause cause;
+      cause.error = std::move(text);
+      return cause;
+    }
+  };
 
   /// Sender thread body: Serve(), then teardown (unpin, release, close).
   void RunSession(const std::shared_ptr<Session>& session);
   /// Handshake, then the full sync if any, then records until the session closes.
-  std::string Serve(const std::shared_ptr<Session>& session);
+  CloseCause Serve(const std::shared_ptr<Session>& session);
   /// Choose and send the base snapshot; sets @p start_seq to the first record to stream.
-  std::string SendFullSync(const std::shared_ptr<Session>& session, const HandshakeView& view, uint64_t* start_seq);
+  CloseCause SendFullSync(const std::shared_ptr<Session>& session, const HandshakeView& view, uint64_t* start_seq);
   /// Records and heartbeats from @p start_seq until the session closes.
-  std::string StreamRecords(const std::shared_ptr<Session>& session, uint64_t start_seq);
+  CloseCause StreamRecords(const std::shared_ptr<Session>& session, uint64_t start_seq);
   /// List the session in Replicas(), send the CONTINUE / FULLSYNC @p decision and start the receiver thread.
   bool BeginStreaming(const std::shared_ptr<Session>& session, uint64_t start_seq,
                       const std::vector<uint8_t>& decision);
@@ -177,7 +200,7 @@ class Source {
   static void WaitFor(Session& session, std::chrono::milliseconds duration);
   /// Time to wait before the next heartbeat is due, within [1 ms, the wait slice].
   static std::chrono::milliseconds UntilNextHeartbeat(const Session& session);
-  static void LogEnd(const Session& session, const std::string& reason);
+  static void LogEnd(const Session& session, const CloseCause& cause);
 
   HandlerContext* ctx_;
   std::function<HandshakeView()> view_;

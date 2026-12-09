@@ -8,7 +8,6 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
-#include <string_view>
 
 // Include concrete types before request_dispatcher.h to resolve forward declarations
 #include "cache/similarity_cache.h"
@@ -65,19 +64,21 @@ utils::Expected<void, utils::Error> ResolveLegacyMetaset(Command& cmd) {
 }
 
 /// Counts and logs a record skipped as an intended replay gap, so the gap is
-/// visible in the log and in the INFO total.
-void ReportSkippedRecord(utils::LogEvent event, std::atomic<uint64_t>& skipped_counter,
-                         const storage::WalRecord& record, std::optional<std::string_view> item_id,
-                         const utils::Error& error) {
+/// visible in the log and in the INFO total; the line carries that total under its INFO key @p total_key.
+void ReportSkippedRecord(utils::LogEvent event, utils::LogField total_key, std::atomic<uint64_t>& skipped_counter,
+                         const storage::WalRecord& record, const Command& cmd, const utils::Error& error) {
   const uint64_t skipped_total = skipped_counter.fetch_add(1) + 1;
   utils::StructuredLog log;
   log.Event(event)
-      .Field("sequence", static_cast<int64_t>(record.sequence))
-      .Field("op", static_cast<int64_t>(static_cast<uint8_t>(record.op)));
-  if (item_id.has_value()) {
-    log.Field("item_id", *item_id);
+      .Field(utils::kLogFieldSequence, static_cast<int64_t>(record.sequence))
+      .Field(utils::kLogFieldCommand, CommandTypeToString(cmd.type));
+  if (!cmd.id.empty()) {
+    log.Field(utils::kLogFieldItemId, cmd.id);
   }
-  log.Field("skipped_total", static_cast<int64_t>(skipped_total)).Field("reason", error.message()).Warn();
+  if (!cmd.ctx.empty()) {
+    log.Field(utils::kLogFieldContextId, cmd.ctx);
+  }
+  log.Field(total_key, skipped_total).Field(utils::kLogFieldError, error.message()).Warn();
 }
 
 /// @p refusal, a NOAUTH or WRONGPASS answer to @p conn_ctx, logged through @p refusal_log when there is one.
@@ -466,8 +467,8 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
   if (!decoded) {
     utils::StructuredLog()
         .Event(utils::kLogWalReplayDecodeFailed)
-        .Field("sequence", static_cast<int64_t>(record.sequence))
-        .Field("error", decoded.error().message())
+        .Field(utils::kLogFieldSequence, static_cast<int64_t>(record.sequence))
+        .Field(utils::kLogFieldError, decoded.error().message())
         .Warn();
     return utils::MakeUnexpected(decoded.error());
   }
@@ -494,14 +495,14 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
       // would make the server permanently unstartable. Every skip is reported
       // so the gap is visible rather than silent, and the running total is
       // reported by INFO so the size of the gap survives log rotation.
-      ReportSkippedRecord(utils::kLogWalReplayRecordSkipped, ctx_.stats.wal_replay_records_skipped, record, decoded->id,
-                          applied.error());
+      ReportSkippedRecord(utils::kLogWalReplayRecordSkipped, utils::kLogFieldWalReplayRecordsSkipped,
+                          ctx_.stats.wal_replay_records_skipped, record, *decoded, applied.error());
       return {};
     }
     utils::StructuredLog()
         .Event(utils::kLogWalReplayApplyFailed)
-        .Field("sequence", static_cast<int64_t>(record.sequence))
-        .Field("error", applied.error().message())
+        .Field(utils::kLogFieldSequence, static_cast<int64_t>(record.sequence))
+        .Field(utils::kLogFieldError, applied.error().message())
         .Warn();
     return utils::MakeUnexpected(applied.error());
   }
@@ -514,8 +515,8 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
     ctx_.LatchDurabilityFailure();
     utils::StructuredLog()
         .Event(utils::kLogReplicationApplyRejected)
-        .Field("sequence", static_cast<int64_t>(record.sequence))
-        .Field("error", error.message())
+        .Field(utils::kLogFieldSequence, static_cast<int64_t>(record.sequence))
+        .Field(utils::kLogFieldError, error.message())
         .Error();
     return utils::MakeUnexpected(ReplicatedApplyError{Stage::kBeforeAppend, std::move(error)});
   };
@@ -580,15 +581,15 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   }
 
   if (IsIntendedReplayGap(record.op, applied.error().code())) {
-    ReportSkippedRecord(utils::kLogReplicationRecordSkipped, ctx_.stats.replication_records_skipped, record,
-                        std::nullopt, applied.error());
+    ReportSkippedRecord(utils::kLogReplicationRecordSkipped, utils::kLogFieldReplicationRecordsSkipped,
+                        ctx_.stats.replication_records_skipped, record, *decoded, applied.error());
     return {};
   }
   ctx_.LatchDurabilityFailure();
   utils::StructuredLog()
       .Event(utils::kLogReplicationApplyFailed)
-      .Field("sequence", static_cast<int64_t>(record.sequence))
-      .Field("error", applied.error().message())
+      .Field(utils::kLogFieldSequence, static_cast<int64_t>(record.sequence))
+      .Field(utils::kLogFieldError, applied.error().message())
       .Error();
   return utils::MakeUnexpected(ReplicatedApplyError{Stage::kAfterAppend, applied.error()});
 }

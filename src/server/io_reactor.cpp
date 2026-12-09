@@ -44,7 +44,7 @@ utils::Expected<void, utils::Error> IoReactor::Start() {
   utils::StructuredLog()
       .Event(utils::kLogComponentStarted)
       .Component(utils::kLogComponentIoReactor)
-      .Field("multiplexer", multiplexer_->Name())
+      .Field(utils::kLogFieldMultiplexer, multiplexer_->Name())
       .Info();
   return {};
 }
@@ -157,8 +157,8 @@ void IoReactor::SetInterest(int fd, uint8_t bit, bool enabled, utils::LogOperati
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(action)
-        .Field("fd", static_cast<int64_t>(fd))
-        .Field("error", result.error().message())
+        .Field(utils::kLogFieldFd, static_cast<int64_t>(fd))
+        .Field(utils::kLogFieldError, result.error().message())
         .Warn();
 }
 
@@ -207,7 +207,7 @@ void IoReactor::EventLoop() {
       utils::StructuredLog()
           .Event(utils::kLogServerWarning)
           .Operation(utils::kLogOpIoReactorPoll)
-          .Field("error", result.error().message())
+          .Field(utils::kLogFieldError, result.error().message())
           .Warn();
       continue;
     }

@@ -29,6 +29,7 @@
 
 namespace nvecd::storage {
 class ForkSnapshotWriter;
+enum class SnapshotRequest : uint8_t;
 }  // namespace nvecd::storage
 
 namespace nvecd::server {
@@ -180,6 +181,9 @@ class SnapshotCoordinator {
 
  private:
   enum class SessionKind : uint8_t { kLockSave, kLoad, kBrief };
+
+  /// What a @p kind session asks for in `snapshot_refused`; a brief session is a save (retention).
+  static storage::SnapshotRequest RequestOf(SessionKind kind);
 
   /// The refusal for a new @p kind session, or success; called with admission held.
   utils::Expected<void, utils::Error> AdmitLocked(SessionKind kind, storage::ForkSnapshotWriter* fork_writer) const;

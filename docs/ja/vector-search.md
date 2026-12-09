@@ -56,7 +56,7 @@ VECDEL item42
 有効な実装は、起動時に `server_starting` の行の `simd` 欄へ書き出されます。
 
 ```text
-[<time>] [info] {"event":"server_starting","version":"<version>","simd":"NEON"}
+{"time":"<time>","level":"info","event":"server_starting","version":"<version>","simd":"NEON"}
 ```
 
 これを報告するコマンドはありません。`NVECD_PORTABLE_BUILD` を付けたビルドは、そのカーネルファイルを除いてアーキテクチャの基本命令セットを対象とします。そのため x86-64 のポータブルなバイナリも、AVX2 に対応した CPU では `AVX2`、対応していない CPU では `Scalar` と報告します。NEON は AArch64 の基本命令セットに含まれるので、ポータブルビルドでも使われます。ビルドオプションは [installation.md](./installation.md) を参照してください。

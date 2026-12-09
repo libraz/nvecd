@@ -314,7 +314,7 @@ utils::Expected<void, utils::Error> Manager::Persist(const std::function<void(Re
     ctx_->LatchDurabilityFailure();
     utils::StructuredLog()
         .Event(utils::kLogReplicationStateWriteFailed)
-        .Field("error", updated.error().message())
+        .Field(utils::kLogFieldError, updated.error().message())
         .Error();
   }
   return updated;
@@ -471,12 +471,12 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
     }
   }
   if (!target) {
-    record("target is not a streaming replica");
+    record(std::string(kHandoverResultNotStreamingReplica));
     return Invalid("handover target is not a streaming replica");
   }
 
   if (auto blocker = BeginRoleChange()) {
-    record(*blocker);
+    record(std::string(kHandoverResultFailed) + ": " + *blocker);
     return Invalid(*blocker);
   }
   handover_running_.store(true, std::memory_order_release);
@@ -490,7 +490,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
   ctx_->snapshot_coordinator.DrainAdmittedWrites();
   if (auto synced = SyncWalOrLatch(); !synced) {
     EndRoleChange();
-    record("failed: " + synced.error().message());
+    record(std::string(kHandoverResultFailed) + ": " + synced.error().message());
     return Invalid("handover failed: " + synced.error().message() + "; still primary");
   }
   const uint64_t final_seq = ctx_->wal->CurrentSequence();
@@ -512,7 +512,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
   });
   if (!demoted) {
     EndRoleChange();
-    record("failed: " + demoted.error().message());
+    record(std::string(kHandoverResultFailed) + ": " + demoted.error().message());
     return Invalid("handover failed: " + demoted.error().message() + "; still primary");
   }
   ctx_->replica_role.store(true, std::memory_order_release);
@@ -540,9 +540,9 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
       result.sequence = final_seq;
       result.follow_version_blocked =
           probe.kind == ProbeResult::kRefused && static_cast<RefuseCode>(probe.refuse_code) == RefuseCode::kVersion;
-      record("ok " + std::string(kHandoverFinalSequenceKey) + "=" + std::to_string(final_seq) + " " +
-             std::string(kHandoverPrimaryKey) + "=" + peer + " " + std::string(kHandoverFollowBlockedKey) + "=" +
-             (result.follow_version_blocked ? "true" : "false"));
+      record(std::string(kHandoverResultOk) + " " + std::string(kHandoverFinalSequenceKey) + "=" +
+             std::to_string(final_seq) + " " + std::string(kHandoverPrimaryKey) + "=" + peer + " " +
+             std::string(kHandoverFollowBlockedKey) + "=" + BoolWord(result.follow_version_blocked));
       return result;
     }
     case PromoteReply::kRejected: {
@@ -557,7 +557,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
         ctx_->replica_role.store(false, std::memory_order_release);
       }
       EndRoleChange();
-      record("rejected: " + code);
+      record(std::string(kHandoverResultRejected) + ": " + code);
       return Failure(ControlError::kRejected, code);
     }
     case PromoteReply::kNoReply:
@@ -695,8 +695,8 @@ PromoteReply Manager::OnPromote(uint64_t final_seq, const Id128& history_id,
   BecomePrimaryLocked();
   utils::StructuredLog()
       .Event(utils::kLogReplicationPromoted)
-      .Field("history_id", IdToHex(entry.history_id))
-      .Field("first_sequence", entry.first_seq)
+      .Field(utils::kLogFieldReplicationHistoryId, IdToHex(entry.history_id))
+      .Field(utils::kLogFieldFirstSequence, entry.first_seq)
       .Info();
 
   PromoteReply reply;

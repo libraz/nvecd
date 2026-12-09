@@ -15,7 +15,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
+#include "config/config.h"
 #include "vectors/ann_index.h"
 #include "vectors/distance.h"
 #include "vectors/hnsw_index.h"
@@ -43,29 +45,11 @@ struct AnnIndexOptions {
 };
 
 /**
- * @brief Parse a configured index type name
- * @param name Value of `similarity.index_type`
- * @return The matching type, or nullopt for an unrecognised name
- */
-inline std::optional<AnnIndexType> AnnIndexTypeFromString(const std::string& name) {
-  if (name == "flat") {
-    return AnnIndexType::kFlat;
-  }
-  if (name == "hnsw") {
-    return AnnIndexType::kHnsw;
-  }
-  if (name == "ivf") {
-    return AnnIndexType::kIvf;
-  }
-  return std::nullopt;
-}
-
-/**
  * @brief Canonical configuration name for an index type
  * @param type Index type
  * @return The `similarity.index_type` spelling
  */
-inline std::string AnnIndexTypeName(AnnIndexType type) {
+constexpr std::string_view AnnIndexTypeName(AnnIndexType type) {
   switch (type) {
     case AnnIndexType::kFlat:
       return "flat";
@@ -77,6 +61,25 @@ inline std::string AnnIndexTypeName(AnnIndexType type) {
       break;
   }
   return "flat";
+}
+static_assert(AnnIndexTypeName(AnnIndexType::kFlat) == std::string_view(config::defaults::kSimilarityIndexTypeFlat) &&
+                  AnnIndexTypeName(AnnIndexType::kHnsw) ==
+                      std::string_view(config::defaults::kSimilarityIndexTypeHnsw) &&
+                  AnnIndexTypeName(AnnIndexType::kIvf) == std::string_view(config::defaults::kSimilarityIndexTypeIvf),
+              "similarity.index_type takes the index type names");
+
+/**
+ * @brief Parse a configured index type name
+ * @param name Value of `similarity.index_type`
+ * @return The matching type, or nullopt for an unrecognised name
+ */
+inline std::optional<AnnIndexType> AnnIndexTypeFromString(const std::string& name) {
+  for (const AnnIndexType type : {AnnIndexType::kFlat, AnnIndexType::kHnsw, AnnIndexType::kIvf}) {
+    if (name == AnnIndexTypeName(type)) {
+      return type;
+    }
+  }
+  return std::nullopt;
 }
 
 /**

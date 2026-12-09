@@ -1204,7 +1204,7 @@ END
 | `Context already holds a state for item: <id>` | `DUMP LOAD` の失敗の理由。スナップショットが 1 つの context に同じ item を 2 回持っている |
 | `Snapshot verification failed for <path>: <reason>` | `DUMP VERIFY` のすべての失敗。同じ詳細が付くことがある |
 | `Failed to read snapshot info from <path>: <reason>` | `DUMP INFO` がヘッダを読めなかった |
-| `SNAPSHOT_BUSY Another snapshot is already in progress` | スナップショット操作の実行中に来た 2 つ目の操作。実行中の保存や読み込みの間に来た、どちらのモードの `DUMP LOAD` と `DUMP SAVE` も対象。実行中の操作のプロセス ID と種別は `snapshot_refused` のログ行にだけ出る |
+| `SNAPSHOT_BUSY Another snapshot is already in progress` | スナップショット操作の実行中に来た 2 つ目の操作。実行中の保存や読み込みの間に来た、どちらのモードの `DUMP LOAD` と `DUMP SAVE` も対象。どのセッションが枠を持っていたかは `snapshot_refused` のログ行にだけ出る |
 | `Role change in progress` | `REPLICATION` コマンドか handover が役割を握っている間に primary で出した `DUMP LOAD`。何も読み込まないので、`REPLICATION STATUS` で役割の切り替えが終わったのを確かめてから再送する |
 | `Failed to save snapshot to <path>: <reason>` | ファイルを書き込めなかった、または公開できなかった `lock` モードの `DUMP SAVE` |
 | `SHUTDOWN Server is shutting down` | シャットダウン開始後に来た `DUMP SAVE`、`DUMP LOAD`、`REPLICATION` コマンドと、シャットダウンに中断された役割の変更 |

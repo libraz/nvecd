@@ -23,6 +23,25 @@
 
 namespace nvecd::storage {
 
+std::string_view SnapshotRequestWord(SnapshotRequest request) {
+  switch (request) {
+    case SnapshotRequest::kLoad:
+      return "load";
+    case SnapshotRequest::kSave:
+      return "save";
+  }
+  return "save";
+}
+
+void LogSnapshotRefused(SnapshotRequest request, utils::LogReason reason, std::optional<pid_t> child_pid) {
+  utils::StructuredLog log;
+  log.Event(utils::kLogSnapshotRefused).Field(utils::kLogFieldRequested, SnapshotRequestWord(request)).Reason(reason);
+  if (child_pid.has_value()) {
+    log.Field(utils::kLogFieldChildPid, static_cast<int64_t>(*child_pid));
+  }
+  log.Warn();
+}
+
 namespace {
 
 /// Grace period between SIGTERM and SIGKILL when a child overruns its deadline.

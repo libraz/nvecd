@@ -50,9 +50,6 @@ std::optional<uint32_t> ParseIPv4(const std::string& ip_str);
  */
 std::vector<CIDR> ParseCidrList(const std::vector<std::string>& cidr_strs);
 
-/// Log reason attached to an ACL rejection when the allow list is empty.
-inline constexpr const char* kAclEmptyReason = "allow_cidrs_empty";
-
 /// Stands in for a peer address that could not be read: its client_ip in a log line and its rate-limit bucket.
 inline constexpr std::string_view kUnknownPeer = "<unknown>";
 

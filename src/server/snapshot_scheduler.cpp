@@ -96,7 +96,7 @@ void SnapshotScheduler::Start() {
     utils::StructuredLog()
         .Event(utils::kLogComponentDisabled)
         .Component(utils::kLogComponentSnapshotScheduler)
-        .Field("reason", "interval_sec <= 0")
+        .Reason(utils::kLogReasonIntervalSecZero)
         .Info();
     return;
   }
@@ -104,8 +104,8 @@ void SnapshotScheduler::Start() {
   utils::StructuredLog()
       .Event(utils::kLogComponentStarted)
       .Component(utils::kLogComponentSnapshotScheduler)
-      .Field("interval_sec", static_cast<uint64_t>(config_.interval_sec))
-      .Field("retain", static_cast<uint64_t>(config_.retain))
+      .Field(utils::kLogFieldIntervalSec, static_cast<uint64_t>(config_.interval_sec))
+      .Field(utils::kLogFieldRetain, static_cast<uint64_t>(config_.retain))
       .Info();
 
   running_ = true;
@@ -176,28 +176,34 @@ bool SnapshotScheduler::TakeSnapshot() {
     std::filesystem::path snapshot_path =
         std::filesystem::path(config_.dir) / AutoSnapshotFileName(std::chrono::system_clock::now());
 
-    utils::StructuredLog().Event(utils::kLogSnapshotTaking).Field("path", snapshot_path.string()).Info();
+    utils::StructuredLog()
+        .Event(utils::kLogSnapshotTaking)
+        .Field(utils::kLogFieldFilepath, snapshot_path.string())
+        .Info();
 
     auto result = handlers::StartForkSnapshot(ctx_, snapshot_path.string());
 
     if (result) {
-      utils::StructuredLog().Event(utils::kLogSnapshotStarted).Field("path", snapshot_path.string()).Info();
+      utils::StructuredLog()
+          .Event(utils::kLogSnapshotStarted)
+          .Field(utils::kLogFieldFilepath, snapshot_path.string())
+          .Info();
       return true;
     }
     // A running save, load or child makes this tick fail; the next tick retries.
     if (result.error().code() == utils::ErrorCode::kSnapshotAlreadyInProgress) {
       utils::StructuredLog()
           .Event(utils::kLogSnapshotDeferred)
-          .Field("path", snapshot_path.string())
-          .Field("reason", result.error().message())
+          .Field(utils::kLogFieldFilepath, snapshot_path.string())
+          .Field(utils::kLogFieldError, result.error().message())
           .Info();
       return false;
     }
     utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSnapshotSave)
-        .Field("filepath", snapshot_path.string())
-        .Field("error", result.error().message())
+        .Field(utils::kLogFieldFilepath, snapshot_path.string())
+        .Field(utils::kLogFieldError, result.error().message())
         .Error();
 
   } catch (const std::exception& e) {
@@ -205,7 +211,7 @@ bool SnapshotScheduler::TakeSnapshot() {
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSnapshotSave)
         .Type(utils::kLogException)
-        .Field("error", e.what())
+        .Field(utils::kLogFieldError, e.what())
         .Error();
   }
   return true;
@@ -222,7 +228,10 @@ void ReclaimAbandonedTemporaries(const std::string& dir, bool own_pid_is_abandon
         !IsAbandonedTemporary(entry.path().filename().string(), own_pid_is_abandoned)) {
       continue;
     }
-    utils::StructuredLog().Event(utils::kLogSnapshotRemovingAbandonedTemp).Field("path", entry.path().string()).Info();
+    utils::StructuredLog()
+        .Event(utils::kLogSnapshotRemovingAbandonedTemp)
+        .Field(utils::kLogFieldFilepath, entry.path().string())
+        .Info();
     std::error_code remove_error;
     std::filesystem::remove(entry.path(), remove_error);
   }
@@ -264,7 +273,7 @@ bool SnapshotScheduler::CleanupOldSnapshots() {
         continue;
       }
 
-      utils::StructuredLog().Event(utils::kLogSnapshotRemovingOld).Field("path", candidate).Info();
+      utils::StructuredLog().Event(utils::kLogSnapshotRemovingOld).Field(utils::kLogFieldFilepath, candidate).Info();
       // The checkpoint sidecar goes first: a crash between the two removals
       // then leaves a snapshot without a sidecar, never an orphan sidecar.
       std::error_code remove_error;
@@ -276,8 +285,8 @@ bool SnapshotScheduler::CleanupOldSnapshots() {
         utils::StructuredLog()
             .Event(utils::kLogServerError)
             .Operation(utils::kLogOpSnapshotCleanup)
-            .Field("path", candidate)
-            .Field("error", remove_error.message())
+            .Field(utils::kLogFieldFilepath, candidate)
+            .Field(utils::kLogFieldError, remove_error.message())
             .Error();
       }
     }
@@ -287,7 +296,7 @@ bool SnapshotScheduler::CleanupOldSnapshots() {
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSnapshotCleanup)
         .Type(utils::kLogException)
-        .Field("error", e.what())
+        .Field(utils::kLogFieldError, e.what())
         .Error();
   }
   return true;

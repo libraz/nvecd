@@ -38,13 +38,13 @@ class HttpTaskQueue final : public httplib::TaskQueue {
         utils::StructuredLog()
             .Event(utils::kLogServerError)
             .Type(utils::kLogException)
-            .Field("error", e.what())
+            .Field(utils::kLogFieldError, e.what())
             .Error();
       } catch (...) {
         utils::StructuredLog()
             .Event(utils::kLogServerError)
             .Type(utils::kLogException)
-            .Field("error", "unknown exception")
+            .Field(utils::kLogFieldError, "unknown exception")
             .Error();
       }
       busy_.fetch_sub(1, std::memory_order_relaxed);

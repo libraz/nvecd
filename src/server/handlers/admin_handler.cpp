@@ -60,7 +60,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(utils::kLogOpConfigShow)
-        .Field("reason", "config_not_available")
+        .Reason(utils::kLogReasonConfigNotAvailable)
         .Warn();
     return utils::MakeUnexpected(refusal::ConfigUnavailable());
   }
@@ -70,7 +70,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
     utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpConfigShow)
-        .Field("error", result.error().message())
+        .Field(utils::kLogFieldError, result.error().message())
         .Error();
     return utils::MakeUnexpected(result.error());
   }
@@ -150,7 +150,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Operation(utils::kLogOpConfigVerify)
-        .Field("reason", "path_not_allowed")
+        .Reason(utils::kLogReasonPathNotAllowed)
         .Warn();
     return utils::MakeUnexpected(resolved.error());
   }
@@ -161,8 +161,8 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
     utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpConfigVerify)
-        .Field("filepath", *resolved)
-        .Field("error", config_result.error().to_string())
+        .Field(utils::kLogFieldPath, *resolved)
+        .Field(utils::kLogFieldError, config_result.error().to_string())
         .Error();
     // A schema violation already carries the prefix.
     if (config_result.error().code() == utils::ErrorCode::kConfigValidationError) {

@@ -78,7 +78,7 @@ void HttpServer::ApplyStoreWrite(httplib::Response& res, const Command& command,
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   if (report_dimension) {
     response["dimension"] = outcome->dimension;
   }
@@ -168,10 +168,10 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
       utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Type(utils::kLogException)
-          .Field("method", req.method)
-          .Field("route", req.path)
+          .Field(utils::kLogFieldMethod, req.method)
+          .Field(utils::kLogFieldRoute, req.path)
           .ClientIp(req.remote_addr)
-          .Field("error", e.what())
+          .Field(utils::kLogFieldError, e.what())
           .Error();
       return ErrorFailure(refusal::Internal());
     }
@@ -184,17 +184,17 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
     const auto failure = apply_item(item);
     if (failure) {
       json failed = ErrorBodyJson(failure->error_class, failure->message);
-      failed["status"] = "error";
+      failed["status"] = kStatusError;
       results.push_back(std::move(failed));
       continue;
     }
     item_scope.MarkSucceeded();
     ++accepted;
-    results.push_back(json::object({{"status", "ok"}}));
+    results.push_back(json::object({{"status", kStatusOk}}));
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["accepted"] = accepted;
   response["rejected"] = events_field->size() - accepted;
   response["results"] = std::move(results);
@@ -327,7 +327,7 @@ void HttpServer::HandleCtxget(const httplib::Request& req, httplib::Response& re
     rows.push_back(std::move(row));
   }
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["ctx"] = context_id;
   response["count"] = states->size();
   response["states"] = std::move(rows);
@@ -405,7 +405,7 @@ json SearchResultsJson(const std::vector<std::pair<std::string, float>>& results
 /// Response body of SIM, REC and TOP: status, count, mode and results.
 json ModeSearchResponse(const SearchOutcome& outcome, std::string_view mode) {
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["count"] = outcome.results.size();
   response["mode"] = mode;
   response["results"] = SearchResultsJson(outcome.results, outcome.explain);

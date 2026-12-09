@@ -30,9 +30,6 @@
 
 namespace nvecd::server {
 
-/// Field of every refusal line: lines of its type held back in the previous window.
-inline constexpr const char* kSuppressedField = "suppressed_since_last_log";
-
 /// Rate-limited refusal logging for one listener or request path; safe to call from several threads.
 class RefusalLog {
  public:
@@ -53,9 +50,9 @@ class RefusalLog {
         .Event(utils::kLogServerWarning)
         .Type(utils::kLogConnectionLimitReached)
         .ClientIp(client_ip)
-        .Field("connections", static_cast<uint64_t>(connections))
-        .Field("limit", static_cast<uint64_t>(limit))
-        .Field(kSuppressedField, decision.suppressed_count)
+        .Field(utils::kLogFieldConnections, static_cast<uint64_t>(connections))
+        .Field(utils::kLogFieldLimit, static_cast<uint64_t>(limit))
+        .Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count)
         .Warn();
   }
 
@@ -74,9 +71,9 @@ class RefusalLog {
         .Event(utils::kLogServerWarning)
         .Type(utils::kLogPerIpLimitReached)
         .ClientIp(client_ip)
-        .Field("connections", static_cast<uint64_t>(connections))
-        .Field("limit", static_cast<uint64_t>(limit))
-        .Field(kSuppressedField, decision.suppressed_count)
+        .Field(utils::kLogFieldConnections, static_cast<uint64_t>(connections))
+        .Field(utils::kLogFieldLimit, static_cast<uint64_t>(limit))
+        .Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count)
         .Warn();
   }
 
@@ -95,7 +92,7 @@ class RefusalLog {
         .Event(utils::kLogServerWarning)
         .Type(utils::kLogRequestRateLimited)
         .ClientIp(client_ip)
-        .Field(kSuppressedField, decision.suppressed_count)
+        .Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count)
         .Warn();
   }
 
@@ -124,13 +121,13 @@ class RefusalLog {
         .Event(utils::kLogServerWarning)
         .Type(utils::kLogRequestRejectedAuth)
         .ClientIp(client_ip)
-        .Field("code", utils::ErrorClassToken(utils::ClassifyErrorCode(refusal.code())))
-        .Field(kSuppressedField, decision.suppressed_count)
+        .Field(utils::kLogFieldCode, utils::ErrorClassToken(utils::ClassifyErrorCode(refusal.code())))
+        .Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count)
         .Warn();
   }
 
-  /// Replication session @p session from @p client_ip was refused at the handshake with @p code.
-  void ReplicationHandshakeRefused(std::string_view client_ip, uint64_t session, std::string_view code) {
+  /// Replication session @p session from @p client_ip was refused at the handshake with @p refuse_code.
+  void ReplicationHandshakeRefused(std::string_view client_ip, uint64_t session, std::string_view refuse_code) {
     const auto decision = Decide(replication_handshake_refused_, client_ip);
     if (!decision.should_log) {
       return;
@@ -138,10 +135,10 @@ class RefusalLog {
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Type(utils::kLogReplicationHandshakeRefused)
-        .Field("session", session)
+        .Field(utils::kLogFieldSession, session)
         .ClientIp(client_ip)
-        .Field("code", std::string(code))
-        .Field(kSuppressedField, decision.suppressed_count)
+        .Field(utils::kLogFieldRefuseCode, refuse_code)
+        .Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count)
         .Warn();
   }
 
@@ -159,7 +156,7 @@ class RefusalLog {
         .Event(utils::kLogServerWarning)
         .Type(type)
         .ClientIp(client_ip)
-        .Field(kSuppressedField, decision.suppressed_count)
+        .Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count)
         .Warn();
   }
 
@@ -170,11 +167,14 @@ class RefusalLog {
       return;
     }
     utils::StructuredLog rejection;
-    rejection.Event(utils::kLogServerWarning).Type(type).ClientIp(client_ip).Field("error", refusal.message());
+    rejection.Event(utils::kLogServerWarning)
+        .Type(type)
+        .ClientIp(client_ip)
+        .Field(utils::kLogFieldError, refusal.message());
     if (allow_list_empty) {
-      rejection.Field("reason", utils::kAclEmptyReason);
+      rejection.Reason(utils::kLogReasonAllowCidrsEmpty);
     }
-    rejection.Field(kSuppressedField, decision.suppressed_count).Warn();
+    rejection.Field(utils::kLogFieldSuppressedSinceLastLog, decision.suppressed_count).Warn();
   }
 
   ClockSource clock_ = &Clock::now;

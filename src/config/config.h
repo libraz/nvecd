@@ -82,6 +82,17 @@ constexpr const char* kReplicationRolePrimary = "primary";
 constexpr const char* kReplicationRoleReplica = "replica";
 constexpr const char* kReplicationInitialRole = kReplicationRolePrimary;
 
+// snapshot.mode words
+constexpr const char* kSnapshotModeFork = "fork";
+constexpr const char* kSnapshotModeLock = "lock";
+constexpr const char* kSnapshotMode = kSnapshotModeFork;
+
+// similarity.index_type words; vectors::AnnIndexTypeName asserts it spells the same
+constexpr const char* kSimilarityIndexTypeFlat = "flat";
+constexpr const char* kSimilarityIndexTypeHnsw = "hnsw";
+constexpr const char* kSimilarityIndexTypeIvf = "ivf";
+constexpr const char* kSimilarityIndexType = kSimilarityIndexTypeFlat;
+
 // Memory guard defaults
 constexpr uint64_t kMemoryLimitMbMax = 16777216;
 
@@ -130,7 +141,7 @@ struct SimilarityConfig {
   uint32_t adaptive_maturity_threshold = 50;     ///< Co-occurrence neighbor count considered "mature"
 
   // ANN index settings
-  std::string index_type = "flat";  ///< Index type: "hnsw", "ivf", or "flat" (brute-force)
+  std::string index_type = defaults::kSimilarityIndexType;  ///< Index type: "hnsw", "ivf", or "flat" (brute-force)
 
   // IVF (Inverted File) index settings
   uint32_t ivf_nlist = 256;              ///< Number of Voronoi cells/clusters
@@ -153,7 +164,7 @@ struct SnapshotConfig {
   std::string default_filename = defaults::kSnapshotDefaultFilename;  ///< Default snapshot filename
   int interval_sec = defaults::kSnapshotIntervalSec;                  ///< Auto-snapshot interval (0 = disabled)
   int retain = 3;                                                     ///< Number of snapshots to retain
-  std::string mode = "fork";  ///< Snapshot mode: "fork" (COW) or "lock" (global write lock)
+  std::string mode = defaults::kSnapshotMode;  ///< Snapshot mode: "fork" (COW) or "lock" (global write lock)
 };
 
 /**

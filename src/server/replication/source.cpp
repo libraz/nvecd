@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "server/handlers/dump_handler.h"
+#include "server/replication/control.h"
 #include "server/replication/protocol.h"
 #include "server/replication/resync_decision.h"
 #include "server/replication/socket_io.h"
@@ -192,7 +193,7 @@ bool Source::Accept(int fd, const std::string& peer_ip) {
     utils::StructuredLog()
         .Event(utils::kLogReplicationSessionRefused)
         .ClientIp(peer_ip)
-        .Field("error", std::string(e.what()))
+        .Field(utils::kLogFieldError, std::string(e.what()))
         .Warn();
     return false;
   }
@@ -363,7 +364,7 @@ bool Source::SendFrame(const std::shared_ptr<Session>& session, const std::vecto
   auto sent = SendAll(session->fd, bytes);
   if (!sent) {
     if (!IsClosed(*session)) {
-      LogEnd(*session, sent.error().message());
+      LogEnd(*session, CloseCause::Failed(sent.error().message()));
     }
     Close(*session);
     return false;
@@ -371,13 +372,22 @@ bool Source::SendFrame(const std::shared_ptr<Session>& session, const std::vecto
   return true;
 }
 
-void Source::LogEnd(const Session& session, const std::string& reason) {
-  utils::StructuredLog()
-      .Event(utils::kLogReplicationSessionClosed)
-      .Field("session", session.id)
-      .ClientIp(session.peer_ip)
-      .Field("reason", reason)
-      .Warn();
+void Source::LogEnd(const Session& session, const CloseCause& cause) {
+  utils::StructuredLog log;
+  log.Event(utils::kLogReplicationSessionClosed).Field(utils::kLogFieldSession, session.id).ClientIp(session.peer_ip);
+  if (cause.reason.has_value()) {
+    log.Reason(*cause.reason);
+  }
+  if (cause.frame_type.has_value()) {
+    log.Field(utils::kLogFieldFrameType, *cause.frame_type);
+  }
+  if (!cause.filepath.empty()) {
+    log.Field(utils::kLogFieldFilepath, cause.filepath);
+  }
+  if (!cause.error.empty()) {
+    log.Field(utils::kLogFieldError, cause.error);
+  }
+  log.Warn();
 }
 
 void Source::PinFrom(Session& session, uint64_t from_seq) {
@@ -434,7 +444,7 @@ bool Source::LagExceeded(Session& session) {
 }
 
 void Source::RunSession(const std::shared_ptr<Session>& session) {
-  std::string reason = Serve(session);
+  const CloseCause cause = Serve(session);
   Close(*session);
   if (session->receiver.joinable()) {
     session->receiver.join();
@@ -446,8 +456,8 @@ void Source::RunSession(const std::shared_ptr<Session>& session) {
       session->pinned = false;
     }
   }
-  if (!reason.empty()) {
-    LogEnd(*session, reason);
+  if (!cause.Empty()) {
+    LogEnd(*session, cause);
   }
   if (release_connection_) {
     release_connection_(session->fd);
@@ -462,9 +472,9 @@ void Source::RunSession(const std::shared_ptr<Session>& session) {
   session->cv.notify_all();
 }
 
-std::string Source::Serve(const std::shared_ptr<Session>& session) {
+Source::CloseCause Source::Serve(const std::shared_ptr<Session>& session) {
   if (ctx_ == nullptr || ctx_->wal == nullptr || ctx_->config == nullptr) {
-    return "replication source has no WAL";
+    return CloseCause::Because(utils::kLogReasonWalNotAvailable);
   }
   storage::WriteAheadLog& wal = *ctx_->wal;
 
@@ -473,7 +483,7 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
   session->next_heartbeat = Clock::now() + HeartbeatInterval();
   while (!WaitReadable(session->fd, std::min(session->next_heartbeat, hello_deadline))) {
     if (Clock::now() >= hello_deadline) {
-      return "No HELLO from the replica within the replication timeout";
+      return CloseCause::Because(utils::kLogReasonHelloNotReceived);
     }
     if (!MaybeHeartbeat(session)) {
       return {};
@@ -481,10 +491,12 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
   }
   auto frame = ReadFrame(session->fd, hello_deadline);
   if (!frame) {
-    return frame.error().message();
+    return CloseCause::Failed(frame.error().message());
   }
   if (frame->type != FrameType::kHello) {
-    return "first frame is not HELLO";
+    CloseCause cause = CloseCause::Because(utils::kLogReasonFirstFrameNotHello);
+    cause.frame_type = static_cast<int64_t>(frame->type);
+    return cause;
   }
   const auto hello = DecodePayload(DecodeHello, *frame);
   const bool probe = hello && (hello->flags & kHelloFlagProbe) != 0;
@@ -523,7 +535,8 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
   if (config_mismatch) {
     utils::StructuredLog()
         .Event(utils::kLogReplicationConfigMismatch)
-        .Field("session", session->id)
+        .Field(utils::kLogFieldSide, kRolePrimary)
+        .Field(utils::kLogFieldSession, session->id)
         .ClientIp(session->peer_ip)
         .Warn();
   }
@@ -556,8 +569,8 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
       return {};
     }
   } else {
-    std::string failure = SendFullSync(session, view, &start_seq);
-    if (!failure.empty() || start_seq == 0) {
+    CloseCause failure = SendFullSync(session, view, &start_seq);
+    if (!failure.Empty() || start_seq == 0) {
       return failure;
     }
   }
@@ -579,14 +592,14 @@ bool Source::BeginStreaming(const std::shared_ptr<Session>& session, uint64_t st
   try {
     session->receiver = std::thread(&Source::RunReceiver, this, session);
   } catch (const std::system_error& e) {
-    LogEnd(*session, std::string("failed to start the receiver thread: ") + e.what());
+    LogEnd(*session, CloseCause::Because(utils::kLogReasonReceiverThreadStartFailed, e.what()));
     return false;
   }
   return true;
 }
 
-std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const HandshakeView& view,
-                                 uint64_t* start_seq) {
+Source::CloseCause Source::SendFullSync(const std::shared_ptr<Session>& session, const HandshakeView& view,
+                                        uint64_t* start_seq) {
   storage::WriteAheadLog& wal = *ctx_->wal;
   const std::string& dir = ctx_->config->snapshot.dir;
   std::optional<BaseSnapshot> base;
@@ -606,13 +619,13 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
       }
     }
     if (fresh_taken) {
-      return "no usable recovery base after taking a fresh snapshot";
+      return CloseCause::Because(utils::kLogReasonRecoveryBaseNotAvailable);
     }
     auto started = handlers::StartForkSnapshot(*ctx_, FreshSnapshotPath(dir));
     if (!started) {
       if (started.error().code() != utils::ErrorCode::kSnapshotAlreadyInProgress) {
         // The session ends as a lost link; the replica's backoff retries.
-        return "Fresh snapshot could not be started: " + started.error().message();
+        return CloseCause::Because(utils::kLogReasonSnapshotStartFailed, started.error().message());
       }
       // Another snapshot session holds admission; its result may be base enough.
       if (!WaitSnapshotIdle(session)) {
@@ -634,7 +647,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
     }
     const auto now = Clock::now();
     if (now >= durable_deadline || !wal.IsOpen()) {
-      return "WAL did not become durable up to the snapshot checkpoint";
+      return CloseCause::Because(utils::kLogReasonCheckpointNotDurable);
     }
     (void)wal.WaitDurable(checkpoint, std::min(durable_deadline, now + UntilNextHeartbeat(*session)));
   }
@@ -654,7 +667,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
       return {};
     }
     if (LagExceeded(*session)) {
-      return "replica exceeded the max-lag budget";
+      return CloseCause::Because(utils::kLogReasonMaxLagExceeded);
     }
     const size_t want = static_cast<size_t>(std::min<uint64_t>(kStreamChunkBytes, base->size - offset));
     const ssize_t got = ::pread(base->fd.Get(), buffer.data(), want, static_cast<off_t>(offset));
@@ -662,7 +675,10 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
       continue;
     }
     if (got <= 0) {
-      return "failed to read snapshot " + base->path + ": " + (got == 0 ? std::string("short file") : ErrnoText(errno));
+      CloseCause cause = CloseCause::Because(utils::kLogReasonSnapshotReadFailed,
+                                             got == 0 ? std::string("short file") : ErrnoText(errno));
+      cause.filepath = base->path;
+      return cause;
     }
     SnapshotChunkFrame chunk;
     chunk.offset = offset;
@@ -680,10 +696,10 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
   full_syncs_served_.fetch_add(1, std::memory_order_relaxed);
   utils::StructuredLog()
       .Event(utils::kLogReplicationSnapshotSent)
-      .Field("session", session->id)
-      .Field("path", base->path)
-      .Field("checkpoint", checkpoint)
-      .Field("bytes", base->size)
+      .Field(utils::kLogFieldSession, session->id)
+      .Field(utils::kLogFieldFilepath, base->path)
+      .Field(utils::kLogFieldCheckpoint, checkpoint)
+      .Field(utils::kLogFieldBytes, base->size)
       .Info();
   *start_seq = NextAfter(checkpoint);
   return {};
@@ -724,11 +740,11 @@ bool Source::WaitSnapshotIdle(const std::shared_ptr<Session>& session) {
   return !IsClosed(*session);
 }
 
-std::string Source::StreamRecords(const std::shared_ptr<Session>& session, uint64_t start_seq) {
+Source::CloseCause Source::StreamRecords(const std::shared_ptr<Session>& session, uint64_t start_seq) {
   storage::WriteAheadLog& wal = *ctx_->wal;
   auto reader = storage::WalReader::Open(wal, start_seq);
   if (!reader) {
-    return reader.error().message();
+    return CloseCause::Failed(reader.error().message());
   }
   {
     std::lock_guard state(session->mu);
@@ -743,7 +759,7 @@ std::string Source::StreamRecords(const std::shared_ptr<Session>& session, uint6
       return {};
     }
     if (LagExceeded(*session)) {
-      return "replica exceeded the max-lag budget";
+      return CloseCause::Because(utils::kLogReasonMaxLagExceeded);
     }
     // Time first: the replica was caught up at least until the durable sequence was read.
     const auto now = Clock::now();
@@ -758,7 +774,7 @@ std::string Source::StreamRecords(const std::shared_ptr<Session>& session, uint6
       uint64_t first_seq = 0;
       auto count = reader->ReadBatch(durable, kStreamChunkBytes, &raw, &first_seq);
       if (!count) {
-        return count.error().message();
+        return CloseCause::Failed(count.error().message());
       }
       if (*count > 0) {
         RecordsFrame records;
@@ -787,17 +803,17 @@ std::string Source::StreamRecords(const std::shared_ptr<Session>& session, uint6
 }
 
 void Source::RunReceiver(const std::shared_ptr<Session>& session) {
-  std::string reason;
+  CloseCause cause;
   while (!IsClosed(*session)) {
     auto frame = ReadFrame(session->fd, Clock::now() + std::chrono::milliseconds(timeout_ms_));
     if (!frame) {
-      reason = frame.error().message();
+      cause.error = frame.error().message();
       break;
     }
     if (frame->type == FrameType::kAck) {
       auto ack = DecodePayload(DecodeAck, *frame);
       if (!ack) {
-        reason = ack.error().message();
+        cause.error = ack.error().message();
         break;
       }
       OnAck(*session, ack->applied_seq);
@@ -808,7 +824,7 @@ void Source::RunReceiver(const std::shared_ptr<Session>& session) {
       if (frame->type == FrameType::kPromoted) {
         auto promoted = DecodePayload(DecodePromoted, *frame);
         if (!promoted) {
-          reason = promoted.error().message();
+          cause.error = promoted.error().message();
           break;
         }
         reply.outcome = PromoteReply::kPromoted;
@@ -817,7 +833,7 @@ void Source::RunReceiver(const std::shared_ptr<Session>& session) {
       } else {
         auto reject = DecodePayload(DecodeReject, *frame);
         if (!reject) {
-          reason = reject.error().message();
+          cause.error = reject.error().message();
           break;
         }
         reply.outcome = PromoteReply::kRejected;
@@ -825,18 +841,20 @@ void Source::RunReceiver(const std::shared_ptr<Session>& session) {
       }
       std::lock_guard state(session->mu);
       if (!session->promote_pending || session->promote_reply.has_value()) {
-        reason = "promotion answer without a PROMOTE";
+        cause.reason = utils::kLogReasonPromotionAnswerUnexpected;
+        cause.frame_type = static_cast<int64_t>(frame->type);
         break;
       }
       session->promote_reply = reply;
       session->cv.notify_all();
       continue;
     }
-    reason = "unexpected frame type " + std::to_string(static_cast<int>(frame->type));
+    cause.reason = utils::kLogReasonFrameTypeUnexpected;
+    cause.frame_type = static_cast<int64_t>(frame->type);
     break;
   }
   if (!IsClosed(*session)) {
-    LogEnd(*session, reason);
+    LogEnd(*session, cause);
   }
   Close(*session);
 }

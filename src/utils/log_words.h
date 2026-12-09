@@ -1,7 +1,7 @@
 /**
  * @file log_words.h
  * @brief Every word a structured log line carries in its event, type or operation field,
- *        and every value of its component and listener fields
+ *        every value of its component, listener, reason and status fields, and every field key
  *
  * Each block below has its own type, and each StructuredLog writer takes only
  * that type, so a word from the wrong block does not compile. The types are
@@ -44,6 +44,24 @@ struct LogComponent {
 /// The listener field; constructed only in this file.
 struct LogListener {
   constexpr explicit LogListener(std::string_view word) : text(word) {}
+  std::string_view text;
+};
+
+/// The key of a log field; constructed only in this file.
+struct LogField {
+  constexpr explicit LogField(std::string_view word) : text(word) {}
+  std::string_view text;
+};
+
+/// The reason field, a closed classification of why something happened; constructed only in this file.
+struct LogReason {
+  constexpr explicit LogReason(std::string_view word) : text(word) {}
+  std::string_view text;
+};
+
+/// The status field, a closed outcome word; constructed only in this file.
+struct LogStatus {
+  constexpr explicit LogStatus(std::string_view word) : text(word) {}
   std::string_view text;
 };
 
@@ -207,6 +225,7 @@ inline constexpr LogComponent kLogComponentCooccurrenceIndex{"cooccurrence_index
 inline constexpr LogComponent kLogComponentDecayScheduler{"decay_scheduler"};
 inline constexpr LogComponent kLogComponentEventStore{"event_store"};
 inline constexpr LogComponent kLogComponentIoReactor{"io_reactor"};
+inline constexpr LogComponent kLogComponentMemoryLimit{"memory_limit"};
 inline constexpr LogComponent kLogComponentMergeScheduler{"merge_scheduler"};
 inline constexpr LogComponent kLogComponentMetadataStore{"metadata_store"};
 inline constexpr LogComponent kLogComponentRateLimiter{"rate_limiter"};
@@ -223,5 +242,147 @@ inline constexpr LogListener kLogListenerHttp{"http"};
 inline constexpr LogListener kLogListenerReplication{"replication"};
 inline constexpr LogListener kLogListenerTcp{"tcp"};
 inline constexpr LogListener kLogListenerUnixSocket{"unix_socket"};
+
+// Field keys.
+inline constexpr LogField kLogFieldAction{"action"};
+inline constexpr LogField kLogFieldActiveWorkers{"active_workers"};
+inline constexpr LogField kLogFieldActualCrc{"actual_crc"};
+inline constexpr LogField kLogFieldAlpha{"alpha"};
+inline constexpr LogField kLogFieldBind{"bind"};
+inline constexpr LogField kLogFieldBodyLength{"body_length"};
+inline constexpr LogField kLogFieldBuffered{"buffered"};
+inline constexpr LogField kLogFieldBytes{"bytes"};
+inline constexpr LogField kLogFieldCapacity{"capacity"};
+inline constexpr LogField kLogFieldCheckpoint{"checkpoint"};
+inline constexpr LogField kLogFieldChildPid{"child_pid"};
+inline constexpr LogField kLogFieldCidr{"cidr"};
+inline constexpr LogField kLogFieldClientIp{"client_ip"};
+inline constexpr LogField kLogFieldCode{"code"};
+inline constexpr LogField kLogFieldCommand{"command"};
+inline constexpr LogField kLogFieldComponent{"component"};
+inline constexpr LogField kLogFieldConnections{"connections"};
+inline constexpr LogField kLogFieldContextBufferSize{"context_buffer_size"};
+inline constexpr LogField kLogFieldContextId{"context_id"};
+inline constexpr LogField kLogFieldContexts{"contexts"};
+inline constexpr LogField kLogFieldDecayIntervalSec{"decay_interval_sec"};
+inline constexpr LogField kLogFieldDeleted{"deleted"};
+inline constexpr LogField kLogFieldDeletedFiles{"deleted_files"};
+inline constexpr LogField kLogFieldDeltaVectors{"delta_vectors"};
+inline constexpr LogField kLogFieldDetail{"detail"};
+inline constexpr LogField kLogFieldDimension{"dimension"};
+inline constexpr LogField kLogFieldDirectory{"directory"};
+inline constexpr LogField kLogFieldDiscardedTasks{"discarded_tasks"};
+inline constexpr LogField kLogFieldEfConstruction{"ef_construction"};
+inline constexpr LogField kLogFieldEfSearch{"ef_search"};
+inline constexpr LogField kLogFieldElapsedMs{"elapsed_ms"};
+inline constexpr LogField kLogFieldEnabled{"enabled"};
+inline constexpr LogField kLogFieldEnvVar{"env_var"};
+inline constexpr LogField kLogFieldError{"error"};
+inline constexpr LogField kLogFieldEvent{"event"};
+inline constexpr LogField kLogFieldExpectedCrc{"expected_crc"};
+inline constexpr LogField kLogFieldFd{"fd"};
+inline constexpr LogField kLogFieldFilepath{"filepath"};
+inline constexpr LogField kLogFieldFiles{"files"};
+inline constexpr LogField kLogFieldFirstDelaySec{"first_delay_sec"};
+inline constexpr LogField kLogFieldFirstSequence{"first_sequence"};
+inline constexpr LogField kLogFieldFloor{"floor"};
+inline constexpr LogField kLogFieldFrameType{"frame_type"};
+inline constexpr LogField kLogFieldFusionEventWeight{"fusion_event_weight"};
+inline constexpr LogField kLogFieldFusionVectorWeight{"fusion_vector_weight"};
+inline constexpr LogField kLogFieldHint{"hint"};
+inline constexpr LogField kLogFieldInFlightRequests{"in_flight_requests"};
+inline constexpr LogField kLogFieldIndexPresizeDimension{"index_presize_dimension"};
+inline constexpr LogField kLogFieldIndexType{"index_type"};
+inline constexpr LogField kLogFieldIndexed{"indexed"};
+inline constexpr LogField kLogFieldIntervalSec{"interval_sec"};
+inline constexpr LogField kLogFieldItemId{"item_id"};
+inline constexpr LogField kLogFieldIterations{"iterations"};
+inline constexpr LogField kLogFieldKey{"key"};
+inline constexpr LogField kLogFieldLast{"last"};
+inline constexpr LogField kLogFieldLevel{"level"};
+inline constexpr LogField kLogFieldLimit{"limit"};
+inline constexpr LogField kLogFieldListener{"listener"};
+inline constexpr LogField kLogFieldM{"m"};
+inline constexpr LogField kLogFieldMaxClients{"max_clients"};
+inline constexpr LogField kLogFieldMaxDelta{"max_delta"};
+inline constexpr LogField kLogFieldMaxMemoryMb{"max_memory_mb"};
+inline constexpr LogField kLogFieldMessage{"message"};
+inline constexpr LogField kLogFieldMethod{"method"};
+inline constexpr LogField kLogFieldMinQueryCostMs{"min_query_cost_ms"};
+inline constexpr LogField kLogFieldMode{"mode"};
+inline constexpr LogField kLogFieldMultiplexer{"multiplexer"};
+inline constexpr LogField kLogFieldNlist{"nlist"};
+inline constexpr LogField kLogFieldNow{"now"};
+inline constexpr LogField kLogFieldNprobe{"nprobe"};
+inline constexpr LogField kLogFieldOperation{"operation"};
+inline constexpr LogField kLogFieldOption{"option"};
+inline constexpr LogField kLogFieldPath{"path"};
+inline constexpr LogField kLogFieldPort{"port"};
+inline constexpr LogField kLogFieldPosition{"position"};
+inline constexpr LogField kLogFieldQueueSize{"queue_size"};
+inline constexpr LogField kLogFieldReason{"reason"};
+inline constexpr LogField kLogFieldRecords{"records"};
+inline constexpr LogField kLogFieldRefillRate{"refill_rate"};
+inline constexpr LogField kLogFieldRefuseCode{"refuse_code"};
+inline constexpr LogField kLogFieldRemainingFiles{"remaining_files"};
+inline constexpr LogField kLogFieldReplicationHistoryId{"replication_history_id"};
+inline constexpr LogField kLogFieldReplicationRecordsSkipped{"replication_records_skipped"};
+inline constexpr LogField kLogFieldRequested{"requested"};
+inline constexpr LogField kLogFieldRetain{"retain"};
+inline constexpr LogField kLogFieldRoute{"route"};
+inline constexpr LogField kLogFieldSamples{"samples"};
+inline constexpr LogField kLogFieldSealThreshold{"seal_threshold"};
+inline constexpr LogField kLogFieldSealed{"sealed"};
+inline constexpr LogField kLogFieldSequence{"sequence"};
+inline constexpr LogField kLogFieldSession{"session"};
+inline constexpr LogField kLogFieldSide{"side"};
+inline constexpr LogField kLogFieldSimd{"simd"};
+inline constexpr LogField kLogFieldSource{"source"};
+inline constexpr LogField kLogFieldStates{"states"};
+inline constexpr LogField kLogFieldStatus{"status"};
+inline constexpr LogField kLogFieldSuppressedSinceLastLog{"suppressed_since_last_log"};
+inline constexpr LogField kLogFieldThreadPoolSize{"thread_pool_size"};
+inline constexpr LogField kLogFieldTime{"time"};
+inline constexpr LogField kLogFieldTotalCommandsProcessed{"total_commands_processed"};
+inline constexpr LogField kLogFieldTotalConnectionsReceived{"total_connections_received"};
+inline constexpr LogField kLogFieldTrainThreshold{"train_threshold"};
+inline constexpr LogField kLogFieldTrained{"trained"};
+inline constexpr LogField kLogFieldTtlSec{"ttl_sec"};
+inline constexpr LogField kLogFieldType{"type"};
+inline constexpr LogField kLogFieldUpToSequence{"up_to_sequence"};
+inline constexpr LogField kLogFieldValue{"value"};
+inline constexpr LogField kLogFieldVariable{"variable"};
+inline constexpr LogField kLogFieldVectors{"vectors"};
+inline constexpr LogField kLogFieldVersion{"version"};
+inline constexpr LogField kLogFieldWalReplayRecordsSkipped{"wal_replay_records_skipped"};
+
+// Reason values.
+inline constexpr LogReason kLogReasonAllowCidrsEmpty{"allow_cidrs_empty"};
+inline constexpr LogReason kLogReasonBackgroundSaveInProgress{"background_save_in_progress"};
+inline constexpr LogReason kLogReasonCheckpointNotDurable{"checkpoint_not_durable"};
+inline constexpr LogReason kLogReasonConfigNotAvailable{"config_not_available"};
+inline constexpr LogReason kLogReasonCooccurrenceIndexNotAvailable{"cooccurrence_index_not_available"};
+inline constexpr LogReason kLogReasonDecayIntervalSecZero{"decay_interval_sec_zero"};
+inline constexpr LogReason kLogReasonFirstFrameNotHello{"first_frame_not_hello"};
+inline constexpr LogReason kLogReasonFrameTypeUnexpected{"frame_type_unexpected"};
+inline constexpr LogReason kLogReasonFullSyncInterrupted{"full_sync_interrupted"};
+inline constexpr LogReason kLogReasonHelloNotReceived{"hello_not_received"};
+inline constexpr LogReason kLogReasonIntervalSecZero{"interval_sec_zero"};
+inline constexpr LogReason kLogReasonLoadInProgress{"load_in_progress"};
+inline constexpr LogReason kLogReasonLockModeSaveInProgress{"lock_mode_save_in_progress"};
+inline constexpr LogReason kLogReasonMaxLagExceeded{"max_lag_exceeded"};
+inline constexpr LogReason kLogReasonPathNotAllowed{"path_not_allowed"};
+inline constexpr LogReason kLogReasonPromotionAnswerUnexpected{"promotion_answer_unexpected"};
+inline constexpr LogReason kLogReasonReceiverThreadStartFailed{"receiver_thread_start_failed"};
+inline constexpr LogReason kLogReasonRecordsSequenceMismatch{"records_sequence_mismatch"};
+inline constexpr LogReason kLogReasonRecordsTrailingBytes{"records_trailing_bytes"};
+inline constexpr LogReason kLogReasonRecoveryBaseNotAvailable{"recovery_base_not_available"};
+inline constexpr LogReason kLogReasonSnapshotReadFailed{"snapshot_read_failed"};
+inline constexpr LogReason kLogReasonSnapshotStartFailed{"snapshot_start_failed"};
+inline constexpr LogReason kLogReasonWalNotAvailable{"wal_not_available"};
+
+// Status values.
+inline constexpr LogStatus kLogStatusFailed{"failed"};
+inline constexpr LogStatus kLogStatusPassed{"passed"};
 
 }  // namespace nvecd::utils

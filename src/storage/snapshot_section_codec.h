@@ -163,7 +163,7 @@ inline bool ReadString(std::istream& input_stream, std::string& str) {
     utils::StructuredLog()
         .Event(utils::kLogStorageError)
         .Operation(utils::kLogOpSnapshotRead)
-        .Field("error", "String length " + std::to_string(len) + " exceeds limit")
+        .Field(utils::kLogFieldError, "String length " + std::to_string(len) + " exceeds limit")
         .Error();
     return false;
   }

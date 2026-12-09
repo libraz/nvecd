@@ -26,6 +26,7 @@ void MergeScheduler::Start(TieredVectorStore* store) {
   store_ = store;
   running_.store(true, std::memory_order_release);
   worker_.Start(config_.check_interval, [this]() { CheckAndMaintain(); });
+  utils::StructuredLog().Event(utils::kLogComponentStarted).Component(utils::kLogComponentMergeScheduler).Info();
 }
 
 void MergeScheduler::Stop() {
@@ -35,6 +36,7 @@ void MergeScheduler::Stop() {
 
   running_.store(false, std::memory_order_release);
   worker_.Stop();
+  utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentMergeScheduler).Info();
 }
 
 void MergeScheduler::CheckAndMaintain() {
@@ -43,14 +45,14 @@ void MergeScheduler::CheckAndMaintain() {
     utils::StructuredLog()
         .Event(utils::kLogMergeTriggered)
         .Component(utils::kLogComponentMergeScheduler)
-        .Field("delta_size", static_cast<uint64_t>(store_->DeltaSize()))
+        .Field(utils::kLogFieldDeltaVectors, static_cast<uint64_t>(store_->DeltaSize()))
         .Info();
     auto result = store_->MergeDeltaToMain();
     if (!result) {
       utils::StructuredLog()
           .Event(utils::kLogMergeFailed)
           .Component(utils::kLogComponentMergeScheduler)
-          .Field("error", result.error().message())
+          .Field(utils::kLogFieldError, result.error().message())
           .Error();
     }
   }
@@ -60,14 +62,14 @@ void MergeScheduler::CheckAndMaintain() {
     utils::StructuredLog()
         .Event(utils::kLogRebuildTriggered)
         .Component(utils::kLogComponentMergeScheduler)
-        .Field("deleted_count", static_cast<uint64_t>(store_->DeletedCount()))
+        .Field(utils::kLogFieldDeleted, static_cast<uint64_t>(store_->DeletedCount()))
         .Info();
     auto result = store_->RebuildMain();
     if (!result) {
       utils::StructuredLog()
           .Event(utils::kLogRebuildFailed)
           .Component(utils::kLogComponentMergeScheduler)
-          .Field("error", result.error().message())
+          .Field(utils::kLogFieldError, result.error().message())
           .Error();
     }
   }

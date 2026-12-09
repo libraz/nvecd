@@ -101,7 +101,7 @@ std::vector<CIDR> ParseCidrList(const std::vector<std::string>& cidr_strs) {
   for (const auto& cidr_str : cidr_strs) {
     auto cidr = CIDR::Parse(cidr_str);
     if (!cidr) {
-      StructuredLog().Event(kLogServerWarning).Type(kLogInvalidCidrEntry).Field("cidr", cidr_str).Warn();
+      StructuredLog().Event(kLogServerWarning).Type(kLogInvalidCidrEntry).Field(utils::kLogFieldCidr, cidr_str).Warn();
       continue;
     }
     parsed.push_back(*cidr);

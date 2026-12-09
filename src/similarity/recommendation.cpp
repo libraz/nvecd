@@ -236,9 +236,9 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
       }
       utils::StructuredLog()
           .Event(utils::kLogFusionSourceFailed)
-          .Field("context_id", ctx)
-          .Field("source", "vectors")
-          .Field("error", rows.error().message())
+          .Field(utils::kLogFieldContextId, ctx)
+          .Field(utils::kLogFieldSource, kSearchModeVectors)
+          .Field(utils::kLogFieldError, rows.error().message())
           .Warn();
     }
   }
@@ -298,9 +298,9 @@ void SimilarityEngine::ApplyExploration(SearchResults& results, const ContextQue
     if (!candidates) {
       utils::StructuredLog()
           .Event(utils::kLogExploreSourceFailed)
-          .Field("context_id", ctx)
-          .Field("source", "vectors")
-          .Field("error", candidates.error().message())
+          .Field(utils::kLogFieldContextId, ctx)
+          .Field(utils::kLogFieldSource, kSearchModeVectors)
+          .Field(utils::kLogFieldError, candidates.error().message())
           .Warn();
       explored.clear();
       break;

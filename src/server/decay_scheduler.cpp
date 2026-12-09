@@ -47,7 +47,7 @@ void DecayScheduler::Start() {
     utils::StructuredLog()
         .Event(utils::kLogComponentDisabled)
         .Component(utils::kLogComponentDecayScheduler)
-        .Field("reason", "no co-occurrence index")
+        .Reason(utils::kLogReasonCooccurrenceIndexNotAvailable)
         .Info();
     return;
   }
@@ -59,7 +59,7 @@ void DecayScheduler::Start() {
     utils::StructuredLog()
         .Event(utils::kLogComponentDisabled)
         .Component(utils::kLogComponentDecayScheduler)
-        .Field("reason", "interval_sec <= 0")
+        .Reason(utils::kLogReasonDecayIntervalSecZero)
         .Info();
     return;
   }
@@ -69,9 +69,9 @@ void DecayScheduler::Start() {
   utils::StructuredLog()
       .Event(utils::kLogComponentStarted)
       .Component(utils::kLogComponentDecayScheduler)
-      .Field("interval_sec", static_cast<uint64_t>(interval_sec_))
-      .Field("alpha", alpha_)
-      .Field("first_delay_sec", first_delay_sec_)
+      .Field(utils::kLogFieldDecayIntervalSec, static_cast<uint64_t>(interval_sec_))
+      .Field(utils::kLogFieldAlpha, alpha_)
+      .Field(utils::kLogFieldFirstDelaySec, first_delay_sec_)
       .Info();
   decay_worker_.Start(
       std::chrono::seconds(interval_sec_), [this]() { RunDecayTick(); }, std::chrono::seconds(first_delay_sec_));
@@ -114,7 +114,11 @@ void DecayScheduler::RunDecayTick() {
   if (last != 0) {
     if (now < last || now - last > kMaxDecayCatchUpSec) {
       // Retried on the next tick; last_decay_time is left as it is.
-      utils::StructuredLog().Event(utils::kLogDecayClockUntrusted).Field("now", now).Field("last", last).Error();
+      utils::StructuredLog()
+          .Event(utils::kLogDecayClockUntrusted)
+          .Field(utils::kLogFieldNow, now)
+          .Field(utils::kLogFieldLast, last)
+          .Error();
       return;
     }
     const auto interval = static_cast<uint64_t>(interval_sec_);
@@ -130,7 +134,7 @@ void DecayScheduler::RunDecayTick() {
   if (!maintained) {
     utils::StructuredLog()
         .Event(utils::kLogDecayMaintenanceFailed)
-        .Field("error", maintained.error().message())
+        .Field(utils::kLogFieldError, maintained.error().message())
         .Error();
   }
 }

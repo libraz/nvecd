@@ -350,8 +350,8 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
   // Log the change
   utils::StructuredLog()
       .Event(utils::kLogVariableChanged)
-      .Field("variable", variable_name)
-      .Field("value", canonical_value)
+      .Field(utils::kLogFieldVariable, variable_name)
+      .Field(utils::kLogFieldValue, canonical_value)
       .Info();
 
   if (change_listener_) {
@@ -424,7 +424,7 @@ Expected<void, Error> RuntimeVariableManager::ApplyLoggingLevel(const std::strin
 }
 
 Expected<void, Error> RuntimeVariableManager::ApplyLoggingJson(bool json) {
-  utils::StructuredLog::SetFormat(json ? utils::LogFormat::JSON : utils::LogFormat::TEXT);
+  utils::ApplyLogFormat(json ? utils::LogFormat::JSON : utils::LogFormat::TEXT);
   return {};
 }
 

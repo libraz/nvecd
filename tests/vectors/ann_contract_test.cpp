@@ -57,7 +57,7 @@ class AnnImplName {
  public:
   template <typename T>
   static std::string GetName(int /*index*/) {
-    return AnnIndexTypeName(T::value);
+    return std::string(AnnIndexTypeName(T::value));
   }
 };
 

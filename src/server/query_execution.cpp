@@ -15,6 +15,7 @@
 #include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "similarity/similarity_engine.h"
+#include "similarity/similarity_result.h"
 #include "utils/error.h"
 
 namespace nvecd::server {
@@ -42,10 +43,10 @@ struct SearchGenerations {
 SearchGenerations CaptureGenerations(const HandlerContext& ctx, bool by_vector, const std::string& mode,
                                      bool has_metadata_dependency, const std::string& events_norm) {
   SearchGenerations generations;
-  if (by_vector || mode != kSearchModeEvents) {
+  if (by_vector || mode != similarity::kSearchModeEvents) {
     generations.vector = ctx.vector_generation.load(std::memory_order_acquire);
   }
-  if (!by_vector && mode != kSearchModeVectors && ctx.co_index != nullptr) {
+  if (!by_vector && mode != similarity::kSearchModeVectors && ctx.co_index != nullptr) {
     generations.cooccurrence = ctx.co_index->GetGeneration();
     if (events_norm != kEventsNormNone) {
       generations.popularity = ctx.co_index->GetPopularityGeneration();
@@ -87,10 +88,10 @@ void FillOutcome(SearchOutcome& outcome, const similarity::SearchResults& search
 }
 
 similarity::RecMode ToRecMode(const std::string& mode) {
-  if (mode == kSearchModeEvents) {
+  if (mode == similarity::kSearchModeEvents) {
     return similarity::RecMode::kEvents;
   }
-  if (mode == kSearchModeVectors) {
+  if (mode == similarity::kSearchModeVectors) {
     return similarity::RecMode::kVectors;
   }
   return similarity::RecMode::kFusion;
@@ -195,9 +196,9 @@ utils::Expected<SearchOutcome, utils::Error> ExecuteSearch(HandlerContext& ctx, 
   utils::Expected<similarity::SearchResults, utils::Error> searched;
   if (by_vector) {
     searched = ctx.similarity_engine->SearchByVector(cmd.vector, cmd.top_k, search_options);
-  } else if (cmd.mode == kSearchModeEvents) {
+  } else if (cmd.mode == similarity::kSearchModeEvents) {
     searched = ctx.similarity_engine->SearchByIdEvents(cmd.id, cmd.top_k, search_options);
-  } else if (cmd.mode == kSearchModeVectors) {
+  } else if (cmd.mode == similarity::kSearchModeVectors) {
     searched = ctx.similarity_engine->SearchByIdVectors(cmd.id, cmd.top_k, search_options);
   } else {  // fusion (default)
     searched = ctx.similarity_engine->SearchByIdFusion(cmd.id, cmd.top_k, cmd.adaptive, search_options);
@@ -242,10 +243,10 @@ utils::Expected<std::vector<events::ItemState>, utils::Error> ReadContextStates(
 
 std::string_view ReportedSearchMode(const Command& cmd) {
   if (cmd.type == CommandType::kSimv) {
-    return kSearchModeVectors;
+    return similarity::kSearchModeVectors;
   }
   if (cmd.type == CommandType::kTop) {
-    return kSearchModePopularity;
+    return similarity::kSearchModePopularity;
   }
   return cmd.mode;
 }

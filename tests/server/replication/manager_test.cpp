@@ -776,7 +776,7 @@ TEST_F(ReplicationManagerTest, HandoverSwapsTheRolesAndTheOldPrimaryFollows) {
   EXPECT_FALSE(primary_->decay_enabled());
   ASSERT_TRUE(WaitFor([&] { return primary_->manager().GetStatus().replication_link_state == "streaming"; }))
       << primary_->manager().GetStatus().replication_link_state;
-  EXPECT_EQ(primary_->manager().GetStatus().replication_last_handover_result.rfind("ok", 0), 0U);
+  EXPECT_EQ(primary_->manager().GetStatus().replication_last_handover_result.rfind(kHandoverResultOk, 0), 0U);
 
   replica_->AppendVecset("c", 3.0F);
   EXPECT_TRUE(WaitFor([&] { return primary_->vectors().HasVector("c"); }));
@@ -793,6 +793,24 @@ TEST_F(ReplicationManagerTest, HandoverToAnUnknownTargetKeepsThePrimary) {
   EXPECT_EQ(result.detail, "handover target is not a streaming replica");
   EXPECT_EQ(primary_->ReadState().role, Role::kPrimary);
   EXPECT_FALSE(primary_->ctx().role_change.load());
+  EXPECT_EQ(primary_->manager().GetStatus().replication_last_handover_result, kHandoverResultNotStreamingReplica);
+}
+
+TEST_F(ReplicationManagerTest, HandoverWhoseFinalRecordIsNeverAckedTimesOutAndKeepsThePrimary) {
+  ASSERT_NO_FATAL_FAILURE(BootPair());
+  FollowAndStream();
+  {
+    // A held lock save stops the replica applying, so its acked sequence stays behind the final record.
+    auto held = replica_->ctx().snapshot_coordinator.BeginLockSave(nullptr);
+    ASSERT_TRUE(held.has_value());
+    primary_->AppendVecset("b", 2.0F);
+    const ControlResult result = primary_->manager().Handover("127.0.0.1", replica_->port(), 200);
+    EXPECT_EQ(result.error, ControlError::kTimeout);
+  }
+  EXPECT_EQ(primary_->ReadState().role, Role::kPrimary);
+  EXPECT_FALSE(primary_->ctx().role_change.load());
+  EXPECT_FALSE(primary_->ctx().replica_role.load());
+  EXPECT_EQ(primary_->manager().GetStatus().replication_last_handover_result, kHandoverResultTimedOut);
 }
 
 TEST_F(ReplicationManagerTest, DatasetReplacementStartsANewHistoryAndDropsReplicas) {

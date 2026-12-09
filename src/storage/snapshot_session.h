@@ -17,10 +17,12 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/log_words.h"
 
 namespace nvecd::storage {
 
@@ -31,6 +33,16 @@ constexpr int kSnapshotChildExitSuccess = 0;
 
 /// Exit code with which a snapshot child reports a failed write.
 constexpr int kSnapshotChildExitFailure = 1;
+
+/// What a refused snapshot request asked for, as `snapshot_refused` names it.
+enum class SnapshotRequest : uint8_t { kLoad, kSave };
+
+/// The `requested` word of @p request.
+std::string_view SnapshotRequestWord(SnapshotRequest request);
+
+/// The one writer of `snapshot_refused`; @p child_pid is the running snapshot child, when there is one.
+void LogSnapshotRefused(SnapshotRequest request, utils::LogReason reason,
+                        std::optional<pid_t> child_pid = std::nullopt);
 
 /**
  * @brief Keep a checkpointed snapshot recoverable while a save replaces it

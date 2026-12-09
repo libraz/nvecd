@@ -151,7 +151,7 @@ END
 距離カーネルには AVX2、NEON、スカラーの実装があり、CPU が報告する機能から実行時に選ばれます。サーバーは起動時に一度、選択結果を `server_starting` の行の `simd` 欄に出します。
 
 ```text
-[<time>] [info] {"event":"server_starting","version":"<version>","simd":"NEON"}
+{"time":"<time>","level":"info","event":"server_starting","version":"<version>","simd":"NEON"}
 ```
 
 `logging.json: false` のときは、同じ欄が `[<time>] [info] event=server_starting version=<version> simd=NEON` の形で出ます。

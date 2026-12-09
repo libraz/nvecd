@@ -42,9 +42,9 @@ ThreadPool::ThreadPool(size_t num_threads, size_t queue_size, ThreadPoolGauges g
   utils::StructuredLog started;
   started.Event(utils::kLogComponentStarted)
       .Component(utils::kLogComponentThreadPool)
-      .Field("thread_pool_size", static_cast<uint64_t>(num_threads));
+      .Field(utils::kLogFieldThreadPoolSize, static_cast<uint64_t>(num_threads));
   if (queue_size > 0) {  // 0 is an unbounded queue
-    started.Field("queue_size", static_cast<uint64_t>(queue_size));
+    started.Field(utils::kLogFieldQueueSize, static_cast<uint64_t>(queue_size));
   }
   started.Info();
 
@@ -131,8 +131,8 @@ void ThreadPool::Shutdown(uint32_t timeout_ms) {
           .Event(utils::kLogServerWarning)
           .Operation(utils::kLogOpThreadPoolShutdown)
           .Type(utils::kLogTimeoutReached)
-          .Field("discarded_tasks", static_cast<uint64_t>(queued))
-          .Field("active_workers", static_cast<uint64_t>(state_->active_workers.load()))
+          .Field(utils::kLogFieldDiscardedTasks, static_cast<uint64_t>(queued))
+          .Field(utils::kLogFieldActiveWorkers, static_cast<uint64_t>(state_->active_workers.load()))
           .Warn();
     }
   }
@@ -180,13 +180,13 @@ void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Type(utils::kLogException)
-          .Field("error", e.what())
+          .Field(utils::kLogFieldError, e.what())
           .Error();
     } catch (...) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Type(utils::kLogException)
-          .Field("error", "unknown exception")
+          .Field(utils::kLogFieldError, "unknown exception")
           .Error();
     }
     SubtractFrom(state->gauges.busy, 1);

@@ -81,31 +81,43 @@ const char* TornTailDescription(NextRecord status) {
   return status == NextRecord::kTornHeader ? "Torn WAL header" : "Torn WAL body";
 }
 
-Expected<void, Error> CheckRecordLength(uint32_t body_length, const std::string& where) {
+/// Error-message location of a record read from memory rather than a segment file.
+const std::string kRecordBufferSource = "WAL record buffer";
+
+/// Where a record came from: its segment file, or the in-memory buffer when `path` is null.
+const std::string& RecordSource(const std::string* path) {
+  return path != nullptr ? *path : kRecordBufferSource;
+}
+
+Expected<void, Error> CheckRecordLength(uint32_t body_length, const std::string* path) {
   if (body_length >= kWalRecordHeaderSize && body_length <= kMaxWalRecordBodySize) {
     return {};
   }
-  utils::StructuredLog()
-      .Event(utils::kLogWalRecordLengthInvalid)
-      .Field("file", where)
-      .Field("body_length", static_cast<int64_t>(body_length))
-      .Warn();
+  utils::StructuredLog log;
+  log.Event(utils::kLogWalRecordLengthInvalid);
+  if (path != nullptr) {
+    log.Field(utils::kLogFieldPath, *path);
+  }
+  log.Field(utils::kLogFieldBodyLength, static_cast<int64_t>(body_length)).Warn();
   return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid WAL record length in " + where));
+      utils::MakeError(utils::ErrorCode::kWalCorrupted, "Invalid WAL record length in " + RecordSource(path)));
 }
 
-/// Checks the CRC of `record.body` and decodes its header fields into `record`.
-Expected<void, Error> CheckRecordBody(uint32_t expected_crc, const std::string& where, SegmentRecord& record) {
+/// Checks the CRC of `record.body` and decodes its header fields into `record`; `path` is null for a buffer.
+Expected<void, Error> CheckRecordBody(uint32_t expected_crc, const std::string* path, SegmentRecord& record) {
+  const std::string& where = RecordSource(path);
   // A CRC mismatch means the length prefix is itself untrustworthy, so the rest
   // of the segment is never reinterpreted as records. It is corruption, not a
   // torn tail: only a short header or body is repaired.
   const uint32_t actual_crc = snapshot_v1::CalculateCRC32(record.body.data(), record.body.size());
   if (actual_crc != expected_crc) {
-    utils::StructuredLog()
-        .Event(utils::kLogWalCrcMismatch)
-        .Field("file", where)
-        .Field("expected_crc", static_cast<int64_t>(expected_crc))
-        .Field("actual_crc", static_cast<int64_t>(actual_crc))
+    utils::StructuredLog log;
+    log.Event(utils::kLogWalCrcMismatch);
+    if (path != nullptr) {
+      log.Field(utils::kLogFieldPath, *path);
+    }
+    log.Field(utils::kLogFieldExpectedCrc, static_cast<int64_t>(expected_crc))
+        .Field(utils::kLogFieldActualCrc, static_cast<int64_t>(actual_crc))
         .Warn();
     return utils::MakeUnexpected(
         utils::MakeError(utils::ErrorCode::kWalCRCMismatch, "WAL record CRC mismatch in " + where));
@@ -150,7 +162,7 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
 
   const uint32_t body_length = fd_io::ReadU32(frame);
   const uint32_t expected_crc = fd_io::ReadU32(frame + 4);
-  auto length_ok = CheckRecordLength(body_length, path);
+  auto length_ok = CheckRecordLength(body_length, &path);
   if (!length_ok) {
     return utils::MakeUnexpected(length_ok.error());
   }
@@ -163,7 +175,7 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
         utils::MakeError(utils::ErrorCode::kWalReadError, "Failed to read WAL record body: " + path));
   }
 
-  auto body_ok = CheckRecordBody(expected_crc, path, record);
+  auto body_ok = CheckRecordBody(expected_crc, &path, record);
   if (!body_ok) {
     return utils::MakeUnexpected(body_ok.error());
   }
@@ -180,23 +192,22 @@ Expected<NextRecord, Error> ReadNextRecord(int fd, off_t file_size, const std::s
 }
 
 Expected<size_t, Error> DecodeRecordAt(const uint8_t* data, size_t size, SegmentRecord& record) {
-  static const std::string kWhere = "WAL record buffer";
   if (size < kRecordFrameSize) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Truncated WAL record header in " + kWhere));
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Truncated WAL record header in " + kRecordBufferSource));
   }
   const uint32_t body_length = fd_io::ReadU32(data);
   const uint32_t expected_crc = fd_io::ReadU32(data + 4);
-  auto length_ok = CheckRecordLength(body_length, kWhere);
+  auto length_ok = CheckRecordLength(body_length, nullptr);
   if (!length_ok) {
     return utils::MakeUnexpected(length_ok.error());
   }
   if (size - kRecordFrameSize < body_length) {
     return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Truncated WAL record body in " + kWhere));
+        utils::MakeError(utils::ErrorCode::kWalCorrupted, "Truncated WAL record body in " + kRecordBufferSource));
   }
   record.body.assign(data + kRecordFrameSize, data + kRecordFrameSize + body_length);
-  auto body_ok = CheckRecordBody(expected_crc, kWhere, record);
+  auto body_ok = CheckRecordBody(expected_crc, nullptr, record);
   if (!body_ok) {
     return utils::MakeUnexpected(body_ok.error());
   }
@@ -375,9 +386,9 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
 
   utils::StructuredLog()
       .Event(utils::kLogWalOpened)
-      .Field("directory", config_.dir)
-      .Field("files", static_cast<int64_t>(files_.size()))
-      .Field("sequence", static_cast<int64_t>(current_sequence_))
+      .Field(utils::kLogFieldDirectory, config_.dir)
+      .Field(utils::kLogFieldFiles, static_cast<int64_t>(files_.size()))
+      .Field(utils::kLogFieldSequence, static_cast<int64_t>(current_sequence_))
       .Info();
 
   return {};
@@ -403,13 +414,16 @@ void WriteAheadLog::Close() {
     if (::fsync(current_fd_) != 0) {
       utils::StructuredLog()
           .Event(utils::kLogWalCloseFsyncFailed)
-          .Field("error", std::string(std::strerror(errno)))
+          .Field(utils::kLogFieldError, std::string(std::strerror(errno)))
           .Error();
     } else {
       MarkDurableLocked();
     }
     if (::close(current_fd_) != 0) {
-      utils::StructuredLog().Event(utils::kLogWalCloseFailed).Field("error", std::string(std::strerror(errno))).Error();
+      utils::StructuredLog()
+          .Event(utils::kLogWalCloseFailed)
+          .Field(utils::kLogFieldError, std::string(std::strerror(errno)))
+          .Error();
     }
     current_fd_ = -1;
   }
@@ -513,7 +527,7 @@ Expected<void, Error> WriteAheadLog::AppendLocked(uint64_t seq, uint64_t timesta
     // record to that segment: recovery cuts only a torn tail on the newest
     // segment, so any record written after it would be lost or fail startup.
     PoisonLocked();
-    utils::StructuredLog().Event(utils::kLogWalSegmentPoisoned).Field("error", message).Error();
+    utils::StructuredLog().Event(utils::kLogWalSegmentPoisoned).Field(utils::kLogFieldError, message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError, message));
   };
 
@@ -705,9 +719,9 @@ Expected<void, Error> WriteAheadLog::Truncate(uint64_t up_to_sequence) {
   if (deleted_count > 0) {
     utils::StructuredLog()
         .Event(utils::kLogWalTruncated)
-        .Field("deleted_files", static_cast<int64_t>(deleted_count))
-        .Field("up_to_sequence", static_cast<int64_t>(up_to_sequence))
-        .Field("remaining_files", static_cast<int64_t>(files_.size()))
+        .Field(utils::kLogFieldDeletedFiles, static_cast<int64_t>(deleted_count))
+        .Field(utils::kLogFieldUpToSequence, static_cast<int64_t>(up_to_sequence))
+        .Field(utils::kLogFieldRemainingFiles, static_cast<int64_t>(files_.size()))
         .Info();
   }
 
@@ -747,7 +761,7 @@ Expected<uint64_t, Error> WriteAheadLog::SyncNow() {
   if (::fsync(current_fd_) != 0) {
     const std::string message = "WAL fsync failed: " + std::string(std::strerror(errno));
     PoisonLocked();
-    utils::StructuredLog().Event(utils::kLogWalSyncFailed).Field("error", message).Error();
+    utils::StructuredLog().Event(utils::kLogWalSyncFailed).Field(utils::kLogFieldError, message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError, message));
   }
   MarkDurableLocked();
@@ -768,7 +782,7 @@ Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
 
   auto fail = [this](const std::string& message) -> Expected<void, Error> {
     PoisonLocked();
-    utils::StructuredLog().Event(utils::kLogWalResetFailed).Field("error", message).Error();
+    utils::StructuredLog().Event(utils::kLogWalResetFailed).Field(utils::kLogFieldError, message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalTruncateFailed, message));
   };
 
@@ -790,7 +804,7 @@ Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
   }
   MarkDurableLocked();
 
-  utils::StructuredLog().Event(utils::kLogWalReset).Field("floor", static_cast<int64_t>(floor)).Info();
+  utils::StructuredLog().Event(utils::kLogWalReset).Field(utils::kLogFieldFloor, static_cast<int64_t>(floor)).Info();
   return {};
 }
 
@@ -1092,7 +1106,7 @@ void WriteAheadLog::SyncLoop() {
         if (::fsync(current_fd_) != 0) {
           const std::string message = "Asynchronous WAL fsync failed: " + std::string(std::strerror(errno));
           PoisonLocked();
-          utils::StructuredLog().Event(utils::kLogWalAsyncFsyncFailed).Field("error", message).Error();
+          utils::StructuredLog().Event(utils::kLogWalAsyncFsyncFailed).Field(utils::kLogFieldError, message).Error();
         } else {
           MarkDurableLocked();
         }

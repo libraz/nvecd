@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <shared_mutex>
 #include <system_error>
 #include <utility>
@@ -132,11 +133,9 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
   {
     std::lock_guard lock(status_mutex_);
     if (current_result_.status == SnapshotStatus::kInProgress) {
-      utils::StructuredLog()
-          .Event(utils::kLogSnapshotRefused)
-          .Field("reason", "background snapshot in progress")
-          .Field("child_pid", static_cast<int64_t>(current_result_.child_pid))
-          .Warn();
+      const pid_t child_pid = current_result_.child_pid;
+      LogSnapshotRefused(SnapshotRequest::kSave, utils::kLogReasonBackgroundSaveInProgress,
+                         child_pid > 0 ? std::optional<pid_t>(child_pid) : std::nullopt);
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotAlreadyInProgress));
     }
     // Reserve ownership before taking store locks or calling fork(). A second

@@ -5,8 +5,13 @@
 
 #include "server/snapshot_coordinator.h"
 
+#include <sys/types.h>
+
+#include <optional>
+
 #include "server/refusals.h"
 #include "storage/snapshot_fork.h"
+#include "storage/snapshot_session.h"
 #include "utils/structured_log.h"
 
 namespace nvecd::server {
@@ -18,32 +23,41 @@ SnapshotCoordinator::AccessGuard SnapshotCoordinator::AcquireStoreAccess(StoreAc
   return AccessGuard(access == StoreAccess::kWrite ? write_gate_ : search_gate_);
 }
 
+storage::SnapshotRequest SnapshotCoordinator::RequestOf(SessionKind kind) {
+  switch (kind) {
+    case SessionKind::kLoad:
+      return storage::SnapshotRequest::kLoad;
+    case SessionKind::kLockSave:
+    case SessionKind::kBrief:
+      return storage::SnapshotRequest::kSave;
+  }
+  return storage::SnapshotRequest::kSave;
+}
+
 utils::Expected<void, utils::Error> SnapshotCoordinator::AdmitLocked(SessionKind kind,
                                                                      storage::ForkSnapshotWriter* fork_writer) const {
   // Every busy state answers with the one table text; which session holds the slot goes to the log.
-  const auto busy = [kind](const char* holder) -> utils::Expected<void, utils::Error> {
-    utils::StructuredLog()
-        .Event(utils::kLogSnapshotRefused)
-        .Field("requested", kind == SessionKind::kLoad ? "load" : "save")
-        .Field("holder", holder)
-        .Warn();
-    return utils::MakeUnexpected(refusal::SnapshotBusy());
+  const auto busy = [kind](utils::LogReason holder, std::optional<pid_t> child_pid = std::nullopt) {
+    storage::LogSnapshotRefused(RequestOf(kind), holder, child_pid);
+    return utils::Expected<void, utils::Error>(utils::MakeUnexpected(refusal::SnapshotBusy()));
   };
   if (shutting_down_) {
     return utils::MakeUnexpected(refusal::ShuttingDown());
   }
   if (loading_.load(std::memory_order_acquire)) {
-    return busy("load");
+    return busy(utils::kLogReasonLoadInProgress);
   }
   if (read_only_.load(std::memory_order_acquire)) {
-    return busy("lock-mode save");
+    return busy(utils::kLogReasonLockModeSaveInProgress);
   }
   // A brief session starts no child of its own beside one already running: the
   // fork writer refuses a second child, and retention runs only after a reap.
   if (kind != SessionKind::kBrief && fork_writer != nullptr) {
     fork_writer->CheckChild();
     if (fork_writer->IsInProgress()) {
-      return busy("background save");
+      const pid_t child_pid = fork_writer->GetStatus().child_pid;
+      return busy(utils::kLogReasonBackgroundSaveInProgress,
+                  child_pid > 0 ? std::optional<pid_t>(child_pid) : std::nullopt);
     }
   }
   return {};

@@ -28,10 +28,12 @@
 * An HTTP command route is named after its command: "/" plus the command type
   in lower case, one path segment per word; reads are GET, the rest POST.
 * A word of a closed reply set has one owner: every word read from an owner's
-  array (role, handover state, memory health, snapshot status) that has no
-  other meaning in src/ is spelled as a literal only in that owner, in the
-  client's parsing table, and at the few named constants listed beside it.
-  A word that also belongs to another set is listed with that set and skipped.
+  array (role, handover state, memory health, snapshot status) is spelled as
+  a literal only in that owner, in the client's parsing table, and in the
+  files listed for that word with their other use. A listed file that no
+  longer spells the word fails, so the list stays exact.
+* Every closed reply value is lower snake_case: the words of those arrays,
+  every link state constant, and every refuse and reject code name.
 * A refusal type word is logged only through src/server/refusal_log.h: a
   LogType constant that file uses is named in no other src/ file but its
   declaration in src/utils/log_words.h.
@@ -78,23 +80,41 @@ OK_LINE_LITERAL = re.compile(r"\bOk" + r'Line\(\s*"')
 
 LOG_WORD_OWNER = Path("src/utils/log_words.h")
 LOG_FIELD_OWNER = Path("src/utils/structured_log.h")
-# The five log word types are built only in their owner; no writer takes a literal or braced word.
-LOG_WORD_TYPE = r"\bLog(?:Event|Type|Operation|Component|Listener)"
+# The eight log word types are built only in their owner; no writer takes a literal or braced word.
+LOG_WORD_TYPE = r"\bLog(?:Event|Type|Operation|Component|Listener|Field|Reason|Status)"
 LOG_WORD_OUTSIDE_OWNER = [
     re.compile(LOG_WORD_TYPE + r"\s*[{(]"),
     re.compile(LOG_WORD_TYPE + r"\s+\w+\s*[={;]"),
-    re.compile(r'\.(?:Event|Type|Operation|Component|Listener)\(\s*[{"]'),
-]
-# The type field and the peer address field are written only by StructuredLog::Type and ::ClientIp.
-LOG_FIELD_OUTSIDE_OWNER = [
-    re.compile(r'Field\(\s*"type"'),
+    re.compile(r'\.(?:Event|Type|Operation|Component|Listener|Reason|Status)\(\s*[{"]'),
+    # The peer address keys are spelled only as their LogField constants.
     re.compile(r'"client_ip"'),
     re.compile(r'"remote_addr"'),
-    # Any other field named for a peer address (peer, peer_ip, remote, addr, ...); a bound or local address is not one.
-    re.compile(r'Field\(\s*"(?!bind_|listen_|local_)(?:\w+_)?(?:ip|addr|address|peer|remote)(?:_\w+)?"'),
-    # Operation, component and listener are written only by their StructuredLog writers.
-    re.compile(r'Field\(\s*"(?:operation|component|listener)"'),
 ]
+# Every field key is a LogField constant; the keys that have their own writer are written only through it.
+LOG_FIELD_OUTSIDE_OWNER = [
+    re.compile(r'\bField\(\s*"'),
+    re.compile(
+        r"\bField\(\s*(?:utils::)?kLogField"
+        r"(?:Type|ClientIp|Operation|Component|Listener|Reason|Status|Time|Level|Event|Message)\b"
+    ),
+    # A literal value is free text; a closed value is a word from its owner.
+    re.compile(r'\bField\(\s*(?:utils::)?kLogField(?!(?:Option|Hint|Action|Error)\b)\w+\s*,\s*"'),
+]
+# Field keys follow the reply naming rules: plural counts with no _count, sequence and context spelled out.
+LOG_FIELD_KEY_SPELLING = re.compile(r'\bLogField\s+\w+\{"(?:\w*_count|\w*_seq|(?:\w+_)?ctx(?:_\w+)?|co_\w*)"')
+# A count is a plural noun, not a _size; the _size keys left are configuration or INFO keys.
+LOG_FIELD_SIZE_KEYS = {"context_buffer_size", "queue_size", "thread_pool_size"}
+LOG_FIELD_SIZE_KEY = re.compile(r'\bLogField\s+\w+\{"(\w*_size)"')
+# Every replication_last_handover_result value leads with a word from replication/control.h.
+HANDOVER_RECORDER = Path("src/server/replication/manager.cpp")
+HANDOVER_RECORD = re.compile(r"\brecord\(\s*(?!(?:std::string\()?kHandover(?:Result\w+|Unresolved)\b)")
+# A peer address is logged only as client_ip; a bound or local address is not one.
+PEER_ADDRESS_KEY = re.compile(
+    r'\bLogField\s+\w+\{"(?!client_ip")(?!bind_|listen_|local_)(?:\w+_)?(?:ip|addr|address|peer|remote)(?:_\w+)?"'
+)
+# The `status` of an HTTP body is read from http_status.h or, on /health, from http_surface.h.
+HTTP_STATUS_WORD_OWNERS = {Path("src/server/http_status.h"), Path("src/server/http_surface.h")}
+HTTP_STATUS_LITERAL = re.compile(r'\["status"\]\s*=\s*"|\{\s*"status"\s*,\s*"')
 # A line is written only through StructuredLog, whose emitters are the one plain call site. A logger
 # object counts when it is named as one, so Expected's ->error() is not a log call.
 LOG_LEVELS = "trace|debug|info|warn|error|critical"
@@ -118,25 +138,42 @@ CLOSED_SET_ARRAYS = [
 ]
 # The client reads every closed set through one table of the same words.
 CLOSED_SET_CLIENT_TABLE = Path("src/client/closed_set_words.h")
-# Words that also belong to another set; the literal is not checked, so each names that other set.
+# The other files that spell a closed-set word, each with its use there; a word in two owner arrays needs no entry.
 CLOSED_SET_SHARED_WORDS = {
-    "none": "events normalization (server/argument_validation.h) and link state (replication/replica_link.h)",
-    "in_progress": "both the handover state (control.h) and the snapshot status (snapshot_fork.h)",
-    "healthy": "the /health/detail status (server/http_server.cpp)",
-    "unknown": "the refuse and reject code fallback (replication/protocol.cpp)",
-    "completed": "the /dump/status reply key (server/http_admin_routes.cpp)",
-    "failed": "the commandstats reply key (server/http_admin_routes.cpp) and the config_validation log status",
-}
-# Named constants that spell a closed-set word for a related purpose; each is the one owner of that use.
-CLOSED_SET_EXTRA_SPELLERS = {
+    "none": {
+        Path("src/cache/cache_key_generator.h"): "events_norm default of a cache key",
+        Path("src/client/nvecdclient.cpp"): "events_norm word the client sends",
+        Path("src/server/argument_validation.h"): "events normalization kEventsNormNone",
+        Path("src/server/replication/replica_link.h"): "link state kLinkStateNone",
+    },
+    "healthy": {
+        Path("src/server/http_surface.h"): "/health/detail status kHealthHealthy",
+    },
+    "unknown": {
+        Path("src/server/replication/protocol.cpp"): "refuse and reject code name fallback",
+    },
+    "completed": {
+        Path("src/server/http_admin_routes.cpp"): "/dump/status reply key",
+    },
+    "failed": {
+        Path("src/server/http_admin_routes.cpp"): "commandstats reply key",
+        Path("src/server/replication/control.h"): "replication_last_handover_result word kHandoverResultFailed",
+        Path("src/utils/log_words.h"): "config_validation log status kLogStatusFailed",
+    },
     "primary": {
-        Path("src/config/config.h"): "replication.initial_role words, pinned by control.h",
+        Path("src/config/config.h"): "replication.initial_role word, pinned by control.h",
     },
     "replica": {
-        Path("src/config/config.h"): "replication.initial_role words, pinned by control.h",
+        Path("src/config/config.h"): "replication.initial_role word, pinned by control.h",
         Path("src/server/handlers/replication_handler.h"): "replica row prefix kReplicaRowPrefix",
     },
 }
+# Closed reply values outside the arrays: link states and the names of refuse and reject codes.
+REPLICA_LINK = Path("src/server/replication/replica_link.h")
+LINK_STATE = re.compile(r'\bkLinkState\w+\s*=\s*"([^"]*)"')
+REPLICATION_PROTOCOL = Path("src/server/replication/protocol.cpp")
+CODE_NAME_FUNCTIONS = ("RefuseCodeName", "RejectCodeName")
+CLOSED_VALUE = re.compile(r"[a-z][a-z0-9_]*")
 
 REFUSAL_LOG = Path("src/server/refusal_log.h")
 LOG_TYPE_DECLARATION = re.compile(r"\bLogType\s+(kLog\w+)\s*\{")
@@ -338,10 +375,36 @@ def check_log_word_owner(root: Path) -> None:
             for match in pattern.finditer(code):
                 line = code.count("\n", 0, match.start()) + 1
                 fail(f"{relative}:{line}: log word or field spelled outside its owner: {match.group(0)}")
+        if relative == LOG_WORD_OWNER:
+            for match in PEER_ADDRESS_KEY.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: peer address field other than client_ip: {match.group(0)}")
+            for match in LOG_FIELD_KEY_SPELLING.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: field key breaks the naming rules: {match.group(0)}")
+            for match in LOG_FIELD_SIZE_KEY.finditer(code):
+                if match.group(1) not in LOG_FIELD_SIZE_KEYS:
+                    line = code.count("\n", 0, match.start()) + 1
+                    fail(f"{relative}:{line}: a count field is a plural noun, not a _size: {match.group(0)}")
+        if relative == HANDOVER_RECORDER:
+            for match in HANDOVER_RECORD.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: handover result not led by a kHandoverResult word: {match.group(0)}")
         if relative != LOG_FIELD_OWNER:
             for match in PLAIN_LOG_CALL.finditer(code):
                 line = code.count("\n", 0, match.start()) + 1
                 fail(f"{relative}:{line}: plain log call; write the line through StructuredLog: {match.group(0)}")
+
+
+def check_http_status_word_owner(root: Path) -> None:
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative.parts[:2] != ("src", "server") or relative in HTTP_STATUS_WORD_OWNERS:
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for match in HTTP_STATUS_LITERAL.finditer(code):
+            line = code.count("\n", 0, match.start()) + 1
+            fail(f"{relative}:{line}: HTTP status word spelled outside its owner: {match.group(0)}")
 
 
 def check_peer_placeholder_owners(root: Path) -> None:
@@ -376,25 +439,55 @@ def closed_set_words(root: Path, owner: Path, array: str) -> list[str]:
 
 
 def check_closed_set_word_owners(root: Path) -> None:
-    owners: dict[str, Path] = {}
+    owners: dict[str, set[Path]] = defaultdict(set)
     for owner, array in CLOSED_SET_ARRAYS:
         words = closed_set_words(root, owner, array)
         if not words:
             fail(f"{owner}: no word read from {array}")
         for word in words:
-            owners.setdefault(word, owner)
-    checked = {word: owner for word, owner in owners.items() if word not in CLOSED_SET_SHARED_WORDS}
+            owners[word].add(owner)
+    for word in CLOSED_SET_SHARED_WORDS:
+        if word not in owners:
+            fail(f"CLOSED_SET_SHARED_WORDS lists \"{word}\", which no closed-set array holds")
+    spelled: dict[str, set[Path]] = defaultdict(set)
     for path in source_files(root):
         relative = path.relative_to(root)
         if relative == CLOSED_SET_CLIENT_TABLE:
             continue
         code = strip_comments(path.read_text(encoding="utf-8"))
-        for word, owner in checked.items():
-            if relative == owner or relative in CLOSED_SET_EXTRA_SPELLERS.get(word, {}):
+        for word, word_owners in owners.items():
+            if relative in word_owners:
                 continue
-            for match in re.finditer(rf'"{re.escape(word)}"', code):
+            matches = list(re.finditer(rf'"{re.escape(word)}"', code))
+            if matches and relative in CLOSED_SET_SHARED_WORDS.get(word, {}):
+                spelled[word].add(relative)
+                continue
+            for match in matches:
                 line = code.count("\n", 0, match.start()) + 1
-                fail(f"{relative}:{line}: closed-set word \"{word}\" spelled outside {owner}; use its constant")
+                where = " or ".join(sorted(str(owner) for owner in word_owners))
+                fail(f"{relative}:{line}: closed-set word \"{word}\" spelled outside {where}; use its constant")
+    for word, paths in CLOSED_SET_SHARED_WORDS.items():
+        for path in paths:
+            if path not in spelled[word]:
+                fail(f"{path}: listed as spelling closed-set word \"{word}\" but no longer does; drop the entry")
+
+
+def check_closed_value_spelling(root: Path) -> None:
+    values = [(owner, word) for owner, array in CLOSED_SET_ARRAYS for word in closed_set_words(root, owner, array)]
+    states = LINK_STATE.findall(strip_comments((root / REPLICA_LINK).read_text(encoding="utf-8")))
+    if not states:
+        fail(f"{REPLICA_LINK}: no link state read")
+    values += [(REPLICA_LINK, state) for state in states]
+    protocol = strip_comments((root / REPLICATION_PROTOCOL).read_text(encoding="utf-8"))
+    for function in CODE_NAME_FUNCTIONS:
+        body = re.search(rf"\b{function}\([^)]*\)\s*\{{(.*?)\n\}}", protocol, re.S)
+        names = re.findall(r'return\s+"([^"]*)"', body.group(1)) if body else []
+        if not names:
+            fail(f"{REPLICATION_PROTOCOL}: no name read from {function}")
+        values += [(REPLICATION_PROTOCOL, name) for name in names]
+    for owner, value in values:
+        if not CLOSED_VALUE.fullmatch(value):
+            fail(f"{owner}: closed reply value \"{value}\" is not lower snake_case")
 
 
 def check_refusal_types_logged_once(root: Path) -> None:
@@ -470,8 +563,10 @@ def main() -> int:
     check_transport_reads_no_option(root)
     check_reply_word_owner(root)
     check_log_word_owner(root)
+    check_http_status_word_owner(root)
     check_peer_placeholder_owners(root)
     check_closed_set_word_owners(root)
+    check_closed_value_spelling(root)
     check_refusal_types_logged_once(root)
     check_http_route_names(root)
     check_c_api_shape(root)

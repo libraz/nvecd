@@ -335,18 +335,18 @@ void ReactorConnection::DrainRequests() {
       utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Type(utils::kLogException)
-          .Field("fd", static_cast<int64_t>(Fd()))
+          .Field(utils::kLogFieldFd, static_cast<int64_t>(Fd()))
           .ClientIp(context_.client_ip)
-          .Field("error", error.what())
+          .Field(utils::kLogFieldError, error.what())
           .Error();
       response = FormatErrorReply(refusal::Internal());
     } catch (...) {
       utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Type(utils::kLogException)
-          .Field("fd", static_cast<int64_t>(Fd()))
+          .Field(utils::kLogFieldFd, static_cast<int64_t>(Fd()))
           .ClientIp(context_.client_ip)
-          .Field("error", "unknown exception")
+          .Field(utils::kLogFieldError, "unknown exception")
           .Error();
       response = FormatErrorReply(refusal::Internal());
     }

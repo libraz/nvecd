@@ -1546,6 +1546,11 @@ def check_stale_text(all_docs: str) -> None:
     # The C enumerator NVECDCLIENT_MEMORY_HEALTHY keeps its name; the memory_health value is healthy.
     if re.search(r"(?<![A-Z_])HEALTHY", all_docs):
         fail("stale text remains: HEALTHY memory_health value")
+    # A JSON log line is one object led by time and level; no prefix sits before it.
+    if re.search(r'\] \{"event"', all_docs):
+        fail('stale text remains: a JSON log line quoted after a "[time] [level]" prefix')
+    if "[warning]" in all_docs:
+        fail("stale text remains: [warning] level word in a text log line")
 
     for pattern, description in (
         (r"DUMP\s+(?:SAVE|LOAD)\s+/backup(?:\s|$)", "snapshot directory used as a file"),

@@ -25,14 +25,6 @@
 
 namespace nvecd::server {
 
-/// Search modes accepted by SIM and REC (mode=) and the HTTP mode field.
-inline constexpr std::string_view kSearchModeEvents = "events";
-inline constexpr std::string_view kSearchModeVectors = "vectors";
-inline constexpr std::string_view kSearchModeFusion = "fusion";
-
-/// Mode TOP reports in DEBUG and the HTTP /top response; a label, not a SIM mode.
-inline constexpr std::string_view kSearchModePopularity = "popularity";
-
 /// Values accepted by events_norm= (TCP) and the HTTP events_norm field.
 inline constexpr std::string_view kEventsNormNone = "none";
 inline constexpr std::string_view kEventsNormPopularity = "popularity";

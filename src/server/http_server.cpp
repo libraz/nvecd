@@ -292,8 +292,8 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Operation(utils::kLogOpSetsockopt)
-          .Field("option", "SO_REUSEADDR")
-          .Field("error", std::string(strerror(errno)))
+          .Field(utils::kLogFieldOption, "SO_REUSEADDR")
+          .Field(utils::kLogFieldError, std::string(strerror(errno)))
           .Error();
     }
   });
@@ -452,10 +452,10 @@ void HttpServer::InvokeHandler(RouteHandler handler, const httplib::Request& req
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Type(utils::kLogException)
-        .Field("method", req.method)
-        .Field("route", req.path)
+        .Field(utils::kLogFieldMethod, req.method)
+        .Field(utils::kLogFieldRoute, req.path)
         .ClientIp(req.remote_addr)
-        .Field("error", e.what())
+        .Field(utils::kLogFieldError, e.what())
         .Error();
     SendFailure(res, refusal::Internal());
   }
@@ -650,7 +650,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpHttpServerStart)
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -663,7 +663,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpHttpServerStart)
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -688,9 +688,9 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpHttpServerBind)
-        .Field("bind", config_.bind)
-        .Field("port", static_cast<uint64_t>(config_.port))
-        .Field("error", error.to_string())
+        .Field(utils::kLogFieldBind, config_.bind)
+        .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.port))
+        .Field(utils::kLogFieldError, error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
@@ -704,8 +704,8 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
           .Operation(utils::kLogOpHttpServerListen)
-          .Field("bind", config_.bind)
-          .Field("port", static_cast<uint64_t>(bound_port_.load(std::memory_order_acquire)))
+          .Field(utils::kLogFieldBind, config_.bind)
+          .Field(utils::kLogFieldPort, static_cast<uint64_t>(bound_port_.load(std::memory_order_acquire)))
           .Error();
     }
   });
@@ -954,10 +954,10 @@ void HttpServer::HandleMetrics(const httplib::Request& req, httplib::Response& r
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Type(utils::kLogException)
-        .Field("method", req.method)
-        .Field("route", req.path)
+        .Field(utils::kLogFieldMethod, req.method)
+        .Field(utils::kLogFieldRoute, req.path)
         .ClientIp(req.remote_addr)
-        .Field("error", e.what())
+        .Field(utils::kLogFieldError, e.what())
         .Error();
     SendFailure(res, refusal::Internal());
   }

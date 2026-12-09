@@ -311,10 +311,23 @@ struct ReplicaLink::Impl {
     std::filesystem::remove(SyncTempPath(), ignored);
   }
 
-  /// Latch the fail-stop state and end the link.
-  SessionEnd FailDurability(const std::string& reason) {
+  /// Latch the fail-stop state and end the link: a protocol violation named by @p reason.
+  SessionEnd FailDurability(utils::LogReason reason) {
+    utils::StructuredLog().Event(utils::kLogReplicationLinkFailed).Reason(reason).Error();
+    return LatchFailStop();
+  }
+
+  /// Latch the fail-stop state and end the link: a local failure carried by @p error.
+  SessionEnd FailDurability(const utils::Error& error) {
+    utils::StructuredLog()
+        .Event(utils::kLogReplicationLinkFailed)
+        .Field(utils::kLogFieldError, error.message())
+        .Error();
+    return LatchFailStop();
+  }
+
+  SessionEnd LatchFailStop() {
     ctx->LatchDurabilityFailure();
-    utils::StructuredLog().Event(utils::kLogReplicationLinkFailed).Field("reason", reason).Error();
     SetState(kLinkStateFailedDurability);
     return SessionEnd::kStop;
   }
@@ -419,7 +432,10 @@ struct ReplicaLink::Impl {
     const bool mismatch = primary_fingerprint != hello.events_fingerprint;
     config_mismatch.store(mismatch, std::memory_order_release);
     if (mismatch) {
-      utils::StructuredLog().Event(utils::kLogReplicationConfigMismatch).Field("side", kRoleReplica).Warn();
+      utils::StructuredLog()
+          .Event(utils::kLogReplicationConfigMismatch)
+          .Field(utils::kLogFieldSide, kRoleReplica)
+          .Warn();
     }
 
     // ACKs go out from here on, independent of whether records are being applied.
@@ -434,8 +450,8 @@ struct ReplicaLink::Impl {
   SessionEnd Refused(const RefuseFrame& refused) {
     utils::StructuredLog()
         .Event(utils::kLogReplicationLinkRefused)
-        .Field("code", RefuseCodeName(refused.code))
-        .Field("detail", refused.detail)
+        .Field(utils::kLogFieldRefuseCode, RefuseCodeName(refused.code))
+        .Field(utils::kLogFieldDetail, refused.detail)
         .Warn();
     SetState(std::string(kLinkStateRefusedPrefix) + RefuseCodeName(refused.code));
     return SessionEnd::kRetry;
@@ -465,7 +481,7 @@ struct ReplicaLink::Impl {
           state.discard_pending = false;
         });
         if (!adopted) {
-          return FailDurability(adopted.error().message());
+          return FailDurability(adopted.error());
         }
       }
       applied_seq.store(decision.continued.start_seq - 1, std::memory_order_release);
@@ -503,8 +519,8 @@ struct ReplicaLink::Impl {
     if (auto verified = storage::snapshot_v1::VerifySnapshotIntegrity(SyncTempPath(), integrity); !verified) {
       utils::StructuredLog()
           .Event(utils::kLogReplicationSnapshotRejected)
-          .Field("error", verified.error().message())
-          .Field("detail", integrity.message)
+          .Field(utils::kLogFieldError, verified.error().message())
+          .Field(utils::kLogFieldDetail, integrity.message)
           .Warn();
       RemoveSyncTemp();
       SetState(kLinkStateFailedSnapshotVerify);
@@ -515,7 +531,7 @@ struct ReplicaLink::Impl {
                                                       callbacks, load);
     if (!installed) {
       if (ctx->durability_failed.load(std::memory_order_acquire)) {
-        return FailDurability(installed.error().message());
+        return FailDurability(installed.error());
       }
       RemoveSyncTemp();
       SetState(kLinkStateFailedSnapshotLoad);
@@ -710,11 +726,11 @@ struct ReplicaLink::Impl {
       auto consumed =
           storage::wal_detail::DecodeRecordAt(records.raw.data() + offset, records.raw.size() - offset, decoded);
       if (!consumed) {
-        return FailDurability(consumed.error().message());
+        return FailDurability(consumed.error());
       }
       offset += *consumed;
       if (index == 0 && decoded.sequence != records.first_seq) {
-        return FailDurability("RECORDS frame does not start at its announced sequence");
+        return FailDurability(utils::kLogReasonRecordsSequenceMismatch);
       }
       storage::WalRecord record;
       record.sequence = decoded.sequence;
@@ -730,7 +746,7 @@ struct ReplicaLink::Impl {
       NoteProgress();
     }
     if (offset != records.raw.size()) {
-      return FailDurability("RECORDS frame carries bytes past its announced record count");
+      return FailDurability(utils::kLogReasonRecordsTrailingBytes);
     }
     return std::nullopt;
   }
@@ -747,7 +763,7 @@ struct ReplicaLink::Impl {
       // The WAL holds a record the stores do not: only a full sync can reconcile them.
       (void)callbacks.update_state([](ReplicationState& state) { state.sync_pending = true; });
     }
-    return FailDurability(error.error.message());
+    return FailDurability(error.error);
   }
 
   LinkStatus Status() const {

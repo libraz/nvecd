@@ -45,8 +45,8 @@ replication:
 `initial_role` を読むのは初回起動時、つまり `<wal.dir>/replication.state` がまだ無い間だけです。それ以降は状態ファイルが役割を決め、役割は後述の `REPLICATION` コマンドでしか変わりません。`listen.enabled` が true のとき、`initial_role` を明示し、WAL の 2 つの設定をどちらも true にしていなければ、起動時に `config_load_failed` の行を出して設定が拒否されます。
 
 ```text
-[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.initial_role must be set when replication.listen.enabled is true"}
-[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.listen.enabled requires wal.enabled and wal.include_vectors to be true"}
+{"time":"<time>","level":"error","event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.initial_role must be set when replication.listen.enabled is true"}
+{"time":"<time>","level":"error","event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.listen.enabled requires wal.enabled and wal.include_vectors to be true"}
 ```
 
 `wal.dir` はノード自身が作ります。作れないときは `Error: wal.dir <dir>: <reason>` を出し、終了ステータス 1 で起動が止まります。
@@ -176,7 +176,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 
 新しいプライマリが、元のプライマリではフォローできない新しいバージョンで動いているとき、応答に `follow_blocked=true` が付きます。そうでなければ `follow_blocked=false` です。ハンドオーバー自体は成功しています。フォローするには、元のプライマリを更新します。
 
-元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed_out`、`rejected: position_mismatch`、`unresolved` です。
+元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed_out`、`not_streaming_replica`、`rejected: position_mismatch`、`failed: <detail>`、`unresolved` です。
 
 ## 計画外のフェイルオーバー
 
@@ -346,7 +346,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 | ルート | ボディ | 応答 |
 |---|---|---|
 | `GET /replication/status` | — | 状態のキーを JSON で返し、`{addr, state, acked_sequence, lag_records, lag_ms}` の配列 `replicas` を含む |
-| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":"host:port","mode":"continue"}` |
+| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":{"host":"10.0.0.11","port":11019},"sync":"continue"}` |
 | `POST /replication/promote` | `{"force": false}` か空 | `{"status":"ok","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","first_sequence":48212}` |
 | `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_sequence":48230,"primary":{"host":"10.0.0.12","port":11019},"follow_blocked":false}` |
 

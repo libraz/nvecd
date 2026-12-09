@@ -45,6 +45,7 @@
 #include "server/handlers/info_fields.h"
 #include "server/refusals.h"
 #include "server/replication/control.h"
+#include "similarity/similarity_result.h"
 #include "storage/snapshot_fork.h"
 #include "utils/error_class.h"
 #include "utils/memory_utils.h"
@@ -57,6 +58,7 @@ namespace handlers = nvecd::server::handlers;
 namespace server = nvecd::server;
 namespace utils = nvecd::utils;
 namespace replication = nvecd::server::replication;
+namespace similarity = nvecd::similarity;
 namespace storage = nvecd::storage;
 
 namespace {
@@ -177,9 +179,9 @@ TEST(NvecdClientShapeTest, RefusalsMapToTheirClientCodes) {
 
 TEST(NvecdClientShapeTest, NoEffectTextsMatchTheServer) {
   const std::vector<std::pair<SearchMode, std::string_view>> modes = {
-      {SearchMode::kEvents, server::kSearchModeEvents},
-      {SearchMode::kVectors, server::kSearchModeVectors},
-      {SearchMode::kFusion, server::kSearchModeFusion},
+      {SearchMode::kEvents, similarity::kSearchModeEvents},
+      {SearchMode::kVectors, similarity::kSearchModeVectors},
+      {SearchMode::kFusion, similarity::kSearchModeFusion},
   };
   NvecdClient client(ClientConfig{});
 
