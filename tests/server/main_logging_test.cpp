@@ -268,6 +268,39 @@ TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmpty) {
   EXPECT_EQ(count("network_acl_empty"), 1U) << contents;
 }
 
+TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmptyAndOnlyTheReplicationListenerAppliesIt) {
+  // TCP and HTTP are off; the Unix socket ignores the list, but the replication listener on port_ applies it.
+  const auto log = root_ / "replication_acl.log";
+  // The socket path must fit sun_path and sit in a directory the user owns.
+  const fs::path socket_dir = fs::path("/tmp") / ("nvecd_ml_" + std::to_string(::getpid()));
+  fs::create_directories(socket_dir);
+  fs::permissions(socket_dir, fs::perms::owner_all, fs::perm_options::replace);
+  const fs::path socket = socket_dir / "nvecd.sock";
+  const fs::path config = root_ / "config.yaml";
+  std::ofstream(config)
+      << "api:\n  tcp:\n    enabled: false\n  http:\n    enabled: false\n"
+      << "  unix_socket:\n    path: \"" << socket.string() << "\"\n"
+      << "snapshot:\n  dir: \"" << (root_ / "snapshots").string() << "\"\n"
+      << "logging:\n  file: \"" << log.string() << "\"\n"
+      << "wal:\n  enabled: true\n  dir: \"" << (root_ / "wal").string() << "\"\n"
+      << "replication:\n  initial_role: primary\n  listen:\n    enabled: true\n    bind: \"127.0.0.1\"\n    port: "
+      << port_ << "\nnetwork:\n  allow_cidrs: []\n";
+  const std::string contents = RunUntilAccepting(config, log);
+  fs::remove_all(socket_dir);
+
+  const auto count = [&](const std::string& needle) {
+    size_t found = 0;
+    for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+  EXPECT_EQ(count(R"("event":"listener_started","listener":"replication")"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"listener_disabled","listener":"tcp")"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"listener_disabled","listener":"http")"), 1U) << contents;
+  EXPECT_EQ(count("network_acl_empty"), 1U) << contents;
+}
+
 TEST_F(MainLoggingTest, NoAclWarningWhenAllowCidrsIsConfigured) {
   const auto log = root_ / "configured_acl.log";
   const std::string contents =

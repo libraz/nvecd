@@ -65,6 +65,12 @@ void ApplyAllowList(ServerConfig& server_config, const config::Config& config) {
   server_config.parsed_allow_cidrs = utils::ParseCidrList(config.network.allow_cidrs);
 }
 
+/// Whether an enabled listener admits by network.allow_cidrs: TCP, HTTP and the replication listener do, the Unix
+/// socket relies on filesystem permissions.
+bool AnyListenerAppliesAllowList(const config::Config& config) {
+  return config.api.tcp.enabled || config.api.http.enabled || config.replication.listen.enabled;
+}
+
 /// Write listener_stopped for a listener bound to @p bind:@p port.
 void LogListenerStopped(utils::LogListener listener, const std::string& bind, uint16_t port) {
   utils::StructuredLog()
@@ -181,8 +187,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     return true;
   };
 
-  // The ACL covers the TCP and HTTP listeners; the Unix socket relies on filesystem permissions.
-  if ((config_.api.tcp.enabled || config_.api.http.enabled) && config_.network.allow_cidrs.empty()) {
+  if (AnyListenerAppliesAllowList(config_) && config_.network.allow_cidrs.empty()) {
     utils::StructuredLog()
         .Event(utils::kLogNetworkAclEmpty)
         .Field("action", "all connections will be DENIED by default")

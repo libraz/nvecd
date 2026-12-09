@@ -247,11 +247,11 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 | `monitoring_allow_cidrs` | list | [] | HTTP のヘルスプローブと /metrics だけに接続を許可する CIDR のリスト（空 = なし） |
 <!-- END GENERATED: options network -->
 
-このリストの既定値は `["127.0.0.1/32"]` で、設定ファイルの有無によりません。そのため、リストにほかの範囲を載せるまで、サーバーはローカルのクライアントだけを受け付けます。検査はフェイルクローズで、明示的な空のリスト（`allow_cidrs: []`）はすべてのアドレスを拒否しますが、サーバーは起動します。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナー、受け付けた時点の各 HTTP 接続、各 HTTP ルートに適用され、Unix ソケットには適用されません。
+このリストの既定値は `["127.0.0.1/32"]` で、設定ファイルの有無によりません。そのため、リストにほかの範囲を載せるまで、サーバーはローカルのクライアントだけを受け付けます。検査はフェイルクローズで、明示的な空のリスト（`allow_cidrs: []`）はすべてのアドレスを拒否しますが、サーバーは起動します。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナー、受け付けた時点の各 HTTP 接続、各 HTTP ルート、レプリケーションのリスナーに適用され、Unix ソケットには適用されません。
 
-リストが空で、TCP か HTTP のリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否をログに出す行には理由 `allow_cidrs_empty` を付けます（拒否をどの頻度でログに出すかは [performance.md](./performance.md#info) を参照してください）。
+リストが空で、TCP、HTTP、レプリケーションのいずれかのリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否をログに出す行には理由 `allow_cidrs_empty` を付けます（拒否をどの頻度でログに出すかは [performance.md](./performance.md#info) を参照してください）。
 
-コンテナ内のサーバーや別ホストのクライアントは、ループバックの既定値の外にいます。ポートを公開しただけでは許可されません。外部から到達できるようにするには、`allow_cidrs` にクライアントの範囲を設定し、`api.tcp.bind` と `api.http.bind` にはコンテナのネットワークが公開するアドレスを設定します。
+コンテナ内のサーバーや別ホストのクライアントは、ループバックの既定値の外にいます。ポートを公開しただけでは許可されません。外部から到達できるようにするには、`allow_cidrs` にクライアントの範囲を設定し、`api.tcp.bind`、`api.http.bind`、`replication.listen.bind` にはコンテナのネットワークが公開するアドレスを設定します。
 
 `monitoring_allow_cidrs` が許可するのは 6 つの HTTP ルートだけです。`GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` です。このリストに入っていて `allow_cidrs` に入っていないアドレスには、それ以外のすべてのルートで `403` を返します。どちらのリストにも入っていないアドレスには、接続の時点でリクエストを読む前に `403` を返して切断します。リストは既定で空で、検査は fail-closed です。TCP ポートと Unix ソケットは、このリストを参照しません。エントリの検証は `allow_cidrs` と同じで、起動時の警告 `network_acl_empty` が見るのは `allow_cidrs` だけです。
 
@@ -294,7 +294,7 @@ network:
 | `config_load_failed` | error | — | 設定ファイルを読めなかった、検証を通らなかった、適用できなかった、またはそのディレクトリを解決できなかった。サーバーは終了ステータス 1 で終了します |
 | `config_secret_from_env` | info | — | 起動時に環境変数が秘密の値を与えた。行は設定の鍵と変数の名前を示し、値は書きません |
 | `server_starting` | info | — | 設定を適用し、サーバーの起動を始めた。`version` と `simd` がビルドと使っている距離計算の実装を示します |
-| `network_acl_empty` | warn | — | TCP か HTTP のリスナーが有効なのに `network.allow_cidrs` が空。起動時に 1 回だけ書きます |
+| `network_acl_empty` | warn | — | TCP、HTTP、レプリケーションのいずれかのリスナーが有効なのに `network.allow_cidrs` が空。起動時に 1 回だけ書きます |
 | `recovery_snapshot_loaded` | info | — | 起動時の復旧が `path` のスナップショットを読み込んだ |
 | `listener_started` | info | — | リスナーが 1 つ開いた。`listener` は `tcp`、`unix_socket`、`http`、`replication` のどれかです |
 | `listener_start_failed` | error | — | 設定したリスナーを開けなかった。TCP とレプリケーションでは起動が止まり、Unix ソケットと HTTP では別のリスナーが開いていれば起動を続けます |

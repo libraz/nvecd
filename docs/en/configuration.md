@@ -247,11 +247,11 @@ The three numeric keys are checked for positivity only when `enabled` is true. R
 | `monitoring_allow_cidrs` | list | [] | CIDR list admitted to the HTTP health probes and /metrics only (empty = none) |
 <!-- END GENERATED: options network -->
 
-The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener, to each HTTP connection when it is accepted and to each HTTP route, and does not apply to the Unix socket.
+The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener, to each HTTP connection when it is accepted and to each HTTP route, and to the replication listener, and does not apply to the Unix socket.
 
-When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and the refusal lines it logs carry the reason `allow_cidrs_empty` (how often a refusal is logged is described in [performance.md](./performance.md#info)).
+When the list is empty and the TCP, HTTP or replication listener is enabled, the server logs the warning `network_acl_empty` once at startup, and the refusal lines it logs carry the reason `allow_cidrs_empty` (how often a refusal is logged is described in [performance.md](./performance.md#info)).
 
-A server in a container, or any client on another host, is outside the loopback default. Publishing the port does not admit it: set `allow_cidrs` to the clients' ranges, and `api.tcp.bind` and `api.http.bind` to an address the container's network exposes, for the server to be reachable from outside.
+A server in a container, or any client on another host, is outside the loopback default. Publishing the port does not admit it: set `allow_cidrs` to the clients' ranges, and `api.tcp.bind`, `api.http.bind` and `replication.listen.bind` to an address the container's network exposes, for the server to be reachable from outside.
 
 `monitoring_allow_cidrs` admits addresses to six HTTP routes only: `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`. An address in this list and not in `allow_cidrs` is answered `403` on every other route; an address in neither list is answered `403` when it connects, before any request is read, and disconnected. The list is empty by default, the check is fail-closed, and the TCP port and the Unix socket do not consult it. Entries are validated like those of `allow_cidrs`, and the startup warning `network_acl_empty` looks at `allow_cidrs` alone.
 
@@ -294,7 +294,7 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `config_load_failed` | error | — | the configuration file could not be read, validated or applied, or its directory could not be resolved; the server exits with status 1 |
 | `config_secret_from_env` | info | — | an environment variable supplied a secret key at startup; the line names the key and the variable, never the value |
 | `server_starting` | info | — | the configuration is applied and the server is starting; `version` and `simd` name the build and the distance implementation in use |
-| `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP or HTTP listener is enabled; written once at startup |
+| `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP, HTTP or replication listener is enabled; written once at startup |
 | `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `path` |
 | `listener_started` | info | — | one listener is bound; `listener` is `tcp`, `unix_socket`, `http` or `replication` |
 | `listener_start_failed` | error | — | a configured listener could not be opened; a TCP or replication failure ends the start, and a Unix-socket or HTTP failure is tolerated while another listener is up |
