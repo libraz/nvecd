@@ -14,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <optional>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -27,6 +28,7 @@
 #include "canned_response_server.h"
 #include "client/metaset_wire.h"
 #include "client/nvecdclient.h"
+#include "client/reply_parsers.h"
 #include "client/server_info_fields.h"
 #include "config/config.h"
 #include "server/argument_validation.h"
@@ -36,7 +38,9 @@
 #include "server/handlers/debug_handler.h"
 #include "server/handlers/info_fields.h"
 #include "server/refusals.h"
+#include "server/replication/control.h"
 #include "utils/error_class.h"
+#include "utils/memory_utils.h"
 #include "utils/path_utils.h"
 #include "utils/quoted_value.h"
 
@@ -45,6 +49,7 @@ using nvecd::testing::CannedResponseServer;
 namespace handlers = nvecd::server::handlers;
 namespace server = nvecd::server;
 namespace utils = nvecd::utils;
+namespace replication = nvecd::server::replication;
 
 namespace {
 
@@ -474,8 +479,14 @@ double AsNumber(const handlers::InfoValue& value) {
   return 0.0;
 }
 
-/// Distinct values for every figure the INFO and CACHE STATS rows read.
-handlers::IntrospectionInputs DistinctInputs() {
+/**
+ * @brief Distinct values for every figure the INFO and CACHE STATS rows read
+ *
+ * Numbers and texts are distinct and non-empty within a set. The two flags and
+ * the three closed-set words differ between the sets, so a member reading the
+ * wrong one of them fails one of the two.
+ */
+handlers::IntrospectionInputs DistinctInputs(bool second_set) {
   handlers::IntrospectionInputs in;
   in.version = "9.8.7";
   in.uptime_seconds = 11;
@@ -522,7 +533,137 @@ handlers::IntrospectionInputs DistinctInputs() {
   in.cache_avg_hit_latency_ms = 1.5;
   in.cache_avg_miss_latency_ms = 2.25;
   in.cache_total_time_saved_ms = 12.5;
+
+  // Byte figures whose *_human texts all differ: 3.00KB, 5.00KB, 7.00KB, 15.0KB, 9.00KB, 11.0KB, 4.00MB, 1.00MB.
+  in.memory.vector_matrix_bytes = 51;
+  in.memory.events_bytes = 3 * 1024;
+  in.memory.vectors_bytes = 5 * 1024;
+  in.memory.co_index_bytes = 7 * 1024;
+  in.memory.ann_index_bytes = 52;
+  in.memory.ann_stash_bytes = 53;
+  in.memory.memory_limit_bytes = 54;
+  in.memory.memory_limited = !second_set;
+  in.memory_health = utils::MemoryHealthStatusToString(second_set ? utils::MemoryHealthStatus::CRITICAL
+                                                                  : utils::MemoryHealthStatus::WARNING);
+  in.process = nvecd::utils::ProcessMemoryInfo{9 * 1024, 55, 11 * 1024};
+  in.system = nvecd::utils::SystemMemoryInfo{4 * 1024 * 1024, 1024 * 1024, 56, 57};  // usage ratio 0.75
+
+  in.maintenance.decay_runs = 61;
+  in.maintenance.decay_last_duration_us = 2500;  // 2.5 ms
+  in.maintenance.decay_last_time = 62;
+  in.maintenance.co_pairs = 63;
+  in.maintenance.sweep_passes = 64;
+  in.maintenance.sweep_removed = 65;
+  in.maintenance.contexts_evicted = 66;
+  in.maintenance.context_states_evicted = 67;
+  in.maintenance.snapshot_last_size_bytes = 68;
+  in.maintenance.snapshot_last_duration_ms = 69;
+
+  in.replication.role = second_set ? replication::kRolePrimary : replication::kRoleReplica;
+  in.replication.replication_history_id = "a1b2c3";
+  in.replication.wal_sequence = 71;
+  in.replication.wal_durable_sequence = 72;
+  in.replication.replication_source = "10.0.0.7:11018";
+  in.replication.replication_link_state = "streaming";
+  in.replication.replication_applied_sequence = 73;
+  in.replication.replication_lag_records = 74;
+  in.replication.replication_lag_ms = 75;
+  in.replication.replication_replicas = 76;
+  in.replication.replication_config_mismatch = second_set ? 1 : 0;
+  in.replication.replication_records_skipped = 77;
+  in.replication.replication_full_syncs = 78;
+  in.replication.replication_connections_refused_limit = 79;
+  in.replication.replication_connections_refused_acl = 80;
+  in.replication.replication_handshakes_refused = 81;
+  in.replication.replication_handover_state =
+      second_set ? replication::kHandoverUnresolved : replication::kHandoverInProgress;
+  in.replication.replication_last_handover_result = "timed out";
   return in;
+}
+
+/// Every enumerator and the word the server renders for it, read from the server's own constants.
+template <typename Enum>
+struct EnumWord {
+  Enum value;
+  std::string word;
+};
+const std::vector<EnumWord<ReplicationRole>>& RoleWords() {
+  static const std::vector<EnumWord<ReplicationRole>> words = {
+      {ReplicationRole::kPrimary, replication::kRolePrimary},
+      {ReplicationRole::kReplica, replication::kRoleReplica},
+  };
+  return words;
+}
+const std::vector<EnumWord<HandoverState>>& HandoverWords() {
+  static const std::vector<EnumWord<HandoverState>> words = {
+      {HandoverState::kNone, replication::kHandoverNone},
+      {HandoverState::kInProgress, replication::kHandoverInProgress},
+      {HandoverState::kUnresolved, replication::kHandoverUnresolved},
+  };
+  return words;
+}
+const std::vector<EnumWord<MemoryHealth>>& HealthWords() {
+  static const std::vector<EnumWord<MemoryHealth>> words = {
+      {MemoryHealth::kHealthy, utils::MemoryHealthStatusToString(utils::MemoryHealthStatus::HEALTHY)},
+      {MemoryHealth::kWarning, utils::MemoryHealthStatusToString(utils::MemoryHealthStatus::WARNING)},
+      {MemoryHealth::kCritical, utils::MemoryHealthStatusToString(utils::MemoryHealthStatus::CRITICAL)},
+      {MemoryHealth::kUnknown, utils::MemoryHealthStatusToString(utils::MemoryHealthStatus::UNKNOWN)},
+  };
+  return words;
+}
+
+template <typename Enum>
+std::string WordOf(Enum value, const std::vector<EnumWord<Enum>>& words) {
+  for (const auto& entry : words) {
+    if (entry.value == value) {
+      return entry.word;
+    }
+  }
+  return "";
+}
+
+// A member's value against the row the server rendered for its key.
+void ExpectHolds(uint64_t member, const handlers::InfoValue& row) {
+  ASSERT_TRUE(std::holds_alternative<uint64_t>(row));
+  EXPECT_EQ(member, std::get<uint64_t>(row));
+}
+void ExpectHolds(double member, const handlers::InfoValue& row) {
+  ASSERT_TRUE(std::holds_alternative<double>(row));
+  EXPECT_DOUBLE_EQ(member, std::get<double>(row));
+}
+void ExpectHolds(bool member, const handlers::InfoValue& row) {
+  ASSERT_TRUE(std::holds_alternative<bool>(row));
+  EXPECT_EQ(member, std::get<bool>(row));
+}
+void ExpectHolds(const std::string& member, const handlers::InfoValue& row) {
+  ASSERT_TRUE(std::holds_alternative<std::string>(row));
+  EXPECT_EQ(member, std::get<std::string>(row));
+}
+void ExpectHolds(ReplicationRole member, const handlers::InfoValue& row) {
+  ExpectHolds(WordOf(member, RoleWords()), row);
+}
+void ExpectHolds(HandoverState member, const handlers::InfoValue& row) {
+  ExpectHolds(WordOf(member, HandoverWords()), row);
+}
+void ExpectHolds(MemoryHealth member, const handlers::InfoValue& row) {
+  ExpectHolds(WordOf(member, HealthWords()), row);
+}
+template <typename T>
+void ExpectHolds(const std::optional<T>& member, const handlers::InfoValue& row) {
+  ASSERT_TRUE(member.has_value());
+  ExpectHolds(*member, row);
+}
+
+/// The INFO reply the server renders from @p inputs, every section included.
+std::string RenderInfo(const handlers::IntrospectionInputs& inputs) {
+  std::string reply = "OK INFO\r\n";
+  for (const auto section :
+       {handlers::InfoSection::kServer, handlers::InfoSection::kStats, handlers::InfoSection::kMemory,
+        handlers::InfoSection::kCache, handlers::InfoSection::kData, handlers::InfoSection::kMaintenance,
+        handlers::InfoSection::kReplication}) {
+    reply += handlers::FormatInfoRows(section, handlers::kOnInfo, inputs);
+  }
+  return reply + "END\r\n";
 }
 
 handlers::InfoValue FieldValue(std::string_view key, const handlers::IntrospectionInputs& inputs) {
@@ -542,60 +683,170 @@ handlers::InfoValue FieldValue(std::string_view key, const handlers::Introspecti
 }  // namespace
 
 TEST(NvecdClientShapeTest, ServerInfoMembersMatchInfoKeys) {
-  // Every INFO row of the sections ServerInfo mirrors; version is its one text member.
+  // Every INFO row outside the Cache section, which CacheStatistics mirrors.
   std::set<std::string_view> rendered_keys;
   for (const auto& field : handlers::kInfoFields) {
-    const bool mirrored = field.section == handlers::InfoSection::kServer ||
-                          field.section == handlers::InfoSection::kStats ||
-                          field.section == handlers::InfoSection::kData;
-    if (mirrored && (field.surfaces & handlers::kOnInfo) != 0 && field.key != "version") {
+    if (field.section != handlers::InfoSection::kCache && (field.surfaces & handlers::kOnInfo) != 0) {
       rendered_keys.insert(field.key);
     }
   }
   std::set<std::string_view> member_keys;
   size_t member_count = 0;
-  for (const auto& counter : detail::kServerInfoCounters) {
-    member_keys.insert(counter.key);
+  for (const auto& field : detail::kServerInfoFields) {
+    member_keys.insert(field.key);
     ++member_count;
   }
   EXPECT_EQ(member_keys, rendered_keys);
   EXPECT_EQ(member_count, member_keys.size()) << "two ServerInfo members hold the same INFO key";
 
-  const auto inputs = DistinctInputs();
-  std::set<uint64_t> values;
-  for (const auto key : rendered_keys) {
-    SCOPED_TRACE(std::string(key));
-    const auto value = FieldValue(key, inputs);
-    ASSERT_TRUE(std::holds_alternative<uint64_t>(value)) << "a ServerInfo member is uint64_t";
-    EXPECT_NE(std::get<uint64_t>(value), 0U);
-    values.insert(std::get<uint64_t>(value));
+  {
+    const auto inputs = DistinctInputs(false);
+    std::set<double> numbers;
+    std::set<std::string> texts;
+    size_t number_rows = 0;
+    size_t text_rows = 0;
+    for (const auto key : rendered_keys) {
+      SCOPED_TRACE(std::string(key));
+      const auto value = FieldValue(key, inputs);
+      if (const auto* text = std::get_if<std::string>(&value)) {
+        EXPECT_FALSE(text->empty());
+        texts.insert(*text);
+        ++text_rows;
+      } else if (!std::holds_alternative<bool>(value)) {
+        EXPECT_NE(AsNumber(value), 0.0);
+        numbers.insert(AsNumber(value));
+        ++number_rows;
+      }
+    }
+    ASSERT_EQ(numbers.size(), number_rows) << "DistinctInputs gives two number rows the same value";
+    ASSERT_EQ(texts.size(), text_rows) << "DistinctInputs gives two text rows the same value";
   }
-  ASSERT_EQ(values.size(), rendered_keys.size()) << "DistinctInputs gives two rows the same value";
 
-  std::string reply = "OK INFO\r\n";
-  for (const auto section :
-       {handlers::InfoSection::kServer, handlers::InfoSection::kStats, handlers::InfoSection::kMemory,
-        handlers::InfoSection::kCache, handlers::InfoSection::kData, handlers::InfoSection::kMaintenance,
-        handlers::InfoSection::kReplication}) {
-    reply += handlers::FormatInfoRows(section, handlers::kOnInfo, inputs);
+  const auto first = DistinctInputs(false);
+  const auto second = DistinctInputs(true);
+  CannedResponseServer server({RenderInfo(first), RenderInfo(second)});
+  ASSERT_GT(server.Port(), 0);
+  NvecdClient client(CannedConfig(server));
+  ASSERT_TRUE(client.Connect());
+  for (const auto* inputs : {&first, &second}) {
+    const auto info = client.Info();
+    ASSERT_TRUE(info) << info.error().message();
+    for (const auto& field : detail::kServerInfoFields) {
+      SCOPED_TRACE(std::string(field.key));
+      const auto row = FieldValue(field.key, *inputs);
+      std::visit([&](auto member) { ExpectHolds((*info).*member, row); }, field.member);
+    }
   }
-  reply += "END\r\n";
+  client.Disconnect();
+}
 
-  CannedResponseServer server({reply});
+TEST(NvecdClientShapeTest, ServerInfoRowsThatCanBeMissingReadAsUnset) {
+  auto inputs = DistinctInputs(false);
+  inputs.process.reset();
+  inputs.system.reset();
+
+  CannedResponseServer server({RenderInfo(inputs)});
   ASSERT_GT(server.Port(), 0);
   NvecdClient client(CannedConfig(server));
   ASSERT_TRUE(client.Connect());
   const auto info = client.Info();
   ASSERT_TRUE(info) << info.error().message();
 
-  const auto version = FieldValue("version", inputs);
-  ASSERT_TRUE(std::holds_alternative<std::string>(version));
-  EXPECT_EQ(info->version, std::get<std::string>(version));
-  for (const auto& counter : detail::kServerInfoCounters) {
-    SCOPED_TRACE(std::string(counter.key));
-    EXPECT_EQ((*info).*counter.member, std::get<uint64_t>(FieldValue(counter.key, inputs)));
+  size_t missing = 0;
+  for (const auto& field : detail::kServerInfoFields) {
+    SCOPED_TRACE(std::string(field.key));
+    const handlers::InfoField* row = handlers::FindInfoField(field.key);
+    ASSERT_NE(row, nullptr);
+    if (row->get(inputs)) {
+      continue;
+    }
+    ++missing;
+    std::visit(
+        [&](auto member) {
+          const auto& value = (*info).*member;
+          if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::optional<uint64_t>> ||
+                        std::is_same_v<std::decay_t<decltype(value)>, std::optional<double>> ||
+                        std::is_same_v<std::decay_t<decltype(value)>, std::optional<std::string>>) {
+            EXPECT_FALSE(value.has_value());
+          } else {
+            ADD_FAILURE() << "a row that can be missing is held by a member that cannot be unset";
+          }
+        },
+        field.member);
   }
+  EXPECT_EQ(missing, 9U) << "the process_* and *system_memory* rows";
+  EXPECT_EQ(info->memory_health, MemoryHealth::kWarning);
   client.Disconnect();
+}
+
+TEST(NvecdClientShapeTest, ServerInfoValueThatDoesNotReadIsAProtocolError) {
+  const std::vector<std::string> unreadable = {
+      "uptime_seconds: 12x",
+      "memory_limited: 2",
+      "system_memory_usage_ratio: high",
+      "role: leader",
+      "replication_handover_state: in_progress",
+      "memory_health: healthy",
+  };
+  std::vector<std::string> replies;
+  for (const auto& line : unreadable) {
+    replies.push_back("OK INFO\r\n# Server\r\nversion: 1.0\r\n" + line + "\r\nEND\r\n");
+  }
+  // Comment lines, unknown keys and an empty text value are read.
+  replies.push_back("OK INFO\r\n# Server\r\nversion: 1.0\r\nnot_a_key: zz\r\nreplication_source: \r\nEND\r\n");
+  CannedResponseServer server(replies);
+  ASSERT_GT(server.Port(), 0);
+  NvecdClient client(CannedConfig(server));
+  ASSERT_TRUE(client.Connect());
+  for (const auto& line : unreadable) {
+    SCOPED_TRACE(line);
+    const auto info = client.Info();
+    ASSERT_FALSE(info);
+    EXPECT_EQ(info.error().code(), ErrorCode::kProtocolError);
+    EXPECT_EQ(info.error().message(), "Unexpected INFO response format");
+  }
+  const auto info = client.Info();
+  ASSERT_TRUE(info) << info.error().message();
+  EXPECT_EQ(info->version, "1.0");
+  EXPECT_EQ(info->replication_source, "");
+  client.Disconnect();
+
+  // The framing is checked as for DUMP STATUS and CACHE STATS.
+  for (const std::string reply : {"OK CACHE_STATS\r\nversion: 1.0\r\nEND\r\n", "OK INFO\r\nversion: 1.0\r\n",
+                                  "OK INFO\r\nversion 1.0\r\nEND\r\n"}) {
+    SCOPED_TRACE(reply);
+    const auto parsed = detail::ParseServerInfo(reply);
+    ASSERT_FALSE(parsed);
+    EXPECT_EQ(parsed.error().code(), ErrorCode::kProtocolError);
+    EXPECT_EQ(parsed.error().message(), "Unexpected INFO response format");
+  }
+}
+
+TEST(NvecdClientShapeTest, ServerInfoClosedSetsReadEveryServerWord) {
+  // Every enumerator, through the row the server renders for it.
+  auto inputs = DistinctInputs(false);
+  const auto parse = [&inputs]() { return detail::ParseServerInfo(RenderInfo(inputs)); };
+  for (const auto& [value, word] : RoleWords()) {
+    SCOPED_TRACE(word);
+    inputs.replication.role = word;
+    const auto info = parse();
+    ASSERT_TRUE(info) << info.error().message();
+    EXPECT_EQ(info->role, value);
+  }
+  for (const auto& [value, word] : HandoverWords()) {
+    SCOPED_TRACE(word);
+    inputs.replication.replication_handover_state = word;
+    const auto info = parse();
+    ASSERT_TRUE(info) << info.error().message();
+    EXPECT_EQ(info->replication_handover_state, value);
+  }
+  for (const auto& [value, word] : HealthWords()) {
+    SCOPED_TRACE(word);
+    inputs.memory_health = word;
+    const auto info = parse();
+    ASSERT_TRUE(info) << info.error().message();
+    EXPECT_EQ(info->memory_health, value);
+  }
 }
 
 TEST(NvecdClientShapeTest, CacheStatisticsMembersMatchCacheStatsKeys) {
@@ -637,7 +888,7 @@ TEST(NvecdClientShapeTest, CacheStatisticsMembersMatchCacheStatsKeys) {
   }
   EXPECT_EQ(member_keys, rendered_keys);
 
-  const auto inputs = DistinctInputs();
+  const auto inputs = DistinctInputs(false);
   const std::string reply = "OK CACHE_STATS\n" +
                             handlers::FormatInfoRows(handlers::InfoSection::kCache, handlers::kOnCacheStats, inputs) +
                             "END\r\n";
@@ -723,6 +974,8 @@ TEST(NvecdClientShapeTest, DumpStatusKeysMatchTheRenderer) {
   const auto idle = client.GetDumpStatus();
   ASSERT_TRUE(idle) << idle.error().message();
   EXPECT_EQ(idle->status, DumpState::kIdle);
+  EXPECT_FALSE(idle->filepath.has_value());
+  EXPECT_FALSE(idle->error.has_value());
 
   const auto running = client.GetDumpStatus();
   ASSERT_TRUE(running) << running.error().message();

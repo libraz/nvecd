@@ -230,7 +230,7 @@ auto found = client.Sim("item1", 10, SearchMode::kFusion, options);
 | シグネチャ | 戻り値 |
 |---|---|
 | `Expected<void> Auth(const std::string& password) const` | 成功、またはパスワードが違うときのエラー。4096 バイトを超えるパスワードは、何も送らずに拒否されます |
-| `Expected<ServerInfo> Info() const` | 解析済みの `INFO` のカウンタ |
+| `Expected<ServerInfo> Info() const` | 解析済みの `INFO` の行 |
 | `Expected<std::string> GetConfig() const` | `CONFIG SHOW` のブロックそのまま |
 | `Expected<SaveResult> Save(const std::string& filepath = "") const` | スナップショットのパスと完了の状態 |
 | `Expected<std::string> Load(const std::string& filepath) const` | 読み込んだパス |
@@ -247,7 +247,7 @@ auto found = client.Sim("item1", 10, SearchMode::kFusion, options);
 | `Expected<void> DisableDebug() const` | 成功またはエラー |
 | `Expected<std::string> SendCommand(const std::string& command) const` | 応答の行またはブロックそのまま |
 
-`ServerInfo` のメンバーは `INFO` のキー名を持ちます。
+`ServerInfo` は、`# Cache` 節を除く `INFO` の行ごとに、キーと同じ名前のメンバーを持ちます（キャッシュの行は `GetCacheStatistics()` で読みます）。
 
 ```cpp
 struct ServerInfo {
@@ -276,12 +276,72 @@ struct ServerInfo {
   uint64_t vecset_commands;               // VECSET commands since start
   uint64_t wal_replay_records_skipped;    // WAL records startup replay skipped as an intended gap
   uint64_t dimension;                     // dimension of the stored vectors
+
+  // # Memory
+  uint64_t used_memory_bytes;             // event, vector and co-occurrence stores
+  std::string used_memory_human;          // used_memory_bytes as text, e.g. 1.63KB
+  uint64_t vector_matrix_bytes;
+  uint64_t events_bytes;
+  uint64_t vectors_bytes;
+  uint64_t cooccurrence_bytes;
+  uint64_t ann_index_bytes;
+  uint64_t ann_stash_bytes;
+  uint64_t memory_limit_bytes;            // 0 = no limit
+  bool memory_limited;                    // growing writes are refused at the limit
+  MemoryHealth memory_health;
+  std::optional<uint64_t> process_rss_bytes;
+  std::optional<std::string> process_rss_human;
+  std::optional<uint64_t> process_rss_peak_bytes;
+  std::optional<std::string> process_rss_peak_human;
+  std::optional<uint64_t> total_system_memory_bytes;
+  std::optional<std::string> total_system_memory_human;
+  std::optional<uint64_t> available_system_memory_bytes;
+  std::optional<std::string> available_system_memory_human;
+  std::optional<double> system_memory_usage_ratio;
+
+  // # Maintenance
+  uint64_t decay_runs;
+  double decay_last_duration_ms;
+  uint64_t decay_last_timestamp;          // 0 = no decay yet
+  uint64_t cooccurrence_pairs;
+  uint64_t cooccurrence_sweep_passes;
+  uint64_t cooccurrence_sweep_removed;
+  uint64_t contexts_evicted;
+  uint64_t context_states_evicted;
+  uint64_t snapshot_last_size_bytes;
+  uint64_t snapshot_last_duration_ms;
+
+  // # Replication
+  ReplicationRole role;
+  std::string replication_history_id;     // empty without persistent replication state
+  uint64_t wal_sequence;
+  uint64_t wal_durable_sequence;
+  std::string replication_source;         // host:port of the primary, empty when none
+  std::string replication_link_state;     // e.g. streaming, refused:<code>
+  uint64_t replication_applied_sequence;
+  uint64_t replication_lag_records;
+  uint64_t replication_lag_ms;
+  uint64_t replication_replicas;
+  bool replication_config_mismatch;
+  uint64_t replication_records_skipped;
+  uint64_t replication_full_syncs;
+  uint64_t replication_connections_refused_limit;
+  uint64_t replication_connections_refused_acl;
+  uint64_t replication_handshakes_refused;
+  HandoverState replication_handover_state;
+  std::string replication_last_handover_result;  // empty until a handover ran
 };
 ```
 
-`NvecdServerInfo_C` は、`struct_size` の後に同じメンバーを同じ順で持ちます。空いている接続の数は、`performance.max_connections` から `active_connections` と `http_active_connections` を引いた数です。上限は、`GetConfig()` が返すテキストの `performance.max_connections` です。
+`NvecdServerInfo_C` は、`struct_size` の後に同じメンバーを同じ順で持ちます。`bool` のメンバーは `int` で、型を持つ 3 つの行は下の C の列挙型を使い、欠けることがある数の後ろには `has_<name>` があります。空いている接続の数は、`performance.max_connections` から `active_connections` と `http_active_connections` を引いた数です。上限は、`GetConfig()` が返すテキストの `performance.max_connections` です。
 
-`DumpStatus` と `CacheStats` は、応答のテキストを受け取ったまま返します。`GetDumpStatus` が返す `DumpStatus` の `status` は `DumpState`（`kIdle`、`kInProgress`、`kCompleted`、`kFailed`）で、ほかのメンバー（`filepath`、`pid`、`start_time`、`end_time`、`file_size`、`error`）は応答のキーです。その状態が報告しないキーは 0 のままです。`GetCacheStatistics` が返す `CacheStatistics` のメンバーは `CACHE STATS` のキー（`cache_enabled`、`cache_hits`、`cache_hit_rate` など）で、0/1 の値は `bool` になります。
+`INFO` から欠けることがある行は 9 つです。サーバが自分のプロセスの値を読めないときは `process_*` の 4 行が、システムの値を読めないときは `*system_memory*` の 5 行が欠けます。`system_memory_usage_ratio` は、合計が 0 と読めたときにも欠けます。C++ ではこれらのメンバーは `std::optional` で、欠けたときは `std::nullopt` のままです。C では、5 つの数のそれぞれの後ろに `int has_<name>` があり、行が欠けたときは `0` です。4 つのテキストは `NULL` になります。C のほかのテキストのメンバーは値の複製で、サーバが空の値を送ったとき（たとえばプライマリの `replication_source`）は `""` です。したがって `NULL` は常に行が欠けたことを表します。
+
+値の集合が決まっている 3 つの行は型を持ちます。`role` は `ReplicationRole`（`kPrimary`、`kReplica`）、`replication_handover_state` は `HandoverState`（`kNone`、`kInProgress`、`kUnresolved`）、`memory_health` は `MemoryHealth`（`kHealthy`、`kWarning`、`kCritical`、`kUnknown`）です。C では `NvecdReplicationRole_C`（`NVECDCLIENT_ROLE_PRIMARY`、`NVECDCLIENT_ROLE_REPLICA`）、`NvecdHandoverState_C`（`NVECDCLIENT_HANDOVER_NONE`、`NVECDCLIENT_HANDOVER_IN_PROGRESS`、`NVECDCLIENT_HANDOVER_UNRESOLVED`）、`NvecdMemoryHealth_C`（`NVECDCLIENT_MEMORY_HEALTHY`、`NVECDCLIENT_MEMORY_WARNING`、`NVECDCLIENT_MEMORY_CRITICAL`、`NVECDCLIENT_MEMORY_UNKNOWN`）です。`replication_link_state` と `replication_last_handover_result` は、値が `refused:<code>` や `failed: <message>` のような詳細を含むため、テキストのままです。
+
+値がメンバーの型として読めないとき、`Info()` は `kProtocolError` で失敗します。数として読めない値、`0` と `1` 以外のフラグ、集合にない語がこれに当たります。コメントの行とクライアントが知らないキーは読み飛ばすので、新しいサーバが足した行で古いクライアントが壊れることはありません。
+
+`DumpStatus` と `CacheStats` は、応答のテキストを受け取ったまま返します。`GetDumpStatus` が返す `DumpStatus` の `status` は `DumpState`（`kIdle`、`kInProgress`、`kCompleted`、`kFailed`）で、ほかのメンバー（`filepath`、`pid`、`start_time`、`end_time`、`file_size`、`error`）は応答のキーです。`filepath` と `error` は `std::optional<std::string>` で、その状態が報告しないときは値を持ちません。数は `0` のままです。`GetCacheStatistics` が返す `CacheStatistics` のメンバーは `CACHE STATS` のキー（`cache_enabled`、`cache_hits`、`cache_hit_rate` など）で、0/1 の値は `bool` になります。
 
 `SaveResult` は 2 つの成功応答を区別します。両者は耐久性の保証が異なります。
 
@@ -545,9 +605,9 @@ int nvecdclient_debug_off(NvecdClient_C* client);
 int nvecdclient_send_command(NvecdClient_C* client, const char* command, char** reply);
 ```
 
-これらはすべて `0` か `-1` を返します。`nvecdclient_save()` は、スナップショットが使えるかどうかを `*completed` で伝えます。`1` ならファイルは完結していて読み込めます（lock モード）。`0` なら書き込みプロセスがまだ動いています（fork モード）。この場合は、ファイルに触れる前に `nvecdclient_get_dump_status()` を繰り返し呼び、`status` が `NVECDCLIENT_DUMP_COMPLETED` になるのを待ちます。`*saved_path` はどちらの結果でも書き込まれます。`nvecdclient_save()` の `filepath` は `NULL` か `""` にでき、その場合はサーバに設定された既定の名前が使われます。`load`、`dump_verify`、`dump_info` では必須です。`nvecdclient_dump_verify()` は、ファイルが使えないとき `NVECDCLIENT_ERR_CORRUPT` で失敗します。
+これらはすべて `0` か `-1` を返します。`nvecdclient_save()` は、スナップショットが使えるかどうかを `*completed` で伝えます。`1` ならファイルは完結していて読み込めます（lock モード）。`0` なら書き込みプロセスがまだ動いています（fork モード）。この場合は、ファイルに触れる前に `nvecdclient_get_dump_status()` を繰り返し呼び、`status` が `NVECDCLIENT_DUMP_COMPLETED` になるのを待ちます。`*saved_path` はどちらの結果でも書き込まれます。`nvecdclient_save()` の `filepath` は `NULL` か `""` にでき、その場合はサーバに設定された既定の名前が使われます。`load`、`dump_verify`、`dump_info` では必須です。`nvecdclient_dump_verify()` は、ファイルが使えないとき `NVECDCLIENT_ERR_CORRUPT` で失敗します。`nvecdclient_info()` は、値がメンバーの型として読めないとき `NVECDCLIENT_ERR_PROTOCOL_ERROR` で失敗します。
 
-`nvecdclient_dump_status()` と `nvecdclient_cache_stats()` は応答のテキストを返します。`nvecdclient_get_dump_status()` と `nvecdclient_get_cache_statistics()` は、解析済みの `NvecdDumpStatus_C` と `NvecdCacheStatistics_C` を返し、そのメンバーは応答のキーです。`NvecdDumpStatus_C` の `status` は `NvecdDumpState_C`（`NVECDCLIENT_DUMP_IDLE`、`NVECDCLIENT_DUMP_IN_PROGRESS`、`NVECDCLIENT_DUMP_COMPLETED`、`NVECDCLIENT_DUMP_FAILED`）で、その状態が報告しないキーは `0` か `NULL` です。`nvecdclient_send_command()` は生のコマンド行をひとつ送ります。`ERROR` の応答はほかのコマンドと同じく失敗になります。
+`nvecdclient_dump_status()` と `nvecdclient_cache_stats()` は応答のテキストを返します。`nvecdclient_get_dump_status()` と `nvecdclient_get_cache_statistics()` は、解析済みの `NvecdDumpStatus_C` と `NvecdCacheStatistics_C` を返し、そのメンバーは応答のキーです。`NvecdDumpStatus_C` の `status` は `NvecdDumpState_C`（`NVECDCLIENT_DUMP_IDLE`、`NVECDCLIENT_DUMP_IN_PROGRESS`、`NVECDCLIENT_DUMP_COMPLETED`、`NVECDCLIENT_DUMP_FAILED`）で、その状態が報告しないキーは `0` で、`filepath` と `error` は `NULL` です。空の `error` が報告されたときは `""` になります。`nvecdclient_send_command()` は生のコマンド行をひとつ送ります。`ERROR` の応答はほかのコマンドと同じく失敗になります。
 
 出力引数（`*result`、`*info`、`*saved_path` などのポインタの出力）は、失敗するたびに `NULL` になります。
 

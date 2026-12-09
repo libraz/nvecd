@@ -777,7 +777,7 @@ class NvecdClient::Impl {
   //
 
   Expected<ServerInfo> Info() const {
-    return SendCommand("INFO").transform([](const std::string& reply) { return ParseServerInfo(reply); });
+    return SendCommand("INFO").and_then([](const std::string& reply) { return ParseServerInfo(reply); });
   }
 
   Expected<SaveResult> Save(const std::string& filepath) const {

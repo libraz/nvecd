@@ -1,26 +1,34 @@
 /**
  * @file server_info_fields.h
- * @brief INFO key of every numeric ServerInfo member, shared by the parser and its tests (not installed)
+ * @brief INFO key of every ServerInfo member, shared by the parser and its tests (not installed)
  */
 
 #pragma once
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <variant>
 
 #include "client/nvecdclient.h"
 
 namespace nvecd::client::detail {
 
-/// One numeric ServerInfo member and the INFO key it holds; version is the only text member.
-struct ServerInfoCounter {
+/// One ServerInfo member and the INFO key it holds.
+struct ServerInfoField {
+  using Member = std::variant<uint64_t ServerInfo::*, double ServerInfo::*, bool ServerInfo::*,
+                              std::string ServerInfo::*, std::optional<uint64_t> ServerInfo::*,
+                              std::optional<double> ServerInfo::*, std::optional<std::string> ServerInfo::*,
+                              ReplicationRole ServerInfo::*, HandoverState ServerInfo::*, MemoryHealth ServerInfo::*>;
   std::string_view key;
-  uint64_t ServerInfo::*member;
+  Member member;
 };
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 /// In member order, which is also the order of NvecdServerInfo_C.
-inline constexpr ServerInfoCounter kServerInfoCounters[] = {
+inline constexpr ServerInfoField kServerInfoFields[] = {
+    {"version", &ServerInfo::version},
     {"uptime_seconds", &ServerInfo::uptime_seconds},
     {"total_commands_processed", &ServerInfo::total_commands_processed},
     {"failed_commands", &ServerInfo::failed_commands},
@@ -45,6 +53,54 @@ inline constexpr ServerInfoCounter kServerInfoCounters[] = {
     {"vecset_commands", &ServerInfo::vecset_commands},
     {"wal_replay_records_skipped", &ServerInfo::wal_replay_records_skipped},
     {"dimension", &ServerInfo::dimension},
+    {"used_memory_bytes", &ServerInfo::used_memory_bytes},
+    {"used_memory_human", &ServerInfo::used_memory_human},
+    {"vector_matrix_bytes", &ServerInfo::vector_matrix_bytes},
+    {"events_bytes", &ServerInfo::events_bytes},
+    {"vectors_bytes", &ServerInfo::vectors_bytes},
+    {"cooccurrence_bytes", &ServerInfo::cooccurrence_bytes},
+    {"ann_index_bytes", &ServerInfo::ann_index_bytes},
+    {"ann_stash_bytes", &ServerInfo::ann_stash_bytes},
+    {"memory_limit_bytes", &ServerInfo::memory_limit_bytes},
+    {"memory_limited", &ServerInfo::memory_limited},
+    {"memory_health", &ServerInfo::memory_health},
+    {"process_rss_bytes", &ServerInfo::process_rss_bytes},
+    {"process_rss_human", &ServerInfo::process_rss_human},
+    {"process_rss_peak_bytes", &ServerInfo::process_rss_peak_bytes},
+    {"process_rss_peak_human", &ServerInfo::process_rss_peak_human},
+    {"total_system_memory_bytes", &ServerInfo::total_system_memory_bytes},
+    {"total_system_memory_human", &ServerInfo::total_system_memory_human},
+    {"available_system_memory_bytes", &ServerInfo::available_system_memory_bytes},
+    {"available_system_memory_human", &ServerInfo::available_system_memory_human},
+    {"system_memory_usage_ratio", &ServerInfo::system_memory_usage_ratio},
+    {"decay_runs", &ServerInfo::decay_runs},
+    {"decay_last_duration_ms", &ServerInfo::decay_last_duration_ms},
+    {"decay_last_timestamp", &ServerInfo::decay_last_timestamp},
+    {"cooccurrence_pairs", &ServerInfo::cooccurrence_pairs},
+    {"cooccurrence_sweep_passes", &ServerInfo::cooccurrence_sweep_passes},
+    {"cooccurrence_sweep_removed", &ServerInfo::cooccurrence_sweep_removed},
+    {"contexts_evicted", &ServerInfo::contexts_evicted},
+    {"context_states_evicted", &ServerInfo::context_states_evicted},
+    {"snapshot_last_size_bytes", &ServerInfo::snapshot_last_size_bytes},
+    {"snapshot_last_duration_ms", &ServerInfo::snapshot_last_duration_ms},
+    {"role", &ServerInfo::role},
+    {"replication_history_id", &ServerInfo::replication_history_id},
+    {"wal_sequence", &ServerInfo::wal_sequence},
+    {"wal_durable_sequence", &ServerInfo::wal_durable_sequence},
+    {"replication_source", &ServerInfo::replication_source},
+    {"replication_link_state", &ServerInfo::replication_link_state},
+    {"replication_applied_sequence", &ServerInfo::replication_applied_sequence},
+    {"replication_lag_records", &ServerInfo::replication_lag_records},
+    {"replication_lag_ms", &ServerInfo::replication_lag_ms},
+    {"replication_replicas", &ServerInfo::replication_replicas},
+    {"replication_config_mismatch", &ServerInfo::replication_config_mismatch},
+    {"replication_records_skipped", &ServerInfo::replication_records_skipped},
+    {"replication_full_syncs", &ServerInfo::replication_full_syncs},
+    {"replication_connections_refused_limit", &ServerInfo::replication_connections_refused_limit},
+    {"replication_connections_refused_acl", &ServerInfo::replication_connections_refused_acl},
+    {"replication_handshakes_refused", &ServerInfo::replication_handshakes_refused},
+    {"replication_handover_state", &ServerInfo::replication_handover_state},
+    {"replication_last_handover_result", &ServerInfo::replication_last_handover_result},
 };
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 

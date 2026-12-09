@@ -113,6 +113,27 @@ typedef enum NvecdDumpState_C {
   NVECDCLIENT_DUMP_FAILED = 3,
 } NvecdDumpState_C;
 
+/// INFO role: value.
+typedef enum NvecdReplicationRole_C {
+  NVECDCLIENT_ROLE_PRIMARY = 0,
+  NVECDCLIENT_ROLE_REPLICA = 1,
+} NvecdReplicationRole_C;
+
+/// INFO replication_handover_state: value.
+typedef enum NvecdHandoverState_C {
+  NVECDCLIENT_HANDOVER_NONE = 0,
+  NVECDCLIENT_HANDOVER_IN_PROGRESS = 1,
+  NVECDCLIENT_HANDOVER_UNRESOLVED = 2,
+} NvecdHandoverState_C;
+
+/// INFO memory_health: value.
+typedef enum NvecdMemoryHealth_C {
+  NVECDCLIENT_MEMORY_HEALTHY = 0,
+  NVECDCLIENT_MEMORY_WARNING = 1,
+  NVECDCLIENT_MEMORY_CRITICAL = 2,
+  NVECDCLIENT_MEMORY_UNKNOWN = 3,
+} NvecdMemoryHealth_C;
+
 /**
  * @brief Client configuration; initialize with nvecdclient_config_init()
  */
@@ -188,6 +209,11 @@ typedef struct NvecdContextStates_C {
 
 /**
  * @brief Reply to INFO; members are the INFO keys; free with nvecdclient_free_server_info()
+ *
+ * Members are in the order of the C++ ServerInfo. The four *_human members of
+ * the process and system rows are NULL when the reply did not carry them; every
+ * other text member is never NULL, and "" when empty or missing. A number that
+ * can be missing is followed by has_<name>, 0 when it was missing.
  */
 typedef struct NvecdServerInfo_C {
   size_t struct_size;                    ///< Size of this struct as the library built it
@@ -211,14 +237,69 @@ typedef struct NvecdServerInfo_C {
   uint64_t connections_refused_acl;
   /// TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
   uint64_t connections_refused_per_ip;
-  uint64_t busy_workers;                ///< Worker threads serving a TCP or Unix-socket connection
-  uint64_t queued_connections;          ///< TCP and Unix-socket connections with requests waiting for a worker
-  uint64_t http_busy_workers;           ///< HTTP worker threads serving a request
-  uint64_t event_commands;              ///< EVENT commands since start
-  uint64_t sim_commands;                ///< SIM and SIMV commands since start
-  uint64_t vecset_commands;             ///< VECSET commands since start
-  uint64_t wal_replay_records_skipped;  ///< WAL records startup replay skipped as an intended gap
-  uint64_t dimension;                   ///< Dimension of the stored vectors
+  uint64_t busy_workers;                   ///< Worker threads serving a TCP or Unix-socket connection
+  uint64_t queued_connections;             ///< TCP and Unix-socket connections with requests waiting for a worker
+  uint64_t http_busy_workers;              ///< HTTP worker threads serving a request
+  uint64_t event_commands;                 ///< EVENT commands since start
+  uint64_t sim_commands;                   ///< SIM and SIMV commands since start
+  uint64_t vecset_commands;                ///< VECSET commands since start
+  uint64_t wal_replay_records_skipped;     ///< WAL records startup replay skipped as an intended gap
+  uint64_t dimension;                      ///< Dimension of the stored vectors
+  uint64_t used_memory_bytes;              ///< Memory held by the event, vector and co-occurrence stores
+  char* used_memory_human;                 ///< used_memory_bytes as text, e.g. 1.63KB
+  uint64_t vector_matrix_bytes;            ///< Vector matrix only: vectors x dimension x 4 bytes
+  uint64_t events_bytes;                   ///< Event store
+  uint64_t vectors_bytes;                  ///< Vector store
+  uint64_t cooccurrence_bytes;             ///< Co-occurrence index
+  uint64_t ann_index_bytes;                ///< ANN index structure
+  uint64_t ann_stash_bytes;                ///< ANN rows kept for replaced vectors
+  uint64_t memory_limit_bytes;             ///< Runtime memory limit (0 = none)
+  int memory_limited;                      ///< Non-zero when growing writes are refused at the memory limit
+  NvecdMemoryHealth_C memory_health;       ///< memory_health
+  uint64_t process_rss_bytes;              ///< Resident set size of the server process
+  int has_process_rss_bytes;               ///< 0 when the process figures could not be read
+  char* process_rss_human;                 ///< process_rss_bytes as text
+  uint64_t process_rss_peak_bytes;         ///< Peak resident set size
+  int has_process_rss_peak_bytes;          ///< 0 when the process figures could not be read
+  char* process_rss_peak_human;            ///< process_rss_peak_bytes as text
+  uint64_t total_system_memory_bytes;      ///< Physical memory of the host or cgroup
+  int has_total_system_memory_bytes;       ///< 0 when the system figures could not be read
+  char* total_system_memory_human;         ///< total_system_memory_bytes as text
+  uint64_t available_system_memory_bytes;  ///< Physical memory available
+  int has_available_system_memory_bytes;   ///< 0 when the system figures could not be read
+  char* available_system_memory_human;     ///< available_system_memory_bytes as text
+  double system_memory_usage_ratio;        ///< 1 - available / total, four decimals
+  int has_system_memory_usage_ratio;       ///< 0 when the system figures could not be read
+  uint64_t decay_runs;                     ///< Decays applied with events.decay_factor below 1
+  double decay_last_duration_ms;           ///< Time the newest decay held the co-occurrence index
+  uint64_t decay_last_timestamp;           ///< Unix time of the newest decay (0 = none)
+  uint64_t cooccurrence_pairs;             ///< Stored directed co-occurrence edges
+  uint64_t cooccurrence_sweep_passes;      ///< Full passes the background sweep completed
+  uint64_t cooccurrence_sweep_removed;     ///< Directed edges the background sweep removed
+  uint64_t contexts_evicted;               ///< Contexts evicted by events.max_contexts
+  uint64_t context_states_evicted;         ///< Item states dropped by events.context_buffer_size
+  uint64_t snapshot_last_size_bytes;       ///< Size of the newest successful snapshot
+  uint64_t snapshot_last_duration_ms;      ///< Time the newest successful snapshot took
+  NvecdReplicationRole_C role;             ///< role
+  char* replication_history_id;            ///< History ID, "" without persistent replication state
+  uint64_t wal_sequence;                   ///< Last sequence written to the WAL
+  uint64_t wal_durable_sequence;           ///< Last WAL sequence known to be on disk
+  char* replication_source;                ///< host:port of the primary, "" when none
+  char* replication_link_state;            ///< Link to the primary, e.g. streaming or refused:<code>
+  uint64_t replication_applied_sequence;   ///< Last primary sequence this replica applied
+  uint64_t replication_lag_records;        ///< Records this replica is behind the primary
+  uint64_t replication_lag_ms;             ///< Time since this replica was last caught up
+  uint64_t replication_replicas;           ///< Replicas connected to this primary
+  int replication_config_mismatch;         ///< Non-zero when a peer reports a different events configuration
+  uint64_t replication_records_skipped;    ///< Replicated records skipped as startup replay skips them
+  uint64_t replication_full_syncs;         ///< Full syncs loaded or served since start
+  /// Replication-listener connections refused at accept because its 16 connection slots were taken
+  uint64_t replication_connections_refused_limit;
+  /// Replication-listener connections refused at accept because network.allow_cidrs does not admit the address
+  uint64_t replication_connections_refused_acl;
+  uint64_t replication_handshakes_refused;  ///< Handshakes the replication listener answered with a refuse frame
+  NvecdHandoverState_C replication_handover_state;  ///< replication_handover_state
+  char* replication_last_handover_result;           ///< Outcome of the last handover, "" until one ran
 } NvecdServerInfo_C;
 
 /**
@@ -229,12 +310,12 @@ typedef struct NvecdServerInfo_C {
 typedef struct NvecdDumpStatus_C {
   size_t struct_size;       ///< Size of this struct as the library built it
   NvecdDumpState_C status;  ///< status
-  char* filepath;           ///< filepath, NULL when idle
+  char* filepath;           ///< filepath, NULL when the state does not report it
   uint64_t pid;             ///< pid (in_progress)
   uint64_t start_time;      ///< start_time
   uint64_t end_time;        ///< end_time (completed, failed)
   uint64_t file_size;       ///< file_size (completed)
-  char* error;              ///< error (failed), else NULL
+  char* error;              ///< error (failed), NULL when the state does not report it
 } NvecdDumpStatus_C;
 
 /**
@@ -469,7 +550,11 @@ NVECDCLIENT_API int nvecdclient_top(NvecdClient_C* client, uint32_t top_k, const
 
 NVECDCLIENT_API int nvecdclient_auth(NvecdClient_C* client, const char* password);
 
-/// @param info Output; free with nvecdclient_free_server_info()
+/**
+ * @brief INFO; -1 with NVECDCLIENT_ERR_PROTOCOL_ERROR when a value does not read as its member's type
+ *
+ * @param info Output; free with nvecdclient_free_server_info()
+ */
 NVECDCLIENT_API int nvecdclient_info(NvecdClient_C* client, NvecdServerInfo_C** info);
 
 /// CONFIG SHOW as the raw reply body; free @p config_str with nvecdclient_free_string().

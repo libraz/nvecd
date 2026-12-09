@@ -10,6 +10,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "client/failure.h"
@@ -83,6 +85,81 @@ bool ParseInto(std::string_view text, T& out) {
     out = *value;
   }
   return value.has_value();
+}
+
+/// A word of a closed set and the enumerator it reads as.
+template <typename Enum>
+struct WordValue {
+  std::string_view word;
+  Enum value;
+};
+
+template <typename Enum, size_t N>
+bool ParseWord(std::string_view text, const WordValue<Enum> (&words)[N], Enum& out) {  // NOLINT(*-avoid-c-arrays)
+  for (const auto& entry : words) {
+    if (entry.word == text) {
+      out = entry.value;
+      return true;
+    }
+  }
+  return false;
+}
+
+// NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+constexpr WordValue<DumpState> kDumpStates[] = {
+    {"idle", DumpState::kIdle},
+    {"in_progress", DumpState::kInProgress},
+    {"completed", DumpState::kCompleted},
+    {"failed", DumpState::kFailed},
+};
+constexpr WordValue<ReplicationRole> kReplicationRoles[] = {
+    {"primary", ReplicationRole::kPrimary},
+    {"replica", ReplicationRole::kReplica},
+};
+constexpr WordValue<HandoverState> kHandoverStates[] = {
+    {"none", HandoverState::kNone},
+    {"in-progress", HandoverState::kInProgress},
+    {"unresolved", HandoverState::kUnresolved},
+};
+constexpr WordValue<MemoryHealth> kMemoryHealths[] = {
+    {"HEALTHY", MemoryHealth::kHealthy},
+    {"WARNING", MemoryHealth::kWarning},
+    {"CRITICAL", MemoryHealth::kCritical},
+    {"UNKNOWN", MemoryHealth::kUnknown},
+};
+// NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+
+// One INFO value into a ServerInfo member; false when the text does not read as the member's type.
+bool ReadInfoValue(std::string_view text, uint64_t& out) {
+  return ParseInto(text, out);
+}
+bool ReadInfoValue(std::string_view text, double& out) {
+  return ParseInto(text, out);
+}
+bool ReadInfoValue(std::string_view text, bool& out) {
+  return ParseFlag(text, out);
+}
+bool ReadInfoValue(std::string_view text, std::string& out) {
+  out = std::string(text);
+  return true;
+}
+bool ReadInfoValue(std::string_view text, ReplicationRole& out) {
+  return ParseWord(text, kReplicationRoles, out);
+}
+bool ReadInfoValue(std::string_view text, HandoverState& out) {
+  return ParseWord(text, kHandoverStates, out);
+}
+bool ReadInfoValue(std::string_view text, MemoryHealth& out) {
+  return ParseWord(text, kMemoryHealths, out);
+}
+template <typename T>
+bool ReadInfoValue(std::string_view text, std::optional<T>& out) {
+  T value{};
+  if (!ReadInfoValue(text, value)) {
+    return false;
+  }
+  out = std::move(value);
+  return true;
 }
 
 /// Read one "# EXPLAIN" row: "<id> <component>=<value> ... [seeds=<id>|...]".
@@ -242,33 +319,22 @@ utils::Expected<std::vector<ContextState>, Error> ParseContextStates(std::string
   return states;
 }
 
-ServerInfo ParseServerInfo(std::string_view response) {
+utils::Expected<ServerInfo, Error> ParseServerInfo(std::string_view response) {
   ServerInfo info;
-  std::string_view line;
-  size_t next = 0;
-  for (size_t start = 0; transport::ReadResponseLine(response, start, line, next); start = next) {
-    if (line.empty() || line[0] == '#') {
-      continue;
-    }
-    std::string_view key;
-    std::string_view value;
-    if (!SplitFieldLine(line, key, value)) {
-      continue;
-    }
+  const bool parsed = ForEachReplyField(response, utils::kReplyInfo, [&](std::string_view key, std::string_view value) {
     // ReadResponseLine drops one CR; a doubled one is trimmed here with the padding.
     while (!value.empty() && (value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) {
       value.remove_suffix(1);
     }
-    if (key == "version") {
-      info.version = std::string(value);
-      continue;
-    }
-    for (const auto& field : kServerInfoCounters) {
+    for (const auto& field : kServerInfoFields) {
       if (field.key == key) {
-        info.*field.member = transport::ParseNumber<uint64_t>(value).value_or(0);
-        break;
+        return std::visit([&](auto member) { return ReadInfoValue(value, info.*member); }, field.member);
       }
     }
+    return true;
+  });
+  if (!parsed) {
+    return ProtocolError("Unexpected INFO response format");
   }
   return info;
 }
@@ -280,18 +346,7 @@ utils::Expected<DumpStatus, Error> ParseDumpStatus(std::string_view response) {
       ForEachReplyField(response, utils::kReplyDumpStatus, [&](std::string_view key, std::string_view value) {
         if (key == "status") {
           has_status = true;
-          if (value == "idle") {
-            status.status = DumpState::kIdle;
-          } else if (value == "in_progress") {
-            status.status = DumpState::kInProgress;
-          } else if (value == "completed") {
-            status.status = DumpState::kCompleted;
-          } else if (value == "failed") {
-            status.status = DumpState::kFailed;
-          } else {
-            return false;
-          }
-          return true;
+          return ParseWord(value, kDumpStates, status.status);
         }
         if (key == "filepath") {
           status.filepath = std::string(value);

@@ -201,14 +201,16 @@ char* strdup_safe(const std::string& str) {
   return result;
 }
 
-// NULL for an empty string; false only when an allocation failed.
-bool strdup_or_null(const std::string& str, char** out) {
-  *out = nullptr;
-  if (str.empty()) {
-    return true;
-  }
-  *out = strdup_safe(str);
+// A present text, empty included, is copied; false only when the allocation failed.
+bool copy_text(const std::string& src, char** out) {
+  *out = strdup_safe(src);
   return *out != nullptr;
+}
+
+// NULL when the key was missing; false only when the allocation failed.
+bool copy_optional_text(const std::optional<std::string>& src, char** out) {
+  *out = nullptr;
+  return !src || copy_text(*src, out);
 }
 
 int copy_string_result(NvecdClient_C* client, const std::string& value, char** out) {
@@ -645,7 +647,7 @@ int build_dump_status(NvecdClient_C* client, const DumpStatus& src, NvecdDumpSta
   c_status->start_time = src.start_time;
   c_status->end_time = src.end_time;
   c_status->file_size = src.file_size;
-  if (!strdup_or_null(src.filepath, &c_status->filepath) || !strdup_or_null(src.error, &c_status->error)) {
+  if (!copy_optional_text(src.filepath, &c_status->filepath) || !copy_optional_text(src.error, &c_status->error)) {
     free_dump_status(c_status);
     return fail_allocation(client);
   }
@@ -659,7 +661,58 @@ void free_server_info(NvecdServerInfo_C* info) {
     return;
   }
   free(info->version);
+  free(info->used_memory_human);
+  free(info->process_rss_human);
+  free(info->process_rss_peak_human);
+  free(info->total_system_memory_human);
+  free(info->available_system_memory_human);
+  free(info->replication_history_id);
+  free(info->replication_source);
+  free(info->replication_link_state);
+  free(info->replication_last_handover_result);
   free(info);
+}
+
+NvecdReplicationRole_C to_c_replication_role(ReplicationRole role) {
+  switch (role) {
+    case ReplicationRole::kPrimary:
+      return NVECDCLIENT_ROLE_PRIMARY;
+    case ReplicationRole::kReplica:
+      return NVECDCLIENT_ROLE_REPLICA;
+  }
+  return NVECDCLIENT_ROLE_PRIMARY;
+}
+
+NvecdHandoverState_C to_c_handover_state(HandoverState state) {
+  switch (state) {
+    case HandoverState::kNone:
+      return NVECDCLIENT_HANDOVER_NONE;
+    case HandoverState::kInProgress:
+      return NVECDCLIENT_HANDOVER_IN_PROGRESS;
+    case HandoverState::kUnresolved:
+      return NVECDCLIENT_HANDOVER_UNRESOLVED;
+  }
+  return NVECDCLIENT_HANDOVER_NONE;
+}
+
+NvecdMemoryHealth_C to_c_memory_health(MemoryHealth health) {
+  switch (health) {
+    case MemoryHealth::kHealthy:
+      return NVECDCLIENT_MEMORY_HEALTHY;
+    case MemoryHealth::kWarning:
+      return NVECDCLIENT_MEMORY_WARNING;
+    case MemoryHealth::kCritical:
+      return NVECDCLIENT_MEMORY_CRITICAL;
+    case MemoryHealth::kUnknown:
+      return NVECDCLIENT_MEMORY_UNKNOWN;
+  }
+  return NVECDCLIENT_MEMORY_UNKNOWN;
+}
+
+template <typename T>
+void copy_optional_number(const std::optional<T>& src, T* value, int* has) {
+  *value = src.value_or(T{});
+  *has = src.has_value() ? 1 : 0;
 }
 
 int build_server_info(NvecdClient_C* client, const ServerInfo& src, NvecdServerInfo_C** out) {
@@ -667,8 +720,15 @@ int build_server_info(NvecdClient_C* client, const ServerInfo& src, NvecdServerI
   if (c_info == nullptr) {
     return fail_allocation(client);
   }
-  c_info->version = strdup_safe(src.version);
-  if (c_info->version == nullptr) {
+  if (!copy_text(src.version, &c_info->version) || !copy_text(src.used_memory_human, &c_info->used_memory_human) ||
+      !copy_text(src.replication_history_id, &c_info->replication_history_id) ||
+      !copy_text(src.replication_source, &c_info->replication_source) ||
+      !copy_text(src.replication_link_state, &c_info->replication_link_state) ||
+      !copy_text(src.replication_last_handover_result, &c_info->replication_last_handover_result) ||
+      !copy_optional_text(src.process_rss_human, &c_info->process_rss_human) ||
+      !copy_optional_text(src.process_rss_peak_human, &c_info->process_rss_peak_human) ||
+      !copy_optional_text(src.total_system_memory_human, &c_info->total_system_memory_human) ||
+      !copy_optional_text(src.available_system_memory_human, &c_info->available_system_memory_human)) {
     free_server_info(c_info);
     return fail_allocation(client);
   }
@@ -696,6 +756,49 @@ int build_server_info(NvecdClient_C* client, const ServerInfo& src, NvecdServerI
   c_info->vecset_commands = src.vecset_commands;
   c_info->wal_replay_records_skipped = src.wal_replay_records_skipped;
   c_info->dimension = src.dimension;
+  c_info->used_memory_bytes = src.used_memory_bytes;
+  c_info->vector_matrix_bytes = src.vector_matrix_bytes;
+  c_info->events_bytes = src.events_bytes;
+  c_info->vectors_bytes = src.vectors_bytes;
+  c_info->cooccurrence_bytes = src.cooccurrence_bytes;
+  c_info->ann_index_bytes = src.ann_index_bytes;
+  c_info->ann_stash_bytes = src.ann_stash_bytes;
+  c_info->memory_limit_bytes = src.memory_limit_bytes;
+  c_info->decay_runs = src.decay_runs;
+  c_info->decay_last_duration_ms = src.decay_last_duration_ms;
+  c_info->decay_last_timestamp = src.decay_last_timestamp;
+  c_info->cooccurrence_pairs = src.cooccurrence_pairs;
+  c_info->cooccurrence_sweep_passes = src.cooccurrence_sweep_passes;
+  c_info->cooccurrence_sweep_removed = src.cooccurrence_sweep_removed;
+  c_info->contexts_evicted = src.contexts_evicted;
+  c_info->context_states_evicted = src.context_states_evicted;
+  c_info->snapshot_last_size_bytes = src.snapshot_last_size_bytes;
+  c_info->snapshot_last_duration_ms = src.snapshot_last_duration_ms;
+  c_info->wal_sequence = src.wal_sequence;
+  c_info->wal_durable_sequence = src.wal_durable_sequence;
+  c_info->replication_applied_sequence = src.replication_applied_sequence;
+  c_info->replication_lag_records = src.replication_lag_records;
+  c_info->replication_lag_ms = src.replication_lag_ms;
+  c_info->replication_replicas = src.replication_replicas;
+  c_info->replication_records_skipped = src.replication_records_skipped;
+  c_info->replication_full_syncs = src.replication_full_syncs;
+  c_info->replication_connections_refused_limit = src.replication_connections_refused_limit;
+  c_info->replication_connections_refused_acl = src.replication_connections_refused_acl;
+  c_info->replication_handshakes_refused = src.replication_handshakes_refused;
+  c_info->memory_limited = src.memory_limited ? 1 : 0;
+  c_info->memory_health = to_c_memory_health(src.memory_health);
+  copy_optional_number(src.process_rss_bytes, &c_info->process_rss_bytes, &c_info->has_process_rss_bytes);
+  copy_optional_number(src.process_rss_peak_bytes, &c_info->process_rss_peak_bytes,
+                       &c_info->has_process_rss_peak_bytes);
+  copy_optional_number(src.total_system_memory_bytes, &c_info->total_system_memory_bytes,
+                       &c_info->has_total_system_memory_bytes);
+  copy_optional_number(src.available_system_memory_bytes, &c_info->available_system_memory_bytes,
+                       &c_info->has_available_system_memory_bytes);
+  copy_optional_number(src.system_memory_usage_ratio, &c_info->system_memory_usage_ratio,
+                       &c_info->has_system_memory_usage_ratio);
+  c_info->role = to_c_replication_role(src.role);
+  c_info->replication_config_mismatch = src.replication_config_mismatch ? 1 : 0;
+  c_info->replication_handover_state = to_c_handover_state(src.replication_handover_state);
   *out = c_info;
   record_ok(client);
   return 0;

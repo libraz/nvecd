@@ -214,12 +214,33 @@ enum class DumpState : std::uint8_t {
 /// Reply to DUMP STATUS; members are the reply's keys, unset when the state does not report them.
 struct DumpStatus {
   DumpState status = DumpState::kIdle;  ///< status
-  std::string filepath;                 ///< filepath
+  std::optional<std::string> filepath;  ///< filepath
   uint64_t pid = 0;                     ///< pid (in_progress)
   uint64_t start_time = 0;              ///< start_time
   uint64_t end_time = 0;                ///< end_time (completed, failed)
   uint64_t file_size = 0;               ///< file_size (completed)
-  std::string error;                    ///< error (failed)
+  std::optional<std::string> error;     ///< error (failed)
+};
+
+/// Replication role (INFO role:).
+enum class ReplicationRole : std::uint8_t {
+  kPrimary,  ///< primary
+  kReplica,  ///< replica
+};
+
+/// Handover state (INFO replication_handover_state:).
+enum class HandoverState : std::uint8_t {
+  kNone,        ///< none
+  kInProgress,  ///< in-progress
+  kUnresolved,  ///< unresolved
+};
+
+/// Memory health (INFO memory_health:).
+enum class MemoryHealth : std::uint8_t {
+  kHealthy,   ///< HEALTHY
+  kWarning,   ///< WARNING
+  kCritical,  ///< CRITICAL
+  kUnknown,   ///< UNKNOWN: the system memory could not be read
 };
 
 /// Reply to CACHE STATS; members are the reply's keys.
@@ -249,7 +270,9 @@ struct CacheStatistics {
 /**
  * @brief Server information
  *
- * Members are the INFO keys they hold.
+ * Members are the INFO keys they hold, one for every INFO row outside the
+ * Cache section (GetCacheStatistics() reads those). A key the reply does not
+ * carry keeps its default.
  */
 struct ServerInfo {
   std::string version;                      ///< Server version
@@ -281,6 +304,64 @@ struct ServerInfo {
   uint64_t vecset_commands = 0;             ///< VECSET commands since start
   uint64_t wal_replay_records_skipped = 0;  ///< WAL records startup replay skipped as an intended gap
   uint64_t dimension = 0;                   ///< Dimension of the stored vectors
+
+  // # Memory. The process_* rows are missing when the process figures cannot be read, and the
+  // *system_memory* rows when the system figures cannot be read (system_memory_usage_ratio also when
+  // the total reads as 0); such a member is std::nullopt.
+  uint64_t used_memory_bytes = 0;                         ///< Memory held by the event, vector and co-occurrence stores
+  std::string used_memory_human;                          ///< used_memory_bytes as text, e.g. 1.63KB
+  uint64_t vector_matrix_bytes = 0;                       ///< Vector matrix only: vectors x dimension x 4 bytes
+  uint64_t events_bytes = 0;                              ///< Event store
+  uint64_t vectors_bytes = 0;                             ///< Vector store
+  uint64_t cooccurrence_bytes = 0;                        ///< Co-occurrence index
+  uint64_t ann_index_bytes = 0;                           ///< ANN index structure
+  uint64_t ann_stash_bytes = 0;                           ///< ANN rows kept for replaced vectors
+  uint64_t memory_limit_bytes = 0;                        ///< Runtime memory limit (0 = none)
+  bool memory_limited = false;                            ///< Growing writes are refused at the memory limit
+  MemoryHealth memory_health = MemoryHealth::kUnknown;    ///< memory_health
+  std::optional<uint64_t> process_rss_bytes;              ///< Resident set size of the server process
+  std::optional<std::string> process_rss_human;           ///< process_rss_bytes as text
+  std::optional<uint64_t> process_rss_peak_bytes;         ///< Peak resident set size
+  std::optional<std::string> process_rss_peak_human;      ///< process_rss_peak_bytes as text
+  std::optional<uint64_t> total_system_memory_bytes;      ///< Physical memory of the host or cgroup
+  std::optional<std::string> total_system_memory_human;   ///< total_system_memory_bytes as text
+  std::optional<uint64_t> available_system_memory_bytes;  ///< Physical memory available
+  std::optional<std::string> available_system_memory_human;  ///< available_system_memory_bytes as text
+  std::optional<double> system_memory_usage_ratio;           ///< 1 - available / total, four decimals
+
+  // # Maintenance
+  uint64_t decay_runs = 0;                  ///< Decays applied with events.decay_factor below 1
+  double decay_last_duration_ms = 0.0;      ///< Time the newest decay held the co-occurrence index
+  uint64_t decay_last_timestamp = 0;        ///< Unix time of the newest decay (0 = none)
+  uint64_t cooccurrence_pairs = 0;          ///< Stored directed co-occurrence edges
+  uint64_t cooccurrence_sweep_passes = 0;   ///< Full passes the background sweep completed
+  uint64_t cooccurrence_sweep_removed = 0;  ///< Directed edges the background sweep removed
+  uint64_t contexts_evicted = 0;            ///< Contexts evicted by events.max_contexts
+  uint64_t context_states_evicted = 0;      ///< Item states dropped by events.context_buffer_size
+  uint64_t snapshot_last_size_bytes = 0;    ///< Size of the newest successful snapshot
+  uint64_t snapshot_last_duration_ms = 0;   ///< Time the newest successful snapshot took
+
+  // # Replication. Text rows are never missing; an empty one is not set on this node.
+  ReplicationRole role = ReplicationRole::kPrimary;  ///< role
+  std::string replication_history_id;                ///< History ID, empty without persistent replication state
+  uint64_t wal_sequence = 0;                         ///< Last sequence written to the WAL
+  uint64_t wal_durable_sequence = 0;                 ///< Last WAL sequence known to be on disk
+  std::string replication_source;                    ///< host:port of the primary, empty when none
+  std::string replication_link_state;                ///< Link to the primary, e.g. streaming or refused:<code>
+  uint64_t replication_applied_sequence = 0;         ///< Last primary sequence this replica applied
+  uint64_t replication_lag_records = 0;              ///< Records this replica is behind the primary
+  uint64_t replication_lag_ms = 0;                   ///< Time since this replica was last caught up
+  uint64_t replication_replicas = 0;                 ///< Replicas connected to this primary
+  bool replication_config_mismatch = false;          ///< A peer reports a different events configuration
+  uint64_t replication_records_skipped = 0;          ///< Replicated records skipped as startup replay skips them
+  uint64_t replication_full_syncs = 0;               ///< Full syncs loaded or served since start
+  /// Replication-listener connections refused at accept because its 16 connection slots were taken
+  uint64_t replication_connections_refused_limit = 0;
+  /// Replication-listener connections refused at accept because network.allow_cidrs does not admit the address
+  uint64_t replication_connections_refused_acl = 0;
+  uint64_t replication_handshakes_refused = 0;  ///< Handshakes the replication listener answered with a refuse frame
+  HandoverState replication_handover_state = HandoverState::kNone;  ///< replication_handover_state
+  std::string replication_last_handover_result;  ///< Outcome of the last handover, empty until one ran
 };
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers) - Default nvecd client
@@ -538,6 +619,8 @@ class NVECDCLIENT_API NvecdClient {
 
   /**
    * @brief Get server information (INFO command)
+   *
+   * A value that does not read as its member's type fails the call with ErrorCode::kProtocolError.
    */
   [[nodiscard]] Expected<ServerInfo> Info() const;
 

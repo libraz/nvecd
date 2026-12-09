@@ -18,11 +18,15 @@
 #include <filesystem>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
 #include <vector>
 
 #include "canned_response_server.h"
@@ -33,6 +37,8 @@
 #include "server/command_parser.h"
 #include "server/handlers/debug_handler.h"
 #include "server/nvecd_server.h"
+#include "server/replication/control.h"
+#include "utils/memory_utils.h"
 
 using namespace nvecd;
 
@@ -717,104 +723,299 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   nvecdclient_free_server_info(info);
 }
 
-TEST(NvecdClientCShapeTest, ServerInfoMembersMatchTheCppClient) {
-  struct CMember {
-    std::string_view key;
-    size_t offset;
-  };
-  const std::vector<CMember> c_members = {
-      {"uptime_seconds", offsetof(NvecdServerInfo_C, uptime_seconds)},
-      {"total_commands_processed", offsetof(NvecdServerInfo_C, total_commands_processed)},
-      {"failed_commands", offsetof(NvecdServerInfo_C, failed_commands)},
-      {"total_connections_received", offsetof(NvecdServerInfo_C, total_connections_received)},
-      {"active_connections", offsetof(NvecdServerInfo_C, active_connections)},
-      {"total_events", offsetof(NvecdServerInfo_C, total_events)},
-      {"vectors", offsetof(NvecdServerInfo_C, vectors)},
-      {"tracked_ids", offsetof(NvecdServerInfo_C, tracked_ids)},
-      {"contexts", offsetof(NvecdServerInfo_C, contexts)},
-      {"deleted_items", offsetof(NvecdServerInfo_C, deleted_items)},
-      {"deleted_item_events_dropped", offsetof(NvecdServerInfo_C, deleted_item_events_dropped)},
-      {"http_connections_received", offsetof(NvecdServerInfo_C, http_connections_received)},
-      {"http_active_connections", offsetof(NvecdServerInfo_C, http_active_connections)},
-      {"connections_refused_limit", offsetof(NvecdServerInfo_C, connections_refused_limit)},
-      {"connections_refused_acl", offsetof(NvecdServerInfo_C, connections_refused_acl)},
-      {"connections_refused_per_ip", offsetof(NvecdServerInfo_C, connections_refused_per_ip)},
-      {"busy_workers", offsetof(NvecdServerInfo_C, busy_workers)},
-      {"queued_connections", offsetof(NvecdServerInfo_C, queued_connections)},
-      {"http_busy_workers", offsetof(NvecdServerInfo_C, http_busy_workers)},
-      {"event_commands", offsetof(NvecdServerInfo_C, event_commands)},
-      {"sim_commands", offsetof(NvecdServerInfo_C, sim_commands)},
-      {"vecset_commands", offsetof(NvecdServerInfo_C, vecset_commands)},
-      {"wal_replay_records_skipped", offsetof(NvecdServerInfo_C, wal_replay_records_skipped)},
-      {"dimension", offsetof(NvecdServerInfo_C, dimension)},
-  };
+namespace {
 
-  // The C++ table is pinned to the server's INFO rows by NvecdClientShapeTest.ServerInfoMembersMatchInfoKeys.
-  std::set<std::string_view> cpp_keys;
-  for (const auto& counter : client::detail::kServerInfoCounters) {
-    cpp_keys.insert(counter.key);
+/// One NvecdServerInfo_C member, written by hand: the only proof of the key-to-member binding
+/// that does not read client::detail::kServerInfoFields on both sides.
+struct CInfoMember {
+  std::string_view key;
+  size_t offset;
+  std::optional<size_t> has_offset;  ///< has_<name>, for a number that can be missing
+};
+
+const std::vector<CInfoMember>& CInfoMembers() {
+  static const std::vector<CInfoMember> members = {
+      {"version", offsetof(NvecdServerInfo_C, version), std::nullopt},
+      {"uptime_seconds", offsetof(NvecdServerInfo_C, uptime_seconds), std::nullopt},
+      {"total_commands_processed", offsetof(NvecdServerInfo_C, total_commands_processed), std::nullopt},
+      {"failed_commands", offsetof(NvecdServerInfo_C, failed_commands), std::nullopt},
+      {"total_connections_received", offsetof(NvecdServerInfo_C, total_connections_received), std::nullopt},
+      {"active_connections", offsetof(NvecdServerInfo_C, active_connections), std::nullopt},
+      {"total_events", offsetof(NvecdServerInfo_C, total_events), std::nullopt},
+      {"vectors", offsetof(NvecdServerInfo_C, vectors), std::nullopt},
+      {"tracked_ids", offsetof(NvecdServerInfo_C, tracked_ids), std::nullopt},
+      {"contexts", offsetof(NvecdServerInfo_C, contexts), std::nullopt},
+      {"deleted_items", offsetof(NvecdServerInfo_C, deleted_items), std::nullopt},
+      {"deleted_item_events_dropped", offsetof(NvecdServerInfo_C, deleted_item_events_dropped), std::nullopt},
+      {"http_connections_received", offsetof(NvecdServerInfo_C, http_connections_received), std::nullopt},
+      {"http_active_connections", offsetof(NvecdServerInfo_C, http_active_connections), std::nullopt},
+      {"connections_refused_limit", offsetof(NvecdServerInfo_C, connections_refused_limit), std::nullopt},
+      {"connections_refused_acl", offsetof(NvecdServerInfo_C, connections_refused_acl), std::nullopt},
+      {"connections_refused_per_ip", offsetof(NvecdServerInfo_C, connections_refused_per_ip), std::nullopt},
+      {"busy_workers", offsetof(NvecdServerInfo_C, busy_workers), std::nullopt},
+      {"queued_connections", offsetof(NvecdServerInfo_C, queued_connections), std::nullopt},
+      {"http_busy_workers", offsetof(NvecdServerInfo_C, http_busy_workers), std::nullopt},
+      {"event_commands", offsetof(NvecdServerInfo_C, event_commands), std::nullopt},
+      {"sim_commands", offsetof(NvecdServerInfo_C, sim_commands), std::nullopt},
+      {"vecset_commands", offsetof(NvecdServerInfo_C, vecset_commands), std::nullopt},
+      {"wal_replay_records_skipped", offsetof(NvecdServerInfo_C, wal_replay_records_skipped), std::nullopt},
+      {"dimension", offsetof(NvecdServerInfo_C, dimension), std::nullopt},
+      {"used_memory_bytes", offsetof(NvecdServerInfo_C, used_memory_bytes), std::nullopt},
+      {"used_memory_human", offsetof(NvecdServerInfo_C, used_memory_human), std::nullopt},
+      {"vector_matrix_bytes", offsetof(NvecdServerInfo_C, vector_matrix_bytes), std::nullopt},
+      {"events_bytes", offsetof(NvecdServerInfo_C, events_bytes), std::nullopt},
+      {"vectors_bytes", offsetof(NvecdServerInfo_C, vectors_bytes), std::nullopt},
+      {"cooccurrence_bytes", offsetof(NvecdServerInfo_C, cooccurrence_bytes), std::nullopt},
+      {"ann_index_bytes", offsetof(NvecdServerInfo_C, ann_index_bytes), std::nullopt},
+      {"ann_stash_bytes", offsetof(NvecdServerInfo_C, ann_stash_bytes), std::nullopt},
+      {"memory_limit_bytes", offsetof(NvecdServerInfo_C, memory_limit_bytes), std::nullopt},
+      {"memory_limited", offsetof(NvecdServerInfo_C, memory_limited), std::nullopt},
+      {"memory_health", offsetof(NvecdServerInfo_C, memory_health), std::nullopt},
+      {"process_rss_bytes", offsetof(NvecdServerInfo_C, process_rss_bytes),
+       offsetof(NvecdServerInfo_C, has_process_rss_bytes)},
+      {"process_rss_human", offsetof(NvecdServerInfo_C, process_rss_human), std::nullopt},
+      {"process_rss_peak_bytes", offsetof(NvecdServerInfo_C, process_rss_peak_bytes),
+       offsetof(NvecdServerInfo_C, has_process_rss_peak_bytes)},
+      {"process_rss_peak_human", offsetof(NvecdServerInfo_C, process_rss_peak_human), std::nullopt},
+      {"total_system_memory_bytes", offsetof(NvecdServerInfo_C, total_system_memory_bytes),
+       offsetof(NvecdServerInfo_C, has_total_system_memory_bytes)},
+      {"total_system_memory_human", offsetof(NvecdServerInfo_C, total_system_memory_human), std::nullopt},
+      {"available_system_memory_bytes", offsetof(NvecdServerInfo_C, available_system_memory_bytes),
+       offsetof(NvecdServerInfo_C, has_available_system_memory_bytes)},
+      {"available_system_memory_human", offsetof(NvecdServerInfo_C, available_system_memory_human), std::nullopt},
+      {"system_memory_usage_ratio", offsetof(NvecdServerInfo_C, system_memory_usage_ratio),
+       offsetof(NvecdServerInfo_C, has_system_memory_usage_ratio)},
+      {"decay_runs", offsetof(NvecdServerInfo_C, decay_runs), std::nullopt},
+      {"decay_last_duration_ms", offsetof(NvecdServerInfo_C, decay_last_duration_ms), std::nullopt},
+      {"decay_last_timestamp", offsetof(NvecdServerInfo_C, decay_last_timestamp), std::nullopt},
+      {"cooccurrence_pairs", offsetof(NvecdServerInfo_C, cooccurrence_pairs), std::nullopt},
+      {"cooccurrence_sweep_passes", offsetof(NvecdServerInfo_C, cooccurrence_sweep_passes), std::nullopt},
+      {"cooccurrence_sweep_removed", offsetof(NvecdServerInfo_C, cooccurrence_sweep_removed), std::nullopt},
+      {"contexts_evicted", offsetof(NvecdServerInfo_C, contexts_evicted), std::nullopt},
+      {"context_states_evicted", offsetof(NvecdServerInfo_C, context_states_evicted), std::nullopt},
+      {"snapshot_last_size_bytes", offsetof(NvecdServerInfo_C, snapshot_last_size_bytes), std::nullopt},
+      {"snapshot_last_duration_ms", offsetof(NvecdServerInfo_C, snapshot_last_duration_ms), std::nullopt},
+      {"role", offsetof(NvecdServerInfo_C, role), std::nullopt},
+      {"replication_history_id", offsetof(NvecdServerInfo_C, replication_history_id), std::nullopt},
+      {"wal_sequence", offsetof(NvecdServerInfo_C, wal_sequence), std::nullopt},
+      {"wal_durable_sequence", offsetof(NvecdServerInfo_C, wal_durable_sequence), std::nullopt},
+      {"replication_source", offsetof(NvecdServerInfo_C, replication_source), std::nullopt},
+      {"replication_link_state", offsetof(NvecdServerInfo_C, replication_link_state), std::nullopt},
+      {"replication_applied_sequence", offsetof(NvecdServerInfo_C, replication_applied_sequence), std::nullopt},
+      {"replication_lag_records", offsetof(NvecdServerInfo_C, replication_lag_records), std::nullopt},
+      {"replication_lag_ms", offsetof(NvecdServerInfo_C, replication_lag_ms), std::nullopt},
+      {"replication_replicas", offsetof(NvecdServerInfo_C, replication_replicas), std::nullopt},
+      {"replication_config_mismatch", offsetof(NvecdServerInfo_C, replication_config_mismatch), std::nullopt},
+      {"replication_records_skipped", offsetof(NvecdServerInfo_C, replication_records_skipped), std::nullopt},
+      {"replication_full_syncs", offsetof(NvecdServerInfo_C, replication_full_syncs), std::nullopt},
+      {"replication_connections_refused_limit", offsetof(NvecdServerInfo_C, replication_connections_refused_limit),
+       std::nullopt},
+      {"replication_connections_refused_acl", offsetof(NvecdServerInfo_C, replication_connections_refused_acl),
+       std::nullopt},
+      {"replication_handshakes_refused", offsetof(NvecdServerInfo_C, replication_handshakes_refused), std::nullopt},
+      {"replication_handover_state", offsetof(NvecdServerInfo_C, replication_handover_state), std::nullopt},
+      {"replication_last_handover_result", offsetof(NvecdServerInfo_C, replication_last_handover_result), std::nullopt},
+  };
+  return members;
+}
+
+template <typename T>
+T ReadCMember(const NvecdServerInfo_C* info, size_t offset) {
+  T value{};
+  std::memcpy(&value, reinterpret_cast<const char*>(info) + offset, sizeof(value));  // NOLINT
+  return value;
+}
+
+NvecdReplicationRole_C ToC(client::ReplicationRole role) {
+  switch (role) {
+    case client::ReplicationRole::kPrimary:
+      return NVECDCLIENT_ROLE_PRIMARY;
+    case client::ReplicationRole::kReplica:
+      return NVECDCLIENT_ROLE_REPLICA;
   }
+  return NVECDCLIENT_ROLE_PRIMARY;
+}
+NvecdHandoverState_C ToC(client::HandoverState state) {
+  switch (state) {
+    case client::HandoverState::kNone:
+      return NVECDCLIENT_HANDOVER_NONE;
+    case client::HandoverState::kInProgress:
+      return NVECDCLIENT_HANDOVER_IN_PROGRESS;
+    case client::HandoverState::kUnresolved:
+      return NVECDCLIENT_HANDOVER_UNRESOLVED;
+  }
+  return NVECDCLIENT_HANDOVER_NONE;
+}
+NvecdMemoryHealth_C ToC(client::MemoryHealth health) {
+  switch (health) {
+    case client::MemoryHealth::kHealthy:
+      return NVECDCLIENT_MEMORY_HEALTHY;
+    case client::MemoryHealth::kWarning:
+      return NVECDCLIENT_MEMORY_WARNING;
+    case client::MemoryHealth::kCritical:
+      return NVECDCLIENT_MEMORY_CRITICAL;
+    case client::MemoryHealth::kUnknown:
+      return NVECDCLIENT_MEMORY_UNKNOWN;
+  }
+  return NVECDCLIENT_MEMORY_UNKNOWN;
+}
+
+/**
+ * @brief An INFO reply with a value for every ServerInfo key
+ *
+ * Numbers and texts are distinct and non-zero; the two flags and the three
+ * closed-set words change between the sets. Without @p with_missable_rows the
+ * nine rows that can be missing are left out and every plain text is empty.
+ */
+std::string InfoReply(bool second_set, bool with_missable_rows) {
+  std::string reply = "OK INFO\r\n# Server\r\n";
+  uint64_t next = 101;  // NOLINT(readability-magic-numbers)
+  size_t flag_index = 0;
+  for (const auto& field : client::detail::kServerInfoFields) {
+    std::string value;
+    bool missable = false;
+    std::visit(
+        [&](auto member) {
+          using Member = std::decay_t<decltype(std::declval<client::ServerInfo&>().*member)>;
+          if constexpr (std::is_same_v<Member, uint64_t> || std::is_same_v<Member, std::optional<uint64_t>>) {
+            value = std::to_string(next++);
+            missable = !std::is_same_v<Member, uint64_t>;
+          } else if constexpr (std::is_same_v<Member, double> || std::is_same_v<Member, std::optional<double>>) {
+            value = std::to_string(next++) + ".5";
+            missable = !std::is_same_v<Member, double>;
+          } else if constexpr (std::is_same_v<Member, bool>) {
+            value = ((flag_index++ % 2 == 0) != second_set) ? "1" : "0";
+          } else if constexpr (std::is_same_v<Member, std::string>) {
+            value = with_missable_rows ? "text" + std::to_string(next++) : "";
+          } else if constexpr (std::is_same_v<Member, std::optional<std::string>>) {
+            value = "text" + std::to_string(next++);
+            missable = true;
+          } else if constexpr (std::is_same_v<Member, client::ReplicationRole>) {
+            value = second_set ? server::replication::kRolePrimary : server::replication::kRoleReplica;
+          } else if constexpr (std::is_same_v<Member, client::HandoverState>) {
+            value = second_set ? server::replication::kHandoverUnresolved : server::replication::kHandoverInProgress;
+          } else {
+            static_assert(std::is_same_v<Member, client::MemoryHealth>);
+            value = utils::MemoryHealthStatusToString(second_set ? utils::MemoryHealthStatus::CRITICAL
+                                                                 : utils::MemoryHealthStatus::WARNING);
+          }
+        },
+        field.member);
+    if (missable && !with_missable_rows) {
+      continue;
+    }
+    reply += std::string(field.key) + ": " + value + "\r\n";
+  }
+  return reply + "END\r\n";
+}
+
+/// Each C member against the C++ member of the same key.
+void ExpectCMatchesCpp(const NvecdServerInfo_C* c_info, const client::ServerInfo& cpp_info) {
+  const auto& members = CInfoMembers();
+  for (size_t index = 0; index < members.size(); ++index) {
+    const auto& c_member = members[index];
+    const auto& field = client::detail::kServerInfoFields[index];
+    SCOPED_TRACE(std::string(c_member.key));
+    std::visit(
+        [&](auto member) {
+          const auto& cpp = cpp_info.*member;
+          using Member = std::decay_t<decltype(cpp)>;
+          if constexpr (std::is_same_v<Member, uint64_t> || std::is_same_v<Member, double>) {
+            EXPECT_NE(cpp, Member{});
+            EXPECT_EQ(ReadCMember<Member>(c_info, c_member.offset), cpp);
+          } else if constexpr (std::is_same_v<Member, bool>) {
+            EXPECT_EQ(ReadCMember<int>(c_info, c_member.offset), cpp ? 1 : 0);
+          } else if constexpr (std::is_same_v<Member, std::string>) {
+            const char* text = ReadCMember<const char*>(c_info, c_member.offset);
+            ASSERT_NE(text, nullptr) << "a present text is never NULL";
+            EXPECT_EQ(std::string(text), cpp);
+          } else if constexpr (std::is_same_v<Member, std::optional<std::string>>) {
+            const char* text = ReadCMember<const char*>(c_info, c_member.offset);
+            if (cpp) {
+              ASSERT_NE(text, nullptr);
+              EXPECT_EQ(std::string(text), *cpp);
+            } else {
+              EXPECT_EQ(text, nullptr);
+            }
+          } else if constexpr (std::is_same_v<Member, std::optional<uint64_t>> ||
+                               std::is_same_v<Member, std::optional<double>>) {
+            ASSERT_TRUE(c_member.has_offset.has_value()) << "a number that can be missing has a has_ member";
+            using Value = typename Member::value_type;
+            EXPECT_EQ(ReadCMember<int>(c_info, *c_member.has_offset), cpp ? 1 : 0);
+            EXPECT_EQ(ReadCMember<Value>(c_info, c_member.offset), cpp.value_or(Value{}));
+          } else if constexpr (std::is_same_v<Member, client::ReplicationRole>) {
+            EXPECT_EQ(ReadCMember<NvecdReplicationRole_C>(c_info, c_member.offset), ToC(cpp));
+          } else if constexpr (std::is_same_v<Member, client::HandoverState>) {
+            EXPECT_EQ(ReadCMember<NvecdHandoverState_C>(c_info, c_member.offset), ToC(cpp));
+          } else {
+            static_assert(std::is_same_v<Member, client::MemoryHealth>);
+            EXPECT_EQ(ReadCMember<NvecdMemoryHealth_C>(c_info, c_member.offset), ToC(cpp));
+          }
+        },
+        field.member);
+  }
+}
+
+}  // namespace
+
+TEST(NvecdClientCShapeTest, ServerInfoMembersMatchTheCppClient) {
+  // The C++ table is pinned to the server's INFO rows by NvecdClientShapeTest.ServerInfoMembersMatchInfoKeys.
+  const auto& c_members = CInfoMembers();
   std::set<std::string_view> c_keys;
   for (const auto& member : c_members) {
     c_keys.insert(member.key);
   }
-  EXPECT_EQ(c_keys, cpp_keys);
   EXPECT_EQ(c_keys.size(), c_members.size()) << "two C members hold the same INFO key";
-  // The C struct repeats the C++ members in the same order.
-  ASSERT_EQ(c_members.size(), std::size(client::detail::kServerInfoCounters));
+  // The C struct repeats the C++ members in the same order; has_ members sit between them and are skipped.
+  ASSERT_EQ(c_members.size(), std::size(client::detail::kServerInfoFields));
   for (size_t index = 0; index < c_members.size(); ++index) {
-    EXPECT_EQ(c_members[index].key, client::detail::kServerInfoCounters[index].key) << index;
+    EXPECT_EQ(c_members[index].key, client::detail::kServerInfoFields[index].key) << index;
     if (index > 0) {
       EXPECT_GT(c_members[index].offset, c_members[index - 1].offset) << c_members[index].key;
     }
-  }
-
-  // Every row a distinct non-zero value, so a member reading another's key shows.
-  std::string reply = "OK INFO\r\n# Server\r\nversion: 9.8.7\r\n";
-  uint64_t next_value = 101;  // NOLINT(readability-magic-numbers)
-  for (const auto& counter : client::detail::kServerInfoCounters) {
-    reply += std::string(counter.key) + ": " + std::to_string(next_value++) + "\r\n";
-  }
-  reply += "END\r\n";
-
-  nvecd::testing::CannedResponseServer cpp_server({reply});
-  ASSERT_GT(cpp_server.Port(), 0);
-  client::ClientConfig cpp_config;
-  cpp_config.host = "127.0.0.1";
-  cpp_config.port = cpp_server.Port();
-  cpp_config.timeout_ms = 2000;  // NOLINT(readability-magic-numbers)
-  client::NvecdClient cpp_client(cpp_config);
-  ASSERT_TRUE(cpp_client.Connect());
-  const auto cpp_info = cpp_client.Info();
-  ASSERT_TRUE(cpp_info) << cpp_info.error().message();
-  cpp_client.Disconnect();
-
-  nvecd::testing::CannedResponseServer c_server({reply});
-  ASSERT_GT(c_server.Port(), 0);
-  ClientPtr c_client = CreateClient(c_server.Port());
-  ASSERT_NE(c_client, nullptr);
-  ASSERT_EQ(nvecdclient_connect(c_client.get()), 0) << nvecdclient_get_last_error(c_client.get());
-  NvecdServerInfo_C* c_info = nullptr;
-  ASSERT_EQ(nvecdclient_info(c_client.get(), &c_info), 0) << nvecdclient_get_last_error(c_client.get());
-  ASSERT_NE(c_info, nullptr);
-  EXPECT_EQ(c_info->struct_size, sizeof(NvecdServerInfo_C));
-  ASSERT_NE(c_info->version, nullptr);
-  EXPECT_STREQ(c_info->version, cpp_info->version.c_str());
-
-  for (const auto& member : c_members) {
-    SCOPED_TRACE(std::string(member.key));
-    uint64_t c_value = 0;
-    std::memcpy(&c_value, reinterpret_cast<const char*>(c_info) + member.offset, sizeof(c_value));  // NOLINT
-    uint64_t cpp_value = 0;
-    for (const auto& counter : client::detail::kServerInfoCounters) {
-      if (counter.key == member.key) {
-        cpp_value = (*cpp_info).*counter.member;
-      }
+    if (c_members[index].has_offset) {
+      EXPECT_GT(*c_members[index].has_offset, c_members[index].offset) << c_members[index].key;
     }
-    EXPECT_NE(c_value, 0U);
-    EXPECT_EQ(c_value, cpp_value);
   }
-  nvecdclient_free_server_info(c_info);
+
+  const std::vector<std::pair<bool, bool>> replies = {{false, true}, {true, true}, {false, false}};
+  for (const auto& [second_set, with_missable_rows] : replies) {
+    SCOPED_TRACE(std::string(second_set ? "second set" : "first set") +
+                 (with_missable_rows ? "" : ", missable rows left out"));
+    const std::string reply = InfoReply(second_set, with_missable_rows);
+
+    nvecd::testing::CannedResponseServer cpp_server({reply});
+    ASSERT_GT(cpp_server.Port(), 0);
+    client::ClientConfig cpp_config;
+    cpp_config.host = "127.0.0.1";
+    cpp_config.port = cpp_server.Port();
+    cpp_config.timeout_ms = 2000;  // NOLINT(readability-magic-numbers)
+    client::NvecdClient cpp_client(cpp_config);
+    ASSERT_TRUE(cpp_client.Connect());
+    const auto cpp_info = cpp_client.Info();
+    ASSERT_TRUE(cpp_info) << cpp_info.error().message();
+    cpp_client.Disconnect();
+
+    nvecd::testing::CannedResponseServer c_server({reply});
+    ASSERT_GT(c_server.Port(), 0);
+    ClientPtr c_client = CreateClient(c_server.Port());
+    ASSERT_NE(c_client, nullptr);
+    ASSERT_EQ(nvecdclient_connect(c_client.get()), 0) << nvecdclient_get_last_error(c_client.get());
+    NvecdServerInfo_C* c_info = nullptr;
+    ASSERT_EQ(nvecdclient_info(c_client.get(), &c_info), 0) << nvecdclient_get_last_error(c_client.get());
+    ASSERT_NE(c_info, nullptr);
+    EXPECT_EQ(c_info->struct_size, sizeof(NvecdServerInfo_C));
+    ExpectCMatchesCpp(c_info, *cpp_info);
+    if (!with_missable_rows) {
+      EXPECT_EQ(c_info->has_process_rss_bytes, 0);
+      EXPECT_EQ(c_info->process_rss_human, nullptr);
+      EXPECT_EQ(c_info->has_system_memory_usage_ratio, 0);
+      EXPECT_EQ(c_info->available_system_memory_human, nullptr);
+      ASSERT_NE(c_info->replication_source, nullptr) << "a present empty text is \"\", not NULL";
+      EXPECT_STREQ(c_info->replication_source, "");
+    }
+    nvecdclient_free_server_info(c_info);
+  }
 }
 
 //

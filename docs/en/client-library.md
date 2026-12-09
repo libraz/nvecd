@@ -230,7 +230,7 @@ An `Explain` carries the row's `id`, the optional components `event_score`, `eve
 | Signature | Returns |
 |---|---|
 | `Expected<void> Auth(const std::string& password) const` | success, or an error on a wrong password; a password over 4096 bytes is refused before anything is sent |
-| `Expected<ServerInfo> Info() const` | parsed `INFO` counters |
+| `Expected<ServerInfo> Info() const` | parsed `INFO` rows |
 | `Expected<std::string> GetConfig() const` | the raw `CONFIG SHOW` block |
 | `Expected<SaveResult> Save(const std::string& filepath = "") const` | snapshot path and completion state |
 | `Expected<std::string> Load(const std::string& filepath) const` | the loaded path |
@@ -247,7 +247,7 @@ An `Explain` carries the row's `id`, the optional components `event_score`, `eve
 | `Expected<void> DisableDebug() const` | success or error |
 | `Expected<std::string> SendCommand(const std::string& command) const` | the raw response line or block |
 
-`ServerInfo` members carry the `INFO` key names:
+`ServerInfo` has one member per `INFO` row outside the `# Cache` section, named after the key (`GetCacheStatistics()` reads the cache rows):
 
 ```cpp
 struct ServerInfo {
@@ -276,12 +276,72 @@ struct ServerInfo {
   uint64_t vecset_commands;               // VECSET commands since start
   uint64_t wal_replay_records_skipped;    // WAL records startup replay skipped as an intended gap
   uint64_t dimension;                     // dimension of the stored vectors
+
+  // # Memory
+  uint64_t used_memory_bytes;             // event, vector and co-occurrence stores
+  std::string used_memory_human;          // used_memory_bytes as text, e.g. 1.63KB
+  uint64_t vector_matrix_bytes;
+  uint64_t events_bytes;
+  uint64_t vectors_bytes;
+  uint64_t cooccurrence_bytes;
+  uint64_t ann_index_bytes;
+  uint64_t ann_stash_bytes;
+  uint64_t memory_limit_bytes;            // 0 = no limit
+  bool memory_limited;                    // growing writes are refused at the limit
+  MemoryHealth memory_health;
+  std::optional<uint64_t> process_rss_bytes;
+  std::optional<std::string> process_rss_human;
+  std::optional<uint64_t> process_rss_peak_bytes;
+  std::optional<std::string> process_rss_peak_human;
+  std::optional<uint64_t> total_system_memory_bytes;
+  std::optional<std::string> total_system_memory_human;
+  std::optional<uint64_t> available_system_memory_bytes;
+  std::optional<std::string> available_system_memory_human;
+  std::optional<double> system_memory_usage_ratio;
+
+  // # Maintenance
+  uint64_t decay_runs;
+  double decay_last_duration_ms;
+  uint64_t decay_last_timestamp;          // 0 = no decay yet
+  uint64_t cooccurrence_pairs;
+  uint64_t cooccurrence_sweep_passes;
+  uint64_t cooccurrence_sweep_removed;
+  uint64_t contexts_evicted;
+  uint64_t context_states_evicted;
+  uint64_t snapshot_last_size_bytes;
+  uint64_t snapshot_last_duration_ms;
+
+  // # Replication
+  ReplicationRole role;
+  std::string replication_history_id;     // empty without persistent replication state
+  uint64_t wal_sequence;
+  uint64_t wal_durable_sequence;
+  std::string replication_source;         // host:port of the primary, empty when none
+  std::string replication_link_state;     // e.g. streaming, refused:<code>
+  uint64_t replication_applied_sequence;
+  uint64_t replication_lag_records;
+  uint64_t replication_lag_ms;
+  uint64_t replication_replicas;
+  bool replication_config_mismatch;
+  uint64_t replication_records_skipped;
+  uint64_t replication_full_syncs;
+  uint64_t replication_connections_refused_limit;
+  uint64_t replication_connections_refused_acl;
+  uint64_t replication_handshakes_refused;
+  HandoverState replication_handover_state;
+  std::string replication_last_handover_result;  // empty until a handover ran
 };
 ```
 
-`NvecdServerInfo_C` has the same members in the same order after `struct_size`. The connections still free are `performance.max_connections` minus `active_connections` and `http_active_connections`; The limit is `performance.max_connections` in the text `GetConfig()` returns.
+`NvecdServerInfo_C` has the same members in the same order after `struct_size`; `bool` members are `int`, the three typed rows use the C enums below, and each number that can be missing is followed by `has_<name>`. The connections still free are `performance.max_connections` minus `active_connections` and `http_active_connections`; The limit is `performance.max_connections` in the text `GetConfig()` returns.
 
-`DumpStatus` and `CacheStats` return the reply text as received. `GetDumpStatus` returns a `DumpStatus` whose `status` is a `DumpState` (`kIdle`, `kInProgress`, `kCompleted` or `kFailed`) and whose other members (`filepath`, `pid`, `start_time`, `end_time`, `file_size`, `error`) are the reply's keys, left at their zero value when the state does not report them. `GetCacheStatistics` returns a `CacheStatistics` whose members are the `CACHE STATS` keys (`cache_enabled`, `cache_hits`, `cache_hit_rate`, ...), with the 0/1 values as `bool`.
+Nine rows can be missing from `INFO`: the four `process_*` rows when the server cannot read its own process figures, and the five `*system_memory*` rows when it cannot read the system's; `system_memory_usage_ratio` is also missing when the total reads as 0. In C++ those members are `std::optional` and stay `std::nullopt`. In C, each of the five numbers is followed by an `int has_<name>` that is `0` when the row was missing, and each of the four texts is `NULL`. Every other text member in C is a copy of the value, `""` when the server sent an empty one (`replication_source` on a primary, for example), so `NULL` always means a missing row.
+
+Three rows have a closed set of values and are typed. `role` is a `ReplicationRole` (`kPrimary`, `kReplica`), `replication_handover_state` a `HandoverState` (`kNone`, `kInProgress`, `kUnresolved`) and `memory_health` a `MemoryHealth` (`kHealthy`, `kWarning`, `kCritical`, `kUnknown`). In C they are `NvecdReplicationRole_C` (`NVECDCLIENT_ROLE_PRIMARY`, `NVECDCLIENT_ROLE_REPLICA`), `NvecdHandoverState_C` (`NVECDCLIENT_HANDOVER_NONE`, `NVECDCLIENT_HANDOVER_IN_PROGRESS`, `NVECDCLIENT_HANDOVER_UNRESOLVED`) and `NvecdMemoryHealth_C` (`NVECDCLIENT_MEMORY_HEALTHY`, `NVECDCLIENT_MEMORY_WARNING`, `NVECDCLIENT_MEMORY_CRITICAL`, `NVECDCLIENT_MEMORY_UNKNOWN`). `replication_link_state` and `replication_last_handover_result` stay text, because their values carry detail such as `refused:<code>` or `failed: <message>`.
+
+`Info()` fails with `kProtocolError` when a value does not read as its member's type: a number that is not a number, a flag other than `0` or `1`, or a word outside its set. Comment lines and keys the client does not know are skipped, so rows a newer server adds do not break an older client.
+
+`DumpStatus` and `CacheStats` return the reply text as received. `GetDumpStatus` returns a `DumpStatus` whose `status` is a `DumpState` (`kIdle`, `kInProgress`, `kCompleted` or `kFailed`) and whose other members (`filepath`, `pid`, `start_time`, `end_time`, `file_size`, `error`) are the reply's keys. `filepath` and `error` are `std::optional<std::string>`, unset when the state does not report them; the numbers stay `0`. `GetCacheStatistics` returns a `CacheStatistics` whose members are the `CACHE STATS` keys (`cache_enabled`, `cache_hits`, `cache_hit_rate`, ...), with the 0/1 values as `bool`.
 
 `SaveResult` distinguishes the two success replies, which are two different durability guarantees:
 
@@ -545,9 +605,9 @@ int nvecdclient_debug_off(NvecdClient_C* client);
 int nvecdclient_send_command(NvecdClient_C* client, const char* command, char** reply);
 ```
 
-Every one of these returns `0` or `-1`. `nvecdclient_save()` reports whether the snapshot is usable through `*completed`: `1` means the file is complete and loadable (lock mode), `0` means a writer process is still running (fork mode) and the caller polls `nvecdclient_get_dump_status()` until `status` is `NVECDCLIENT_DUMP_COMPLETED` before touching the file. `*saved_path` is written on both outcomes. `filepath` may be `NULL` or `""` for `nvecdclient_save()`, which uses the server's configured default name; it is required for `load`, `dump_verify` and `dump_info`. `nvecdclient_dump_verify()` fails with `NVECDCLIENT_ERR_CORRUPT` when the file is unusable.
+Every one of these returns `0` or `-1`. `nvecdclient_save()` reports whether the snapshot is usable through `*completed`: `1` means the file is complete and loadable (lock mode), `0` means a writer process is still running (fork mode) and the caller polls `nvecdclient_get_dump_status()` until `status` is `NVECDCLIENT_DUMP_COMPLETED` before touching the file. `*saved_path` is written on both outcomes. `filepath` may be `NULL` or `""` for `nvecdclient_save()`, which uses the server's configured default name; it is required for `load`, `dump_verify` and `dump_info`. `nvecdclient_dump_verify()` fails with `NVECDCLIENT_ERR_CORRUPT` when the file is unusable. `nvecdclient_info()` fails with `NVECDCLIENT_ERR_PROTOCOL_ERROR` when a value does not read as its member's type.
 
-`nvecdclient_dump_status()` and `nvecdclient_cache_stats()` return the reply text; `nvecdclient_get_dump_status()` and `nvecdclient_get_cache_statistics()` return the parsed `NvecdDumpStatus_C` and `NvecdCacheStatistics_C`, whose members are the reply's keys. In `NvecdDumpStatus_C`, `status` is an `NvecdDumpState_C` (`NVECDCLIENT_DUMP_IDLE`, `NVECDCLIENT_DUMP_IN_PROGRESS`, `NVECDCLIENT_DUMP_COMPLETED` or `NVECDCLIENT_DUMP_FAILED`), and a key the state does not report is `0` or `NULL`. `nvecdclient_send_command()` sends one raw command line; an `ERROR` reply fails like any other command.
+`nvecdclient_dump_status()` and `nvecdclient_cache_stats()` return the reply text; `nvecdclient_get_dump_status()` and `nvecdclient_get_cache_statistics()` return the parsed `NvecdDumpStatus_C` and `NvecdCacheStatistics_C`, whose members are the reply's keys. In `NvecdDumpStatus_C`, `status` is an `NvecdDumpState_C` (`NVECDCLIENT_DUMP_IDLE`, `NVECDCLIENT_DUMP_IN_PROGRESS`, `NVECDCLIENT_DUMP_COMPLETED` or `NVECDCLIENT_DUMP_FAILED`), and a key the state does not report is `0`, or `NULL` for `filepath` and `error`; a reported empty `error` is `""`. `nvecdclient_send_command()` sends one raw command line; an `ERROR` reply fails like any other command.
 
 Out-parameters (`*result`, `*info`, `*saved_path` and the other pointer outputs) are set to `NULL` on every failure.
 
