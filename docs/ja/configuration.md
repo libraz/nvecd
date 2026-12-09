@@ -284,6 +284,38 @@ network:
 
 `level` と `json` はどちらも実行時に変更できます。`file` はできません。ハンドルの開き直しは再起動相当の変更だからです。ファイルは追記モードで開くため、再起動しても前回のログは残ります。開けない `file` は起動エラーとして標準出力に報告され、サーバーは終了ステータス 1 で終了します。
 
+### Log events
+
+各行は、起きたことを `event` 欄で示します。`server_warning` と `server_error` の行は、詳細を `type` 欄で、または失敗した手順を `operation` 欄で示します。この表には、各ガイドが触れる語を載せています。Level はその行自身のレベルで、`logging.level` がその値か、それより詳しい値のときに書かれます。
+
+| Word | Level | Event | Meaning |
+|---|---|---|---|
+| `config_loaded` | info | — | `path` の設定ファイルを読み、検証を通した。`path` がなければ、サーバーは既定値で動いています |
+| `config_load_failed` | error | — | 設定ファイルを読めなかった、検証を通らなかった、適用できなかった、またはそのディレクトリを解決できなかった。サーバーは終了ステータス 1 で終了します |
+| `config_secret_from_env` | info | — | 起動時に環境変数が秘密の値を与えた。行は設定の鍵と変数の名前を示し、値は書きません |
+| `server_starting` | info | — | 設定を適用し、サーバーの起動を始めた。`version` と `simd` がビルドと使っている距離計算の実装を示します |
+| `network_acl_empty` | warn | — | TCP か HTTP のリスナーが有効なのに `network.allow_cidrs` が空。起動時に 1 回だけ書きます |
+| `recovery_snapshot_loaded` | info | — | 起動時の復旧が `path` のスナップショットを読み込んだ |
+| `listener_started` | info | — | リスナーが 1 つ開いた。`listener` は `tcp`、`unix_socket`、`http`、`replication` のどれかです |
+| `listener_start_failed` | error | — | 設定したリスナーを開けなかった。TCP とレプリケーションでは起動が止まり、Unix ソケットと HTTP では別のリスナーが開いていれば起動を続けます |
+| `server_started` | info | — | 開いたすべてのリスナーで要求を受け付けている |
+| `decay_clock_untrusted` | error | — | 時計が保存された減衰の時刻より前か、366 日より後を指している。減衰は行わず、次の周期でやり直します |
+| `snapshot_limits_enforced` | info | — | スナップショットの読み込みで、コンテキストと状態を今の上限まで切り詰めた |
+| `snapshot_refused` | warn | — | 別のスナップショットのセッションかバックグラウンドの保存が動いていたため、保存か読み込みを断った |
+| `wal_append_failed` | warn | — | WAL への追記に失敗した。再起動まで書き込みを断ります |
+| `replication_config_mismatch` | warn | — | 接続している複製の相手と、イベントの設定が違う |
+| `server_warning` | warn | — | 詳細を `type`、または失敗した手順の `operation` と `error` に持つ警告。Event が `server_warning` の下の行は、その `type` の一部です |
+| `server_error` | error | — | 詳細を `type`、または失敗した手順の `operation` と `error` に持つエラー |
+| `connection_limit_reached` | warn | `server_warning` | リスナーの接続の枠が埋まっていたため、接続を受け付け時に断った。枠は TCP、Unix ソケット、HTTP では `performance.max_connections`、レプリケーションのリスナーでは 16 です |
+| `connection_rejected_acl` | warn | `server_warning` | `network.allow_cidrs` がアドレスを許さないため、TCP、HTTP、レプリケーションの接続を受け付け時に断った（HTTP では `network.allow_cidrs` も `network.monitoring_allow_cidrs` も許さないとき） |
+| `per_ip_limit_reached` | warn | `server_warning` | `performance.max_connections_per_ip` に達したため、接続を受け付け時に断った |
+| `request_rejected_acl` | warn | `server_warning` | ルートの許可リストがアドレスを許さないため、HTTP の要求を断った |
+| `request_rate_limited` | warn | `server_warning` | TCP か HTTP の要求で、レート制限のバケットが空だった |
+| `request_buffer_limit_reached` | warn | `server_warning` | 要求が `performance.max_query_bytes` より長かった（TCP と Unix ソケットでは、読んでいない要求の滞留がその 2 倍を超えたときも）か、HTTP のコマンドのルートで本文が `performance.max_query_bytes` を超えた。要求を断って `failed_commands` に数え、TCP と Unix ソケットでは応答を送ってから接続を閉じます |
+| `response_buffer_limit_reached` | warn | `server_warning` | TCP か Unix ソケットの接続で、応答が接続ごとの 16 MiB のレスポンスバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかった。接続を閉じ、`connections_closed_response_buffer_limit` に数えます |
+
+拒否の行はどれも `client_ip` と `suppressed_since_last_log` を持ちます。`network.allow_cidrs` が空のとき、`connection_rejected_acl` と `request_rejected_acl` の行はさらに `reason` 欄に `allow_cidrs_empty` を持ちます。拒否の行をどれだけの頻度で書くかは [performance.md](./performance.md#info) で説明しています。
+
 ## `cache`
 
 クエリキャッシュの設定です。[caching.md](./caching.md) を参照してください。

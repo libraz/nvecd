@@ -284,6 +284,38 @@ network:
 
 `level` and `json` are both changeable at runtime; `file` is not, because reopening the handle is a restart-level change. The file is opened for appending, so a restart keeps the previous run's log. A `file` that cannot be opened is a startup error reported on standard output, and the server exits with status 1.
 
+### Log events
+
+Each line names what happened in its `event` field; a line under `server_warning` or `server_error` names the detail in `type`, or names the failed step in `operation`. The table lists the words the guides refer to. Level is the line's own level: the line is written when `logging.level` is that value or a more verbose one.
+
+| Word | Level | Event | Meaning |
+|---|---|---|---|
+| `config_loaded` | info | — | the configuration file named in `path` was read and validated; without `path`, the server runs on its defaults |
+| `config_load_failed` | error | — | the configuration file could not be read, validated or applied, or its directory could not be resolved; the server exits with status 1 |
+| `config_secret_from_env` | info | — | an environment variable supplied a secret key at startup; the line names the key and the variable, never the value |
+| `server_starting` | info | — | the configuration is applied and the server is starting; `version` and `simd` name the build and the distance implementation in use |
+| `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP or HTTP listener is enabled; written once at startup |
+| `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `path` |
+| `listener_started` | info | — | one listener is bound; `listener` is `tcp`, `unix_socket`, `http` or `replication` |
+| `listener_start_failed` | error | — | a configured listener could not be opened; a TCP or replication failure ends the start, and a Unix-socket or HTTP failure is tolerated while another listener is up |
+| `server_started` | info | — | the server accepts requests on every listener that started |
+| `decay_clock_untrusted` | error | — | the clock reads earlier than the stored decay time or more than 366 days after it; decay is skipped and retried on the next tick |
+| `snapshot_limits_enforced` | info | — | a snapshot load trimmed contexts and states to the current limits |
+| `snapshot_refused` | warn | — | a snapshot save or load was refused because another snapshot session or a background save was running |
+| `wal_append_failed` | warn | — | a WAL append failed; writes are refused until restart |
+| `replication_config_mismatch` | warn | — | a connected replication peer's event settings differ from this node's |
+| `server_warning` | warn | — | a warning whose detail is in `type`, or in `operation` and `error` for a failed step; the rows below with `server_warning` under Event are some of its types |
+| `server_error` | error | — | an error whose detail is in `type`, or in `operation` and `error` for a failed step |
+| `connection_limit_reached` | warn | `server_warning` | a connection was refused at accept because the listener's connection budget was full: `performance.max_connections` for TCP, Unix socket and HTTP, 16 slots for the replication listener |
+| `connection_rejected_acl` | warn | `server_warning` | a TCP, HTTP or replication connection was refused at accept because `network.allow_cidrs` does not admit its address (on HTTP, neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`) |
+| `per_ip_limit_reached` | warn | `server_warning` | a connection was refused at accept because `performance.max_connections_per_ip` was reached |
+| `request_rejected_acl` | warn | `server_warning` | an HTTP request was refused because the allow-list of its route does not admit the address |
+| `request_rate_limited` | warn | `server_warning` | a TCP or HTTP request found its rate-limit bucket empty |
+| `request_buffer_limit_reached` | warn | `server_warning` | a request was longer than `performance.max_query_bytes` (on TCP and the Unix socket, also when the backlog of unread requests exceeds twice that), or on an HTTP command route its body exceeded `performance.max_query_bytes`; it is refused and counted in `failed_commands`, and a TCP or Unix-socket connection is closed after the reply |
+| `response_buffer_limit_reached` | warn | `server_warning` | a reply on a TCP or Unix-socket connection did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes`; the connection is closed and counted in `connections_closed_response_buffer_limit` |
+
+Every refusal line carries `client_ip` and `suppressed_since_last_log`. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
+
 ## `cache`
 
 The query cache. See [caching.md](./caching.md).

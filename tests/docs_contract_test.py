@@ -203,7 +203,7 @@ def strip_code(text: str) -> str:
 
 def backticked(text: str) -> set[str]:
     """Return every inline-code token in a document."""
-    return set(re.findall(r"`([^`\n]{1,60})`", strip_code(text)))
+    return set(re.findall(r"`([^`\n]+)`", strip_code(text)))
 
 
 def unescape(literal: str) -> str:
@@ -929,6 +929,15 @@ def check_schema_key_naming(source_root: Path) -> None:
 INFO_SURFACES = {"kOnInfo": (True, False), "kOnCacheStats": (False, True), "kOnInfo | kOnCacheStats": (True, True)}
 COMMAND_FAMILIES = ("nvecd_commands_total", "nvecd_commands_failed_total")
 METRIC_TABLE_HEADER = "| Metric | Type | INFO key | Meaning |"
+LOG_WORDS = Path("src/utils/log_words.h")
+LOG_WORD_DECLARATION = re.compile(r'\binline constexpr (LogEvent|LogType) \w+\{"([a-z0-9_]+)"\};')
+LOG_UMBRELLA_EVENTS = ("server_warning", "server_error")
+LOG_EVENTS_PAGE = "configuration.md"
+LOG_EVENTS_HEADING = "### Log events"
+LOG_EVENTS_TABLE_HEADER = "| Word | Level | Event | Meaning |"
+LOG_EVENTS_TABLE_SEPARATOR = "|---|---|---|---|"
+LOG_NO_UMBRELLA = "—"
+LOG_EVENTS_TABLE_ROW = re.compile(r"^\| `([a-z0-9_]+)` \| (\w+) \| (?:`(\w+)`|(—)) \|")
 METRIC_TABLE_ROW = re.compile(r"^\| `(nvecd_\w+)` \| (\w+) \| (?:`(\w+)`|(—)) \|")
 
 # Keys whose metric is not the derived name; each entry must stay true.
@@ -1306,6 +1315,99 @@ def check_client_api_signatures(source_root: Path) -> None:
                 )
 
 
+def check_inline_code_pairing(docs: list[Path]) -> None:
+    """No line outside a fenced block has an odd backtick count, the one state in which backticked() mis-pairs."""
+    for path in docs:
+        for line in strip_code(path.read_text(encoding="utf-8")).split("\n"):
+            if line.count("`") % 2:
+                fail(f"{path.parent.name}/{path.name}: inline code is not closed on its line: {line[:70]}")
+
+
+def event_and_type_words(source_root: Path) -> tuple[set[str], set[str]]:
+    """The event words and the type words of log_words.h, selected by their declared type."""
+    words: dict[str, set[str]] = {"LogEvent": set(), "LogType": set()}
+    for type_name, word in LOG_WORD_DECLARATION.findall((source_root / LOG_WORDS).read_text(encoding="utf-8")):
+        words[type_name].add(word)
+    for type_name, found in words.items():
+        if not found:
+            fail(f"{LOG_WORDS} declares no {type_name}")
+    return words["LogEvent"], words["LogType"]
+
+
+def read_log_events_table(source_root: Path, language: str) -> list[tuple[str, str, str]] | None:
+    """The (word, level, umbrella) rows of one language's log events table; None when the table is malformed."""
+    page = f"{language}/{LOG_EVENTS_PAGE}"
+    lines = strip_code((source_root / "docs" / language / LOG_EVENTS_PAGE).read_text(encoding="utf-8")).split("\n")
+    if lines.count(LOG_EVENTS_TABLE_HEADER) != 1:
+        fail(f"{page} needs exactly one log events table headed '{LOG_EVENTS_TABLE_HEADER}'")
+        return None
+    header = lines.index(LOG_EVENTS_TABLE_HEADER)
+    heading = next((line for line in reversed(lines[:header]) if line.startswith("#")), None)
+    if heading != LOG_EVENTS_HEADING:
+        fail(f"{page} log events table sits under {heading!r}, not under '{LOG_EVENTS_HEADING}'")
+    if header + 1 >= len(lines) or lines[header + 1] != LOG_EVENTS_TABLE_SEPARATOR:
+        fail(f"{page} log events table header is not followed by '{LOG_EVENTS_TABLE_SEPARATOR}'")
+        return None
+    rows: list[tuple[str, str, str]] = []
+    for line in lines[header + 2 :]:
+        if not line.startswith("|"):
+            break
+        match = LOG_EVENTS_TABLE_ROW.match(line)
+        if match is None:
+            fail(f"{page} log events table row does not parse: {line[:70]}")
+            continue
+        word, level, umbrella, dash = match.groups()
+        rows.append((word, level, umbrella or dash))
+    if not rows:
+        fail(f"{page} log events table has no rows")
+        return None
+    return rows
+
+
+def check_log_events(source_root: Path) -> None:
+    """The log events table lists every documented log word with a real level and umbrella, the same in en and ja."""
+    events, types = event_and_type_words(source_root)
+    if not events or not types:
+        return
+    schema = json.loads((source_root / "src" / "config" / "config-schema.json").read_text(encoding="utf-8"))
+    levels = set(schema["properties"]["logging"]["properties"]["level"]["enum"])
+
+    page = f"en/{LOG_EVENTS_PAGE}"
+    rows = read_log_events_table(source_root, "en")
+    if rows is None:
+        return
+    table: set[str] = set()
+    for word, level, umbrella in rows:
+        if word in table:
+            fail(f"{page} log events table lists {word} twice")
+        table.add(word)
+        # (1) A row names an event word or a type word.
+        if word not in events and word not in types:
+            fail(f"{page} log events table lists {word}, which is not an event or type word of {LOG_WORDS}")
+        # (2) Level is a value of logging.level.
+        if level not in levels:
+            fail(f"{page} gives {word} the level {level}; logging.level takes {sorted(levels)}")
+        # (4) A type word sits under an umbrella event; an event word under none.
+        if word in types and umbrella not in LOG_UMBRELLA_EVENTS:
+            fail(f"{page} puts the type word {word} under {umbrella}, not under {LOG_UMBRELLA_EVENTS}")
+        if word in events and umbrella != LOG_NO_UMBRELLA:
+            fail(f"{page} puts the event word {word} under {umbrella}; an event word's Event is {LOG_NO_UMBRELLA}")
+
+    # (5) The ja table carries the same rows, in the same order.
+    japanese = read_log_events_table(source_root, "ja")
+    if japanese is not None and japanese != rows:
+        differing = [f"{en} vs {ja}" for en, ja in zip(rows, japanese) if en != ja]
+        if len(japanese) != len(rows):
+            differing.append(f"{len(rows)} rows vs {len(japanese)}")
+        fail(f"ja/{LOG_EVENTS_PAGE} log events table differs from en: {'; '.join(differing)[:200]}")
+
+    # (3) Every event or type word in inline code anywhere in docs/en has a row.
+    english = source_root / "docs" / "en"
+    for path in sorted(english.rglob("*.md")):
+        for word in sorted((backticked(path.read_text(encoding="utf-8")) & (events | types)) - table):
+            fail(f"en/{path.relative_to(english)} names the log word {word}, which the table in {page} does not list")
+
+
 def check_language_parity(source_root: Path) -> None:
     """The English and Japanese guides state the same set of facts."""
     english_dir = source_root / "docs" / "en"
@@ -1577,6 +1679,7 @@ def main() -> int:
     docs = sorted((source_root / "docs").glob("**/*.md"))
     all_docs = "\n".join(path.read_text(encoding="utf-8") for path in docs)
 
+    check_inline_code_pairing(docs)
     check_stale_text(all_docs)
     check_error_spelling(source_root, docs)
     check_required_text(source_root)
@@ -1589,6 +1692,7 @@ def main() -> int:
     check_protocol_error_table(source_root)
     check_info_field_parser()
     check_metrics_exposition(source_root)
+    check_log_events(source_root)
     check_metric_naming(source_root)
     check_cache_stats_fields(source_root)
     check_cache_stats_settings(source_root)

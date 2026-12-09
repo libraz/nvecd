@@ -246,8 +246,7 @@ The fused scores of the two methods are both within 0–1 but are distributed
 differently, so a `min_score` cutoff tuned under one needs to be chosen again
 under the other. With `explain=on`, `event_score` and `vector_score` are the
 values that entered the merge, `event_score_normalized` and `vector_score_normalized` are the `rr`
-values, and the score is still `event_weight × event_score_normalized + vector_weight ×
-vector_score_normalized`. The rank can be recovered as `61 / rr − 60`; at four decimal
+values, and the score is still `event_weight × event_score_normalized + vector_weight × vector_score_normalized`. The rank can be recovered as `61 / rr − 60`; at four decimal
 places that is exact down to about the 700th row.
 
 ## Adaptive fusion
