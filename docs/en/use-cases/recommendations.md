@@ -19,7 +19,7 @@ The context is the grouping unit — it decides what "together" means. It is an 
 | `order_<id>` | Items bought in one transaction |
 | `playlist_<id>` | Items a curator put side by side |
 
-A context holds one state per item, up to `events.context_buffer_size` items (the item changed longest ago is dropped first), and only items the context currently holds co-occur. That limit is therefore the window over which "together" is defined: a per-user context with the default of 50 associates an item with the 50 items that user touched most recently, while a per-order context associates it with the rest of that order and nothing else. Narrower contexts give sharper associations from more events; wider ones build a usable graph sooner.
+A context holds one state per item, up to `events.context_buffer_size` items (a new item drops a state at score 0 first, then the item changed longest ago), and only items the context currently holds co-occur. That limit is therefore the window over which "together" is defined: a per-user context with the default of 50 associates an item with the 50 items that user touched most recently, while a per-order context associates it with the rest of that order and nothing else. Narrower contexts give sharper associations from more events; wider ones build a usable graph sooner.
 
 `events.max_contexts` caps how many contexts are retained, evicting the one written least recently first. It defaults to `0`, which is unlimited. A context that is no longer needed is removed with `CTXDEL <ctx>`, which also takes its contribution out of the graph.
 

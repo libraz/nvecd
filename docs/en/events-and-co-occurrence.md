@@ -54,10 +54,10 @@ item's current score there, or 0 when the context holds no state for it:
 | `SET n` | `n` | a rating, a like, a bookmark; overwrites |
 | `DEL` | `0` | an unlike, a removed bookmark, a dismissed recommendation |
 
-`DEL` carries no score slot. It leaves a state with score 0 in the context
+`DEL` carries no score slot. It leaves a state at score 0 in the context
 rather than removing the state: the item still counts as seen, so `REC`
 with `exclude_seen` keeps it out of the results, but it no longer takes part in
-any pair and is not a seed. A state with score 0 is also what `SET <ctx> <item> 0`
+any pair and is not a seed. A state at score 0 is also what `SET <ctx> <item> 0`
 and `ADD <ctx> <item> 0` on a new item leave behind. Forgetting a whole context
 is `CTXDEL`.
 
@@ -69,19 +69,23 @@ the event store.
 A context that is sent only `ADD` events (which stop at 100) and `SET 100` ends up
 with the same state regardless of arrival order, because the sum saturates at the same
 value in any order and the timestamp is the latest of the events. Two limits apply: the
-`ADD` window of `dedup_window_sec` drops a repeat by arrival time, and a state that
-`context_buffer_size` pushes out depends on which states were changed last. Any other `SET`
+`ADD` window of `dedup_window_sec` drops a repeat by arrival time, and the state that
+`context_buffer_size` pushes out depends on the scores and on which states were changed last. Any other `SET`
 overwrites, so the last one to arrive wins.
 
-When the context is full and the item has no state, `DEL` and `SET 0` still create a state
-at score 0 for it, and that state pushes out the oldest one. To know whether an item is
-held before deleting it, read the context with `CTXGET`.
+In a full context, a state at score 0 is the first to make room for the next new item
+(see [The state list](#the-state-list)). In a full context that holds no state at score 0,
+`DEL`, `SET 0` and `ADD 0` on an item that has no state change nothing: they leave no state,
+so `exclude_seen` does not cover the item, they send no negative signal, and they are counted
+as deduplicated events. To know whether an item is held before deleting it, read the context
+with `CTXGET`.
 
 ### Reading a context
 
 `CTXGET <ctx>` returns the states a context holds, each with its item, score and timestamp,
-ordered by the time of the last change with the oldest first. The first state is the one the
-next new item pushes out. Reading does not change that order, does not use the query cache
+ordered by the time of the last change with the oldest first. The next new item pushes out
+the first state at score 0, or the first state when none is at score 0. Reading does not
+change that order, does not use the query cache
 and is not written to the write-ahead log. A context the server does not know answers with
 zero states. The HTTP form is `GET /ctxget?ctx=<ctx>`. Both forms are described in
 [protocol.md](./protocol.md#ctxget) and [http-api.md](./http-api.md#get-ctxget).
@@ -95,16 +99,20 @@ is counted in `deduped_events` rather than in the `total_events` that `INFO`
 reports. Re-sending a `SET` or a `DEL` with the same `timestamp=` is therefore
 idempotent whatever the time between the two, and replaying a seeding run that
 carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
-an item that has a state is the same no-op.
+an item that has a state is the same no-op, and so is a state at score 0 for a new item in a
+full context that holds no state at score 0, since that state would be the one pushed out.
 
 That holds while every replayed item still has its state in the context. A state that
 `context_buffer_size` has already pushed out re-enters at the end of the list, and in a full
-context it pushes out the state at the front, which may be one from live activity.
+context it pushes out another state, which may be one from live activity.
 With `retract_on_evict` off, the contribution of the first copy is also still in the index,
 so the replay counts it twice. With it on, the contribution is subtracted when the state
-is pushed out and nothing is counted twice, but a replay into a full context still pushes
-out live states. Replay only into contexts that hold fewer than `context_buffer_size` states,
-which `CTXGET` counts.
+is pushed out and nothing is counted twice, and a run of distinct items replayed into
+a context that holds only that run leaves the same states, and the same index when the run
+has no `DEL` with `negative_signals` on and no decay pass falls between the two runs; the
+order of the list can differ. A replay into a full context
+still pushes out live states. Replay only into contexts that hold fewer than
+`context_buffer_size` states, which `CTXGET` counts.
 
 An event that carries the same score and a newer timestamp is stored and
 logged, because it moves the state's recency, which decides its place in the
@@ -137,8 +145,12 @@ context keeps. Memory is allocated as states arrive, so a context with three
 items holds three states regardless of the limit.
 
 A changed state moves to the end of the list. When the list is full and an
-event arrives for a new item, the state at the front, the one changed longest ago,
-is dropped. A dropped state no longer takes part in later scoring. What happens to
+event arrives for a new item, the list drops the state at score 0 changed longest ago, or
+the state at the front, the one changed longest ago, when no state is at score 0. States at score 0
+go first because they take part in no pair. A new item's state at score 0 that arrives at a
+full list without a state at score 0 would itself be the one dropped, so that event changes
+nothing (see [Events that change nothing](#events-that-change-nothing)). A dropped state no
+longer takes part in later scoring. What happens to
 the contribution it already made depends on `retract_on_evict`, described under
 [Retention bounds](#retention-bounds). An event for an item the context already holds
 never drops anything.
@@ -502,8 +514,9 @@ number of live contexts and a large `context_buffer_size`, the first write of a 
 this. [performance.md](./performance.md#the-cost-of-retract_on_evict) gives measured figures.
 
 The same applies when a snapshot is loaded under smaller limits than it was written with.
-The load keeps every state while it reads, then drops what the limits no longer allow,
-the oldest contexts and then the oldest states of each, and with `retract_on_evict` on
+The load keeps every state while it reads, then drops what the limits no longer allow:
+the oldest contexts, then from each context its states at score 0, the one changed longest
+ago first, and, while it is still over the limit, the states changed longest ago. With `retract_on_evict` on it
 subtracts what they contributed, so that the table and the index agree after the load. With
 it off the load only drops them.
 

@@ -14,8 +14,8 @@
       "properties": {
         "context_buffer_size": {
           "type": "integer",
-          "description": "Maximum item states kept per context; when full, the state changed longest ago is dropped",
-          "description_ja": "コンテキストごとに保持する item の状態の最大数。上限に達すると最後に変更されてから最も時間が経った状態から捨てられる",
+          "description": "Maximum item states kept per context; a new item in a full context drops the state at score 0 changed longest ago, or the state changed longest ago when none has score 0",
+          "description_ja": "コンテキストごとに保持する item の状態の最大数。満杯のコンテキストに新しい item が来ると、スコア 0 の状態のうち最後に変更されてから最も時間が経ったもの、なければ最後に変更されてから最も時間が経った状態が捨てられる",
           "default": 50,
           "minimum": 10,
           "maximum": 10000

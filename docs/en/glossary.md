@@ -68,7 +68,7 @@ Terms as nvecd uses them. Where general machine-learning usage is broader, the d
 
 **snapshot** — A single file holding the configuration, the context states, the co-occurrence index, the vectors and the metadata at one point in time. Written by `DUMP SAVE`, by the scheduler when `snapshot.interval_sec` is set, and read back by `DUMP LOAD` or by startup recovery. See [Persistence](./persistence.md).
 
-**state** — The score an item currently holds in one context, with the timestamp of the newest event applied to it. A context holds at most one state per item and at most `events.context_buffer_size` states; the state changed longest ago is dropped first, and `events.retract_on_evict` decides whether its contribution to the index goes with it. `CTXGET` lists a context's states. See [Events and co-occurrence](./events-and-co-occurrence.md).
+**state** — The score an item currently holds in one context, with the timestamp of the newest event applied to it. A context holds at most one state per item and at most `events.context_buffer_size` states; a new item in a full context drops the state at score 0 changed longest ago, or the state changed longest ago when none is at score 0, and `events.retract_on_evict` decides whether its contribution to the index goes with it. `CTXGET` lists a context's states. See [Events and co-occurrence](./events-and-co-occurrence.md).
 
 **support (minimum support)** — `events.min_support`. Co-occurrence edges whose absolute score is below it are removed on writes and by the background sweep, which bounds memory in a long-running index whose scores decay. Zero disables it. See [Events and co-occurrence](./events-and-co-occurrence.md).
 

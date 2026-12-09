@@ -68,7 +68,7 @@ Nothing in a continuous write stream stops the index growing. These five keys bo
 
 | Key | Bounds |
 |---|---|
-| `events.context_buffer_size` | Distinct items retained per context, the state changed longest ago dropped first. Also the set of items that can count as co-engaged. |
+| `events.context_buffer_size` | Distinct items retained per context, states at score 0 dropped first, then the state changed longest ago. Also the set of items that can count as co-engaged. |
 | `events.max_contexts` | Contexts retained, the one written least recently evicted first. `0` is unlimited. |
 | `events.max_neighbors_per_item` | Neighbours kept per item, ranked by absolute score. `0` is unlimited. |
 | `events.min_support` | Floor on absolute score below which an edge is removed. `0` disables the check. |

@@ -53,7 +53,7 @@ struct StateTransition {
  * @brief States a store dropped to respect its limits, ordered for retraction
  */
 struct EvictedStates {
-  std::vector<ItemState> states;  ///< Dropped states first, then the states their context keeps
+  std::vector<ItemState> states;  ///< Dropped states in drop order, then the states their context keeps in list order
   size_t dropped{0};              ///< Leading states that were dropped
 };
 

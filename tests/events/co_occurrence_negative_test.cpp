@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../utils/item_store_probes.h"
+#include "config/config.h"
 #include "events/co_occurrence_index.h"
 
 namespace nvecd::events {
@@ -121,6 +122,60 @@ TEST(CoOccurrenceNegativeTest, DelOfAnItemTheContextNeverHeldStillSignals) {
   EXPECT_EQ(feed.index.GetNeighborCount("b"), 0U);
   EXPECT_EQ(feed.index.GetNeighborCount("a"), 1U);
   EXPECT_EQ(feed.index.GetStatistics().directed_pairs, 2U);
+}
+
+/// Events config whose lists hold three states.
+config::EventsConfig ThreeStateLists() {
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.context_buffer_size = 3;
+  return config;
+}
+
+TEST(CoOccurrenceNegativeTest, DelOfAnUnseenItemInAFullPositiveContextDoesNotSignal) {
+  EventFeed feed({}, Negative(0.5), ThreeStateLists());
+  feed.Apply("ctx", "b", 10);
+  feed.Apply("ctx", "c", 20);
+  feed.Apply("ctx", "d", 30);
+  const uint64_t generation = feed.index.GetGeneration();
+
+  // The list is full of positive states, so the DEL would store a state that is dropped on arrival.
+  const auto deleted = feed.Apply("ctx", "a", 0, EventType::DEL);
+  EXPECT_TRUE(deleted.deduped);
+  EXPECT_FALSE(deleted.transition.has_value());
+
+  EXPECT_EQ(feed.index.GetScore("a", "b"), 0.0F);
+  EXPECT_EQ(feed.index.GetScore("a", "c"), 0.0F);
+  EXPECT_EQ(feed.index.GetNeighborCount("a"), 0U);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("b", "c"), 200.0F);
+  EXPECT_EQ(feed.index.GetGeneration(), generation);
+  EXPECT_EQ(feed.store.GetStatistics().deduped_events, 1U);
+}
+
+TEST(CoOccurrenceNegativeTest, RepeatedDelOfAnUnseenItemInAFullPositiveContextLeavesEveryEdge) {
+  EventFeed feed({}, Negative(0.5), ThreeStateLists());
+  // "a" is liked elsewhere, so a reduction would show on its edges with "b" and "c".
+  feed.Apply("other", "a", 40);
+  feed.Apply("other", "b", 10);
+  feed.Apply("ctx", "b", 10);
+  feed.Apply("ctx", "c", 20);
+  feed.Apply("ctx", "d", 30);
+  const float ab = feed.index.GetScore("a", "b");
+  ASSERT_FLOAT_EQ(ab, 400.0F);
+
+  // Resent with the same and with newer timestamps: each one changes nothing.
+  for (const uint64_t timestamp : {1000U, 1000U, 2000U, 3000U}) {
+    const auto deleted = feed.Apply("ctx", "a", 0, EventType::DEL, timestamp);
+    EXPECT_TRUE(deleted.deduped) << timestamp;
+    EXPECT_FALSE(deleted.transition.has_value()) << timestamp;
+  }
+
+  EXPECT_FLOAT_EQ(feed.index.GetScore("a", "b"), ab);
+  EXPECT_EQ(feed.index.GetScore("a", "c"), 0.0F);
+  EXPECT_EQ(feed.index.GetScore("a", "d"), 0.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("b", "c"), 200.0F);
+  EXPECT_FLOAT_EQ(feed.index.GetScore("c", "d"), 600.0F);
+  EXPECT_EQ(feed.store.GetStates("ctx").size(), 3U);
+  EXPECT_EQ(feed.store.GetStatistics().deduped_events, 4U);
 }
 
 TEST(CoOccurrenceNegativeTest, DelOfAScoreZeroStateSendsNoSignal) {

@@ -75,6 +75,44 @@ NextState ComputeNextState(const State* old, const Event& event) {
   return next;
 }
 
+/// @brief Whether a new item's state makes @p states drop one (the list is at @p limit).
+template <typename States>
+bool IsAtLimit(const States& states, size_t limit) {
+  return !states.empty() && states.size() >= limit;
+}
+
+/// @brief Positions of the @p count states @p states drops, in drop order: its score-0 states oldest first, then
+/// its oldest positive states.
+template <typename States>
+std::vector<size_t> EvictionOrder(const States& states, size_t count) {
+  std::vector<size_t> order;
+  order.reserve(count);
+  for (size_t i = 0; i < states.size() && order.size() < count; ++i) {
+    if (states[i].score == 0) {
+      order.push_back(i);
+    }
+  }
+  for (size_t i = 0; i < states.size() && order.size() < count; ++i) {
+    if (states[i].score != 0) {
+      order.push_back(i);
+    }
+  }
+  return order;
+}
+
+/// @brief Whether @p next changes the context: false for an unchanged state, and for a new item's score-0 state
+/// that a list at @p limit without a score-0 state would drop on arrival.
+template <typename State, typename States>
+bool ChangesContext(const State* old, const NextState& next, const States* states, size_t limit) {
+  if (!next.changes) {
+    return false;
+  }
+  if (old != nullptr || next.score != 0 || states == nullptr || !IsAtLimit(*states, limit)) {
+    return true;
+  }
+  return (*states)[EvictionOrder(*states, 1).front()].score == 0;
+}
+
 /// @brief The state of item id @p item in @p states, or null.
 template <typename States>
 auto FindState(States& states, uint32_t item) -> decltype(states.data()) {
@@ -160,7 +198,8 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
   const auto states = ctx_states_.find(ctx);
   const auto item = item_ids_.Find(id);
   const StoredState* old = states != ctx_states_.end() && item.has_value() ? FindState(states->second, *item) : nullptr;
-  if (!ComputeNextState(old, event).changes) {
+  const auto* list = states != ctx_states_.end() ? &states->second : nullptr;
+  if (!ChangesContext(old, ComputeNextState(old, event), list, config_.context_buffer_size)) {
     prepared.deduped = true;
   } else if (type == EventType::ADD) {
     prepared.deduped =
@@ -247,13 +286,33 @@ std::vector<EvictedStates> EventStore::EnforceLimits() {
     }
     auto& states = it->second;
     const size_t dropped = states.size() - config_.context_buffer_size;
+    const std::vector<size_t> order = EvictionOrder(states, dropped);
+    std::vector<bool> drop(states.size(), false);
+    for (const size_t position : order) {
+      drop[position] = true;
+    }
     if (config_.retract_on_evict) {
-      evicted.push_back(EvictedStates{ToItemStates(states), dropped});
+      EvictedStates report{{}, dropped};
+      report.states.reserve(states.size());
+      for (const size_t position : order) {
+        report.states.push_back(ToItemState(states[position]));
+      }
+      for (size_t i = 0; i < states.size(); ++i) {
+        if (!drop[i]) {
+          report.states.push_back(ToItemState(states[i]));
+        }
+      }
+      evicted.push_back(std::move(report));
     }
-    for (size_t i = 0; i < dropped; ++i) {
-      item_ids_.Release(states[i].item);
+    size_t kept = 0;
+    for (size_t i = 0; i < states.size(); ++i) {
+      if (drop[i]) {
+        item_ids_.Release(states[i].item);
+      } else {
+        states[kept++] = states[i];
+      }
     }
-    states.erase(states.begin(), states.begin() + static_cast<std::ptrdiff_t>(dropped));
+    states.erase(states.begin() + static_cast<std::ptrdiff_t>(kept), states.end());
     states_evicted_.fetch_add(dropped, std::memory_order_relaxed);
   }
   return evicted;
@@ -501,7 +560,8 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   const NextState next = ComputeNextState(old, event);
 
   // The window records accepted events only, so an event that changes nothing never enters it.
-  bool deduped = !next.changes;
+  const auto* list = existing != ctx_states_.end() ? &existing->second : nullptr;
+  bool deduped = !ChangesContext(old, next, list, config_.context_buffer_size);
   if (!deduped && event.type == EventType::ADD && dedup_cache_ != nullptr) {
     const EventKey key(pair.ctx, event.item_id, event.score);
     if (dedup == DedupMode::kJudge) {
@@ -535,13 +595,14 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   if (old != nullptr) {
     item_ids_.Release(old->item);
     states.erase(states.begin() + (old - states.data()));
-  } else if (!states.empty() && states.size() >= config_.context_buffer_size) {
+  } else if (IsAtLimit(states, config_.context_buffer_size)) {
+    const auto victim = states.begin() + static_cast<std::ptrdiff_t>(EvictionOrder(states, 1).front());
     // Reported only when retracted; otherwise the contribution stays in the index and fades with decay.
     if (config_.retract_on_evict) {
-      transition.evicted = ToItemState(states.front());
+      transition.evicted = ToItemState(*victim);
     }
-    item_ids_.Release(states.front().item);
-    states.erase(states.begin());
+    item_ids_.Release(victim->item);
+    states.erase(victim);
     states_evicted_.fetch_add(1, std::memory_order_relaxed);
   }
   transition.others = ToItemStates(states);

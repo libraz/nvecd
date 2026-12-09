@@ -148,7 +148,7 @@ A context holds one state per item, and each verb is a transition of it:
 | `SET n` | `n` |
 | `DEL` | 0; the item stays in the context as seen, with no signal |
 
-An event that leaves the state as it is, with the same score and a timestamp no later than the stored one, is answered `OK EVENT` like a duplicate, is not written to the WAL and does not change co-occurrence or popularity. Re-sending a `SET` or `DEL` with the same `timestamp=` is therefore idempotent. The same score with a newer timestamp, which includes an event without `timestamp=`, updates the state's recency only. `events.context_buffer_size` is the number of distinct items a context keeps. What each transition does to the co-occurrence graph and to popularity is described in [events-and-co-occurrence.md](./events-and-co-occurrence.md).
+An event that leaves the state as it is, with the same score and a timestamp no later than the stored one, is answered `OK EVENT` like a duplicate, is not written to the WAL and does not change co-occurrence or popularity, and so is a state at score 0 for a new item in a full context that holds no state at score 0. Re-sending a `SET` or `DEL` with the same `timestamp=` is therefore idempotent. The same score with a newer timestamp, which includes an event without `timestamp=`, updates the state's recency only. `events.context_buffer_size` is the number of distinct items a context keeps. What each transition does to the co-occurrence graph and to popularity is described in [events-and-co-occurrence.md](./events-and-co-occurrence.md).
 
 Both identifiers are validated: neither may be empty, and neither may carry a byte at or below `0x20` or the `0x7F` delete byte, because such a byte in an ID lets one ingestion surface corrupt another's framing. Bytes at or above `0x80` are left alone, so multi-byte UTF-8 identifiers work. A space-delimited command cannot carry either violation, so these rejections are reached through the JSON surface rather than from here.
 
@@ -285,7 +285,7 @@ What is subtracted is what the context's state table still holds. A state that `
 CTXGET <ctx>
 ```
 
-Returns the states a context currently holds. The first line is `OK CTXGET <n>`, followed by `n` lines of `<id> <score> <timestamp>`, then `END`. The states are ordered by the time of their last change, oldest first, so the first line is the state the next new item pushes out when the context is full. A state at score 0, which is what `DEL` leaves, is listed. An unknown context answers `OK CTXGET 0` and `END`.
+Returns the states a context currently holds. The first line is `OK CTXGET <n>`, followed by `n` lines of `<id> <score> <timestamp>`, then `END`. The states are ordered by the time of their last change, oldest first; when the context is full, the next new item pushes out the first state at score 0, or the first line when no state is at score 0. A state at score 0, which is what `DEL` leaves, is listed. An unknown context answers `OK CTXGET 0` and `END`.
 
 ```text
 > CTXGET user_alice
@@ -299,7 +299,7 @@ The identifiers cannot contain a space or a newline, so a row never collides wit
 
 Reading changes nothing: it does not move a state in the order, is not written to the WAL, does not pass through the query cache and is not counted as an event. The command group is `ctxget`, which `INFO` and `/metrics` report. While a snapshot load is publishing, it is refused with `ERROR LOADING Snapshot load in progress`, like the search commands. The HTTP form is `GET /ctxget`.
 
-The count tells an application whether a context is full: a context holding `events.context_buffer_size` states pushes one out on every event for a new item.
+The count tells an application whether a context is full: a context holding `events.context_buffer_size` states pushes one out on every event that stores a state for a new item: the state at score 0 changed longest ago or, when it holds none, its first state. When it holds no state at score 0, a `DEL`, `SET 0` or `ADD 0` for a new item stores nothing and pushes nothing out.
 
 ## Search commands
 

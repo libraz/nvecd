@@ -187,14 +187,16 @@ class EventStore {
   /**
    * @brief Apply a live event as a transition of the item's state
    *
-   * An event that would change nothing is deduped; an ADD that would change the
-   * state is then judged against the time window. A change replaces the item's
-   * state with one at the end of the context's list; when the list is full and
-   * the item is new, the oldest state is dropped first. With retract_on_evict
-   * the dropped state, or the states of a context evicted to make room for a
-   * new one, are reported so the index can retract them. The new state takes
-   * @p decay_log when its score changed and
-   * keeps the previous position when only the timestamp moved. Callers
+   * An event that would change nothing is deduped, including a score-0 state
+   * for a new item that a full list without a score-0 state would drop on
+   * arrival; an ADD that would change the state is then judged against the
+   * time window. A change replaces the item's state with one at the end of the
+   * context's list; when the list is full and the item is new, the oldest
+   * score-0 state, or the oldest state when there is none, is dropped first.
+   * With retract_on_evict the dropped state, or the states of a context evicted
+   * to make room for a new one, are reported so the index can retract them.
+   * The new state takes @p decay_log when its score changed and keeps the
+   * previous position when only the timestamp moved. Callers
    * serialize this with the index update that consumes the transition.
    *
    * @param ctx Context identifier (e.g., user ID, session ID)
@@ -241,8 +243,9 @@ class EventStore {
    * @brief Drop what exceeds max_contexts and context_buffer_size after a restore
    *
    * Drops the least recently written contexts beyond max_contexts (0 keeps
-   * all), then the oldest states of every context beyond context_buffer_size, and
-   * counts both as evictions.
+   * all), then, from every context beyond context_buffer_size, its oldest
+   * score-0 states and, while it is still over, its oldest states, and counts
+   * both as evictions.
    *
    * @return With retract_on_evict, one entry per context that lost states, for
    *         CoOccurrenceIndex::RetractLeadingStates(); empty otherwise

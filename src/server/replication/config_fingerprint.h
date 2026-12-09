@@ -3,9 +3,10 @@
  * @brief Fingerprint of the event settings that change what applying a WAL record does
  *
  * Nodes exchange it in the handshake and warn when theirs differ. The nine
- * keys are joined in this order as `events.<key>=<value>\n` and hashed with
- * 64-bit FNV-1a. Booleans render as `true`/`false`, integers in decimal and
- * doubles with `%.17g`. The order and rendering are part of the stream format.
+ * settings, then the eviction rule the build applies, are joined in this order
+ * as `events.<key>=<value>\n` and hashed with 64-bit FNV-1a. Booleans render
+ * as `true`/`false`, integers in decimal and doubles with `%.17g`. The order
+ * and rendering are part of the stream format.
  */
 
 #pragma once
@@ -45,6 +46,7 @@ inline std::string EventsFingerprintText(const config::EventsConfig& events) {
   line(text, "temporal_half_life_sec", real(events.temporal_half_life_sec));
   line(text, "negative_signals", boolean(events.negative_signals));
   line(text, "negative_weight", real(events.negative_weight));
+  line(text, "evict_order", "zero_first");
   return text;
 }
 

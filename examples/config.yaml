@@ -8,7 +8,7 @@
 
 # Event store and co-occurrence tracking configuration
 events:
-  # Maximum item states kept per context; when full, the state changed longest ago is dropped [10-10000]
+  # Maximum item states kept per context; a new item in a full context drops the state at score 0 changed longest ago, or the state changed longest ago when none has score 0 [10-10000]
   context_buffer_size: 50
   # Maximum contexts retained; the context written longest ago is evicted first (0 = unlimited) [0-100000000]
   max_contexts: 0

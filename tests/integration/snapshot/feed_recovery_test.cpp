@@ -543,9 +543,9 @@ TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
     ASSERT_EQ(a.event_store->GetStatistics().states_evicted, 0U);
     ASSERT_EQ(a.event_store->GetStatistics().contexts_evicted, 0U);
 
-    // u1 drops a; u3 evicts u2; after a decay u3 drops b; u4 evicts u1.
+    // u1 drops a; u3 evicts u2; after a decay u3, which holds no score-0 state, drops the decayed b; u4 evicts u1.
     for (const char* event : {"EVENT u1 SET e 60 timestamp=1100", "EVENT u3 ADD b 30 timestamp=1101",
-                              "EVENT u3 DEL f timestamp=1102", "EVENT u1 SET b 70 timestamp=1103"}) {
+                              "EVENT u3 SET f 15 timestamp=1102", "EVENT u1 SET b 70 timestamp=1103"}) {
       ASSERT_EQ(a.Dispatch(event), "OK EVENT\r\n") << event;
     }
     a.LogAndApplyDecay(0.5, /*decay_time_sec=*/10'000);
@@ -579,7 +579,7 @@ TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
     EXPECT_EQ(b.event_store->GetStatistics().contexts_evicted, 2U);
 
     const auto [edges_compared, popularity_compared] = ExpectRecoveredEqualsLive(a, b);
-    // c-g and a-d, each in both rows; c, g, a and d.
+    // c-f, c-g, f-g and a-d, each in both rows; c, f, g, a and d.
     EXPECT_GE(edges_compared, 4U);
     EXPECT_GE(popularity_compared, 4U);
   }

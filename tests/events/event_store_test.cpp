@@ -14,10 +14,14 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "../utils/item_store_probes.h"
+#include "events/index_ingest.h"
 
 namespace nvecd::events {
 namespace {
@@ -836,6 +840,90 @@ TEST(ContextStateTest, RepeatedOverflowKeepsTheNewestStates) {
   EXPECT_EQ(store.GetStatistics().states_evicted, 8U);
 }
 
+TEST(ContextStateTest, FullContextDropsItsOldestZeroStateBeforeAnyPositiveState) {
+  auto config = MakeStateConfig(4);
+  config.retract_on_evict = true;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "ctx", "p1", 10, EventType::SET, 1001).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "z1", 0, EventType::SET, 1002).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "p2", 20, EventType::SET, 1003).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "z2", 0, EventType::SET, 1004).has_value());
+
+  // A positive state for a new item takes the room of the oldest score-0 state, not of the front.
+  const auto positive = Apply(store, "ctx", "n1", 30, EventType::SET, 1005);
+  ASSERT_TRUE(positive.has_value());
+  ASSERT_TRUE(positive->transition.has_value());
+  ASSERT_TRUE(positive->transition->evicted.has_value());
+  EXPECT_EQ(positive->transition->evicted->item_id, "z1");
+  EXPECT_EQ(positive->transition->evicted->score, 0);
+  EXPECT_EQ(ItemIds(positive->transition->others), (std::vector<std::string>{"p1", "p2", "z2"}));
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"p1", "p2", "z2", "n1"}));
+
+  // A score-0 state for a new item is kept while the list has an older score-0 state to give up.
+  const auto zero = Apply(store, "ctx", "n2", 0, EventType::DEL, 1006);
+  ASSERT_TRUE(zero.has_value());
+  ASSERT_TRUE(zero->transition.has_value());
+  EXPECT_TRUE(zero->transition->negative_signal);
+  ASSERT_TRUE(zero->transition->evicted.has_value());
+  EXPECT_EQ(zero->transition->evicted->item_id, "z2");
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"p1", "p2", "n1", "n2"}));
+
+  // The newest state is the only score-0 one, so it is the one the next new item replaces.
+  const auto next = Apply(store, "ctx", "n3", 40, EventType::SET, 1007);
+  ASSERT_TRUE(next.has_value());
+  ASSERT_TRUE(next->transition.has_value());
+  ASSERT_TRUE(next->transition->evicted.has_value());
+  EXPECT_EQ(next->transition->evicted->item_id, "n2");
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"p1", "p2", "n1", "n3"}));
+
+  const auto stats = store.GetStatistics();
+  EXPECT_EQ(stats.states_evicted, 3U);
+  EXPECT_EQ(stats.total_events, 7U);
+  EXPECT_EQ(stats.deduped_events, 0U);
+}
+
+TEST(ContextStateTest, FullContextWithoutAZeroStateDropsTheFrontForAPositiveState) {
+  auto config = MakeStateConfig(3);
+  config.retract_on_evict = true;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "ctx", "a", 10, EventType::SET, 1001).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "b", 20, EventType::SET, 1002).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "c", 30, EventType::SET, 1003).has_value());
+
+  const auto result = Apply(store, "ctx", "d", 40, EventType::SET, 1004);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_TRUE(result->transition.has_value());
+  ASSERT_TRUE(result->transition->evicted.has_value());
+  EXPECT_EQ(result->transition->evicted->item_id, "a");
+  EXPECT_EQ(result->transition->evicted->score, 10);
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"b", "c", "d"}));
+  EXPECT_EQ(store.GetStatistics().states_evicted, 1U);
+}
+
+TEST(ContextStateTest, ZeroScoreEventThatStoresNothingKeepsTheContextEvictionOrder) {
+  auto config = MakeStateConfig(2);
+  config.max_contexts = 2;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "first", "i1", 10, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "first", "i2", 20, EventType::SET, 1000).has_value());
+  ASSERT_TRUE(Apply(store, "second", "j1", 10, EventType::SET, 1000).has_value());
+
+  // "first" is full of positive states, so a score-0 state for a new item would be dropped on arrival.
+  const auto prepared = store.PrepareEvent("first", "absent", 0, EventType::DEL, 2000);
+  ASSERT_TRUE(prepared.has_value());
+  EXPECT_TRUE(prepared->deduped);
+  const auto result = Apply(store, "first", "absent", 0, EventType::DEL, 2000);
+  ASSERT_TRUE(result.has_value());
+  EXPECT_TRUE(result->deduped);
+  EXPECT_FALSE(result->transition.has_value());
+  EXPECT_EQ(store.GetContextsByWriteRecency(), (std::vector<std::string>{"first", "second"}));
+
+  // "first" is still the least recently written, so it is the one evicted.
+  ASSERT_TRUE(Apply(store, "third", "k1", 10, EventType::SET, 1000).has_value());
+  EXPECT_FALSE(store.HasContext("first"));
+  EXPECT_TRUE(store.HasContext("second"));
+}
+
 TEST(ContextStateTest, ContextListIsAllocatedLazily) {
   constexpr uint32_t kBufferSize = 100000;
   EventStore store(MakeStateConfig(kBufferSize));
@@ -1242,14 +1330,14 @@ TEST(EventStoreTest, EvictionReportsTheDroppedStatesWhenRetracting) {
   EXPECT_EQ(ItemIds(overflow->transition->others), (std::vector<std::string>{"i1"}));
   EXPECT_TRUE(overflow->evicted_context.empty());
 
-  // A DEL of an item the full context does not hold stores a zero state and drops the oldest one too.
-  const auto absent_del = Apply(store, "first", "i4", 0, EventType::DEL, 1005, 1.0);
-  ASSERT_TRUE(absent_del.has_value());
-  ASSERT_TRUE(absent_del->transition.has_value());
-  ASSERT_TRUE(absent_del->transition->evicted.has_value());
-  EXPECT_EQ(absent_del->transition->evicted->item_id, "i1");
-  EXPECT_EQ(absent_del->transition->evicted->score, 15);
-  EXPECT_EQ(absent_del->transition->after.score, 0);
+  // The next new item drops the oldest state again; it was rewritten, so its newest score is reported.
+  const auto second_overflow = Apply(store, "first", "i4", 40, EventType::SET, 1005, 1.0);
+  ASSERT_TRUE(second_overflow.has_value());
+  ASSERT_TRUE(second_overflow->transition.has_value());
+  ASSERT_TRUE(second_overflow->transition->evicted.has_value());
+  EXPECT_EQ(second_overflow->transition->evicted->item_id, "i1");
+  EXPECT_EQ(second_overflow->transition->evicted->score, 15);
+  EXPECT_EQ(second_overflow->transition->after.score, 40);
   EXPECT_EQ(ItemIds(store.GetStates("first")), (std::vector<std::string>{"i3", "i4"}));
 
   // A new context past the cap reports every state of the least recently written one.
@@ -1263,7 +1351,7 @@ TEST(EventStoreTest, EvictionReportsTheDroppedStatesWhenRetracting) {
   EXPECT_EQ(new_context->evicted_context[0].score, 30);
   EXPECT_EQ(new_context->evicted_context[0].timestamp, 1004U);
   EXPECT_EQ(new_context->evicted_context[0].decay_log, 1.0);
-  EXPECT_EQ(new_context->evicted_context[1].score, 0);
+  EXPECT_EQ(new_context->evicted_context[1].score, 40);
   EXPECT_FALSE(store.HasContext("first"));
 
   // An event that stores nothing reports nothing.
@@ -1361,6 +1449,83 @@ TEST(EventStoreTest, EnforceLimitsReportsWhatItDropsWhenRetracting) {
   EXPECT_TRUE(store.EnforceLimits().empty());
 }
 
+TEST(EventStoreTest, EnforceLimitsDropsZeroStatesBeforePositiveStates) {
+  auto config = MakeStateConfig(2);
+  config.retract_on_evict = true;
+  EventStore store(config);
+  const std::vector<std::pair<std::string, std::vector<int>>> layout = {{"a", {10, 0, 30, 0, 50}}, {"b", {0, 10, 0}}};
+  for (const auto& [ctx, scores] : layout) {
+    for (size_t i = 0; i < scores.size(); ++i) {
+      const auto state = MakeState(ctx + std::to_string(i + 1), scores[i], 1001 + i, 0.25 * static_cast<double>(i));
+      ASSERT_TRUE(store.RestoreState(ctx, state).has_value()) << ctx << i;
+    }
+  }
+
+  const auto evicted = store.EnforceLimits();
+
+  // "a" is three over: its two score-0 states go, then its oldest state. "b" is one over: its oldest score-0 state.
+  EXPECT_EQ(ItemIds(store.GetStates("a")), (std::vector<std::string>{"a3", "a5"}));
+  EXPECT_EQ(ItemIds(store.GetStates("b")), (std::vector<std::string>{"b2", "b3"}));
+  ASSERT_EQ(evicted.size(), 2U);
+  EXPECT_EQ(ItemIds(evicted[0].states), (std::vector<std::string>{"a2", "a4", "a1", "a3", "a5"}));
+  EXPECT_EQ(evicted[0].dropped, 3U);
+  EXPECT_EQ(ItemIds(evicted[1].states), (std::vector<std::string>{"b1", "b2", "b3"}));
+  EXPECT_EQ(evicted[1].dropped, 1U);
+  // States are reported verbatim.
+  EXPECT_EQ(evicted[0].states[2].score, 10);
+  EXPECT_EQ(evicted[0].states[2].timestamp, 1001U);
+  EXPECT_EQ(evicted[0].states[1].decay_log, 0.75);
+  EXPECT_EQ(store.GetStatistics().states_evicted, 4U);
+  EXPECT_EQ(store.LiveItemIdCountForTest(), 4U);
+}
+
+// Trimming a list by d states at once leaves what dropping one state d times by the rule leaves.
+TEST(EventStoreTest, EnforceLimitsMatchesApplyingTheRuleOncePerExcessState) {
+  std::mt19937 rng(20261209);
+  std::uniform_int_distribution<int> length(1, 12);
+  std::uniform_int_distribution<int> score(0, 3);
+  for (int round = 0; round < 200; ++round) {
+    SCOPED_TRACE("round " + std::to_string(round));
+    const auto limit = static_cast<uint32_t>(std::uniform_int_distribution<int>(1, 6)(rng));
+    auto config = MakeStateConfig(limit);
+    config.retract_on_evict = true;
+    EventStore store(config);
+    std::vector<ItemState> reference;
+    const int count = length(rng);
+    for (int i = 0; i < count; ++i) {
+      const auto state = MakeState("i" + std::to_string(i), score(rng) * 10, 1000 + static_cast<uint64_t>(i));
+      ASSERT_TRUE(store.RestoreState("ctx", state).has_value());
+      reference.push_back(state);
+    }
+
+    // The rule, one drop at a time: the oldest score-0 state, else the oldest state.
+    std::vector<std::string> victims;
+    while (reference.size() > limit) {
+      auto victim = std::find_if(reference.begin(), reference.end(), [](const ItemState& s) { return s.score == 0; });
+      if (victim == reference.end()) {
+        victim = reference.begin();
+      }
+      victims.push_back(victim->item_id);
+      reference.erase(victim);
+    }
+
+    const auto evicted = store.EnforceLimits();
+    EXPECT_EQ(ItemIds(store.GetStates("ctx")), ItemIds(reference));
+    EXPECT_EQ(store.GetStatistics().states_evicted, victims.size());
+    if (victims.empty()) {
+      EXPECT_TRUE(evicted.empty());
+      continue;
+    }
+    ASSERT_EQ(evicted.size(), 1U);
+    EXPECT_EQ(evicted[0].dropped, victims.size());
+    std::vector<std::string> reported = victims;
+    for (const auto& id : ItemIds(reference)) {
+      reported.push_back(id);
+    }
+    EXPECT_EQ(ItemIds(evicted[0].states), reported);
+  }
+}
+
 // ============================================================================
 // Memory Accounting (in-place scan vs full-copy reference)
 // ============================================================================
@@ -1437,6 +1602,302 @@ TEST(EventStoreTest, RemovingAContextGivesItsMemoryBack) {
   // Bucket arrays stay reserved, so the figure returns to within their size of the empty store.
   EXPECT_LT(store.MemoryUsage(), empty + 8 * sizeof(ItemState));
 }
+
+// ============================================================================
+// Eviction order matrix: pairwise over the incoming state, where the list's score-0 states sit, the
+// retraction flag, the path that drops (a live write or a load trim) and negative signals.
+// ============================================================================
+
+enum class Incoming { kZeroNewItem, kPositiveNewItem, kExistingItem, kNone };
+enum class ZeroInList { kNone, kOneOldest, kOneNewest, kSeveral };
+enum class EvictionPath { kLive, kEnforceLimits };
+
+struct EvictionOrderRow {
+  Incoming incoming;
+  ZeroInList zero_in_list;
+  bool retract_on_evict;
+  EvictionPath path;
+  bool negative_signals;
+};
+
+constexpr EvictionOrderRow kEvictionOrderRows[] = {
+    {Incoming::kExistingItem, ZeroInList::kNone, true, EvictionPath::kLive, false},
+    {Incoming::kPositiveNewItem, ZeroInList::kOneOldest, false, EvictionPath::kLive, true},
+    {Incoming::kNone, ZeroInList::kSeveral, false, EvictionPath::kEnforceLimits, false},
+    {Incoming::kZeroNewItem, ZeroInList::kOneNewest, false, EvictionPath::kLive, true},
+    {Incoming::kExistingItem, ZeroInList::kSeveral, false, EvictionPath::kLive, true},
+    {Incoming::kNone, ZeroInList::kOneOldest, true, EvictionPath::kEnforceLimits, true},
+    {Incoming::kZeroNewItem, ZeroInList::kSeveral, true, EvictionPath::kLive, false},
+    {Incoming::kNone, ZeroInList::kOneNewest, true, EvictionPath::kEnforceLimits, false},
+    {Incoming::kNone, ZeroInList::kNone, true, EvictionPath::kEnforceLimits, false},
+    {Incoming::kZeroNewItem, ZeroInList::kNone, false, EvictionPath::kLive, true},
+    {Incoming::kPositiveNewItem, ZeroInList::kNone, true, EvictionPath::kLive, false},
+    {Incoming::kZeroNewItem, ZeroInList::kOneOldest, true, EvictionPath::kLive, false},
+    {Incoming::kPositiveNewItem, ZeroInList::kSeveral, true, EvictionPath::kLive, true},
+    {Incoming::kPositiveNewItem, ZeroInList::kOneNewest, false, EvictionPath::kLive, false},
+    {Incoming::kExistingItem, ZeroInList::kOneNewest, false, EvictionPath::kLive, true},
+    {Incoming::kExistingItem, ZeroInList::kOneOldest, true, EvictionPath::kLive, false},
+};
+
+constexpr uint32_t kMatrixLimit = 4;
+constexpr const char* kMatrixContext = "ctx";
+constexpr const char* kMatrixNewItem = "new";
+constexpr const char* kMatrixExistingItem = "s2";
+constexpr int kMatrixNewScore = 50;
+constexpr int kMatrixRewrittenScore = 25;
+constexpr double kMatrixNegativeWeight = 0.5;
+
+/// The full list of a row, oldest first: s1..s4 scored 10..40, with the row's states at score 0.
+std::vector<std::pair<std::string, int>> MatrixList(ZeroInList zero_in_list) {
+  std::vector<std::pair<std::string, int>> list;
+  for (int i = 1; i <= static_cast<int>(kMatrixLimit); ++i) {
+    list.emplace_back("s" + std::to_string(i), i * 10);
+  }
+  switch (zero_in_list) {
+    case ZeroInList::kNone:
+      break;
+    case ZeroInList::kOneOldest:
+      list[0].second = 0;
+      break;
+    case ZeroInList::kOneNewest:
+      list[3].second = 0;
+      break;
+    case ZeroInList::kSeveral:
+      list[1].second = 0;
+      list[3].second = 0;
+      break;
+  }
+  return list;
+}
+
+/// What a new item drops from a row's full list: its oldest score-0 state, or s1 when it has none.
+std::string MatrixVictim(ZeroInList zero_in_list) {
+  switch (zero_in_list) {
+    case ZeroInList::kNone:
+    case ZeroInList::kOneOldest:
+      return "s1";
+    case ZeroInList::kOneNewest:
+      return "s4";
+    case ZeroInList::kSeveral:
+      return "s2";
+  }
+  return "";
+}
+
+/// What a load trim to two states drops, in drop order: the score-0 states oldest first, then the oldest states.
+std::vector<std::string> MatrixTrimVictims(ZeroInList zero_in_list) {
+  switch (zero_in_list) {
+    case ZeroInList::kNone:
+    case ZeroInList::kOneOldest:
+      return {"s1", "s2"};
+    case ZeroInList::kOneNewest:
+      return {"s4", "s1"};
+    case ZeroInList::kSeveral:
+      return {"s2", "s4"};
+  }
+  return {};
+}
+
+std::vector<std::string> Without(const std::vector<std::pair<std::string, int>>& list,
+                                 const std::vector<std::string>& dropped) {
+  std::vector<std::string> ids;
+  for (const auto& [id, score] : list) {
+    if (std::find(dropped.begin(), dropped.end(), id) == dropped.end()) {
+      ids.push_back(id);
+    }
+  }
+  return ids;
+}
+
+std::string EvictionOrderRowName(const ::testing::TestParamInfo<EvictionOrderRow>& info) {
+  static const char* const kIncoming[] = {"ZeroNewItem", "PositiveNewItem", "ExistingItem", "Trim"};
+  static const char* const kZeros[] = {"NoZero", "ZeroOldest", "ZeroNewest", "SeveralZeros"};
+  const EvictionOrderRow& row = info.param;
+  std::string name = kIncoming[static_cast<int>(row.incoming)];
+  name += std::string("_") + kZeros[static_cast<int>(row.zero_in_list)];
+  name += row.retract_on_evict ? "_Retract" : "_Keep";
+  if (row.path == EvictionPath::kLive) {
+    name += row.negative_signals ? "_Negative" : "_NoNegative";
+  }
+  return name;
+}
+
+class EvictionOrderMatrixTest : public ::testing::TestWithParam<EvictionOrderRow> {
+ protected:
+  static config::EventsConfig RowConfig(const EvictionOrderRow& row, uint32_t limit) {
+    auto config = MakeStateConfig(limit);
+    config.max_contexts = 0;
+    config.retract_on_evict = row.retract_on_evict;
+    config.negative_signals = row.negative_signals;
+    config.negative_weight = kMatrixNegativeWeight;
+    return config;
+  }
+
+  /// A full list receives the row's write; the states, the report and the index follow the rule.
+  static void RunLiveRow(const EvictionOrderRow& row) {
+    const auto config = RowConfig(row, kMatrixLimit);
+    const auto options = MakeIngestOptions(config);
+    test::EventFeed feed({}, options, config);
+    const auto list = MatrixList(row.zero_in_list);
+    uint64_t timestamp = 1001;
+    for (const auto& [id, score] : list) {
+      feed.Apply(kMatrixContext, id, score, EventType::SET, timestamp++);
+    }
+    ASSERT_EQ(feed.store.GetStates(kMatrixContext).size(), kMatrixLimit);
+    const auto score_of = [&list](const std::string& id) {
+      for (const auto& [item, score] : list) {
+        if (item == id) {
+          return score;
+        }
+      }
+      return 0;
+    };
+    const bool has_zero = row.zero_in_list != ZeroInList::kNone;
+
+    std::string item;
+    int score = 0;
+    EventType type = EventType::SET;
+    switch (row.incoming) {
+      case Incoming::kZeroNewItem:
+        item = kMatrixNewItem;
+        type = EventType::DEL;
+        break;
+      case Incoming::kPositiveNewItem:
+        item = kMatrixNewItem;
+        score = kMatrixNewScore;
+        break;
+      case Incoming::kExistingItem:
+        item = kMatrixExistingItem;
+        score = kMatrixRewrittenScore;
+        break;
+      case Incoming::kNone:
+        FAIL() << "a live row needs a write";
+    }
+    const auto prepared = feed.store.PrepareEvent(kMatrixContext, item, score, type, timestamp);
+    ASSERT_TRUE(prepared.has_value());
+    const auto result = feed.Apply(kMatrixContext, item, score, type, timestamp);
+    const auto stats = feed.store.GetStatistics();
+    const auto states = ItemIds(feed.store.GetStates(kMatrixContext));
+
+    if (row.incoming == Incoming::kZeroNewItem && !has_zero) {
+      // The new score-0 state would be the one dropped, so the event changes nothing.
+      EXPECT_TRUE(prepared->deduped);
+      EXPECT_TRUE(result.deduped);
+      EXPECT_FALSE(result.transition.has_value());
+      EXPECT_EQ(states, Without(list, {}));
+      EXPECT_EQ(stats.deduped_events, 1U);
+      EXPECT_EQ(stats.total_events, kMatrixLimit);
+      EXPECT_EQ(stats.states_evicted, 0U);
+      for (const auto& [id, s] : list) {
+        EXPECT_EQ(feed.index.GetScore(kMatrixNewItem, id), 0.0F) << id;
+        for (const auto& [other, t] : list) {
+          if (id != other) {
+            EXPECT_FLOAT_EQ(feed.index.GetScore(id, other), static_cast<float>(s * t)) << id << " " << other;
+          }
+        }
+      }
+      EXPECT_FALSE(test::HasItemScore(feed.index, kMatrixNewItem));
+      return;
+    }
+
+    EXPECT_FALSE(prepared->deduped);
+    ASSERT_FALSE(result.deduped);
+    ASSERT_TRUE(result.transition.has_value());
+    EXPECT_EQ(stats.deduped_events, 0U);
+    EXPECT_EQ(stats.total_events, kMatrixLimit + 1);
+
+    if (row.incoming == Incoming::kExistingItem) {
+      // A state the list holds needs no room, whatever its score-0 states.
+      EXPECT_FALSE(result.transition->evicted.has_value());
+      EXPECT_FALSE(result.transition->negative_signal);
+      EXPECT_EQ(stats.states_evicted, 0U);
+      std::vector<std::string> expected = Without(list, {kMatrixExistingItem});
+      expected.emplace_back(kMatrixExistingItem);
+      EXPECT_EQ(states, expected);
+      for (const auto& [id, s] : list) {
+        if (id != kMatrixExistingItem) {
+          EXPECT_FLOAT_EQ(feed.index.GetScore(kMatrixExistingItem, id), static_cast<float>(kMatrixRewrittenScore * s))
+              << id;
+        }
+      }
+      return;
+    }
+
+    const std::string victim = MatrixVictim(row.zero_in_list);
+    const int victim_score = score_of(victim);
+    EXPECT_EQ(stats.states_evicted, 1U);
+    std::vector<std::string> expected = Without(list, {victim});
+    expected.emplace_back(kMatrixNewItem);
+    EXPECT_EQ(states, expected);
+    EXPECT_EQ(result.transition->evicted.has_value(), row.retract_on_evict);
+    if (result.transition->evicted.has_value()) {
+      EXPECT_EQ(result.transition->evicted->item_id, victim);
+      EXPECT_EQ(result.transition->evicted->score, victim_score);
+    }
+    // Only a positive state is dropped when the list has no score-0 state.
+    EXPECT_EQ(victim_score == 0, has_zero);
+
+    const bool zero_incoming = row.incoming == Incoming::kZeroNewItem;
+    EXPECT_EQ(result.transition->negative_signal, zero_incoming);
+    for (const auto& [id, s] : list) {
+      if (id == victim) {
+        continue;
+      }
+      // The new state pairs with the kept ones; a DEL takes score * weight off each positive one when signals apply.
+      float expected_new = static_cast<float>(kMatrixNewScore * s);
+      if (zero_incoming) {
+        expected_new = row.negative_signals ? static_cast<float>(-s * kMatrixNegativeWeight) : 0.0F;
+      }
+      EXPECT_FLOAT_EQ(feed.index.GetScore(kMatrixNewItem, id), expected_new) << id;
+      // A dropped positive state keeps its pairs unless they are retracted.
+      const float expected_victim = row.retract_on_evict ? 0.0F : static_cast<float>(victim_score * s);
+      EXPECT_FLOAT_EQ(feed.index.GetScore(victim, id), expected_victim) << id;
+      for (const auto& [other, t] : list) {
+        if (other != victim && other != id) {
+          EXPECT_FLOAT_EQ(feed.index.GetScore(id, other), static_cast<float>(s * t)) << id << " " << other;
+        }
+      }
+    }
+  }
+
+  /// A restored full list is trimmed to two states; the report lists the drops in drop order, then the kept states.
+  static void RunEnforceLimitsRow(const EvictionOrderRow& row) {
+    EventStore store(RowConfig(row, 2));
+    const auto list = MatrixList(row.zero_in_list);
+    uint64_t timestamp = 1001;
+    for (const auto& [id, score] : list) {
+      ASSERT_TRUE(store.RestoreState(kMatrixContext, MakeState(id, score, timestamp++)).has_value());
+    }
+
+    const auto evicted = store.EnforceLimits();
+
+    const auto victims = MatrixTrimVictims(row.zero_in_list);
+    const auto kept = Without(list, victims);
+    EXPECT_EQ(ItemIds(store.GetStates(kMatrixContext)), kept);
+    EXPECT_EQ(store.GetStatistics().states_evicted, victims.size());
+    if (!row.retract_on_evict) {
+      EXPECT_TRUE(evicted.empty());
+      return;
+    }
+    ASSERT_EQ(evicted.size(), 1U);
+    EXPECT_EQ(evicted[0].dropped, victims.size());
+    std::vector<std::string> reported = victims;
+    reported.insert(reported.end(), kept.begin(), kept.end());
+    EXPECT_EQ(ItemIds(evicted[0].states), reported);
+  }
+};
+
+TEST_P(EvictionOrderMatrixTest, DroppedStateFollowsTheZeroFirstRule) {
+  const EvictionOrderRow& row = GetParam();
+  if (row.path == EvictionPath::kEnforceLimits) {
+    RunEnforceLimitsRow(row);
+  } else {
+    RunLiveRow(row);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Pairwise, EvictionOrderMatrixTest, ::testing::ValuesIn(kEvictionOrderRows),
+                         EvictionOrderRowName);
 
 }  // namespace
 }  // namespace nvecd::events

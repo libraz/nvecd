@@ -26,6 +26,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -1591,6 +1592,12 @@ void BuildRowContexts(test::EventFeed& feed, const EvictionRow& row) {
   }
 }
 
+/// Whether the row's write stores nothing: a score-0 state for a new item in a full list without a score-0 state.
+bool WriteStoresNothing(const EvictionRow& row) {
+  return row.eviction == Eviction::kStateOverflow && row.write == EvictingWrite::kDelOfNewItem &&
+         row.victim != VictimScore::kZero;
+}
+
 /// The write that overflows the victim context, or opens a fourth context.
 void ApplyEvictingWrite(test::EventFeed& feed, const EvictionRow& row) {
   const std::string ctx = row.eviction == Eviction::kStateOverflow ? kVictimContext : "n";
@@ -1607,6 +1614,11 @@ void ApplyEvictingWrite(test::EventFeed& feed, const EvictionRow& row) {
       break;
     case EvictingWrite::kNone:
       FAIL() << "a live row needs an evicting write";
+  }
+  if (WriteStoresNothing(row)) {
+    EXPECT_TRUE(result.deduped);
+    ASSERT_FALSE(result.transition.has_value());
+    return;
   }
   ASSERT_TRUE(result.transition.has_value());
 }
@@ -1702,6 +1714,22 @@ class EvictionRetractionMatrixTest : public SnapshotFormatV1Test, public ::testi
     if (row.prunes) {
       ExpectNeighbourCapFired(capped);
     }
+    if (WriteStoresNothing(row)) {
+      // Nothing is dropped and nothing is stored: the store and the index stay as they were before the write.
+      test::EventFeed untouched(index_config, options, events_config);
+      ASSERT_NO_FATAL_FAILURE(BuildRowContexts(untouched, row));
+      for (test::EventFeed* feed : {&capped, &flipped}) {
+        ASSERT_NO_FATAL_FAILURE(ApplyEvictingWrite(*feed, row));
+        const auto stats = feed->store.GetStatistics();
+        EXPECT_EQ(stats.states_evicted, 0U);
+        EXPECT_EQ(stats.contexts_evicted, 0U);
+        EXPECT_EQ(stats.deduped_events, 1U);
+        EXPECT_EQ(stats.total_events, untouched.store.GetStatistics().total_events);
+        ExpectSameStates(untouched.store, feed->store);
+        test::ExpectReferencesMatch(ReadIndex(untouched.index), ReadIndex(feed->index), Tolerance::kRelative);
+      }
+      return;
+    }
     for (test::EventFeed* feed : {&capped, &flipped, &uncapped}) {
       ASSERT_NO_FATAL_FAILURE(ApplyEvictingWrite(*feed, row));
     }
@@ -1782,6 +1810,15 @@ INSTANTIATE_TEST_SUITE_P(Pairwise, EvictionRetractionMatrixTest, ::testing::Valu
 
 namespace {
 
+std::vector<std::string> StateIds(const std::vector<events::ItemState>& states) {
+  std::vector<std::string> ids;
+  ids.reserve(states.size());
+  for (const auto& state : states) {
+    ids.push_back(state.item_id);
+  }
+  return ids;
+}
+
 /// Events config for the shrunk-limit loads: temporal weighting on, caps only when @p shrunk.
 config::EventsConfig ShrinkConfig(bool retract_on_evict, bool shrunk) {
   config::EventsConfig config = test::FeedEventsConfig();
@@ -1844,6 +1881,49 @@ TEST_F(SnapshotFormatV3Test, ShrunkLimitsRetractOnLoad) {
   ASSERT_NO_FATAL_FAILURE(loaded.Load(path));
 
   ExpectNewestStatesAndContexts(written.store, loaded.store);
+  const Reference expected = RecomputeFromStates(loaded.store, loaded.index.GetDecayState(), options);
+  test::ExpectReferencesMatch(expected, ReadIndex(loaded.index), Tolerance::kRelative);
+  ExpectNoNegativeEntries(loaded.index);
+}
+
+// Loading under a smaller context_buffer_size drops each list's score-0 states oldest first, and its oldest
+// positive states only while it is still over the limit.
+TEST_F(SnapshotFormatV3Test, ShrunkLimitsDropZeroStatesFirst) {
+  const auto written_config = ShrinkConfig(true, false);
+  const auto options = events::MakeIngestOptions(written_config);
+  test::EventFeed written({}, options, written_config);
+  using States = std::vector<std::pair<std::string, int>>;
+  const std::vector<std::pair<std::string, States>> contexts = {
+      {"z", {{"a", 30}, {"b", 0}, {"c", 40}, {"d", 0}, {"e", 50}, {"f", 0}}},
+      {"y", {{"p", 10}, {"q", 0}, {"r", 20}, {"s", 30}, {"t", 40}}},
+      {"w", {{"a", 20}, {"f", 30}, {"p", 10}}},
+  };
+  uint64_t timestamp = 1000;
+  for (const auto& [ctx, states] : contexts) {
+    for (const auto& [item, score] : states) {
+      written.Apply(ctx, item, score, events::EventType::SET, timestamp);
+      timestamp += 10;
+    }
+  }
+
+  const std::string path = TestFilePath("shrunk_zero_first.dmp");
+  ASSERT_TRUE(WriteSnapshotV1(path, config_, written.store, written.index, *vector_store_).has_value());
+  config::EventsConfig shrunk = written_config;
+  shrunk.context_buffer_size = 3;
+  LoadedFeed loaded(shrunk, {});
+  ASSERT_NO_FATAL_FAILURE(loaded.Load(path));
+  config::EventsConfig shrunk_keeping = shrunk;
+  shrunk_keeping.retract_on_evict = false;
+  LoadedFeed kept_without_retraction(shrunk_keeping, {});
+  ASSERT_NO_FATAL_FAILURE(kept_without_retraction.Load(path));
+
+  for (const events::EventStore* store : {&loaded.store, &kept_without_retraction.store}) {
+    // z has three score-0 states for its three excess states; y has one, then gives up its oldest state.
+    EXPECT_EQ(StateIds(store->GetStates("z")), (std::vector<std::string>{"a", "c", "e"}));
+    EXPECT_EQ(StateIds(store->GetStates("y")), (std::vector<std::string>{"r", "s", "t"}));
+    EXPECT_EQ(StateIds(store->GetStates("w")), (std::vector<std::string>{"a", "f", "p"}));
+    EXPECT_EQ(store->GetStatistics().states_evicted, 5U);
+  }
   const Reference expected = RecomputeFromStates(loaded.store, loaded.index.GetDecayState(), options);
   test::ExpectReferencesMatch(expected, ReadIndex(loaded.index), Tolerance::kRelative);
   ExpectNoNegativeEntries(loaded.index);

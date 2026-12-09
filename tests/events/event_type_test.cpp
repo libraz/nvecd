@@ -169,6 +169,36 @@ TEST_F(EventTypeTest, DelOfAnItemTheContextNeverHeldCreatesAZeroState) {
   EXPECT_EQ(Scores(store), (ScoreList{{"like:item1", 0}}));
 }
 
+TEST_F(EventTypeTest, ZeroScoreEventForAnUnseenItemInAFullPositiveContextChangesNothing) {
+  config_.context_buffer_size = 3;
+  const std::vector<std::pair<const char*, EventType>> verbs = {
+      {"DEL", EventType::DEL}, {"SET 0", EventType::SET}, {"ADD 0", EventType::ADD}};
+  for (const auto& [name, type] : verbs) {
+    SCOPED_TRACE(name);
+    EventStore store(config_);
+    Apply(store, "item1", 10, EventType::SET);
+    Apply(store, "item2", 20, EventType::SET);
+    Apply(store, "item3", 30, EventType::SET);
+    const auto before = store.GetStatistics();
+
+    // The list is full and has no score-0 state, so the new score-0 state would be the one dropped.
+    const auto prepared = store.PrepareEvent("user1", "unseen", 0, type, kTimestamp);
+    ASSERT_TRUE(prepared.has_value());
+    EXPECT_TRUE(prepared->deduped);
+    const auto result = Apply(store, "unseen", 0, type);
+    EXPECT_TRUE(result.deduped);
+    EXPECT_FALSE(result.transition.has_value());
+    EXPECT_TRUE(result.evicted_context.empty());
+
+    EXPECT_EQ(Scores(store), (ScoreList{{"item1", 10}, {"item2", 20}, {"item3", 30}}));
+    const auto after = store.GetStatistics();
+    EXPECT_EQ(after.total_events, before.total_events);
+    EXPECT_EQ(after.deduped_events, before.deduped_events + 1);
+    EXPECT_EQ(after.states_evicted, 0U);
+    EXPECT_EQ(after.stored_states, 3U);
+  }
+}
+
 TEST_F(EventTypeTest, DelIgnoresTheRequestScore) {
   EventStore store(config_);
   Apply(store, "like:item1", 80, EventType::SET);

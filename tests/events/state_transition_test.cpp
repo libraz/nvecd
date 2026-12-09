@@ -21,6 +21,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -357,6 +358,116 @@ TEST(StateOracleTest, ReplayPastTheBufferIsIdempotentWhenEvictionsRetract) {
     EXPECT_DOUBLE_EQ(popularity.at("i20"), 50.0);
     EXPECT_DOUBLE_EQ(popularity.at("i24"), 70.0);
     ExpectIndexMatchesStates(*feed);
+  }
+}
+
+/// (score, timestamp, decay position) of every state of @p ctx, keyed by item.
+std::map<std::string, std::tuple<int, uint64_t, double>> StatesByItem(const EventStore& store, const std::string& ctx) {
+  std::map<std::string, std::tuple<int, uint64_t, double>> by_item;
+  for (const auto& state : store.GetStates(ctx)) {
+    by_item[state.item_id] = std::make_tuple(state.score, state.timestamp, state.decay_log);
+  }
+  return by_item;
+}
+
+// A stream of distinct items sent twice leaves the states and the index of sending it once. The order inside
+// the list may differ: a score-0 state the first pass kept can be dropped and written again by the second.
+TEST(StateOracleTest, ReplayWithZeroStatesPastTheBufferIsIdempotentWhenEvictionsRetract) {
+  constexpr int kStreamItems = 30;
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.context_buffer_size = 4;
+  config.retract_on_evict = true;
+  ASSERT_FALSE(config.negative_signals);
+
+  for (const uint32_t seed : {20261209U, 11U, 987654321U}) {
+    SCOPED_TRACE("seed " + std::to_string(seed));
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> verb(0, 2);
+    std::uniform_int_distribution<int> step(1, 9);
+    struct Sent {
+      std::string item;
+      int score;
+      EventType type;
+      uint64_t timestamp;
+    };
+    std::vector<Sent> stream;
+    int zero_states = 0;
+    for (int k = 0; k < kStreamItems; ++k) {
+      const auto timestamp = 1000 + static_cast<uint64_t>(k);
+      const std::string item = "i" + std::to_string(k);
+      switch (verb(rng)) {
+        case 0:
+          stream.push_back({item, step(rng) * 10, EventType::SET, timestamp});
+          break;
+        case 1:
+          stream.push_back({item, 0, EventType::SET, timestamp});
+          ++zero_states;
+          break;
+        default:
+          stream.push_back({item, 0, EventType::DEL, timestamp});
+          ++zero_states;
+          break;
+      }
+    }
+    ASSERT_GT(zero_states, 0);
+
+    EventFeed once({}, {}, config);
+    EventFeed twice({}, {}, config);
+    for (EventFeed* feed : {&once, &twice}) {
+      // A second context shares an early and a late item and is never replayed.
+      feed->Apply("d", "i2", 50, EventType::SET, 900);
+      feed->Apply("d", "i28", 20, EventType::SET, 900);
+      for (const Sent& sent : stream) {
+        feed->Apply("c", sent.item, sent.score, sent.type, sent.timestamp);
+      }
+    }
+    for (const Sent& sent : stream) {
+      twice.Apply("c", sent.item, sent.score, sent.type, sent.timestamp);
+    }
+    EXPECT_GT(once.store.GetStatistics().states_evicted, 0U);
+
+    for (const char* ctx : {"c", "d"}) {
+      EXPECT_EQ(StatesByItem(once.store, ctx), StatesByItem(twice.store, ctx)) << ctx;
+    }
+    ExpectReferencesMatch(ReadIndex(once.index), ReadIndex(twice.index), Tolerance::kRelative);
+    ExpectIndexMatchesStates(once);
+    ExpectIndexMatchesStates(twice);
+  }
+}
+
+TEST(StateOracleTest, FullPositiveContextIgnoresAZeroStateForANewItem) {
+  CoOccurrenceIndex::IngestOptions negative;
+  negative.negative_signals = true;
+  negative.negative_weight = 0.5;
+  for (const auto& options : {CoOccurrenceIndex::IngestOptions{}, negative}) {
+    SCOPED_TRACE(options.negative_signals ? "negative signals" : "no negative signals");
+    config::EventsConfig config = RetractingCapsConfig();
+    config.max_contexts = 0;
+    EventFeed feed({}, options, config);
+    feed.Apply("c", "a", 10, EventType::SET, 1001);
+    feed.Apply("c", "b", 20, EventType::SET, 1002);
+    feed.Apply("c", "x", 30, EventType::SET, 1003);
+    // "d" shares items with "c", so a change to either list would show on a shared edge or score.
+    feed.Apply("d", "a", 40, EventType::SET, 1004);
+    feed.Apply("d", "y", 50, EventType::SET, 1005);
+    const Reference before = ReadIndex(feed.index);
+    const uint64_t generation = feed.index.GetGeneration();
+    const uint64_t popularity_generation = feed.index.GetPopularityGeneration();
+
+    // "y" and "z" have no state in the full list "c", which holds only positive states.
+    for (const auto& [item, type] : {std::make_pair("y", EventType::DEL), std::make_pair("z", EventType::SET),
+                                     std::make_pair("y", EventType::ADD)}) {
+      SCOPED_TRACE(item);
+      const auto result = feed.Apply("c", item, 0, type, 2000);
+      EXPECT_TRUE(result.deduped);
+      EXPECT_FALSE(result.transition.has_value());
+    }
+
+    ExpectReferencesMatch(before, ReadIndex(feed.index), Tolerance::kAbsolute);
+    EXPECT_EQ(feed.index.GetGeneration(), generation);
+    EXPECT_EQ(feed.index.GetPopularityGeneration(), popularity_generation);
+    EXPECT_EQ(feed.store.GetStatistics().states_evicted, 0U);
+    ExpectIndexMatchesStates(feed);
   }
 }
 
