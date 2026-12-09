@@ -446,7 +446,7 @@ class HttpServer {
    */
   static void SendJson(httplib::Response& res, int status_code, const nlohmann::json& body);
 
-  /// Send the error body {"error": message, "code": token of @p error_class} with @p status_code, plus
+  /// Send the error body {"code": token of @p error_class, "error": message} with @p status_code, plus
   /// `Retry-After: 1` for a class that clears by waiting and `WWW-Authenticate` on a credential refusal.
   static void SendError(httplib::Response& res, int status_code, utils::ErrorClass error_class,
                         std::string_view message);

@@ -142,7 +142,7 @@ enum class BodyKind : uint8_t {
   kIgnored,    ///< not asserted (a HEAD refusal)
   kEmpty,      ///< no body at all
   kStatusOk,   ///< {"status":"ok",...}
-  kErrorBody,  ///< exactly {"error":<text>,"code":<code>}
+  kErrorBody,  ///< exactly {"code":<code>,"error":<text>}
 };
 
 struct Expected {

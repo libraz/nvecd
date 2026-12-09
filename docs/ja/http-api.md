@@ -111,7 +111,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 `GET` ルートは `HEAD` にも応答し、`GET` と同じステータスとヘッダを、空のボディで返します。ルート一覧にあるパスへのそれ以外のメソッドは、`Allow` ヘッダと次のボディを付けて `405` を返します。対象は PUT、PATCH、DELETE、TRACE、CONNECT、`POST` ルートへの `HEAD`、`GET` ルートへの `POST`、`POST` ルートへの `GET`、そして CORS が無効のときの `OPTIONS` です。
 
 ```json
-{"error":"Method Not Allowed","code":"SYNTAX"}
+{"code":"SYNTAX","error":"Method Not Allowed"}
 ```
 
 | ルート | `Allow` |
@@ -119,7 +119,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | ヘルスチェックと `/metrics` を含む `GET` ルート | `GET, HEAD` |
 | `POST` ルート | `POST` |
 
-`api.http.cors_enabled` が true のときは、どちらの値にも `, OPTIONS` が追加されます。表にないパスは、メソッドにかかわらず `{"error":"Not Found","code":"NOTFOUND"}` で `404` です。
+`api.http.cors_enabled` が true のときは、どちらの値にも `, OPTIONS` が追加されます。表にないパスは、メソッドにかかわらず `{"code":"NOTFOUND","error":"Not Found"}` で `404` です。
 
 アドレスの検査が最初に走ります。どちらの許可リストにも入っていないアドレスは接続の時点で `403` になり、`network.monitoring_allow_cidrs` にだけ入っているアドレスは、許可されていないルートではメソッドが誤っていても `403` になります。`405` は認証の検査なしで返され、コマンドとしては計上されません。
 
@@ -128,7 +128,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 ボディが空でない `POST` のコマンドルートは、メディアタイプが `application/json` の `Content-Type` を要求します。比較は大文字小文字を区別せず、パラメータも付けられるので、`application/json; charset=utf-8` も `Application/JSON` も通ります。ヘッダがない場合を含め、それ以外は `415` です。
 
 ```json
-{"error":"Content-Type must be application/json","code":"SYNTAX"}
+{"code":"SYNTAX","error":"Content-Type must be application/json"}
 ```
 
 検査は認証のあと、ハンドラの前に走り、`415` は失敗したコマンド 1 件として計上されます。ボディが空ならヘッダは不要です。ボディが省略できるルート（`/cache/clear`、`/cache/enable`、`/cache/disable`、`/dump/save`、`/replication/promote`）は空のオブジェクトを送ったときと同じように処理され、ボディが必須のルートは `Invalid JSON body` で `400` です。`GET` ルートはボディと `Content-Type` をまったく見ません。
@@ -299,7 +299,7 @@ Connection: close
 
 外側の形は、要素を 1 件も適用しないうちに検査されます。JSON オブジェクトでないボディ、`events` 以外のトップレベルのフィールドを持つボディ、`events` が欠けている・配列でない・1000 要素を超えるボディは `400` で、イベントは 1 件も適用されません。メッセージは `Missing field: events`、`Field 'events' must be an array`、`events accepts at most 1000 items, got <n>` のいずれかです。空の配列は有効なバッチです。`200` が返り、`accepted` と `rejected` は 0、`results` は空になります。送り手が「送るものがなければ送らない」という分岐を持つ必要はありません。読み込み中、lock モードの保存中、永続化の失敗で固定された状態のサーバーは、ボディを読む前に `503` を返し、この場合も何も適用しません。
 
-この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"status":"error","error":"<message>","code":"<TOKEN>"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリにその拒否のメッセージとトークンが入ります（保存なら `READONLY`、永続化の固定なら `PERSISTENCE`）。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
+この検査を通ると、要素は順に 1 件ずつ適用され、要素の結果にかかわらず応答は `200` です。各要素はちょうど 1 回の `POST /event` にあたり、状態の検査とスナップショットへのアクセスを要素ごとに行い、イベントストアを変更した要素はそれぞれ独立した WAL レコードとして記録されます。`results` は要素ごとに 1 エントリを同じ順序で持ちます。各エントリは `{"status":"ok"}`、または `POST /event` が返したはずのメッセージを持つ `{"code":"<TOKEN>","error":"<message>","status":"error"}` です。そのため、バッチの途中で lock モードの保存や永続化の固定が始まると、残りの要素は 1 件ずつ失敗し、それぞれのエントリにその拒否のメッセージとトークンが入ります（保存なら `READONLY`、永続化の固定なら `PERSISTENCE`）。それより前の要素は適用されたままです。重複排除の窓が捨てたイベントも、状態を何も変えないイベントも、削除済みアイテムへのイベントも `ok` に数えます。失敗した要素があっても後続の要素は止まりません。バッチは不可分ではないため、同時に走る検索がバッチの一部だけ適用された状態を見ることがあります。
 
 レート制限はこの要求を 1 回と数えます。統計は各要素を 1 回の `EVENT` と数えるので、`commandstats` の `event` はバッチの要素数だけ増えます。全体として拒否された要求は、認証情報のないものも含めて、失敗した `EVENT` 1 回と数えます。
 
@@ -669,27 +669,27 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 
 ```json
 {
-  "status": "ok",
+  "avg_hit_latency_ms": 0.0,
+  "avg_miss_latency_ms": 8.329999999999999e-05,
   "cache_enabled": true,
   "cache_entries": 0,
+  "cache_hit_rate": 0.0,
+  "cache_hits": 0,
   "cache_memory_bytes": 0,
   "cache_memory_mb": 0.0,
-  "min_query_cost_ms": 10.0,
-  "ttl_sec": 600,
-  "compression_enabled": true,
-  "eviction_batch_size": 10,
-  "max_memory_mb": 32,
-  "total_queries": 10,
-  "cache_hits": 0,
   "cache_misses": 10,
   "cache_misses_invalidated": 0,
   "cache_misses_not_found": 10,
-  "cache_hit_rate": 0.0,
+  "compression_enabled": true,
+  "eviction_batch_size": 10,
   "evictions": 0,
+  "max_memory_mb": 32,
+  "min_query_cost_ms": 10.0,
+  "status": "ok",
+  "total_queries": 10,
+  "total_time_saved_ms": 0.0,
   "ttl_expirations": 0,
-  "avg_hit_latency_ms": 0.0,
-  "avg_miss_latency_ms": 8.329999999999999e-05,
-  "total_time_saved_ms": 0.0
+  "ttl_sec": 600
 }
 ```
 
@@ -771,14 +771,14 @@ curl 'http://127.0.0.1:8080/dump/verify?filepath=nvecd.nvec' -H 'Authorization: 
 
 ```json
 {
-  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/bad.nvec: ...",
   "code": "CORRUPT",
+  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/bad.nvec: ...",
   "filepath": "/var/lib/nvecd/snapshots/bad.nvec",
   "valid": false
 }
 ```
 
-それ以外の失敗（存在しないファイル、`snapshot.dir` の外のパス、パラメータの欠落）は、対応付けられたステータスで、素の `{"error","code"}` オブジェクトを返します。たとえば `NOTFOUND` の `404` です。
+それ以外の失敗（存在しないファイル、`snapshot.dir` の外のパス、パラメータの欠落）は、対応付けられたステータスで、素の `{"code","error"}` オブジェクトを返します。たとえば `NOTFOUND` の `404` です。
 
 ### `GET /dump/info`
 
@@ -790,16 +790,16 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 
 ```json
 {
-  "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": 3,
-    "stores": 6,
-    "flags": 16,
     "file_size": 465,
+    "flags": 16,
+    "has_statistics": false,
+    "stores": 6,
     "timestamp": 1795872917,
-    "has_statistics": false
-  }
+    "version": 3
+  },
+  "status": "ok"
 }
 ```
 

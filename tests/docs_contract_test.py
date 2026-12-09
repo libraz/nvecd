@@ -14,6 +14,10 @@ correspondence rather than spot-checking one sentence:
   in a string literal of the source that produces it, never only in a comment;
 * the protocol error table lists exactly the ERROR messages a TCP client can
   receive, and the metric, cache-statistics and IVF figures match the code;
+* every limit the docs, a metric HELP text or a client header comment restate
+  is the value of the constant that sets it;
+* every JSON response sample lists its keys in the sorted order the server
+  emits them;
 * the words that make a TCP reply multi-line are the same in
   src/utils/response_words.h, both protocol.md framing tables and the e2e
   client;
@@ -187,6 +191,91 @@ CPP_SIGNATURE = re.compile(
 
 # A C entry point as the guide spells it, e.g. "nvecdclient_auth()".
 C_FUNCTION = re.compile(r"^nvecdclient_\w+\(\)$")
+
+# Limits restated outside the code that sets them. Each entry names the
+# constant, the file whose initializer is evaluated, the unit the prose uses,
+# and every (file, phrase) restating it; `{n}` in a phrase matches the number.
+# Every phrase must occur at least once, and each occurrence must state the
+# constant's value.
+DOCUMENTED_LIMITS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
+    (
+        "kMaxWriteQueueBytes",
+        "src/server/reactor_connection.h",
+        "MiB",
+        (
+            ("docs/en/performance.md", "unsent replies past {n} MiB"),
+            ("docs/en/performance.md", "replies larger than {n} MiB"),
+            ("docs/en/http-api.md", "fit the {n} MiB per-connection response buffer"),
+            ("docs/en/configuration.md", "fit the {n} MiB per-connection response buffer"),
+            ("docs/en/client-library.md", "fit the {n} MiB per-connection response buffer"),
+            ("docs/en/protocol.md", "fit the {n} MiB per-connection response buffer"),
+            ("docs/ja/performance.md", "未送信の応答が {n} MiB を超える"),
+            ("docs/ja/performance.md", "{n} MiB を超える応答"),
+            ("docs/ja/http-api.md", "fit the {n} MiB per-connection response buffer"),
+            ("docs/ja/http-api.md", "接続あたり {n} MiB のレスポンスのバッファ"),
+            ("docs/ja/configuration.md", "接続ごとの {n} MiB のレスポンスバッファ"),
+            ("docs/ja/client-library.md", "fit the {n} MiB per-connection response buffer"),
+            ("docs/ja/protocol.md", "接続あたり {n} MiB のレスポンスのバッファ"),
+            ("src/server/handlers/info_fields.h", "fit the {n} MiB per-connection response buffer"),
+            ("src/client/nvecdclient.h", "fit the {n} MiB per-connection response buffer"),
+            ("src/client/nvecdclient_c.h", "fit the {n} MiB per-connection response buffer"),
+        ),
+    ),
+    (
+        "kReplicationConnectionBudget",
+        "src/server/nvecd_server.cpp",
+        "",
+        (
+            ("docs/en/replication.md", "its {n} connection slots were taken"),
+            ("docs/en/replication.md", "accepts at most {n} connections"),
+            ("docs/en/http-api.md", "its {n} connection slots were taken"),
+            ("docs/ja/replication.md", "{n} の接続枠が埋まっていた"),
+            ("docs/ja/replication.md", "最大 {n} 接続"),
+            ("docs/ja/http-api.md", "its {n} connection slots were taken"),
+            ("src/server/handlers/info_fields.h", "its {n} connection slots were taken"),
+            ("src/client/nvecdclient.h", "its {n} connection slots were taken"),
+            ("src/client/nvecdclient_c.h", "its {n} connection slots were taken"),
+        ),
+    ),
+    *(
+        (
+            name,
+            "src/storage/snapshot_format_v1.h",
+            "MiB",
+            (
+                ("docs/en/persistence.md", "statistics sections are capped at {n} MiB"),
+                ("docs/ja/persistence.md", "設定セクションと統計セクションは {n} MiB"),
+            ),
+        )
+        for name in ("kMaxConfigSize", "kMaxStatsSize", "kMaxStoreStatsSize")
+    ),
+    (
+        "kMaxStringLength",
+        "src/storage/snapshot_section_codec.h",
+        "MiB",
+        (
+            ("docs/en/persistence.md", "a single string at {n} MiB"),
+            ("docs/ja/persistence.md", "1 つの文字列は {n} MiB"),
+        ),
+    ),
+    (
+        "kMaxBufferedResponseMiB",
+        "src/client/protocol_transport.h",
+        "",
+        (
+            ("docs/en/client-library.md", "a reply over the {n} MiB limit"),
+            ("docs/ja/client-library.md", "応答が {n} MiB の上限"),
+        ),
+    ),
+)
+
+# JSON samples that are requests although no `### \`POST` heading directly
+# precedes them: (page, a root key only that request carries).
+JSON_REQUEST_SAMPLES = (("http-api.md", "explore"),)
+
+# Objects in prose or ```text blocks that carry a `code` key without being a
+# reply: a metadata filter whose field is named `code`. Matched by their start.
+PROSE_JSON_NON_REPLIES = (("http-api.md", '{"code":"007",'),)
 
 failures: list[str] = []
 
@@ -1256,6 +1345,160 @@ def check_ivf_numbers(source_root: Path) -> None:
                 )
 
 
+def constant_value(source: str, name: str) -> int | None:
+    """Evaluate the integer initializer of constant `name`; other constants it names are resolved too."""
+    match = re.search(rf"\b{name}\s*=\s*([^;]+);", source)
+    if match is None:
+        return None
+    expression = re.sub(r"(?<=\d)(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)\b", "", match.group(1))
+    for other in set(re.findall(r"\bk\w+", expression)):
+        value = constant_value(source, other)
+        if value is None:
+            return None
+        expression = re.sub(rf"\b{other}\b", str(value), expression)
+    if not re.fullmatch(r"[\d\s*+()-]+", expression):
+        return None
+    return int(eval(expression, {"__builtins__": {}}))  # digits and operators only, checked above
+
+
+def check_documented_limits(source_root: Path) -> None:
+    """Each restated limit equals the constant that sets it, in every place that restates it."""
+    for name, header, unit, places in DOCUMENTED_LIMITS:
+        value = constant_value((source_root / header).read_text(encoding="utf-8"), name)
+        if value is None:
+            fail(f"{header}: cannot evaluate {name}")
+            continue
+        if unit == "MiB":
+            if value % (1024 * 1024) != 0:
+                fail(f"{header}: {name} = {value} is not a whole number of MiB")
+                continue
+            value //= 1024 * 1024
+        for path, phrase in places:
+            text = (source_root / path).read_text(encoding="utf-8")
+            pattern = re.escape(phrase).replace(re.escape("{n}"), r"(\d+)")
+            stated = re.findall(pattern, text)
+            if not stated:
+                fail(f"{path} no longer says {phrase!r}, which restates {name}")
+            for number in stated:
+                if int(number) != value:
+                    fail(f"{path} says {phrase.replace('{n}', number)!r}, but {name} is {value}{(' ' + unit) if unit else ''}")
+
+
+def json_samples(text: str) -> list[tuple[int, str, str, bool]]:
+    """Every ```json block as (line, nearest heading, body, first block under that heading)."""
+    samples = []
+    heading = ""
+    first = True
+    lines = text.split("\n")
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("```"):
+            end = index + 1
+            while end < len(lines) and not lines[end].startswith("```"):
+                end += 1
+            if line.strip() == "```json":
+                samples.append((index + 1, heading, "\n".join(lines[index + 1 : end]), first))
+                first = False
+            index = end + 1
+            continue
+        if line.startswith("#"):
+            heading = line
+            first = True
+        index += 1
+    return samples
+
+
+def unsorted_object(value, path: str = "$") -> str | None:
+    """Path of the first object, depth first, whose keys are not in sorted order."""
+    if isinstance(value, list):
+        for position, item in enumerate(value):
+            found = unsorted_object(item, f"{path}[{position}]")
+            if found:
+                return found
+        return None
+    if not isinstance(value, dict):
+        return None
+    keys = list(value)
+    if keys != sorted(keys):
+        return path
+    for key, item in value.items():
+        found = unsorted_object(item, f"{path}.{key}")
+        if found:
+            return found
+    return None
+
+
+def prose_json_samples(text: str) -> list[tuple[int, str]]:
+    """Every `{...}` inline code span outside fences, and every `{` line of a ```text block, as (line, body)."""
+    samples = []
+    in_fence = False
+    fence_kind = ""
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line.startswith("```"):
+            in_fence = not in_fence
+            fence_kind = line[3:].strip() if in_fence else ""
+            continue
+        if in_fence:
+            if fence_kind == "text" and line.strip().startswith("{"):
+                samples.append((number, line.strip()))
+            continue
+        samples.extend((number, span) for span in re.findall(r"`(\{[^`]*\})`", line))
+    return samples
+
+
+def check_json_sample_order(source_root: Path) -> None:
+    """A JSON reply sample -- a ```json block, an inline object or a ```text line -- lists keys sorted, as nlohmann::json emits them."""
+    for language in ("en", "ja"):
+        for page in sorted((source_root / "docs" / language).glob("*.md")):
+            relative = f"{language}/{page.name}"
+            for line, heading, body, first in json_samples(page.read_text(encoding="utf-8")):
+                try:
+                    sample = json.loads(body, object_pairs_hook=dict)
+                except json.JSONDecodeError as error:
+                    fail(f"{relative}:{line}: json sample does not parse ({error})")
+                    continue
+                root = sample if isinstance(sample, dict) else {}
+                named_request = any(
+                    page.name == request_page and key in root and "status" not in root
+                    for request_page, key in JSON_REQUEST_SAMPLES
+                )
+                response = "status" in root or "error" in root or heading.startswith("### `GET")
+                if not response and ((first and heading.startswith("### `POST")) or named_request):
+                    continue
+                if not response:
+                    fail(
+                        f"{relative}:{line}: json sample is neither a request (first block under a "
+                        "### `POST heading) nor a response (status or error key, or under a ### `GET heading)"
+                    )
+                    continue
+                found = unsorted_object(sample)
+                if found:
+                    fail(f"{relative}:{line}: response sample keys at {found} are not sorted, unlike the server's output")
+            # Prose and text-block objects are replies when the root has status, error or code; a log line
+            # (time and level first, by design) and a listed non-reply are not. A bare key list such as
+            # {"code","error"} names a reply's keys and is held to the same order.
+            for line, body in prose_json_samples(page.read_text(encoding="utf-8")):
+                if any(page.name == skip_page and body.startswith(prefix) for skip_page, prefix in PROSE_JSON_NON_REPLIES):
+                    continue
+                key_list = re.fullmatch(r'\{"(\w+)"(?:,\s*"\w+")*\}', body)
+                if key_list:
+                    keys = re.findall(r'"(\w+)"', body)
+                    if {"status", "error", "code"} & set(keys) and keys != sorted(keys):
+                        fail(f"{relative}:{line}: reply keys {body} are not in the server's sorted order")
+                    continue
+                try:
+                    sample = json.loads(body, object_pairs_hook=dict)
+                except json.JSONDecodeError:
+                    continue
+                root = sample if isinstance(sample, dict) else {}
+                if not ({"status", "error", "code"} & set(root)) or {"time", "level"} <= set(root):
+                    continue
+                found = unsorted_object(sample)
+                if found:
+                    fail(f"{relative}:{line}: reply sample keys at {found} are not sorted, unlike the server's output")
+
+
 def check_client_api_signatures(source_root: Path) -> None:
     """Signatures in the client guide match the shipped public headers.
 
@@ -1719,6 +1962,8 @@ def main() -> int:
     check_cache_stats_settings(source_root)
     check_info_samples(source_root)
     check_ivf_numbers(source_root)
+    check_documented_limits(source_root)
+    check_json_sample_order(source_root)
     check_client_api_signatures(source_root)
     check_language_parity(source_root)
     check_error_code_reachability(source_root)

@@ -23,6 +23,7 @@
 #include "server/handlers/info_fields.h"
 #include "server/handlers/info_handler.h"
 #include "server/http_body_parser.h"
+#include "server/http_error_body.h"
 #include "server/http_status.h"
 #include "server/http_surface.h"
 #include "server/http_task_queue.h"

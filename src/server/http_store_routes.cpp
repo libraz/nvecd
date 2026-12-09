@@ -9,6 +9,7 @@
 #include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "server/http_body_parser.h"
+#include "server/http_error_body.h"
 #include "server/http_server.h"
 #include "server/http_status.h"
 #include "server/http_surface.h"

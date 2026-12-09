@@ -346,19 +346,19 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 | ルート | ボディ | 応答 |
 |---|---|---|
 | `GET /replication/status` | — | 状態のキーを JSON で返し、`{addr, state, acked_sequence, lag_records, lag_ms}` の配列 `replicas` を含む |
-| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":{"host":"10.0.0.11","port":11019},"sync":"continue"}` |
-| `POST /replication/promote` | `{"force": false}` か空 | `{"status":"ok","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","first_sequence":48212}` |
-| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_sequence":48230,"primary":{"host":"10.0.0.12","port":11019},"follow_blocked":false}` |
+| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"source":{"host":"10.0.0.11","port":11019},"status":"ok","sync":"continue"}` |
+| `POST /replication/promote` | `{"force": false}` か空 | `{"first_sequence":48212,"replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","status":"ok"}` |
+| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"final_sequence":48230,"follow_blocked":false,"primary":{"host":"10.0.0.12","port":11019},"status":"ok"}` |
 
 `sync` は `continue` か `fullsync` です。`follow_blocked` はハンドオーバーの応答に必ず含まれ、このノードが新しいプライマリのバージョンをフォローできないときに `true` になります。
 
 `GET /replication/status` は `"status":"ok"` と、`GET /info` の `replication` と同じキーを返し、レプリケーションの無いノードでも `200` を返します。
 
 ```json
-{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_connections_refused_limit":0,"replication_connections_refused_acl":0,"replication_handshakes_refused":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+{"replicas":[{"acked_sequence":48230,"addr":"10.0.0.12:11019","lag_ms":0,"lag_records":0,"state":"streaming"}],"replication_applied_sequence":0,"replication_config_mismatch":false,"replication_connections_refused_acl":0,"replication_connections_refused_limit":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_handshakes_refused":0,"replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","replication_lag_ms":0,"replication_lag_records":0,"replication_last_handover_result":"","replication_link_state":"none","replication_records_skipped":0,"replication_replicas":1,"replication_source":"","role":"primary","status":"ok","wal_durable_sequence":48230,"wal_sequence":48230}
 ```
 
-エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（follow、promote、handover での `replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。
+エラーは TCP と同じ文言で `{"code":"<TOKEN>","error":"<text>"}` を返します。拒否と不正な状態（follow、promote、handover での `replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。
 
 ## 制約と対象外のこと
 

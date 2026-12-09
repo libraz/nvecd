@@ -16,7 +16,6 @@
 #include "server/refusals.h"
 #include "server/server_types.h"
 #include "server/write_admission.h"
-#include "utils/error_class.h"
 
 namespace nvecd::server {
 
@@ -31,11 +30,6 @@ inline constexpr std::string_view kHealthDegraded = "degraded";
 inline constexpr std::string_view kHealthLoading = "loading";
 inline constexpr std::string_view kHealthRoleChangeInProgress = "role_change_in_progress";
 inline constexpr std::string_view kHealthDurabilityFailed = "durability_failed";
-
-/// The {"error", "code"} body every failure carries.
-inline nlohmann::json ErrorBodyJson(utils::ErrorClass error_class, std::string_view message) {
-  return nlohmann::json{{"error", message}, {"code", utils::ErrorClassToken(error_class)}};
-}
 
 /**
  * @brief Admission for a write or dump on the HTTP surface

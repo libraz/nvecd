@@ -109,7 +109,7 @@ Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`.
 `GET` routes also answer `HEAD`, with the status and headers of the `GET` and an empty body. Any other method on a path in the route table is answered `405` with an `Allow` header and the body below. This covers PUT, PATCH, DELETE, TRACE and CONNECT, `HEAD` on a `POST` route, `POST` on a `GET` route and `GET` on a `POST` route, and `OPTIONS` when CORS is disabled:
 
 ```json
-{"error":"Method Not Allowed","code":"SYNTAX"}
+{"code":"SYNTAX","error":"Method Not Allowed"}
 ```
 
 | Routes | `Allow` |
@@ -117,7 +117,7 @@ Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`.
 | `GET` routes, including the health probes and `/metrics` | `GET, HEAD` |
 | `POST` routes | `POST` |
 
-When `api.http.cors_enabled` is true, `, OPTIONS` is appended to both values. A path outside the table is `404` with `{"error":"Not Found","code":"NOTFOUND"}` whatever the method.
+When `api.http.cors_enabled` is true, `, OPTIONS` is appended to both values. A path outside the table is `404` with `{"code":"NOTFOUND","error":"Not Found"}` whatever the method.
 
 The address check runs first: an address in neither allow-list gets `403` when it connects, and an address only in `network.monitoring_allow_cidrs` gets `403` for a wrong method on a route it is not admitted to. A `405` is answered without an authentication check and is not counted as a command.
 
@@ -126,7 +126,7 @@ The address check runs first: an address in neither allow-list gets `403` when i
 A `POST` command route with a non-empty body requires a `Content-Type` whose media type is `application/json`. The comparison is case-insensitive and parameters are allowed, so `application/json; charset=utf-8` and `Application/JSON` both pass. Anything else, including a missing header, is `415`:
 
 ```json
-{"error":"Content-Type must be application/json","code":"SYNTAX"}
+{"code":"SYNTAX","error":"Content-Type must be application/json"}
 ```
 
 The check runs after authentication and before the handler, and a `415` counts as one failed command. An empty body needs no header: the body-optional routes (`/cache/clear`, `/cache/enable`, `/cache/disable`, `/dump/save`, `/replication/promote`) then run as with an empty object, and a route that requires a body is `400` with `Invalid JSON body`. `GET` routes ignore the body and the `Content-Type` entirely.
@@ -297,7 +297,7 @@ Sends several events in one request. Each element of `events` takes the fields o
 
 The envelope is checked before any element is applied. A body that is not a JSON object, carries a top-level field other than `events`, or whose `events` is missing, not an array or longer than 1000 elements is `400`, and no event is applied: `Missing field: events`, `Field 'events' must be an array` or `events accepts at most 1000 items, got <n>`. An empty array is a valid batch: the answer is `200` with `accepted` and `rejected` at 0 and an empty `results`, so a sender does not need a branch for "nothing to send". A server that is loading, in a lock-mode save or latched after a persistence failure answers `503` before reading the body, with nothing applied either.
 
-Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"status":"error","error":"<message>","code":"<TOKEN>"}` with the message and token `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with that refusal's message and token in its entry (`READONLY` for the save, `PERSISTENCE` for the latch), while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
+Past those checks, the elements are applied one at a time, in order, and the response is `200` whatever the elements did. Each element is exactly one `POST /event`: it gets its own state check and snapshot access, and an element that changes the event store is logged as its own WAL record. `results` holds one entry per element in the same order: `{"status":"ok"}`, or `{"code":"<TOKEN>","error":"<message>","status":"error"}` with the message and token `POST /event` would have returned. A lock-mode save or a persistence latch that starts partway through the batch therefore fails the remaining elements one by one, each with that refusal's message and token in its entry (`READONLY` for the save, `PERSISTENCE` for the latch), while the elements before it stay applied. An event the deduplication window drops, an event that changes no state and an event for a deleted item all count as `ok`. A failed element does not stop the ones after it, and the batch is not atomic: a concurrent search can see part of it applied.
 
 The rate limiter counts the request once. Statistics count each element as one `EVENT`, so the `event` entry of `commandstats` grows by the batch size; a request refused as a whole, including one without credentials, counts as one failed `EVENT`.
 
@@ -667,27 +667,27 @@ The body is the running configuration as one JSON object, the tree `CONFIG SHOW`
 
 ```json
 {
-  "status": "ok",
+  "avg_hit_latency_ms": 0.0,
+  "avg_miss_latency_ms": 8.329999999999999e-05,
   "cache_enabled": true,
   "cache_entries": 0,
+  "cache_hit_rate": 0.0,
+  "cache_hits": 0,
   "cache_memory_bytes": 0,
   "cache_memory_mb": 0.0,
-  "min_query_cost_ms": 10.0,
-  "ttl_sec": 600,
-  "compression_enabled": true,
-  "eviction_batch_size": 10,
-  "max_memory_mb": 32,
-  "total_queries": 10,
-  "cache_hits": 0,
   "cache_misses": 10,
   "cache_misses_invalidated": 0,
   "cache_misses_not_found": 10,
-  "cache_hit_rate": 0.0,
+  "compression_enabled": true,
+  "eviction_batch_size": 10,
   "evictions": 0,
+  "max_memory_mb": 32,
+  "min_query_cost_ms": 10.0,
+  "status": "ok",
+  "total_queries": 10,
+  "total_time_saved_ms": 0.0,
   "ttl_expirations": 0,
-  "avg_hit_latency_ms": 0.0,
-  "avg_miss_latency_ms": 8.329999999999999e-05,
-  "total_time_saved_ms": 0.0
+  "ttl_sec": 600
 }
 ```
 
@@ -769,14 +769,14 @@ A snapshot that exists but is corrupt or unreadable answers `422`, with the reso
 
 ```json
 {
-  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/bad.nvec: ...",
   "code": "CORRUPT",
+  "error": "Snapshot verification failed for /var/lib/nvecd/snapshots/bad.nvec: ...",
   "filepath": "/var/lib/nvecd/snapshots/bad.nvec",
   "valid": false
 }
 ```
 
-Every other failure (a missing file, a path outside `snapshot.dir`, a missing parameter) is a plain `{"error","code"}` object with the mapped status, such as `404` with `NOTFOUND`.
+Every other failure (a missing file, a path outside `snapshot.dir`, a missing parameter) is a plain `{"code","error"}` object with the mapped status, such as `404` with `NOTFOUND`.
 
 ### `GET /dump/info`
 
@@ -788,16 +788,16 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 
 ```json
 {
-  "status": "ok",
   "filepath": "/var/lib/nvecd/snapshots/nvecd.nvec",
   "info": {
-    "version": 3,
-    "stores": 6,
-    "flags": 16,
     "file_size": 465,
+    "flags": 16,
+    "has_statistics": false,
+    "stores": 6,
     "timestamp": 1795872917,
-    "has_statistics": false
-  }
+    "version": 3
+  },
+  "status": "ok"
 }
 ```
 

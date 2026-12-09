@@ -15,6 +15,7 @@
 #include "server/handlers/info_fields.h"
 #include "server/handlers/info_handler.h"
 #include "server/http_body_parser.h"
+#include "server/http_error_body.h"
 #include "server/http_status.h"
 #include "server/refusals.h"
 #include "utils/response_words.h"
@@ -109,7 +110,7 @@ utils::Error ControlFailure(const ControlResult& result) {
 }
 
 ReplicationHttpReply HttpError(int status, utils::ErrorCode code, const std::string& message) {
-  return {status, json{{"error", message}, {"code", utils::ErrorClassToken(utils::ClassifyErrorCode(code))}}};
+  return {status, ErrorBodyJson(utils::ClassifyErrorCode(code), message)};
 }
 
 ReplicationHttpReply HttpBadRequest(const utils::Error& error) {

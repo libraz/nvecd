@@ -346,19 +346,19 @@ The replication listener admits peers by `network.allow_cidrs`, the same list as
 | Route | Body | Reply |
 |---|---|---|
 | `GET /replication/status` | — | The status keys as JSON, with a `replicas` array of `{addr, state, acked_sequence, lag_records, lag_ms}` |
-| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"status":"ok","source":{"host":"10.0.0.11","port":11019},"sync":"continue"}` |
-| `POST /replication/promote` | `{"force": false}`, or empty | `{"status":"ok","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","first_sequence":48212}` |
-| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"status":"ok","final_sequence":48230,"primary":{"host":"10.0.0.12","port":11019},"follow_blocked":false}` |
+| `POST /replication/follow` | `{"host": "...", "port": 11019, "discard": false}` | `{"source":{"host":"10.0.0.11","port":11019},"status":"ok","sync":"continue"}` |
+| `POST /replication/promote` | `{"force": false}`, or empty | `{"first_sequence":48212,"replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","status":"ok"}` |
+| `POST /replication/handover` | `{"host": "...", "port": 11019, "timeout_ms": 5000}` | `{"final_sequence":48230,"follow_blocked":false,"primary":{"host":"10.0.0.12","port":11019},"status":"ok"}` |
 
 `sync` is `continue` or `fullsync`. `follow_blocked` is always present in the handover reply and is `true` when this node cannot follow the new primary's version.
 
 `GET /replication/status` answers with `"status":"ok"` and the same keys `GET /info` carries under `replication`, and answers `200` on a node without replication:
 
 ```json
-{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_connections_refused_limit":0,"replication_connections_refused_acl":0,"replication_handshakes_refused":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+{"replicas":[{"acked_sequence":48230,"addr":"10.0.0.12:11019","lag_ms":0,"lag_records":0,"state":"streaming"}],"replication_applied_sequence":0,"replication_config_mismatch":false,"replication_connections_refused_acl":0,"replication_connections_refused_limit":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_handshakes_refused":0,"replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","replication_lag_ms":0,"replication_lag_records":0,"replication_last_handover_result":"","replication_link_state":"none","replication_records_skipped":0,"replication_replicas":1,"replication_source":"","role":"primary","status":"ok","wal_durable_sequence":48230,"wal_sequence":48230}
 ```
 
-Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled` on follow, promote and handover), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. An invalid argument echoes the JSON member as written, so a string port `"80"` is `Invalid port: "80" (must be 1 to 65535)`. See [HTTP API](./http-api.md).
+Errors return `{"code":"<TOKEN>","error":"<text>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled` on follow, promote and handover), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. An invalid argument echoes the JSON member as written, so a string port `"80"` is `Invalid port: "80" (must be 1 to 65535)`. See [HTTP API](./http-api.md).
 
 ## Limits and non-goals
 

@@ -17,6 +17,7 @@
 #include "server/handlers/replication_handler.h"
 #include "server/http_body_parser.h"
 #include "server/http_dump_reply.h"
+#include "server/http_error_body.h"
 #include "server/http_server.h"
 #include "server/http_status.h"
 #include "server/http_surface.h"
