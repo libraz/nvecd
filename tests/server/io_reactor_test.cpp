@@ -79,6 +79,36 @@ IOConfig TestIoConfig() {
   return config;
 }
 
+template <typename Predicate>
+bool WaitFor(Predicate done, int timeout_ms = 2000) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  while (!done()) {
+    if (std::chrono::steady_clock::now() >= deadline)
+      return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+/// Bytes held in @p budget once the reactor has stopped sending to a client that does not read.
+size_t SettledUsedBytes(const ReactorMemoryBudget& budget) {
+  size_t previous = budget.UsedBytes();
+  for (int stable = 0; stable < 5;) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const size_t current = budget.UsedBytes();
+    stable = current == previous ? stable + 1 : 0;
+    previous = current;
+  }
+  return previous;
+}
+
+/// A reactor whose budget a test can fill, so the next reply is the one that does not fit.
+ReactorConfig FillableBudgetReactorConfig() {
+  ReactorConfig config{10, 0};
+  config.max_total_buffered_bytes = 4 * 1024 * 1024;
+  return config;
+}
+
 }  // namespace
 
 TEST(ReactorMemoryBudgetTest, EnforcesProcessWideAdmissionLimit) {
@@ -254,6 +284,46 @@ TEST(IoReactorTest, RepeatedOverLimitRequestFromOneAddressIsLoggedOnce) {
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
   EXPECT_NE(lines[0].find(R"("client_ip":")" + std::string(kUnixPeer) + "\""), std::string::npos) << lines[0];
   EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
+}
+
+TEST(IoReactorTest, RefusalHeldBackInOneWindowIsReportedOnTheFirstLineOfTheNext) {
+  test::DefaultLoggerSwap log;  // declared before the reactor, so it outlives its threads
+  const auto start = RefusalLog::Clock::now();
+  std::atomic<int64_t> elapsed_seconds{0};
+  RefusalLog refusal_log([&start, &elapsed_seconds] {
+    return start + std::chrono::seconds(elapsed_seconds.load(std::memory_order_acquire));
+  });
+  ThreadPool pool(1);
+  IoReactor reactor({10, 0});
+  ASSERT_TRUE(reactor.Start());
+
+  IOConfig config = TestIoConfig();
+  config.max_query_bytes = 8;
+  config.max_accumulated_bytes = 16;
+  config.refusal_log = &refusal_log;
+  std::vector<int> clients;
+  // Two refusals in the first window, then one after it has ended.
+  for (const int64_t at : {int64_t{0}, int64_t{0}, int64_t{61}}) {
+    elapsed_seconds.store(at, std::memory_order_release);
+    int sockets[2];
+    ASSERT_EQ(MakeSocketPair(sockets), 0);
+    ASSERT_TRUE(reactor.Register(sockets[0], &pool, config,
+                                 [](const std::string&, ConnectionContext&) { return std::string("OK"); }));
+    ASSERT_EQ(::write(sockets[1], "123456789\n", 10), 10);
+    EXPECT_NE(ReadAvailable(sockets[1]).find("ERROR TOOLARGE Request too large"), std::string::npos);
+    clients.push_back(sockets[1]);
+  }
+  reactor.Stop();
+  pool.Shutdown();
+  for (const int client : clients) {
+    ::close(client);
+  }
+
+  const std::string type = R"("type":")" + std::string(utils::kLogRequestBufferLimitReached.text) + "\"";
+  const auto lines = log.LinesWith(type);
+  ASSERT_EQ(lines.size(), 2U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[1].find(R"("suppressed_since_last_log":1)"), std::string::npos) << lines[1];
 }
 
 TEST(IoReactorTest, UnterminatedLineOverTheLimitIsRefusedWithTheNoNewlineReply) {
@@ -515,6 +585,10 @@ TEST(IoReactorTest, ProcessorExceptionReturnsErrorAndLeavesDrainAvailable) {
 }
 
 TEST(IoReactorTest, ServerBusyReplyIsFlushedBeforeTheClose) {
+  test::DefaultLoggerSwap log;                               // declared before the reactor, so it outlives its threads
+  spdlog::default_logger()->set_level(spdlog::level::warn);  // the refusal is a warning, not an info line
+  RefusalLog refusal_log;
+  ServerStats stats;
   ThreadPool pool(1);
   pool.Shutdown();  // Every Submit now fails, as with a saturated pool.
   IoReactor reactor({10, 0});
@@ -522,8 +596,10 @@ TEST(IoReactorTest, ServerBusyReplyIsFlushedBeforeTheClose) {
 
   int sockets[2];
   ASSERT_EQ(MakeSocketPair(sockets), 0);
-  ASSERT_TRUE(
-      reactor.Register(sockets[0], &pool, TestIoConfig(), [](const std::string&, ConnectionContext&) { return "OK"; }));
+  IOConfig config = TestIoConfig();
+  config.refusal_log = &refusal_log;
+  config.stats = &stats;
+  ASSERT_TRUE(reactor.Register(sockets[0], &pool, config, [](const std::string&, ConnectionContext&) { return "OK"; }));
 
   ASSERT_EQ(::write(sockets[1], "INFO\n", 5), 5);
   EXPECT_EQ(ReadAvailable(sockets[1]), "ERROR SERVER_BUSY Worker pool is saturated\r\n");
@@ -531,6 +607,135 @@ TEST(IoReactorTest, ServerBusyReplyIsFlushedBeforeTheClose) {
 
   reactor.Stop();
   ::close(sockets[1]);
+  EXPECT_EQ(stats.failed_commands.load(), 1U);
+  EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 0U);
+  const auto lines = log.LinesWith(R"("type":")" + std::string(utils::kLogRequestRejectedBusy.text) + "\"");
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("client_ip":")" + std::string(kUnixPeer) + "\""), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
+}
+
+TEST(IoReactorTest, ServerBusyReplyThatDoesNotFitStillFlushesTheEarlierReply) {
+  ServerStats stats;
+  ThreadPool pool(1);
+  const ReactorConfig reactor_config = FillableBudgetReactorConfig();
+  IoReactor reactor(reactor_config);
+  ASSERT_TRUE(reactor.Start());
+
+  int sockets[2];
+  ASSERT_EQ(MakeSocketPair(sockets), 0);
+  IOConfig config = TestIoConfig();
+  config.stats = &stats;
+  const std::string big_reply(1024 * 1024, 'x');
+  std::atomic<int> processor_calls{0};
+  ASSERT_TRUE(reactor.Register(sockets[0], &pool, config,
+                               [&big_reply, &processor_calls](const std::string&, ConnectionContext&) {
+                                 ++processor_calls;
+                                 return big_reply;
+                               }));
+
+  // A reply larger than the socket buffers, left unread so most of it stays queued.
+  ASSERT_EQ(::write(sockets[1], "A\n", 2), 2);
+  ASSERT_TRUE(WaitFor([&processor_calls] { return processor_calls.load() == 1; }));
+  pool.Shutdown();  // the drain has finished; every later Submit fails, as with a saturated pool
+  const auto budget = reactor.MemoryBudget();
+  const size_t held = SettledUsedBytes(*budget);
+  ASSERT_GT(held, 0U);
+  // Room for the next request, not for the saturated-pool reply.
+  const size_t filler = reactor_config.max_total_buffered_bytes - held - 8;
+  ASSERT_TRUE(budget->TryAcquire(filler));
+
+  ASSERT_EQ(::write(sockets[1], "B\n", 2), 2);
+  ASSERT_TRUE(WaitFor([&stats] { return stats.connections_closed_response_buffer_limit.load() == 1; }));
+  const std::string received = ReadUntilLength(sockets[1], big_reply.size() + 2, 5000);
+  EXPECT_EQ(received.size(), big_reply.size() + 2) << "the reply queued before the refusal is flushed";
+  EXPECT_TRUE(PeerClosed(sockets[1]));
+  EXPECT_EQ(stats.failed_commands.load(), 1U);
+  EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 1U);
+
+  budget->Release(filler);
+  reactor.Stop();
+  ::close(sockets[1]);
+}
+
+TEST(IoReactorTest, ConnectionClosedOnAReplyThatDoesNotFitRunsNoRequestThatArrivesWithTheHangup) {
+  ServerStats stats;
+  ThreadPool pool(1);
+  const ReactorConfig reactor_config = FillableBudgetReactorConfig();
+  IoReactor reactor(reactor_config);
+  ASSERT_TRUE(reactor.Start());
+
+  int sockets[2];
+  ASSERT_EQ(MakeSocketPair(sockets), 0);
+  IOConfig config = TestIoConfig();
+  config.stats = &stats;
+  const std::string big_reply(1024 * 1024, 'x');
+  std::atomic<int> processor_calls{0};
+  ASSERT_TRUE(reactor.Register(sockets[0], &pool, config,
+                               [&big_reply, &processor_calls](const std::string&, ConnectionContext&) {
+                                 ++processor_calls;
+                                 return big_reply;
+                               }));
+
+  ASSERT_EQ(::write(sockets[1], "A\n", 2), 2);
+  ASSERT_TRUE(WaitFor([&processor_calls] { return processor_calls.load() == 1; }));
+  const auto budget = reactor.MemoryBudget();
+  const size_t held = SettledUsedBytes(*budget);
+  // Room for requests, not for a second reply: the next reply fails while the first is still queued.
+  const size_t filler = reactor_config.max_total_buffered_bytes - held - 64;
+  ASSERT_TRUE(budget->TryAcquire(filler));
+  ASSERT_EQ(::write(sockets[1], "C\n", 2), 2);
+  ASSERT_TRUE(WaitFor([&stats] { return stats.connections_closed_response_buffer_limit.load() == 1; }));
+  ASSERT_EQ(reactor.ConnectionCount(), 1U) << "the first reply is still being flushed";
+
+  // A request that arrives with the hangup, after the connection began closing.
+  ASSERT_EQ(::write(sockets[1], "D\n", 2), 2);
+  ::close(sockets[1]);
+  EXPECT_TRUE(WaitFor([&reactor] { return reactor.ConnectionCount() == 0; }));
+  pool.Shutdown();  // any drain still running finishes, and releases its connection
+
+  EXPECT_EQ(processor_calls.load(), 2) << "a closing connection must not run a request it reads";
+  EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 1U);
+  budget->Release(filler);
+  EXPECT_EQ(budget->UsedBytes(), 0U) << "the closed connection holds no buffered bytes";
+  reactor.Stop();
+}
+
+TEST(IoReactorTest, PeerHangupWhileRepliesAreQueuedEndsAClosingConnection) {
+  ServerStats stats;
+  ThreadPool pool(1);
+  IoReactor reactor(FillableBudgetReactorConfig());
+  ASSERT_TRUE(reactor.Start());
+
+  int sockets[2];
+  ASSERT_EQ(MakeSocketPair(sockets), 0);
+  IOConfig config = TestIoConfig();
+  config.stats = &stats;
+  const std::string big_reply(1024 * 1024, 'x');
+  std::atomic<int> processor_calls{0};
+  // The handler ends the connection after its reply, which is too large to flush at once.
+  ASSERT_TRUE(reactor.Register(sockets[0], &pool, config,
+                               [&big_reply, &processor_calls](const std::string&, ConnectionContext& context) {
+                                 ++processor_calls;
+                                 context.close_after_reply = true;
+                                 return big_reply;
+                               }));
+
+  ASSERT_EQ(::write(sockets[1], "QUIT\n", 5), 5);
+  ASSERT_TRUE(WaitFor([&processor_calls] { return processor_calls.load() == 1; }));
+  const auto budget = reactor.MemoryBudget();
+  ASSERT_GT(SettledUsedBytes(*budget), 0U);
+  ASSERT_EQ(reactor.ConnectionCount(), 1U) << "the reply is still being flushed";
+
+  ASSERT_EQ(::write(sockets[1], "NEXT\n", 5), 5);
+  ::close(sockets[1]);
+  EXPECT_TRUE(WaitFor([&reactor] { return reactor.ConnectionCount() == 0; }));
+  pool.Shutdown();
+
+  EXPECT_EQ(processor_calls.load(), 1);
+  EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 0U);
+  EXPECT_EQ(budget->UsedBytes(), 0U) << "the closed connection holds no buffered bytes";
+  reactor.Stop();
 }
 
 TEST(IoReactorTest, ExecutingRequestIsNotReapedAsIdle) {

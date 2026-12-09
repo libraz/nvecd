@@ -577,6 +577,7 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   handler_ctx_.dump_dir = config_.snapshot.dir;
   handler_ctx_.config_dir = options_.config_dir;
   handler_ctx_.requirepass = config_.security.requirepass;
+  handler_ctx_.refusal_log = &refusal_log_;
 
   // Create the storage directories (mode 0700) and prove they are writable.
   if (auto ensured = utils::EnsurePrivateDirectory("snapshot.dir", config_.snapshot.dir); !ensured) {

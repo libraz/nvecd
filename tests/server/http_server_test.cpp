@@ -57,6 +57,8 @@
 #include "server/server_types.h"
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
+#include "utils/error_class.h"
+#include "utils/log_words.h"
 #include "utils/wire_limits.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
@@ -3535,6 +3537,31 @@ TEST_F(HttpServerAuthTest, WrongPasswordRejected) {
   EXPECT_EQ(json::parse(res->body)["error"], "Invalid password");
   EXPECT_EQ(json::parse(res->body)["code"], "WRONGPASS");
   EXPECT_EQ(res->get_header_value("WWW-Authenticate"), "Bearer realm=\"nvecd\"");
+}
+
+TEST_F(HttpServerAuthTest, AuthenticationRefusalIsCountedEachTimeAndLoggedOncePerAddress) {
+  test::DefaultLoggerSwap log;
+  spdlog::default_logger()->set_level(spdlog::level::warn);  // the refusal is a warning, not an info line
+  const uint64_t failed_before = stats_.failed_commands.load();
+  json vec;
+  vec["id"] = "x";
+  vec["vector"] = {0.1f, 0.2f, 0.3f, 0.4f};
+  auto absent = client_->Post("/vecset", vec.dump(), "application/json");
+  ASSERT_TRUE(absent);
+  ASSERT_EQ(absent->status, 401);
+  httplib::Headers wrong = {{"Authorization", "Bearer wrong"}};
+  auto refused = client_->Post("/vecset", wrong, vec.dump(), "application/json");
+  ASSERT_TRUE(refused);
+  ASSERT_EQ(refused->status, 401);
+
+  EXPECT_EQ(stats_.failed_commands.load() - failed_before, 2U);
+  const auto lines = log.LinesWith(R"("type":")" + std::string(utils::kLogRequestRejectedAuth.text) + "\"");
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("client_ip":"127.0.0.1")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(std::string(R"("code":")") + utils::ErrorClassToken(utils::ErrorClass::kNoAuth) + "\""),
+            std::string::npos)
+      << lines[0];
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }
 
 TEST_F(HttpServerAuthTest, UnknownSchemeAndBadBasicPayloadAreWrongPassNotNoAuth) {

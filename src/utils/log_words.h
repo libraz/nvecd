@@ -88,7 +88,6 @@ inline constexpr LogEvent kLogRecoverySnapshotSkipped{"recovery_snapshot_skipped
 inline constexpr LogEvent kLogReplicationApplyFailed{"replication_apply_failed"};
 inline constexpr LogEvent kLogReplicationApplyRejected{"replication_apply_rejected"};
 inline constexpr LogEvent kLogReplicationConfigMismatch{"replication_config_mismatch"};
-inline constexpr LogEvent kLogReplicationHandshakeRefused{"replication_handshake_refused"};
 inline constexpr LogEvent kLogReplicationLinkFailed{"replication_link_failed"};
 inline constexpr LogEvent kLogReplicationLinkRefused{"replication_link_refused"};
 inline constexpr LogEvent kLogReplicationPromoted{"replication_promoted"};
@@ -150,9 +149,12 @@ inline constexpr LogType kLogConnectionRejectedAcl{"connection_rejected_acl"};
 inline constexpr LogType kLogException{"exception"};
 inline constexpr LogType kLogInvalidCidrEntry{"invalid_cidr_entry"};
 inline constexpr LogType kLogPerIpLimitReached{"per_ip_limit_reached"};
+inline constexpr LogType kLogReplicationHandshakeRefused{"replication_handshake_refused"};
 inline constexpr LogType kLogRequestBufferLimitReached{"request_buffer_limit_reached"};
 inline constexpr LogType kLogRequestRateLimited{"request_rate_limited"};
 inline constexpr LogType kLogRequestRejectedAcl{"request_rejected_acl"};
+inline constexpr LogType kLogRequestRejectedAuth{"request_rejected_auth"};
+inline constexpr LogType kLogRequestRejectedBusy{"request_rejected_busy"};
 inline constexpr LogType kLogResponseBufferLimitReached{"response_buffer_limit_reached"};
 inline constexpr LogType kLogTimeoutReached{"timeout_reached"};
 

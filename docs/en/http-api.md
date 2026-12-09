@@ -100,7 +100,7 @@ With `Basic`, the username is ignored and only the password is compared, mirrori
 {"code":"WRONGPASS","error":"Invalid password"}
 ```
 
-Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`. The check runs before the handler reads any state or assembles any body.
+Both carry status `401` and the header `WWW-Authenticate: Bearer realm="nvecd"`. The check runs before the handler reads any state or assembles any body. These refusals are logged as `request_rejected_auth` with their token in `code` (see [Performance](./performance.md#info) for how often a refusal is logged).
 
 ## Request conventions
 

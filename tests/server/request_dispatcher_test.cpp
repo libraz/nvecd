@@ -34,12 +34,15 @@
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "log_capture.h"
 #include "server/protocol_framing.h"
+#include "server/refusal_log.h"
 #include "server/server_types.h"
 #include "server/wal_codec.h"
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
 #include "utils/error_class.h"
+#include "utils/log_words.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 
@@ -559,6 +562,36 @@ TEST_F(RequestDispatcherTest, AuthFailure) {
   auto response = Dispatch("AUTH wrong_password\r\n", conn_ctx);
   EXPECT_EQ(response, "ERROR WRONGPASS Invalid password\r\n");
   EXPECT_FALSE(conn_ctx.authenticated);
+}
+
+TEST_F(RequestDispatcherTest, EveryAuthenticationRefusalIsLoggedWithItsClass) {
+  nvecd::test::DefaultLoggerSwap log;
+  spdlog::default_logger()->set_level(spdlog::level::warn);  // the refusal is a warning, not an info line
+  RefusalLog refusal_log;
+  ctx_->requirepass = "correct_password";
+  ctx_->refusal_log = &refusal_log;
+
+  ConnectionContext gated;
+  gated.client_ip = "10.0.0.1";
+  EXPECT_EQ(Dispatch("EVENT ctx1 ADD item1 95\r\n", gated), "ERROR NOAUTH Authentication required\r\n");
+  ConnectionContext wrong;
+  wrong.client_ip = "10.0.0.2";
+  EXPECT_EQ(Dispatch("AUTH wrong_password\r\n", wrong), "ERROR WRONGPASS Invalid password\r\n");
+
+  const std::string type = R"("type":")" + std::string(nvecd::utils::kLogRequestRejectedAuth.text) + "\"";
+  const auto lines = log.LinesWith(type);
+  ASSERT_EQ(lines.size(), 2U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("client_ip":"10.0.0.1")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(std::string(R"("code":")") +
+                          nvecd::utils::ErrorClassToken(nvecd::utils::ErrorClass::kNoAuth) + "\""),
+            std::string::npos)
+      << lines[0];
+  EXPECT_NE(lines[1].find(R"("client_ip":"10.0.0.2")"), std::string::npos) << lines[1];
+  EXPECT_NE(lines[1].find(std::string(R"("code":")") +
+                          nvecd::utils::ErrorClassToken(nvecd::utils::ErrorClass::kWrongPass) + "\""),
+            std::string::npos)
+      << lines[1];
+  EXPECT_EQ(stats_.failed_commands.load(), 2U);
 }
 
 // ============================================================================

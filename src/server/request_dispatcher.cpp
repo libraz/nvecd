@@ -23,6 +23,7 @@
 #include "server/handlers/info_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/handlers/variable_handler.h"
+#include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/request_dispatcher.h"
 #include "server/score_format.h"
@@ -79,6 +80,14 @@ void ReportSkippedRecord(utils::LogEvent event, std::atomic<uint64_t>& skipped_c
   log.Field("skipped_total", static_cast<int64_t>(skipped_total)).Field("reason", error.message()).Warn();
 }
 
+/// @p refusal, a NOAUTH or WRONGPASS answer to @p conn_ctx, logged through @p refusal_log when there is one.
+utils::Error AuthRefusal(RefusalLog* refusal_log, const ConnectionContext& conn_ctx, utils::Error refusal) {
+  if (refusal_log != nullptr) {
+    refusal_log->RequestRejectedAuth(conn_ctx.client_ip, refusal);
+  }
+  return refusal;
+}
+
 }  // namespace
 
 RequestDispatcher::RequestDispatcher(HandlerContext& handler_ctx) : ctx_(handler_ctx) {}
@@ -115,7 +124,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   if (!ctx_.requirepass.empty()) {
     auto privilege = GetCommandPrivilege(cmd->type);
     if (privilege != CommandPrivilege::kRead && !conn_ctx.authenticated) {
-      return FormatErrorReply(refusal::AuthRequired());
+      return FormatErrorReply(AuthRefusal(ctx_.refusal_log, conn_ctx, refusal::AuthRequired()));
     }
   }
 
@@ -436,7 +445,7 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
     return utils::OkLine(utils::kReplyAuth);
   }
 
-  return utils::MakeUnexpected(refusal::WrongPassword());
+  return utils::MakeUnexpected(AuthRefusal(ctx_.refusal_log, conn_ctx, refusal::WrongPassword()));
 }
 
 //

@@ -58,6 +58,8 @@ class Control;
 
 namespace nvecd::server {
 
+class RefusalLog;
+
 /// client_ip of a Unix-domain-socket peer, which has no IP address.
 inline constexpr std::string_view kUnixPeer = "unix";
 
@@ -487,6 +489,8 @@ struct HandlerContext {
   std::atomic<bool> memory_limited{false};
   /// Replication control (non-owning); null when no replication manager is wired.
   replication::Control* replication = nullptr;
+  /// Logs authentication refusals (non-owning); null logs nothing.
+  RefusalLog* refusal_log = nullptr;
 
   // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
 };

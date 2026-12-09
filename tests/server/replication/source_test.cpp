@@ -499,6 +499,7 @@ TEST_F(ReplicationSourceTest, RefusesEachRejectedHandshakeAndCloses) {
 
 TEST_F(ReplicationSourceTest, RepeatedHandshakeRefusalFromOneAddressIsCountedEachTimeAndLoggedOnce) {
   nvecd::test::DefaultLoggerSwap log;  // declared before the source, so it outlives the session threads
+  spdlog::default_logger()->set_level(spdlog::level::warn);  // the refusal is a warning, not an info line
   StartSource();
   SetView([](HandshakeView& v) { v.password = "secret"; });
   HelloFields hello = FollowingHello(0);
@@ -516,9 +517,12 @@ TEST_F(ReplicationSourceTest, RepeatedHandshakeRefusalFromOneAddressIsCountedEac
   }
 
   EXPECT_EQ(ctx_.stats.replication_handshakes_refused.load(), 2U);
-  const auto lines = log.LinesWith(R"("event":")" + std::string(utils::kLogReplicationHandshakeRefused.text) + "\"");
+  const auto lines = log.LinesWith(R"("type":")" + std::string(utils::kLogReplicationHandshakeRefused.text) + "\"");
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
-  EXPECT_NE(lines[0].find(R"("code":"auth")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(R"("event":")" + std::string(utils::kLogServerWarning.text) + "\""), std::string::npos)
+      << lines[0];
+  EXPECT_NE(lines[0].find(R"("code":")" + std::string(RefuseCodeName(RefuseCode::kAuth)) + "\""), std::string::npos)
+      << lines[0];
   EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }
 

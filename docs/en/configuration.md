@@ -304,6 +304,7 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `snapshot_refused` | warn | — | a snapshot save or load was refused because another snapshot session or a background save was running |
 | `wal_append_failed` | warn | — | a WAL append failed; writes are refused until restart |
 | `replication_config_mismatch` | warn | — | a connected replication peer's event settings differ from this node's |
+| `replication_link_refused` | warn | — | this replica's primary refused its handshake; `code` names the refusal, the link state names it too, and the link retries after a backoff |
 | `server_warning` | warn | — | a warning whose detail is in `type`, or in `operation` and `error` for a failed step; the rows below with `server_warning` under Event are some of its types |
 | `server_error` | error | — | an error whose detail is in `type`, or in `operation` and `error` for a failed step |
 | `connection_limit_reached` | warn | `server_warning` | a connection was refused at accept because the listener's connection budget was full: `performance.max_connections` for TCP, Unix socket and HTTP, 16 slots for the replication listener |
@@ -313,8 +314,11 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `request_rate_limited` | warn | `server_warning` | a TCP or HTTP request found its rate-limit bucket empty |
 | `request_buffer_limit_reached` | warn | `server_warning` | a request was longer than `performance.max_query_bytes` (on TCP and the Unix socket, also when the backlog of unread requests exceeds twice that), or on an HTTP command route its body exceeded `performance.max_query_bytes`; it is refused and counted in `failed_commands`, and a TCP or Unix-socket connection is closed after the reply |
 | `response_buffer_limit_reached` | warn | `server_warning` | a reply on a TCP or Unix-socket connection did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes`; the connection is closed and counted in `connections_closed_response_buffer_limit` |
+| `request_rejected_busy` | warn | `server_warning` | a TCP or Unix-socket request was refused with `SERVER_BUSY` because the worker pool did not accept it; it is counted in `failed_commands`, and the connection is closed after its earlier replies are flushed |
+| `request_rejected_auth` | warn | `server_warning` | a TCP, Unix-socket or HTTP request was refused because `security.requirepass` is set and the request carried no password or a wrong one; `code` is `NOAUTH` or `WRONGPASS`, and the request is counted in `failed_commands` |
+| `replication_handshake_refused` | warn | `server_warning` | the replication listener refused a replica's handshake; `code` names the refusal (for example `auth`), and it is counted in `replication_handshakes_refused` |
 
-Every refusal line carries `client_ip` and `suppressed_since_last_log`. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
+Every refusal line under `server_warning` carries `client_ip` and `suppressed_since_last_log`, and `request_rejected_auth` and `replication_handshake_refused` also carry `code`; the replica's `replication_link_refused` line carries `code` and `detail` and no address. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
 
 ## `cache`
 

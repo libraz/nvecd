@@ -105,6 +105,12 @@ bool ReactorConnection::OnReadable() {
     const ssize_t read = ::recv(Fd(), chunk.data(), chunk.size(), 0);
     if (read > 0) {
       read_bytes += static_cast<size_t>(read);
+      // A closing connection answers nothing more: its bytes are discarded, and reading on still finds its EOF.
+      if (close_after_flush_.load(std::memory_order_acquire)) {
+        if (read_bytes >= kReadEventByteBudget)
+          break;
+        continue;
+      }
       FrameStatus status = FrameStatus::kDrained;
       bool paused = false;
       CommandType rejected_type = CommandType::kUnknown;
@@ -287,9 +293,12 @@ bool ReactorConnection::ScheduleDrain() {
       request_bytes_ = 0;
       requests_.clear();
     }
-    // Stay registered so the reply is flushed before the close, as on overflow.
-    if (!EnqueueResponse(FormatErrorReply(utils::MakeError(utils::ErrorCode::kServerBusy, "Worker pool is saturated"))))
-      return false;
+    if (config_.refusal_log != nullptr) {
+      config_.refusal_log->RequestRejectedBusy(context_.client_ip);
+    }
+    // Stay registered so the earlier replies are flushed before the close, whether or not this one fits.
+    (void)EnqueueResponse(
+        FormatErrorReply(utils::MakeError(utils::ErrorCode::kServerBusy, "Worker pool is saturated")));
     CloseAfterFlush();
   }
   return true;

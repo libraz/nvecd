@@ -304,6 +304,7 @@ network:
 | `snapshot_refused` | warn | — | 別のスナップショットのセッションかバックグラウンドの保存が動いていたため、保存か読み込みを断った |
 | `wal_append_failed` | warn | — | WAL への追記に失敗した。再起動まで書き込みを断ります |
 | `replication_config_mismatch` | warn | — | 接続している複製の相手と、イベントの設定が違う |
+| `replication_link_refused` | warn | — | このレプリカのハンドシェイクを一次側が断った。`code` が拒否の理由を示し、リンクの状態もその理由を示し、間隔をおいて再接続します |
 | `server_warning` | warn | — | 詳細を `type`、または失敗した手順の `operation` と `error` に持つ警告。Event が `server_warning` の下の行は、その `type` の一部です |
 | `server_error` | error | — | 詳細を `type`、または失敗した手順の `operation` と `error` に持つエラー |
 | `connection_limit_reached` | warn | `server_warning` | リスナーの接続の枠が埋まっていたため、接続を受け付け時に断った。枠は TCP、Unix ソケット、HTTP では `performance.max_connections`、レプリケーションのリスナーでは 16 です |
@@ -313,8 +314,11 @@ network:
 | `request_rate_limited` | warn | `server_warning` | TCP か HTTP の要求で、レート制限のバケットが空だった |
 | `request_buffer_limit_reached` | warn | `server_warning` | 要求が `performance.max_query_bytes` より長かった（TCP と Unix ソケットでは、読んでいない要求の滞留がその 2 倍を超えたときも）か、HTTP のコマンドのルートで本文が `performance.max_query_bytes` を超えた。要求を断って `failed_commands` に数え、TCP と Unix ソケットでは応答を送ってから接続を閉じます |
 | `response_buffer_limit_reached` | warn | `server_warning` | TCP か Unix ソケットの接続で、応答が接続ごとの 16 MiB のレスポンスバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかった。接続を閉じ、`connections_closed_response_buffer_limit` に数えます |
+| `request_rejected_busy` | warn | `server_warning` | ワーカープールが受け付けなかったため、TCP か Unix ソケットの要求を `SERVER_BUSY` で断った。`failed_commands` に数え、接続は先の応答を送り終えてから閉じます |
+| `request_rejected_auth` | warn | `server_warning` | `security.requirepass` が設定されていて、要求にパスワードが無いか違っていたため、TCP、Unix ソケットか HTTP の要求を断った。`code` は `NOAUTH` か `WRONGPASS` で、要求は `failed_commands` に数えます |
+| `replication_handshake_refused` | warn | `server_warning` | レプリケーションのリスナーがレプリカのハンドシェイクを断った。`code` が拒否の理由を示し（例: `auth`）、`replication_handshakes_refused` に数えます |
 
-拒否の行はどれも `client_ip` と `suppressed_since_last_log` を持ちます。`network.allow_cidrs` が空のとき、`connection_rejected_acl` と `request_rejected_acl` の行はさらに `reason` 欄に `allow_cidrs_empty` を持ちます。拒否の行をどれだけの頻度で書くかは [performance.md](./performance.md#info) で説明しています。
+`server_warning` の拒否の行はどれも `client_ip` と `suppressed_since_last_log` を持ち、`request_rejected_auth` と `replication_handshake_refused` はさらに `code` を持ちます。レプリカ側の `replication_link_refused` の行は `code` と `detail` を持ち、アドレスは持ちません。`network.allow_cidrs` が空のとき、`connection_rejected_acl` と `request_rejected_acl` の行はさらに `reason` 欄に `allow_cidrs_empty` を持ちます。拒否の行をどれだけの頻度で書くかは [performance.md](./performance.md#info) で説明しています。
 
 ## `cache`
 

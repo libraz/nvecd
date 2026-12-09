@@ -102,7 +102,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 {"code":"WRONGPASS","error":"Invalid password"}
 ```
 
-どちらもステータスは `401` で、ヘッダ `WWW-Authenticate: Bearer realm="nvecd"` が付きます。この検査はハンドラが状態を読む前、応答本文を組み立てる前に走ります。
+どちらもステータスは `401` で、ヘッダ `WWW-Authenticate: Bearer realm="nvecd"` が付きます。この検査はハンドラが状態を読む前、応答本文を組み立てる前に走ります。この拒否は、そのトークンを `code` に入れた `request_rejected_auth` としてログに出します（拒否をどの頻度でログに出すかは [性能](./performance.md#info) を参照してください）。
 
 ## リクエストの規約
 

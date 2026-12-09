@@ -469,6 +469,7 @@ bool HttpServer::AdmitRouteRequest(RouteMethod method, CommandType command, cons
   // state or assembles any body.
   if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
     if (auto refused = Unauthorized(req)) {
+      refusal_log_.RequestRejectedAuth(req.remote_addr, *refused);
       SendFailure(res, *refused);
       return false;
     }

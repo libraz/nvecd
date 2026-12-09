@@ -4,24 +4,26 @@
  *
  * The TCP, Unix-socket and replication acceptors, the HTTP accept handler, the
  * HTTP pre-routing checks, the TCP rate limit, the request and response buffer
- * limits and the replication handshake log a refusal only through a RefusalLog,
- * so one refusal carries the same event, type and fields whichever listener
- * took it. Each owner holds its own RefusalLog, and each refusal type logs
- * through its own DenialLogLimiter keyed by the client address: a peer
- * repeating a refusal, or many peers at once, cannot flood the log. The lines
- * held back are reported in suppressed_since_last_log; the refusal counters are
- * kept by the callers and stay exact.
+ * limits, the saturated worker pool, authentication and the replication
+ * handshake log a refusal only through a RefusalLog, so one refusal carries the
+ * same event, type and fields whichever listener took it. Each owner holds its own RefusalLog, and each refusal type
+ * logs through its own DenialLogLimiter keyed by the client address: a peer repeating a refusal, or many peers at once,
+ * cannot flood the log. The lines held back are reported in suppressed_since_last_log; the refusal counters are kept by
+ * the callers and stay exact.
  */
 
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "server/denial_log_limiter.h"
 #include "utils/error.h"
+#include "utils/error_class.h"
 #include "utils/log_words.h"
 #include "utils/network_utils.h"
 #include "utils/structured_log.h"
@@ -34,9 +36,16 @@ inline constexpr const char* kSuppressedField = "suppressed_since_last_log";
 /// Rate-limited refusal logging for one listener or request path; safe to call from several threads.
 class RefusalLog {
  public:
+  using Clock = DenialLogLimiter::Clock;
+  /// Time each refusal is recorded at; a test passes a clock it advances past a window.
+  using ClockSource = std::function<Clock::time_point()>;
+
+  RefusalLog() = default;
+  explicit RefusalLog(ClockSource clock) : clock_(std::move(clock)) {}
+
   /// The connection budget had no free slot for @p client_ip: @p connections open against @p limit.
   void ConnectionLimitReached(std::string_view client_ip, size_t connections, size_t limit) {
-    const auto decision = connection_limit_.Record(std::string(client_ip));
+    const auto decision = Decide(connection_limit_, client_ip);
     if (!decision.should_log) {
       return;
     }
@@ -57,7 +66,7 @@ class RefusalLog {
 
   /// @p client_ip already holds @p connections against the per-address @p limit.
   void PerIpLimitReached(std::string_view client_ip, size_t connections, size_t limit) {
-    const auto decision = per_ip_limit_.Record(std::string(client_ip));
+    const auto decision = Decide(per_ip_limit_, client_ip);
     if (!decision.should_log) {
       return;
     }
@@ -78,7 +87,7 @@ class RefusalLog {
 
   /// A request from @p client_ip found its rate-limit bucket empty.
   void RequestRateLimited(std::string_view client_ip) {
-    const auto decision = request_rate_limited_.Record(std::string(client_ip));
+    const auto decision = Decide(request_rate_limited_, client_ip);
     if (!decision.should_log) {
       return;
     }
@@ -92,32 +101,57 @@ class RefusalLog {
 
   /// A request from @p client_ip outgrew the request buffer or the HTTP body limit and was refused.
   void RequestBufferLimitReached(std::string_view client_ip) {
-    LogBufferLimit(request_buffer_limit_, utils::kLogRequestBufferLimitReached, client_ip);
+    LogClientRefusal(request_buffer_limit_, utils::kLogRequestBufferLimitReached, client_ip);
   }
 
   /// A reply to @p client_ip did not fit the response buffer; the connection is closed.
   void ResponseBufferLimitReached(std::string_view client_ip) {
-    LogBufferLimit(response_buffer_limit_, utils::kLogResponseBufferLimitReached, client_ip);
+    LogClientRefusal(response_buffer_limit_, utils::kLogResponseBufferLimitReached, client_ip);
   }
 
-  /// Replication session @p session from @p client_ip was refused at the handshake with @p code.
-  void ReplicationHandshakeRefused(std::string_view client_ip, uint64_t session, std::string_view code) {
-    const auto decision = replication_handshake_refused_.Record(std::string(client_ip));
+  /// A request from @p client_ip was refused because the worker pool did not accept it.
+  void RequestRejectedBusy(std::string_view client_ip) {
+    LogClientRefusal(request_rejected_busy_, utils::kLogRequestRejectedBusy, client_ip);
+  }
+
+  /// A request from @p client_ip carried no password or a wrong one; @p refusal is NOAUTH or WRONGPASS.
+  void RequestRejectedAuth(std::string_view client_ip, const utils::Error& refusal) {
+    const auto decision = Decide(request_rejected_auth_, client_ip);
     if (!decision.should_log) {
       return;
     }
     utils::StructuredLog()
-        .Event(utils::kLogReplicationHandshakeRefused)
+        .Event(utils::kLogServerWarning)
+        .Type(utils::kLogRequestRejectedAuth)
+        .ClientIp(client_ip)
+        .Field("code", utils::ErrorClassToken(utils::ClassifyErrorCode(refusal.code())))
+        .Field(kSuppressedField, decision.suppressed_count)
+        .Warn();
+  }
+
+  /// Replication session @p session from @p client_ip was refused at the handshake with @p code.
+  void ReplicationHandshakeRefused(std::string_view client_ip, uint64_t session, std::string_view code) {
+    const auto decision = Decide(replication_handshake_refused_, client_ip);
+    if (!decision.should_log) {
+      return;
+    }
+    utils::StructuredLog()
+        .Event(utils::kLogServerWarning)
+        .Type(utils::kLogReplicationHandshakeRefused)
         .Field("session", session)
         .ClientIp(client_ip)
         .Field("code", std::string(code))
         .Field(kSuppressedField, decision.suppressed_count)
-        .Info();
+        .Warn();
   }
 
  private:
-  static void LogBufferLimit(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip) {
-    const auto decision = limiter.Record(std::string(client_ip));
+  DenialLogLimiter::Decision Decide(DenialLogLimiter& limiter, std::string_view client_ip) {
+    return limiter.RecordAt(std::string(client_ip), clock_());
+  }
+
+  void LogClientRefusal(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip) {
+    const auto decision = Decide(limiter, client_ip);
     if (!decision.should_log) {
       return;
     }
@@ -129,9 +163,9 @@ class RefusalLog {
         .Warn();
   }
 
-  static void LogAclRejection(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip,
-                              const utils::Error& refusal, bool allow_list_empty) {
-    const auto decision = limiter.Record(std::string(client_ip));
+  void LogAclRejection(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip,
+                       const utils::Error& refusal, bool allow_list_empty) {
+    const auto decision = Decide(limiter, client_ip);
     if (!decision.should_log) {
       return;
     }
@@ -143,6 +177,7 @@ class RefusalLog {
     rejection.Field(kSuppressedField, decision.suppressed_count).Warn();
   }
 
+  ClockSource clock_ = &Clock::now;
   DenialLogLimiter connection_limit_;
   DenialLogLimiter connection_rejected_acl_;
   DenialLogLimiter per_ip_limit_;
@@ -151,6 +186,8 @@ class RefusalLog {
   DenialLogLimiter replication_handshake_refused_;
   DenialLogLimiter request_buffer_limit_;
   DenialLogLimiter response_buffer_limit_;
+  DenialLogLimiter request_rejected_busy_;
+  DenialLogLimiter request_rejected_auth_;
 };
 
 }  // namespace nvecd::server
