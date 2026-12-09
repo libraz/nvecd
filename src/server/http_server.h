@@ -31,6 +31,7 @@
 #include "server/http_dump_reply.h"
 #include "server/httplib_compat.h"
 #include "server/rate_limiter.h"
+#include "server/refusal_log.h"
 #include "server/server_types.h"
 #include "utils/error.h"
 #include "utils/error_class.h"
@@ -135,6 +136,9 @@ class HttpServer {
 
   /// Statistics of a standalone server; unused when wired to a HandlerContext.
   ServerStats stats_;
+
+  /// Refusals at accept and before routing; declared before server_, whose accept handler logs through it.
+  RefusalLog refusal_log_;
 
   std::unique_ptr<httplib::Server> server_;
   std::unique_ptr<std::thread> server_thread_;

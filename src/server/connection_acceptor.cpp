@@ -479,7 +479,7 @@ void ConnectionAcceptor::AcceptLoop() {
     // SECURITY: Check connection limit BEFORE any processing to prevent resource exhaustion
     if (!budget_->TryAcquire()) {
       CountRefusal(refusal_counters_.limit);
-      refusal_log::ConnectionLimitReached(budget_->Used(), budget_->Max());
+      refusal_log_.ConnectionLimitReached(client_ip, budget_->Used(), budget_->Max());
       refusal_writer_(client_fd, refusal::TooManyConnections());
       continue;
     }
@@ -491,7 +491,7 @@ void ConnectionAcceptor::AcceptLoop() {
       if (!utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
         CountRefusal(refusal_counters_.acl);
         const auto denied = refusal::AccessDenied();
-        refusal_log::ConnectionRejectedAcl(client_ip, denied, config_.parsed_allow_cidrs.empty());
+        refusal_log_.ConnectionRejectedAcl(client_ip, denied, config_.parsed_allow_cidrs.empty());
         refusal_writer_(client_fd, denied);
         continue;
       }
@@ -500,7 +500,7 @@ void ConnectionAcceptor::AcceptLoop() {
     // Per-address limit, counted across every listener sharing the budget
     if (!budget_->TryAcquireAddress(client_ip)) {
       CountRefusal(refusal_counters_.per_ip);
-      refusal_log::PerIpLimitReached(client_ip, budget_->AddressCount(client_ip), budget_->MaxPerAddress());
+      refusal_log_.PerIpLimitReached(client_ip, budget_->AddressCount(client_ip), budget_->MaxPerAddress());
       refusal_writer_(client_fd, refusal::TooManyConnectionsFromAddress());
       continue;
     }

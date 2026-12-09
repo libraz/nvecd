@@ -193,6 +193,8 @@ nvecd-cli INFO
 
 `connections_refused_*` の 3 つのカウンタは、受け付けの時点で拒否した TCP・Unix ソケット・HTTP の接続を、検査の順（上限、許可のリスト、アドレスごとの上限）で最初に拒否した検査の欄に数えます。Unix ソケットの接続はアドレスを持たないので、`connections_refused_limit` にだけ数えられます。`connections_refused_limit` が増えるなら `performance.max_connections` が負荷に対して足りず、`connections_refused_acl` が増えるなら許可のリストの外のアドレスから接続が来ており、`connections_refused_per_ip` が増えるなら 1 つのアドレスが自分の枠を使い切っています。受け付けた接続のリクエストがコマンドのルートで拒否された場合は、代わりに `failed_commands` に数えます。レプリケーションのリスナーは、自分の拒否を `replication_connections_refused_limit`、`replication_connections_refused_acl`、`replication_handshakes_refused` に数えます（[レプリケーション](./replication.md#監視) を参照）。
 
+リスナーが拒否をログに出すのは、拒否の種類ごとに 60 秒の窓 1 つにつき 1 アドレス 1 行までで、1 つの窓で 10 アドレスまでです。出さなかった行の数は、その窓が終わったあとにその種類で最初に出す行の `suppressed_since_last_log` に入ります。その種類の拒否が次に来るまでは出ません。数は正確なままです。拒否した接続は `connections_refused_*` と `replication_connections_refused_*` に、拒否したハンドシェイクは `replication_handshakes_refused` に、拒否したリクエストは `failed_commands` に数えます。
+
 ### メトリクスエンドポイント
 
 `api.http.enabled` を有効にすると、サーバーは Prometheus のテキスト形式を公開します。

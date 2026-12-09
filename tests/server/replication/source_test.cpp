@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "../log_capture.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -37,6 +38,7 @@
 #include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
 #include "storage/wal_reader.h"
+#include "utils/log_words.h"
 #include "vectors/vector_store.h"
 
 namespace nvecd::server::replication {
@@ -492,6 +494,31 @@ TEST_F(ReplicationSourceTest, RefusesEachRejectedHandshakeAndCloses) {
   EXPECT_EQ(refuse->code, RefuseCode::kMalformed);
   EXPECT_TRUE(replica.WaitEof());
   EXPECT_TRUE(WaitReleased(sessions + 1));
+}
+
+TEST_F(ReplicationSourceTest, RepeatedHandshakeRefusalFromOneAddressIsCountedEachTimeAndLoggedOnce) {
+  nvecd::test::DefaultLoggerSwap log;  // declared before the source, so it outlives the session threads
+  StartSource();
+  SetView([](HandshakeView& v) { v.password = "secret"; });
+  HelloFields hello = FollowingHello(0);
+  hello.password = "wrong";
+
+  for (size_t attempt = 1; attempt <= 2; ++attempt) {
+    SCOPED_TRACE(attempt);
+    FakeReplica replica = Connect();
+    ASSERT_TRUE(replica.Send(EncodeFrame(hello)));
+    auto frame = replica.ReadSkippingHeartbeats();
+    ASSERT_TRUE(frame.has_value());
+    ASSERT_EQ(frame->type, FrameType::kRefuse);
+    EXPECT_TRUE(replica.WaitEof());
+    EXPECT_TRUE(WaitReleased(attempt));
+  }
+
+  EXPECT_EQ(ctx_.stats.replication_handshakes_refused.load(), 2U);
+  const auto lines = log.LinesWith(R"("event":")" + std::string(utils::kLogReplicationHandshakeRefused.text) + "\"");
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("code":"auth")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }
 
 TEST_F(ReplicationSourceTest, BadFramesCloseWithoutAnswer) {

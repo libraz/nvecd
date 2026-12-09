@@ -18,6 +18,7 @@
 #include <unordered_map>
 
 #include "server/connection_budget.h"
+#include "server/refusal_log.h"
 #include "server/server_types.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -162,6 +163,7 @@ class ConnectionAcceptor {
   std::shared_ptr<ConnectionBudget> budget_;
   ServerStats* stats_ = nullptr;
   RefusalCounters refusal_counters_;
+  RefusalLog refusal_log_;
 
   /// Listening socket. Atomic because Stop() swaps it out and closes it while
   /// the accept thread is reading it; the thread must never pass a stale (and

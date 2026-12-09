@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,6 +64,17 @@ inline constexpr std::string_view kUnixPeer = "unix";
 /// True when @p client_ip is an address rather than empty or the Unix-socket marker.
 constexpr bool IsIpPeer(std::string_view client_ip) {
   return !client_ip.empty() && client_ip != kUnixPeer;
+}
+
+/**
+ * The rate-limit bucket of a peer: its address, the one bucket shared by every peer whose address could not be read
+ * (empty @p client_ip), or none for a Unix-socket peer, which is not rate-limited.
+ */
+constexpr std::optional<std::string_view> RateLimitKey(std::string_view client_ip) {
+  if (client_ip == kUnixPeer) {
+    return std::nullopt;
+  }
+  return client_ip.empty() ? utils::kUnknownPeer : client_ip;
 }
 
 // Default constants

@@ -49,11 +49,12 @@ class AdmissionControlledHttpServer final : public httplib::Server {
   /// @p admits_address decides the allow-list at accept; @p allow_list_empty tags its refusal log.
   AdmissionControlledHttpServer(std::shared_ptr<ConnectionBudget> budget,
                                 std::function<bool(const std::string&)> admits_address, bool allow_list_empty,
-                                ServerStats& stats)
+                                ServerStats& stats, RefusalLog& refusal_log)
       : budget_(std::move(budget)),
         admits_address_(std::move(admits_address)),
         allow_list_empty_(allow_list_empty),
-        stats_(stats) {
+        stats_(stats),
+        refusal_log_(refusal_log) {
     set_accept_handler([this](socket_t socket) { return Admit(socket); });
   }
 
@@ -91,20 +92,20 @@ class AdmissionControlledHttpServer final : public httplib::Server {
   std::optional<utils::Error> Acquire(const std::string& peer) {
     if (!budget_->TryAcquire()) {
       stats_.connections_refused_limit.fetch_add(1, std::memory_order_relaxed);
-      refusal_log::ConnectionLimitReached(budget_->Used(), budget_->Max());
+      refusal_log_.ConnectionLimitReached(peer, budget_->Used(), budget_->Max());
       return refusal::TooManyConnections();
     }
     if (!admits_address_(peer)) {
       budget_->Release();
       stats_.connections_refused_acl.fetch_add(1, std::memory_order_relaxed);
       auto denied = refusal::AccessDenied();
-      refusal_log::ConnectionRejectedAcl(peer, denied, allow_list_empty_);
+      refusal_log_.ConnectionRejectedAcl(peer, denied, allow_list_empty_);
       return denied;
     }
     if (!budget_->TryAcquireAddress(peer)) {
       budget_->Release();
       stats_.connections_refused_per_ip.fetch_add(1, std::memory_order_relaxed);
-      refusal_log::PerIpLimitReached(peer, budget_->AddressCount(peer), budget_->MaxPerAddress());
+      refusal_log_.PerIpLimitReached(peer, budget_->AddressCount(peer), budget_->MaxPerAddress());
       return refusal::TooManyConnectionsFromAddress();
     }
     stats_.http_active_connections.fetch_add(1, std::memory_order_relaxed);
@@ -159,6 +160,7 @@ class AdmissionControlledHttpServer final : public httplib::Server {
   const std::function<bool(const std::string&)> admits_address_;
   const bool allow_list_empty_;
   ServerStats& stats_;
+  RefusalLog& refusal_log_;
   /// Peer of the socket Admit() last accepted; event-loop thread only.
   std::string admitted_peer_;
 };
@@ -262,8 +264,9 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
                          monitoring = parsed_monitoring_allow_cidrs_](const std::string& peer) {
     return utils::IsIPAllowed(peer, allow) || utils::IsIPAllowed(peer, monitoring);
   };
-  server_ = std::make_unique<AdmissionControlledHttpServer>(std::move(connection_budget), std::move(admits_address),
-                                                            parsed_allow_cidrs_.empty(), EffectiveStats());
+  server_ =
+      std::make_unique<AdmissionControlledHttpServer>(std::move(connection_budget), std::move(admits_address),
+                                                      parsed_allow_cidrs_.empty(), EffectiveStats(), refusal_log_);
   const size_t worker_threads = std::max<size_t>(1, config_.worker_threads);
   const size_t max_worker_threads = std::max(worker_threads, config_.max_worker_threads);
   std::atomic<uint64_t>* const busy_workers = &EffectiveStats().http_busy_workers;
@@ -591,12 +594,13 @@ void HttpServer::SetupAccessControl() {
         (IsMonitoringRoute(req) && utils::IsIPAllowed(req.remote_addr, parsed_monitoring_allow_cidrs_));
     if (!allowed) {
       const auto denied = refusal::AccessDenied();
-      refusal_log::RequestRejectedAcl(req.remote_addr, denied, parsed_allow_cidrs_.empty());
+      refusal_log_.RequestRejectedAcl(req.remote_addr, denied, parsed_allow_cidrs_.empty());
       return refuse(denied);
     }
 
-    if (rate_limiter_ != nullptr && !rate_limiter_->Allow(req.remote_addr)) {
-      refusal_log::RequestRateLimited(req.remote_addr);
+    const auto rate_limit_key = RateLimitKey(req.remote_addr);
+    if (rate_limiter_ != nullptr && rate_limit_key && !rate_limiter_->Allow(std::string(*rate_limit_key))) {
+      refusal_log_.RequestRateLimited(req.remote_addr);
       return refuse(refusal::RateLimited());
     }
     return httplib::Server::HandlerResponse::Unhandled;

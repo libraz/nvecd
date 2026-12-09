@@ -515,12 +515,7 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
     refuse.detail = decision.detail;
     (void)SendFrame(session, EncodeFrame(refuse));
     ctx_->stats.replication_handshakes_refused.fetch_add(1, std::memory_order_relaxed);
-    utils::StructuredLog()
-        .Event(utils::kLogReplicationHandshakeRefused)
-        .Field("session", session->id)
-        .ClientIp(session->peer_ip)
-        .Field("code", std::string(RefuseCodeName(decision.refuse)))
-        .Info();
+    refusal_log_.ReplicationHandshakeRefused(session->peer_ip, session->id, RefuseCodeName(decision.refuse));
     return {};
   }
 

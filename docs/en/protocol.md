@@ -4,7 +4,7 @@ nvecd serves a line-delimited text protocol on its TCP port and, when configured
 
 ## Connecting
 
-The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enabled: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is sent `ERROR NOPERM Access denied by network.allow_cidrs` once and disconnected, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and each refused connection is logged with the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
+The TCP listener binds `api.tcp.bind` (default `127.0.0.1`) on `api.tcp.port` (default `11017`). `api.tcp.enabled: false` removes the listener, which leaves the Unix socket or the HTTP server as the way in; the configuration is rejected when TCP, HTTP and the Unix socket are all disabled. A peer whose address does not match `network.allow_cidrs` is sent `ERROR NOPERM Access denied by network.allow_cidrs` once and disconnected, and an empty `network.allow_cidrs` denies every address, so a reachable deployment lists at least one CIDR. An empty list is logged once at startup as the warning `network_acl_empty`, and the refusal lines it logs carry the reason `allow_cidrs_empty`. See [configuration.md](./configuration.md).
 
 Any line-oriented client works. With `nc`:
 

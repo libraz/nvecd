@@ -4,7 +4,7 @@ nvecd は TCP ポート上で行区切りのテキストプロトコルを提供
 
 ## 接続する
 
-TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`（既定値 `11017`）にバインドします。`api.tcp.enabled: false` にするとリスナーを作りません。その場合の入口は Unix ソケットか HTTP サーバーです。TCP、HTTP、Unix ソケットをすべて無効にした設定は拒否されます。`network.allow_cidrs` に一致しないアドレスからの接続には `ERROR NOPERM Access denied by network.allow_cidrs` を 1 度だけ送って切断し、`network.allow_cidrs` が空の場合はすべてのアドレスを拒否するため、到達可能な構成では最低ひとつの CIDR を列挙します。空のリストは起動時に警告 `network_acl_empty` として 1 回ログに出力され、拒否した接続のログには理由 `allow_cidrs_empty` が付きます。[configuration.md](./configuration.md) を参照してください。
+TCP リスナーは `api.tcp.bind`（既定値 `127.0.0.1`）の `api.tcp.port`（既定値 `11017`）にバインドします。`api.tcp.enabled: false` にするとリスナーを作りません。その場合の入口は Unix ソケットか HTTP サーバーです。TCP、HTTP、Unix ソケットをすべて無効にした設定は拒否されます。`network.allow_cidrs` に一致しないアドレスからの接続には `ERROR NOPERM Access denied by network.allow_cidrs` を 1 度だけ送って切断し、`network.allow_cidrs` が空の場合はすべてのアドレスを拒否するため、到達可能な構成では最低ひとつの CIDR を列挙します。空のリストは起動時に警告 `network_acl_empty` として 1 回ログに出力され、拒否をログに出す行には理由 `allow_cidrs_empty` が付きます。[configuration.md](./configuration.md) を参照してください。
 
 行単位で扱えるクライアントであれば何でも使えます。`nc` の場合は次のようになります。
 

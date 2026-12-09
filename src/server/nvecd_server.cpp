@@ -856,11 +856,10 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   } in_flight(in_flight_requests_);
 
   // Rate limit check
-  if (rate_limiter_ && IsIpPeer(conn_ctx.client_ip)) {
-    if (!rate_limiter_->Allow(conn_ctx.client_ip)) {
-      refusal_log::RequestRateLimited(conn_ctx.client_ip);
-      return dispatcher_->Refuse(request, refusal::RateLimited());
-    }
+  const auto rate_limit_key = RateLimitKey(conn_ctx.client_ip);
+  if (rate_limiter_ && rate_limit_key && !rate_limiter_->Allow(std::string(*rate_limit_key))) {
+    refusal_log_.RequestRateLimited(conn_ctx.client_ip);
+    return dispatcher_->Refuse(request, refusal::RateLimited());
   }
 
   return dispatcher_->Dispatch(request, conn_ctx);

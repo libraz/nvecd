@@ -337,7 +337,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 パスワードとすべてのレコードは平文で流れます。レプリケーション用ポートに TLS はありません。プライベートネットワークの中か、トンネルの中に置きます。
 
-レプリケーションのリスナーは、クライアント用ポートと同じ `network.allow_cidrs` で接続元を許可し、一覧が空なら何も許可しません。`network.monitoring_allow_cidrs` は適用されません。一覧に無い接続元には、コード `acl` の `refuse` フレームを待たずに 1 度だけ送ってから閉じ、`connection_rejected_acl` としてログに出します。接続の枠を超えた接続元には、同じ方法で `capacity` を送ります。リスナーは、クライアントの接続数の上限とは別に最大 16 接続（`capacity` が報告する枠）を受け付け、`replication.timeout_ms` の間にハンドシェイクを送らない接続元を切断します。受け付けの時点での 2 種類の拒否は `replication_connections_refused_acl` と `replication_connections_refused_limit` に、相手の hello を読んだあとに断ったハンドシェイクは `replication_handshakes_refused` に数えます。
+レプリケーションのリスナーは、クライアント用ポートと同じ `network.allow_cidrs` で接続元を許可し、一覧が空なら何も許可しません。`network.monitoring_allow_cidrs` は適用されません。一覧に無い接続元には、コード `acl` の `refuse` フレームを待たずに 1 度だけ送ってから閉じ、`connection_rejected_acl` としてログに出します（拒否をどの頻度でログに出すかは [性能](./performance.md#info) を参照してください）。接続の枠を超えた接続元には、同じ方法で `capacity` を送ります。リスナーは、クライアントの接続数の上限とは別に最大 16 接続（`capacity` が報告する枠）を受け付け、`replication.timeout_ms` の間にハンドシェイクを送らない接続元を切断します。受け付けの時点での 2 種類の拒否は `replication_connections_refused_acl` と `replication_connections_refused_limit` に、相手の hello を読んだあとに断ったハンドシェイクは `replication_handshakes_refused` に数えます。
 
 `REPLICATION FOLLOW`、`PROMOTE`、`HANDOVER` は管理コマンドです。`security.requirepass` を設定していると、TCP では `AUTH`、HTTP では認証情報が要ります。`REPLICATION STATUS` は読み取りコマンドです。
 

@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "log_capture.h"
 #include "server/connection_acceptor.h"
 #include "server/connection_budget.h"
 #include "server/replication/protocol.h"
@@ -28,6 +29,7 @@
 #include "server/send_once.h"
 #include "server/server_types.h"
 #include "utils/fd_guard.h"
+#include "utils/log_words.h"
 #include "utils/network_utils.h"
 
 namespace fs = std::filesystem;
@@ -272,4 +274,116 @@ TEST_F(ConnectionAcceptorRefusal, ReplicationWriterSendsACapacityFrameWhenTheBud
   ASSERT_TRUE(client.valid());
   ExpectRefuseFrameThenClose(client, replication::RefuseCode::kCapacity);
   acceptor.Stop();
+}
+
+namespace {
+
+using nvecd::server::ServerStats;
+
+/// Where the client listeners count their refusals.
+constexpr ConnectionAcceptor::RefusalCounters kClientCounters{&ServerStats::connections_refused_limit,
+                                                              &ServerStats::connections_refused_acl,
+                                                              &ServerStats::connections_refused_per_ip};
+/// Where the replication listener counts them.
+constexpr ConnectionAcceptor::RefusalCounters kReplicationCounters{
+    &ServerStats::replication_connections_refused_limit, &ServerStats::replication_connections_refused_acl, nullptr};
+
+/// The JSON member a refusal line of @p type carries.
+std::string TypeMember(nvecd::utils::LogWord type) {
+  return R"("type":")" + std::string(type.text) + "\"";
+}
+
+}  // namespace
+
+TEST_F(ConnectionAcceptorRefusal, RepeatedRefusalFromOneAddressIsCountedEachTimeAndLoggedOnce) {
+  struct Case {
+    const char* name;
+    bool unix_socket;
+    bool full_budget;
+    bool replication;
+    nvecd::utils::LogWord type;
+    std::atomic<uint64_t> ServerStats::*counter;
+  };
+  const std::vector<Case> cases = {
+      {"tcp limit", false, true, false, nvecd::utils::kLogConnectionLimitReached,
+       &ServerStats::connections_refused_limit},
+      {"unix limit", true, true, false, nvecd::utils::kLogConnectionLimitReached,
+       &ServerStats::connections_refused_limit},
+      {"tcp acl", false, false, false, nvecd::utils::kLogConnectionRejectedAcl, &ServerStats::connections_refused_acl},
+      {"replication limit", false, true, true, nvecd::utils::kLogConnectionLimitReached,
+       &ServerStats::replication_connections_refused_limit},
+      {"replication acl", false, false, true, nvecd::utils::kLogConnectionRejectedAcl,
+       &ServerStats::replication_connections_refused_acl},
+  };
+  for (const Case& test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    nvecd::test::DefaultLoggerSwap log;  // declared before the acceptor, so it outlives the accept thread
+    ServerStats stats;
+    ServerConfig config;
+    if (test_case.unix_socket) {
+      config.unix_socket_path = socket_path_;
+      config.max_connections = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    } else {
+      config = TcpConfig();
+      if (!test_case.full_budget) {
+        config.allow_cidrs = {"10.0.0.0/8"};
+        config.parsed_allow_cidrs = nvecd::utils::ParseCidrList(config.allow_cidrs);
+      }
+    }
+    ConnectionAcceptor acceptor(config);
+    acceptor.SetRefusalCounters(&stats, test_case.replication ? kReplicationCounters : kClientCounters);
+    if (test_case.replication) {
+      acceptor.SetRefusalWriter(WriteReplicationRefusal);
+    }
+    if (test_case.full_budget) {
+      acceptor.SetConnectionBudget(FullBudget());
+    }
+    ASSERT_TRUE(acceptor.Start().has_value());
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      const Socket client = test_case.unix_socket ? ConnectUnix(socket_path_) : ConnectTcp(acceptor.GetPort());
+      ASSERT_TRUE(client.valid());
+      const std::string refusal = client.ReadUntilClosed();
+      EXPECT_FALSE(refusal.empty() || refusal == "<timeout>") << refusal;
+    }
+    acceptor.Stop();
+
+    EXPECT_EQ((stats.*test_case.counter).load(), 2U);
+    const auto lines = log.LinesWith(TypeMember(test_case.type));
+    ASSERT_EQ(lines.size(), 1U) << log.Logged();
+    EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
+  }
+}
+
+TEST_F(ConnectionAcceptorRefusal, RepeatedPerAddressRefusalIsCountedEachTimeAndLoggedOnce) {
+  nvecd::test::DefaultLoggerSwap log;  // declared before the acceptor, so it outlives the accept thread
+  ServerStats stats;
+  auto config = TcpConfig();
+  config.max_connections_per_ip = 1;
+  ConnectionAcceptor acceptor(config);
+  acceptor.SetRefusalCounters(&stats, kClientCounters);
+  std::atomic<int> entered{0};
+  std::vector<nvecd::utils::FDGuard> held;
+  acceptor.SetReactorHandler([&](int fd) {
+    held.emplace_back(fd);
+    ++entered;
+    return true;
+  });
+  ASSERT_TRUE(acceptor.Start().has_value());
+
+  const Socket holder = ConnectTcp(acceptor.GetPort());
+  ASSERT_TRUE(holder.valid());
+  ASSERT_TRUE(WaitFor([&] { return entered.load() == 1; }));
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const Socket refused = ConnectTcp(acceptor.GetPort());
+    ASSERT_TRUE(refused.valid());
+    EXPECT_EQ(refused.ReadUntilClosed(), kPerAddressLine);
+  }
+  acceptor.Stop();
+
+  EXPECT_EQ(stats.connections_refused_per_ip.load(), 2U);
+  const auto lines = log.LinesWith(TypeMember(nvecd::utils::kLogPerIpLimitReached));
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("client_ip":"127.0.0.1")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }

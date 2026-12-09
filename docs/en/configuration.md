@@ -236,7 +236,7 @@ The Unix socket serves the same protocol as the TCP port, but bypasses `network.
 | `max_clients` | int | 10000 | Maximum number of tracked clients (for memory management) (10-100000) |
 <!-- END GENERATED: options api.rate_limiting -->
 
-The three numeric keys are checked for positivity only when `enabled` is true. Rate limiting keys on the client address, so it does not apply to Unix-socket connections. An HTTP request over the limit is answered `429`, and a TCP request `ERROR RATELIMIT Rate limit exceeded` on a connection that stays open.
+The three numeric keys are checked for positivity only when `enabled` is true. Rate limiting keys on the client address. A connection whose peer address cannot be read shares one rate-limit bucket with every other such connection; Unix-socket connections are not rate-limited. An HTTP request over the limit is answered `429`, and a TCP request `ERROR RATELIMIT Rate limit exceeded` on a connection that stays open.
 
 ## `network`
 
@@ -249,7 +249,7 @@ The three numeric keys are checked for positivity only when `enabled` is true. R
 
 The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener, to each HTTP connection when it is accepted and to each HTTP route, and does not apply to the Unix socket.
 
-When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and every refused connection or request carries the reason `allow_cidrs_empty`.
+When the list is empty and the TCP or HTTP listener is enabled, the server logs the warning `network_acl_empty` once at startup, and the refusal lines it logs carry the reason `allow_cidrs_empty` (how often a refusal is logged is described in [performance.md](./performance.md#info)).
 
 A server in a container, or any client on another host, is outside the loopback default. Publishing the port does not admit it: set `allow_cidrs` to the clients' ranges, and `api.tcp.bind` and `api.http.bind` to an address the container's network exposes, for the server to be reachable from outside.
 

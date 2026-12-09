@@ -431,6 +431,16 @@ gtest_discover_tests(tcp_rate_limit_test
   PROPERTIES TIMEOUT 30
 )
 
+add_executable(denial_log_limiter_test
+  server/denial_log_limiter_test.cpp
+)
+target_link_libraries(denial_log_limiter_test
+  nvecd_server
+  gtest
+  gtest_main
+)
+gtest_discover_tests(denial_log_limiter_test)
+
 add_executable(rate_limiter_test
   server/rate_limiter_test.cpp
 )

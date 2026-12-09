@@ -43,6 +43,7 @@
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "log_capture.h"
 #include "server/argument_validation.h"
 #include "server/connection_budget.h"
 #include "server/handlers/replication_handler.h"
@@ -936,6 +937,42 @@ TEST_F(HttpServerTest, MonitoringCidrsReachOnlyProbesAndMetrics) {
 
   neither->Stop();
   monitoring_only->Stop();
+}
+
+TEST_F(HttpServerTest, RepeatedRefusalFromOneAddressIsCountedEachTimeAndLoggedOnce) {
+  test::DefaultLoggerSwap log;  // declared before the servers, so it outlives their threads
+  const uint64_t failed_before = stats_.failed_commands.load();
+
+  // Refused at accept: outside both lists.
+  int neither_port = 0;
+  auto neither = StartAclServer({"10.0.0.0/8"}, {"10.0.0.0/8"}, &neither_port);
+  ASSERT_GT(neither_port, 0);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    EXPECT_EQ(ReadWithoutSending(neither_port).rfind("HTTP/1.1 403 Forbidden\r\n", 0), 0U);
+  }
+
+  // Refused on the route: a monitoring-only source on a command route.
+  int monitoring_port = 0;
+  auto monitoring_only = StartAclServer({"10.0.0.0/8"}, {"127.0.0.0/8"}, &monitoring_port);
+  ASSERT_GT(monitoring_port, 0);
+  httplib::Client monitor("http://127.0.0.1:" + std::to_string(monitoring_port));
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    auto rec = monitor.Post("/rec", R"({"id":"a"})", "application/json");
+    ASSERT_TRUE(rec);
+    EXPECT_EQ(rec->status, 403);
+  }
+  monitor.stop();
+  monitoring_only->Stop();
+  neither->Stop();
+
+  EXPECT_EQ(stats_.connections_refused_acl.load(), 2U);
+  EXPECT_EQ(stats_.failed_commands.load() - failed_before, 2U);
+  for (const char* type : {R"("type":"connection_rejected_acl")", R"("type":"request_rejected_acl")"}) {
+    const auto lines = log.LinesWith(type);
+    ASSERT_EQ(lines.size(), 1U) << type << "\n" << log.Logged();
+    EXPECT_NE(lines[0].find(R"("client_ip":"127.0.0.1")"), std::string::npos) << lines[0];
+    EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
+  }
 }
 
 TEST_F(HttpServerTest, MonitoringRoutesAreExactlyTheProbesAndMetrics) {
@@ -3804,6 +3841,29 @@ TEST_F(HttpServerRateLimitTest, RateLimitedCommandRouteIsAccountedUnderItsGroup)
   EXPECT_EQ(stats_.failed_commands.load(), failed_before + limited);
   EXPECT_EQ(stats_.calls_by_group[info].load(), info_calls_before + sent);
   EXPECT_EQ(stats_.failed_by_group[info].load(), info_failed_before + limited);
+}
+
+TEST_F(HttpServerRateLimitTest, RepeatedRefusalFromOneAddressIsCountedEachTimeAndLoggedOnce) {
+  test::DefaultLoggerSwap log;
+  const uint64_t failed_before = stats_.failed_commands.load();
+
+  uint64_t limited = 0;
+  for (int i = 0; i < 50 && limited < 2; ++i) {
+    auto res = client_->Get("/info");
+    ASSERT_TRUE(res);
+    if (res->status == 429) {
+      ++limited;
+    } else {
+      ASSERT_EQ(res->status, 200);
+    }
+  }
+  ASSERT_EQ(limited, 2U);
+
+  EXPECT_EQ(stats_.failed_commands.load() - failed_before, 2U);
+  const auto lines = log.LinesWith(R"("type":"request_rate_limited")");
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("client_ip":"127.0.0.1")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }
 
 class HttpServerAdmissionTest : public HttpServerTest {

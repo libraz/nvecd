@@ -16,7 +16,7 @@ network:
     - "127.0.0.1/32"
 ```
 
-リスナーは接続を受け付けるときに送信元アドレスを検査します。`network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないアドレスには、リクエストを読む前に `403` を返して切断します。`network.monitoring_allow_cidrs` にだけ入っているアドレスはルートごとに検査し、許可された 6 つのルート以外では `403` を返します。`allow_cidrs` が空の場合は、`monitoring_allow_cidrs` に入っていないすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各接続と各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_bytes` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enabled` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
+リスナーは接続を受け付けるときに送信元アドレスを検査します。`network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないアドレスには、リクエストを読む前に `403` を返して切断します。`network.monitoring_allow_cidrs` にだけ入っているアドレスはルートごとに検査し、許可された 6 つのルート以外では `403` を返します。`allow_cidrs` が空の場合は、`monitoring_allow_cidrs` に入っていないすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否をログに出す行には理由 `allow_cidrs_empty` が付きます（拒否をどの頻度でログに出すかは [性能](./performance.md#info) を参照してください）。リクエストボディは `performance.max_query_bytes` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enabled` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
 
 接続は、受け付けた時点から閉じるまで、リクエストの合間に待機している間も含めて、2 つの接続数の上限の枠を使います。HTTP の接続は TCP と Unix ソケットの接続と同じ枠を使い、同じアドレスの TCP と HTTP の接続はアドレスごとの数を共有します。`/health/*` と `/metrics` もこの枠を使うので、どちらかのポートで接続を開いたままにする呼び手がいると、これらも `503` を返すことがあります。`performance.max_connections` は監視の接続の分も見込んで決めます。1 本の接続で送れるリクエストの数に上限はありません。待機中の keep-alive 接続はワーカースレッドを使わず、`performance.connection_timeout_sec` が過ぎると閉じられます。読み取りを送り続ける接続をサーバーが閉じることはないので、L4 のロードバランサーの背後や役割の交代のあとで読み取りを別のノードに移す必要がある呼び手は、自分で接続を張り直します。
 

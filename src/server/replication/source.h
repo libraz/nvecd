@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "server/refusal_log.h"
 #include "server/replication/state_file.h"
 
 namespace nvecd::server {
@@ -184,6 +185,7 @@ class Source {
   std::function<void(int fd)> release_connection_;
   std::atomic<uint64_t> max_lag_bytes_{0};
   std::atomic<uint64_t> full_syncs_served_{0};
+  RefusalLog refusal_log_;
 
   mutable std::mutex mutex_;
   std::map<uint64_t, std::shared_ptr<Session>> sessions_;  ///< Guarded by mutex_
