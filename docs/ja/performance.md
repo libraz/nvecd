@@ -191,7 +191,7 @@ nvecd-cli INFO
 
 応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`performance.max_connections` から `active_connections` と `http_active_connections` の和を引いた値が、待機中の HTTP keep-alive 接続を含めた接続の余裕を、`connections_refused_*` のカウンタが接続を断った理由を、`busy_workers` と `queued_connections` が TCP の接続がワーカーを待っているかを、CPU コア数と比べた `http_busy_workers` が HTTP の飽和を（HTTP のリクエストは待ち行列で待たないため）、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `tracked_ids`、`contexts`、`vectors`、`total_events` が他の数値の前提となるデータ量を示します。
 
-`connections_refused_*` の 3 つのカウンタは、受け付けの時点で拒否した TCP・Unix ソケット・HTTP の接続を、検査の順（上限、許可のリスト、アドレスごとの上限）で最初に拒否した検査の欄に数えます。Unix ソケットの接続はアドレスを持たないので、`connections_refused_limit` にだけ数えられます。`connections_refused_limit` が増えるなら `performance.max_connections` が負荷に対して足りず、`connections_refused_acl` が増えるなら許可のリストの外のアドレスから接続が来ており、`connections_refused_per_ip` が増えるなら 1 つのアドレスが自分の枠を使い切っています。受け付けた接続のリクエストがコマンドのルートで拒否された場合は、代わりに `failed_commands` に数えます。レプリケーションのリスナーでの拒否はどちらにも数えません。
+`connections_refused_*` の 3 つのカウンタは、受け付けの時点で拒否した TCP・Unix ソケット・HTTP の接続を、検査の順（上限、許可のリスト、アドレスごとの上限）で最初に拒否した検査の欄に数えます。Unix ソケットの接続はアドレスを持たないので、`connections_refused_limit` にだけ数えられます。`connections_refused_limit` が増えるなら `performance.max_connections` が負荷に対して足りず、`connections_refused_acl` が増えるなら許可のリストの外のアドレスから接続が来ており、`connections_refused_per_ip` が増えるなら 1 つのアドレスが自分の枠を使い切っています。受け付けた接続のリクエストがコマンドのルートで拒否された場合は、代わりに `failed_commands` に数えます。レプリケーションのリスナーは、自分の拒否を `replication_connections_refused_limit`、`replication_connections_refused_acl`、`replication_handshakes_refused` に数えます（[レプリケーション](./replication.md#監視) を参照）。
 
 ### メトリクスエンドポイント
 

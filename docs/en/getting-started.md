@@ -322,6 +322,9 @@ replication_replicas: 0
 replication_config_mismatch: 0
 replication_records_skipped: 0
 replication_full_syncs: 0
+replication_connections_refused_limit: 0
+replication_connections_refused_acl: 0
+replication_handshakes_refused: 0
 replication_handover_state: none
 replication_last_handover_result: 
 END

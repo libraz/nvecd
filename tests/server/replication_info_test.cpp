@@ -78,6 +78,9 @@ replication::ReplicationStatus BusyReplicaStatus() {
   status.replication_config_mismatch = 1;
   status.replication_records_skipped = 5;
   status.replication_full_syncs = 2;
+  status.replication_connections_refused_limit = 6;
+  status.replication_connections_refused_acl = 7;
+  status.replication_handshakes_refused = 8;
   status.replication_handover_state = "unresolved";
   status.replication_last_handover_result = "timeout";
   status.replicas.push_back({"10.0.0.2:7001", "streaming", 40, 2, 9});
@@ -163,11 +166,17 @@ class ReplicationInfoTest : public ::testing::Test {
 
 TEST_F(ReplicationInfoTest, UnconfiguredNodeReportsAPrimaryWithNoHistory) {
   stats_.replication_records_skipped = 4;
+  stats_.replication_connections_refused_limit = 6;
+  stats_.replication_connections_refused_acl = 7;
+  stats_.replication_handshakes_refused = 8;
   replication::ReplicationStatus expected;
   expected.role = "primary";
   expected.replication_link_state = "none";
   expected.replication_handover_state = "none";
   expected.replication_records_skipped = 4;
+  expected.replication_connections_refused_limit = 6;
+  expected.replication_connections_refused_acl = 7;
+  expected.replication_handshakes_refused = 8;
 
   EXPECT_EQ(InfoReplicationSection(), FormatReplicationSection(expected));
   const auto section = InfoReplicationSection();
@@ -299,6 +308,9 @@ TEST_F(ReplicationControlShape, StandaloneStatusSucceeds) {
 
 TEST_F(ReplicationControlShape, StandaloneHttpStatusEqualsInfoReplication) {
   stats_.replication_records_skipped = 4;
+  stats_.replication_connections_refused_limit = 6;
+  stats_.replication_connections_refused_acl = 7;
+  stats_.replication_handshakes_refused = 8;
   // GET /info puts ReplicationStatusJson(GatherReplicationStatus(ctx)) under "replication"; http_info_parity_test
   // compares that member with INFO on a running HttpServer.
   const auto http = HandleReplicationStatusHttp(ctx_);
@@ -307,6 +319,9 @@ TEST_F(ReplicationControlShape, StandaloneHttpStatusEqualsInfoReplication) {
   without_envelope.erase("status");
   EXPECT_EQ(without_envelope, ReplicationStatusJson(GatherReplicationStatus(ctx_)));
   EXPECT_EQ(http.body["replication_records_skipped"], 4);
+  EXPECT_EQ(http.body["replication_connections_refused_limit"], 6);
+  EXPECT_EQ(http.body["replication_connections_refused_acl"], 7);
+  EXPECT_EQ(http.body["replication_handshakes_refused"], 8);
 }
 
 TEST_F(ReplicationControlShape, StandaloneRoleChangesStayConflict) {

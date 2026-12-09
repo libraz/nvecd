@@ -17,8 +17,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -28,7 +31,10 @@
 #include "server/connection_acceptor.h"
 #include "server/connection_budget.h"
 #include "server/nvecd_server.h"
+#include "server/replication/protocol.h"
 #include "server/server_types.h"
+#include "storage/snapshot_format.h"
+#include "storage/wal.h"
 #include "utils/network_utils.h"
 
 namespace fs = std::filesystem;
@@ -844,7 +850,7 @@ TEST_F(SharedConnectionBudgetTest, RefusalsAreCountedOnceByReasonOnEveryListener
   }
 }
 
-TEST_F(SharedConnectionBudgetTest, ReplicationRefusalsAreNotCounted) {
+TEST_F(SharedConnectionBudgetTest, ReplicationRefusalsAreCountedApartFromClientRefusals) {
   nvecd::config::Config config;
   config.snapshot.dir = (test_directory_ / "snapshots").string();
   config.wal.enabled = true;
@@ -871,7 +877,291 @@ TEST_F(SharedConnectionBudgetTest, ReplicationRefusalsAreNotCounted) {
   close(sock);
 
   EXPECT_EQ(RefusalCounts(*server), (std::vector<uint64_t>{0, 0, 0}));
+  EXPECT_EQ(server->GetStats().replication_connections_refused_acl.load(), 1U);
   server->Stop();
+}
+
+namespace {
+
+/// Every refusal count INFO reports: the client listeners' three, then the replication listener's three.
+const std::vector<std::string> kRefusalKeys = {
+    "connections_refused_limit",           "connections_refused_acl",
+    "connections_refused_per_ip",          "replication_connections_refused_limit",
+    "replication_connections_refused_acl", "replication_handshakes_refused",
+};
+
+/// "key: value" rows of a framed text reply (INFO, REPLICATION STATUS).
+std::map<std::string, std::string> TextRows(const std::string& reply) {
+  std::map<std::string, std::string> rows;
+  std::istringstream lines(reply);
+  std::string line;
+  while (std::getline(lines, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const auto colon = line.find(": ");
+    if (colon != std::string::npos) {
+      rows[line.substr(0, colon)] = line.substr(colon + 2);
+    }
+  }
+  return rows;
+}
+
+/// Unlabelled "name value" samples of a /metrics body.
+std::map<std::string, std::string> MetricSamples(const std::string& body) {
+  std::map<std::string, std::string> samples;
+  std::istringstream lines(body);
+  std::string line;
+  while (std::getline(lines, line)) {
+    const auto space = line.find(' ');
+    if (line.empty() || line[0] == '#' || space == std::string::npos) {
+      continue;
+    }
+    samples[line.substr(0, space)] = line.substr(space + 1);
+  }
+  return samples;
+}
+
+/// The refusal counts @p expected names as 1, every other one 0, as text values.
+std::map<std::string, std::string> ExpectedRefusalRows(const std::string& expected) {
+  std::map<std::string, std::string> rows;
+  for (const auto& key : kRefusalKeys) {
+    rows[key] = key == expected ? "1" : "0";
+  }
+  return rows;
+}
+
+}  // namespace
+
+/// Real refusals read back through the public surfaces, one reason per server.
+class RefusalCountSurfaceTest : public SharedConnectionBudgetTest {
+ protected:
+  /// A server like StartServer() plus a WAL and the replication listener on loopback.
+  std::unique_ptr<nvecd::server::NvecdServer> StartReplicationServer(std::vector<std::string> allow_cidrs) {
+    nvecd::config::Config config;
+    config.snapshot.dir = (test_directory_ / "snapshots").string();
+    config.wal.enabled = true;
+    config.wal.dir = (test_directory_ / "wal").string();
+    config.api.tcp.port = 0;
+    config.api.http.enabled = true;
+    config.api.http.port = 0;
+    config.api.unix_socket.path = socket_path_;
+    config.network.allow_cidrs = std::move(allow_cidrs);
+    config.replication.listen.enabled = true;
+    config.replication.listen.bind = "127.0.0.1";
+    config.replication.listen.port = 0;
+    config.perf.thread_pool_size = 2;
+    config.vectors.index_presize_dimension = 3;
+    auto server = std::make_unique<nvecd::server::NvecdServer>(config);
+    if (!server->Start().has_value()) {
+      return nullptr;
+    }
+    return server;
+  }
+
+  /// Wait until every client connection is gone, so the next one takes a free slot instead of being refused.
+  static bool WaitIdle(const nvecd::server::NvecdServer& server) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto& stats = server.GetStats();
+      if (stats.active_connections.load() == 0 && stats.http_active_connections.load() == 0) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    }
+    return false;
+  }
+
+  /// Send one text command and read its reply up to @p terminator (the END line of a framed reply).
+  std::string Command(const nvecd::server::NvecdServer& server, Surface surface, const std::string& command,
+                      const std::string& terminator = "END\r\n") {
+    const int sock = Connect(server, surface);
+    if (sock < 0) {
+      return "<no connection>";
+    }
+    const std::string request = command + "\r\n";
+    std::string received;
+    if (send(sock, request.data(), request.size(), 0) >= 0) {
+      while (received.size() < terminator.size() ||
+             received.compare(received.size() - terminator.size(), terminator.size(), terminator) != 0) {
+        pollfd poll_fd{sock, POLLIN, 0};
+        if (poll(&poll_fd, 1, 2000) <= 0) {  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+          break;
+        }
+        char buffer[4096];  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+        const ssize_t count = recv(sock, buffer, sizeof(buffer), 0);
+        if (count <= 0) {
+          break;
+        }
+        received.append(buffer, static_cast<size_t>(count));
+      }
+    }
+    close(sock);
+    return received;
+  }
+
+  /// GET @p path over HTTP and return the body; empty on any failure.
+  std::string HttpGet(const nvecd::server::NvecdServer& server, const std::string& path) {
+    const int sock = Connect(server, Surface::kHttp);
+    if (sock < 0) {
+      return "";
+    }
+    const std::string request = "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    if (send(sock, request.data(), request.size(), 0) < 0) {
+      close(sock);
+      return "";
+    }
+    const std::string received = ReadUntilClosed(sock);
+    close(sock);
+    if (received.rfind("HTTP/1.1 200", 0) != 0) {
+      return "";
+    }
+    const auto body = received.find("\r\n\r\n");
+    return body == std::string::npos ? "" : received.substr(body + 4);
+  }
+
+  /// The refusal counts on the text surfaces, GET /info, /metrics and, with @p replication_json, /replication/status.
+  void ExpectRefusalCountsOverTcpAndHttp(const nvecd::server::NvecdServer& server, const std::string& expected,
+                                         bool replication_json) {
+    const auto want = ExpectedRefusalRows(expected);
+    ASSERT_TRUE(WaitIdle(server));
+    const auto info = TextRows(Command(server, Surface::kTcp, "INFO"));
+    ASSERT_TRUE(WaitIdle(server));
+    const auto replication_status = TextRows(Command(server, Surface::kTcp, "REPLICATION STATUS"));
+    ASSERT_TRUE(WaitIdle(server));
+    const auto info_json = nlohmann::json::parse(HttpGet(server, "/info"), nullptr, false);
+    ASSERT_TRUE(WaitIdle(server));
+    const auto metrics = MetricSamples(HttpGet(server, "/metrics"));
+    nlohmann::json status_json;
+    if (replication_json) {
+      ASSERT_TRUE(WaitIdle(server));
+      status_json = nlohmann::json::parse(HttpGet(server, "/replication/status"), nullptr, false);
+    }
+    ASSERT_FALSE(info_json.is_discarded());
+    for (const auto& [key, value] : want) {
+      SCOPED_TRACE(key);
+      const bool replication_row = key.rfind("replication_", 0) == 0;
+      EXPECT_EQ(info.count(key) != 0 ? info.at(key) : "<absent>", value) << "INFO";
+      const auto& section = info_json[replication_row ? "replication" : "stats"];
+      EXPECT_EQ(section.contains(key) ? section[key].dump() : "<absent>", value) << "GET /info";
+      const std::string metric = "nvecd_" + key + "_total";
+      EXPECT_EQ(metrics.count(metric) != 0 ? metrics.at(metric) : "<absent>", value) << "/metrics";
+      if (replication_row) {
+        EXPECT_EQ(replication_status.count(key) != 0 ? replication_status.at(key) : "<absent>", value)
+            << "REPLICATION STATUS";
+        if (replication_json) {
+          EXPECT_EQ(status_json.contains(key) ? status_json[key].dump() : "<absent>", value)
+              << "GET /replication/status";
+        }
+      }
+    }
+  }
+
+  /// The refusal counts in INFO over the Unix socket, the one surface an allow-list refusal leaves readable.
+  void ExpectRefusalCountsOverUnix(const nvecd::server::NvecdServer& server, const std::string& expected) {
+    const auto info = TextRows(Command(server, Surface::kUnix, "INFO"));
+    for (const auto& [key, value] : ExpectedRefusalRows(expected)) {
+      EXPECT_EQ(info.count(key) != 0 ? info.at(key) : "<absent>", value) << key;
+    }
+  }
+};
+
+TEST_F(RefusalCountSurfaceTest, ClientListenerRefusalsReadTheSameOnEverySurface) {
+  {
+    SCOPED_TRACE("limit");
+    auto server = StartServer(1, 0);
+    ASSERT_NE(server, nullptr);
+    const int held = OpenServed(*server, Surface::kUnix);
+    ASSERT_GE(held, 0);
+    ExpectRefused(*server, Surface::kTcp, kBudgetText);
+    close(held);
+    ExpectRefusalCountsOverTcpAndHttp(*server, "connections_refused_limit", false);
+    server->Stop();
+  }
+  {
+    SCOPED_TRACE("acl");
+    auto server = StartServer(10, 0, {"10.0.0.0/8"});  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    ASSERT_NE(server, nullptr);
+    const int refused = Connect(*server, Surface::kTcp);
+    ASSERT_GE(refused, 0);
+    EXPECT_NE(ReadUntilClosed(refused).find("ERROR"), std::string::npos);
+    close(refused);
+    // The allow-list refuses HTTP as well, so only the Unix socket can read the counts.
+    ExpectRefusalCountsOverUnix(*server, "connections_refused_acl");
+    server->Stop();
+  }
+  {
+    SCOPED_TRACE("per_ip");
+    auto server = StartServer(10, 1);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    ASSERT_NE(server, nullptr);
+    const int held = OpenServed(*server, Surface::kTcp);
+    ASSERT_GE(held, 0);
+    ExpectRefused(*server, Surface::kTcp, kPerAddressText);
+    close(held);
+    ExpectRefusalCountsOverTcpAndHttp(*server, "connections_refused_per_ip", false);
+    server->Stop();
+  }
+}
+
+TEST_F(RefusalCountSurfaceTest, ReplicationListenerRefusalsReadTheSameOnEverySurface) {
+  {
+    SCOPED_TRACE("limit");
+    auto server = StartReplicationServer({"127.0.0.1/32"});
+    ASSERT_NE(server, nullptr);
+    // Each held connection keeps its slot while the listener waits for its hello.
+    std::vector<int> held;
+    for (int i = 0; i < 16; ++i) {  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+      const int sock = ConnectTcp(server->GetReplicationPort());
+      ASSERT_GE(sock, 0);
+      held.push_back(sock);
+    }
+    const int refused = ConnectTcp(server->GetReplicationPort());
+    ASSERT_GE(refused, 0);
+    const std::string refusal = ReadUntilClosed(refused);
+    EXPECT_FALSE(refusal.empty() || refusal == "<timeout>") << refusal;
+    close(refused);
+    ExpectRefusalCountsOverTcpAndHttp(*server, "replication_connections_refused_limit", true);
+    for (const int sock : held) {
+      close(sock);
+    }
+    server->Stop();
+  }
+  {
+    SCOPED_TRACE("acl");
+    auto server = StartReplicationServer({"10.0.0.0/8"});
+    ASSERT_NE(server, nullptr);
+    const int refused = ConnectTcp(server->GetReplicationPort());
+    ASSERT_GE(refused, 0);
+    const std::string refusal = ReadUntilClosed(refused);
+    EXPECT_FALSE(refusal.empty() || refusal == "<timeout>") << refusal;
+    close(refused);
+    ExpectRefusalCountsOverUnix(*server, "replication_connections_refused_acl");
+    server->Stop();
+  }
+  {
+    SCOPED_TRACE("handshake");
+    auto server = StartReplicationServer({"127.0.0.1/32"});
+    ASSERT_NE(server, nullptr);
+    // A stored vector fixes the primary's dimension at 3; a hello with 4 is refused.
+    EXPECT_EQ(Command(*server, Surface::kTcp, "VECSET item 1 0 0", "\r\n").rfind("OK", 0), 0U);
+    nvecd::server::replication::HelloFields hello;
+    hello.run_id = nvecd::server::replication::RandomId128();
+    hello.wal_ver_min = static_cast<uint16_t>(nvecd::storage::kWalVersion);
+    hello.wal_ver_max = static_cast<uint16_t>(nvecd::storage::kWalVersion);
+    hello.snap_ver_min = static_cast<uint16_t>(nvecd::storage::snapshot_format::kMinSupportedVersion);
+    hello.snap_ver_max = static_cast<uint16_t>(nvecd::storage::snapshot_format::kMaxSupportedVersion);
+    hello.dimension = 4;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    hello.node_version = "test";
+    const std::vector<uint8_t> frame = nvecd::server::replication::EncodeFrame(hello);
+    const int sock = ConnectTcp(server->GetReplicationPort());
+    ASSERT_GE(sock, 0);
+    ASSERT_EQ(send(sock, frame.data(), frame.size(), 0), static_cast<ssize_t>(frame.size()));
+    const std::string refusal = ReadUntilClosed(sock);
+    EXPECT_FALSE(refusal.empty() || refusal == "<timeout>") << refusal;
+    close(sock);
+    ExpectRefusalCountsOverTcpAndHttp(*server, "replication_handshakes_refused", true);
+    server->Stop();
+  }
 }
 
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {

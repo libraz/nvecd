@@ -130,6 +130,11 @@ replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx
   status.replication_link_state = replication::kLinkStateNone;
   status.replication_handover_state = replication::kHandoverNone;
   status.replication_records_skipped = ctx.stats.replication_records_skipped.load(std::memory_order_relaxed);
+  status.replication_connections_refused_limit =
+      ctx.stats.replication_connections_refused_limit.load(std::memory_order_relaxed);
+  status.replication_connections_refused_acl =
+      ctx.stats.replication_connections_refused_acl.load(std::memory_order_relaxed);
+  status.replication_handshakes_refused = ctx.stats.replication_handshakes_refused.load(std::memory_order_relaxed);
   return status;
 }
 

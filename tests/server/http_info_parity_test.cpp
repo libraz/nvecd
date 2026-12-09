@@ -244,6 +244,9 @@ class HttpInfoParityTest : public ::testing::Test {
         {"nvecd_replication_config_mismatch", field("replication_config_mismatch")},
         {"nvecd_replication_records_skipped_total", field("replication_records_skipped")},
         {"nvecd_replication_full_syncs_total", field("replication_full_syncs")},
+        {"nvecd_replication_connections_refused_limit_total", field("replication_connections_refused_limit")},
+        {"nvecd_replication_connections_refused_acl_total", field("replication_connections_refused_acl")},
+        {"nvecd_replication_handshakes_refused_total", field("replication_handshakes_refused")},
         {"nvecd_replication_handover_unresolved", field("replication_handover_state") == "unresolved" ? "1" : "0"},
     };
     for (const auto& [name, value] : expected_series) {
@@ -703,6 +706,9 @@ class StatusControl : public server::replication::Control {
 
 TEST_F(HttpInfoParityTest, ReplicationAndMemoryFiguresAgreeOnAnUnconfiguredNode) {
   stats_.replication_records_skipped.store(2);
+  stats_.replication_connections_refused_limit.store(6);
+  stats_.replication_connections_refused_acl.store(7);
+  stats_.replication_handshakes_refused.store(8);
   const auto fields = ExpectReplicationParity();
   EXPECT_EQ(fields.at("role"), "primary");
   EXPECT_EQ(fields.at("replication_history_id"), "");
@@ -710,6 +716,9 @@ TEST_F(HttpInfoParityTest, ReplicationAndMemoryFiguresAgreeOnAnUnconfiguredNode)
   EXPECT_EQ(fields.at("replication_handover_state"), "none");
   EXPECT_EQ(fields.at("replication_replicas"), "0");
   EXPECT_EQ(fields.at("replication_records_skipped"), "2");
+  EXPECT_EQ(fields.at("replication_connections_refused_limit"), "6");
+  EXPECT_EQ(fields.at("replication_connections_refused_acl"), "7");
+  EXPECT_EQ(fields.at("replication_handshakes_refused"), "8");
 }
 
 TEST_F(HttpInfoParityTest, ReplicationAndMemoryFiguresAgreeOnAConfiguredNode) {
@@ -728,6 +737,9 @@ TEST_F(HttpInfoParityTest, ReplicationAndMemoryFiguresAgreeOnAConfiguredNode) {
   status.replication_config_mismatch = 1;
   status.replication_records_skipped = 5;
   status.replication_full_syncs = 2;
+  status.replication_connections_refused_limit = 6;
+  status.replication_connections_refused_acl = 7;
+  status.replication_handshakes_refused = 8;
   status.replication_handover_state = "unresolved";
   status.replication_last_handover_result = "timeout";
   status.replicas.push_back({"10.0.0.2:7001", "streaming", 40, 2, 9});

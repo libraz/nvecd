@@ -356,6 +356,9 @@ TEST_F(ReplicationHandlerTest, TcpStatusIsFramedLikeInfo) {
   control_.status.replication_source = "db1:7000";
   control_.status.replication_records_skipped = 3;
   control_.status.replication_full_syncs = 2;
+  control_.status.replication_connections_refused_limit = 4;
+  control_.status.replication_connections_refused_acl = 5;
+  control_.status.replication_handshakes_refused = 6;
 
   auto status = HandleReplicationStatus(ctx_);
   ASSERT_TRUE(status.has_value()) << status.error().message();
@@ -363,7 +366,10 @@ TEST_F(ReplicationHandlerTest, TcpStatusIsFramedLikeInfo) {
   EXPECT_NE(status->find("role: replica\n"), std::string::npos);
   EXPECT_NE(status->find("wal_sequence: 12\n"), std::string::npos);
   EXPECT_NE(status->find("replication_source: db1:7000\n"), std::string::npos);
-  EXPECT_NE(status->find("replication_records_skipped: 3\nreplication_full_syncs: 2\n"), std::string::npos);
+  EXPECT_NE(status->find("replication_records_skipped: 3\nreplication_full_syncs: 2\n"
+                         "replication_connections_refused_limit: 4\nreplication_connections_refused_acl: 5\n"
+                         "replication_handshakes_refused: 6\n"),
+            std::string::npos);
   EXPECT_EQ(status->substr(status->size() - 5), "END\r\n");
   EXPECT_EQ(control_.status_calls, 1);
   EXPECT_EQ(HandleReplicationStatusHttp(ctx_).body["replication_full_syncs"], 2);

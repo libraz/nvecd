@@ -79,7 +79,10 @@ struct ReplicationStatus {
   uint64_t replication_replicas = 0;
   uint64_t replication_config_mismatch = 0;
   uint64_t replication_records_skipped = 0;
-  uint64_t replication_full_syncs = 0;  ///< Full syncs loaded (replica) and served (primary) since start
+  uint64_t replication_full_syncs = 0;                 ///< Full syncs loaded (replica) and served (primary) since start
+  uint64_t replication_connections_refused_limit = 0;  ///< Replication-listener refusals: all slots taken
+  uint64_t replication_connections_refused_acl = 0;    ///< Replication-listener refusals: address not allowed
+  uint64_t replication_handshakes_refused = 0;         ///< Handshakes answered with a refuse frame
   std::string replication_handover_state;
   std::string replication_last_handover_result;
   std::vector<ReplicaStatus> replicas;  ///< Primary side, in session order; empty on a replica

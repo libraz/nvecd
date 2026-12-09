@@ -275,6 +275,13 @@ struct ServerStats {
   /// Replicated records skipped because their apply failed as an intended replay gap.
   std::atomic<uint64_t> replication_records_skipped{0};
 
+  /// Replication-listener connections refused at accept, by the check that refused them; that listener has no
+  /// per-address limit.
+  std::atomic<uint64_t> replication_connections_refused_limit{0};
+  std::atomic<uint64_t> replication_connections_refused_acl{0};
+  /// Replication handshakes answered with a refuse frame after the peer's hello was read.
+  std::atomic<uint64_t> replication_handshakes_refused{0};
+
   /// Calls and failures of every group, in CommandGroup order.
   std::array<CommandGroupStat, kCommandGroupCount> CommandGroupStats() const {
     std::array<CommandGroupStat, kCommandGroupCount> stats{};

@@ -604,8 +604,11 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "replicas": [],
     "replication_applied_sequence": 0,
     "replication_config_mismatch": false,
+    "replication_connections_refused_acl": 0,
+    "replication_connections_refused_limit": 0,
     "replication_full_syncs": 0,
     "replication_handover_state": "none",
+    "replication_handshakes_refused": 0,
     "replication_history_id": "",
     "replication_lag_ms": 0,
     "replication_lag_records": 0,
@@ -1128,6 +1131,15 @@ nvecd_replication_records_skipped_total 0
 # HELP nvecd_replication_full_syncs_total Full syncs loaded or served since start
 # TYPE nvecd_replication_full_syncs_total counter
 nvecd_replication_full_syncs_total 0
+# HELP nvecd_replication_connections_refused_limit_total Replication-listener connections refused at accept because its 16 connection slots were taken
+# TYPE nvecd_replication_connections_refused_limit_total counter
+nvecd_replication_connections_refused_limit_total 0
+# HELP nvecd_replication_connections_refused_acl_total Replication-listener connections refused at accept because network.allow_cidrs does not admit the address
+# TYPE nvecd_replication_connections_refused_acl_total counter
+nvecd_replication_connections_refused_acl_total 0
+# HELP nvecd_replication_handshakes_refused_total Replication handshakes this node's replication listener answered with a refuse frame
+# TYPE nvecd_replication_handshakes_refused_total counter
+nvecd_replication_handshakes_refused_total 0
 
 # HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)
 # TYPE nvecd_replication_handover_unresolved gauge
@@ -1189,6 +1201,9 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_replication_config_mismatch` | gauge | `replication_config_mismatch` | 1 while a connected peer's event settings differ from this node's |
 | `nvecd_replication_records_skipped_total` | counter | `replication_records_skipped` | replicated records skipped for the reasons startup replay skips them |
 | `nvecd_replication_full_syncs_total` | counter | `replication_full_syncs` | full syncs received or served since start |
+| `nvecd_replication_connections_refused_limit_total` | counter | `replication_connections_refused_limit` | replication-listener connections refused at accept because its 16 connection slots were taken |
+| `nvecd_replication_connections_refused_acl_total` | counter | `replication_connections_refused_acl` | replication-listener connections refused at accept because `network.allow_cidrs` does not admit the address |
+| `nvecd_replication_handshakes_refused_total` | counter | `replication_handshakes_refused` | replication handshakes answered with a `refuse` frame after the peer's hello was read |
 | `nvecd_replication_handover_unresolved` | gauge | `replication_handover_state` | 1 while `replication_handover_state` is `unresolved` |
 
 Every metric is always present. A node without a cache reports the cache series as zeros, and a node without replication reports `nvecd_replication_role 1` and zeros for the rest; see [Replication](./replication.md#monitoring).

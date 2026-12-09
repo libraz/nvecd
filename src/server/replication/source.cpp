@@ -514,6 +514,7 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
     refuse.code = decision.refuse;
     refuse.detail = decision.detail;
     (void)SendFrame(session, EncodeFrame(refuse));
+    ctx_->stats.replication_handshakes_refused.fetch_add(1, std::memory_order_relaxed);
     utils::StructuredLog()
         .Event(utils::kLogReplicationHandshakeRefused)
         .Field("session", session->id)

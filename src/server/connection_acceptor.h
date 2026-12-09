@@ -56,6 +56,13 @@ class ConnectionAcceptor {
    */
   using RefusalWriter = std::function<void(int client_fd, const utils::Error& refusal)>;
 
+  /// The ServerStats member each accept-time refusal reason adds one to; a null member counts nothing.
+  struct RefusalCounters {
+    std::atomic<uint64_t> ServerStats::*limit = nullptr;
+    std::atomic<uint64_t> ServerStats::*acl = nullptr;
+    std::atomic<uint64_t> ServerStats::*per_ip = nullptr;
+  };
+
   /**
    * @brief Construct a ConnectionAcceptor
    * @param config Server configuration
@@ -100,8 +107,14 @@ class ConnectionAcceptor {
    */
   void SetConnectionBudget(std::shared_ptr<ConnectionBudget> budget) { budget_ = std::move(budget); }
 
-  /** Count each refused connection in @p stats under its reason; null (the default) counts nothing. Before Start(). */
-  void SetServerStats(ServerStats* stats) { stats_ = stats; }
+  /**
+   * Count each refused connection in @p stats, in the member @p counters names for its reason. A null @p stats (the
+   * default) or a null member counts nothing. Before Start().
+   */
+  void SetRefusalCounters(ServerStats* stats, RefusalCounters counters) {
+    stats_ = stats;
+    refusal_counters_ = counters;
+  }
 
   /** Remove a connection from accounting after the reactor releases it. */
   void RemoveConnection(int socket_fd);
@@ -148,6 +161,7 @@ class ConnectionAcceptor {
   RefusalWriter refusal_writer_;
   std::shared_ptr<ConnectionBudget> budget_;
   ServerStats* stats_ = nullptr;
+  RefusalCounters refusal_counters_;
 
   /// Listening socket. Atomic because Stop() swaps it out and closes it while
   /// the accept thread is reading it; the thread must never pass a stale (and

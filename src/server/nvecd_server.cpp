@@ -44,6 +44,13 @@ constexpr int kShutdownCheckIntervalMs = 10;
 constexpr const char* kMaintenanceSnapshotFilename = "maintenance.nvec";
 /// Connection slots of the replication listener, separate from the client budget.
 constexpr size_t kReplicationConnectionBudget = 16;
+/// Where the client listeners (TCP, Unix socket) count accept-time refusals; HTTP counts into the same members.
+constexpr ConnectionAcceptor::RefusalCounters kClientRefusalCounters{&ServerStats::connections_refused_limit,
+                                                                     &ServerStats::connections_refused_acl,
+                                                                     &ServerStats::connections_refused_per_ip};
+/// Where the replication listener counts them; it has no per-address limit.
+constexpr ConnectionAcceptor::RefusalCounters kReplicationRefusalCounters{
+    &ServerStats::replication_connections_refused_limit, &ServerStats::replication_connections_refused_acl, nullptr};
 
 /// Listener settings every listener shares.
 ServerConfig BaseServerConfig(const config::Config& config) {
@@ -177,7 +184,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     acceptor_ = std::make_unique<ConnectionAcceptor>(server_config);
     acceptor_->SetConnectionBudget(connection_budget);
-    acceptor_->SetServerStats(&stats_);
+    acceptor_->SetRefusalCounters(&stats_, kClientRefusalCounters);
     acceptor_->SetReactorHandler(register_connection);
 
     auto start_result = acceptor_->Start();
@@ -204,7 +211,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     unix_acceptor_ = std::make_unique<ConnectionAcceptor>(uds_config);
     unix_acceptor_->SetConnectionBudget(connection_budget);
-    unix_acceptor_->SetServerStats(&stats_);
+    unix_acceptor_->SetRefusalCounters(&stats_, kClientRefusalCounters);
     unix_acceptor_->SetReactorHandler(register_connection);
 
     auto uds_result = unix_acceptor_->Start();
@@ -793,6 +800,7 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
 
     replication_acceptor_ = std::make_unique<ConnectionAcceptor>(listen_config);
     replication_acceptor_->SetConnectionBudget(std::make_shared<ConnectionBudget>(kReplicationConnectionBudget));
+    replication_acceptor_->SetRefusalCounters(&stats_, kReplicationRefusalCounters);
     replication_acceptor_->SetReactorHandler(
         [this](int client_fd) { return replication_manager_->AcceptReplica(client_fd, PeerIpv4(client_fd)); });
     // A replica reads handshake frames, never an ERROR line: the refusal is a REFUSE frame.

@@ -606,8 +606,11 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "replicas": [],
     "replication_applied_sequence": 0,
     "replication_config_mismatch": false,
+    "replication_connections_refused_acl": 0,
+    "replication_connections_refused_limit": 0,
     "replication_full_syncs": 0,
     "replication_handover_state": "none",
+    "replication_handshakes_refused": 0,
     "replication_history_id": "",
     "replication_lag_ms": 0,
     "replication_lag_records": 0,
@@ -1130,6 +1133,15 @@ nvecd_replication_records_skipped_total 0
 # HELP nvecd_replication_full_syncs_total Full syncs loaded or served since start
 # TYPE nvecd_replication_full_syncs_total counter
 nvecd_replication_full_syncs_total 0
+# HELP nvecd_replication_connections_refused_limit_total Replication-listener connections refused at accept because its 16 connection slots were taken
+# TYPE nvecd_replication_connections_refused_limit_total counter
+nvecd_replication_connections_refused_limit_total 0
+# HELP nvecd_replication_connections_refused_acl_total Replication-listener connections refused at accept because network.allow_cidrs does not admit the address
+# TYPE nvecd_replication_connections_refused_acl_total counter
+nvecd_replication_connections_refused_acl_total 0
+# HELP nvecd_replication_handshakes_refused_total Replication handshakes this node's replication listener answered with a refuse frame
+# TYPE nvecd_replication_handshakes_refused_total counter
+nvecd_replication_handshakes_refused_total 0
 
 # HELP nvecd_replication_handover_unresolved A handover never got the target's answer (1 = yes)
 # TYPE nvecd_replication_handover_unresolved gauge
@@ -1191,6 +1203,9 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_replication_config_mismatch` | gauge | `replication_config_mismatch` | 接続中の相手とイベント設定が異なる間は 1 |
 | `nvecd_replication_records_skipped_total` | counter | `replication_records_skipped` | 起動時のリプレイが読み飛ばすのと同じ理由で読み飛ばした複製レコードの数 |
 | `nvecd_replication_full_syncs_total` | counter | `replication_full_syncs` | 起動以降に受け取った、または送ったフルシンクの数 |
+| `nvecd_replication_connections_refused_limit_total` | counter | `replication_connections_refused_limit` | 16 の接続枠が埋まっていたため、レプリケーションのリスナーが受け付けの時点で拒否した接続の数 |
+| `nvecd_replication_connections_refused_acl_total` | counter | `replication_connections_refused_acl` | `network.allow_cidrs` が接続元を許可しないため、レプリケーションのリスナーが受け付けの時点で拒否した接続の数 |
+| `nvecd_replication_handshakes_refused_total` | counter | `replication_handshakes_refused` | 相手の hello を読んだあと、`refuse` フレームで断ったハンドシェイクの数 |
 | `nvecd_replication_handover_unresolved` | gauge | `replication_handover_state` | `replication_handover_state` が `unresolved` の間は 1 |
 
 どのメトリクスも常に現れます。キャッシュの無いノードはキャッシュ系の系列を 0 で報告し、レプリケーションの無いノードは `nvecd_replication_role 1` と、残りの 0 を報告します。[レプリケーション](./replication.md#監視)を参照してください。値は `INFO` の行が持つ値と同じです。

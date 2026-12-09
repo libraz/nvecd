@@ -413,7 +413,7 @@ void ConnectionAcceptor::SetReactorHandler(ReactorHandler handler) {
 }
 
 void ConnectionAcceptor::CountRefusal(std::atomic<uint64_t> ServerStats::*counter) {
-  if (stats_ != nullptr) {
+  if (stats_ != nullptr && counter != nullptr) {
     (stats_->*counter).fetch_add(1, std::memory_order_relaxed);
   }
 }
@@ -478,7 +478,7 @@ void ConnectionAcceptor::AcceptLoop() {
 
     // SECURITY: Check connection limit BEFORE any processing to prevent resource exhaustion
     if (!budget_->TryAcquire()) {
-      CountRefusal(&ServerStats::connections_refused_limit);
+      CountRefusal(refusal_counters_.limit);
       refusal_log::ConnectionLimitReached(budget_->Used(), budget_->Max());
       refusal_writer_(client_fd, refusal::TooManyConnections());
       continue;
@@ -489,7 +489,7 @@ void ConnectionAcceptor::AcceptLoop() {
     // ACL check (skip for Unix domain sockets -- filesystem permissions apply)
     if (!IsUnixSocket()) {
       if (!utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
-        CountRefusal(&ServerStats::connections_refused_acl);
+        CountRefusal(refusal_counters_.acl);
         const auto denied = refusal::AccessDenied();
         refusal_log::ConnectionRejectedAcl(client_ip, denied, config_.parsed_allow_cidrs.empty());
         refusal_writer_(client_fd, denied);
@@ -499,7 +499,7 @@ void ConnectionAcceptor::AcceptLoop() {
 
     // Per-address limit, counted across every listener sharing the budget
     if (!budget_->TryAcquireAddress(client_ip)) {
-      CountRefusal(&ServerStats::connections_refused_per_ip);
+      CountRefusal(refusal_counters_.per_ip);
       refusal_log::PerIpLimitReached(client_ip, budget_->AddressCount(client_ip), budget_->MaxPerAddress());
       refusal_writer_(client_fd, refusal::TooManyConnectionsFromAddress());
       continue;

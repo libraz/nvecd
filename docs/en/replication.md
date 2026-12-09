@@ -256,6 +256,9 @@ replication_replicas: 0
 replication_config_mismatch: 0
 replication_records_skipped: 0
 replication_full_syncs: 1
+replication_connections_refused_limit: 0
+replication_connections_refused_acl: 0
+replication_handshakes_refused: 0
 replication_handover_state: none
 replication_last_handover_result: 
 END
@@ -274,6 +277,9 @@ END
 | `replication_config_mismatch` | 1 while a connected peer's event settings differ from this node's |
 | `replication_records_skipped` | Replicated records skipped for the same reasons startup replay skips them |
 | `replication_full_syncs` | Full syncs received (on a replica) or served (on a primary) since the process started. A handover does not add one |
+| `replication_connections_refused_limit` | Connections to the replication listener refused at accept with the `capacity` code because its 16 connection slots were taken |
+| `replication_connections_refused_acl` | Connections to the replication listener refused at accept with the `acl` code because `network.allow_cidrs` does not admit the address |
+| `replication_handshakes_refused` | Handshakes the replication listener answered with a `refuse` frame after reading the peer's hello, for any refuse code but `acl` and `capacity` (see the refuse codes below). A connection refused at accept is not counted here |
 | `replication_handover_state` | `none`, `in-progress`, or `unresolved` |
 | `replication_last_handover_result` | The last `HANDOVER` on this node, empty until one has run |
 
@@ -287,7 +293,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 Lag is measured on each node's own monotonic clock; no clock is compared between nodes. On a replica, `replication_lag_ms` keeps growing while the link is down, so it shows how long the replica has been behind, not only how far. On the primary, each replica's `lag_ms` counts from the last time that replica had acknowledged every durable record.
 
-The `/metrics` endpoint exports the same state as `nvecd_replication_role` (1 = primary), `nvecd_replication_link_up` (1 while streaming), `nvecd_replication_lag_records`, `nvecd_replication_lag_seconds`, `nvecd_replication_applied_sequence`, `nvecd_replication_replicas`, `nvecd_replication_config_mismatch`, `nvecd_replication_handover_unresolved`, `nvecd_replication_records_skipped_total` and `nvecd_replication_full_syncs_total`, alongside `nvecd_wal_sequence` and `nvecd_wal_durable_sequence`. See [HTTP API](./http-api.md).
+The `/metrics` endpoint exports the same state as `nvecd_replication_role` (1 = primary), `nvecd_replication_link_up` (1 while streaming), `nvecd_replication_lag_records`, `nvecd_replication_lag_seconds`, `nvecd_replication_applied_sequence`, `nvecd_replication_replicas`, `nvecd_replication_config_mismatch`, `nvecd_replication_handover_unresolved`, `nvecd_replication_records_skipped_total`, `nvecd_replication_full_syncs_total`, `nvecd_replication_connections_refused_limit_total`, `nvecd_replication_connections_refused_acl_total` and `nvecd_replication_handshakes_refused_total`, alongside `nvecd_wal_sequence` and `nvecd_wal_durable_sequence`. See [HTTP API](./http-api.md).
 
 Two health endpoints serve routing:
 
@@ -331,7 +337,7 @@ A replica whose last full sync did not finish starts in `loading` after a restar
 
 The password and every record travel in plaintext. The replication port has no TLS. Keep it on a private network or inside a tunnel.
 
-The replication listener admits peers by `network.allow_cidrs`, the same list as the client ports, and an empty list admits none; `network.monitoring_allow_cidrs` does not apply to it. A peer outside the list is sent a `refuse` frame with the code `acl`, once and without waiting, then closed, and the refusal is logged as `connection_rejected_acl`; a peer over the connection budget gets `capacity` the same way. The listener accepts at most 16 connections (the budget `capacity` reports), separately from the client connection limit, and drops a peer that sends no handshake within `replication.timeout_ms`.
+The replication listener admits peers by `network.allow_cidrs`, the same list as the client ports, and an empty list admits none; `network.monitoring_allow_cidrs` does not apply to it. A peer outside the list is sent a `refuse` frame with the code `acl`, once and without waiting, then closed, and the refusal is logged as `connection_rejected_acl`; a peer over the connection budget gets `capacity` the same way. The listener accepts at most 16 connections (the budget `capacity` reports), separately from the client connection limit, and drops a peer that sends no handshake within `replication.timeout_ms`. The two refusals at accept are counted in `replication_connections_refused_acl` and `replication_connections_refused_limit`, and a handshake refused after the peer's hello in `replication_handshakes_refused`.
 
 `REPLICATION FOLLOW`, `PROMOTE` and `HANDOVER` are admin commands: with `security.requirepass` set they need `AUTH` over TCP and credentials over HTTP. `REPLICATION STATUS` is a read command.
 
@@ -349,7 +355,7 @@ The replication listener admits peers by `network.allow_cidrs`, the same list as
 `GET /replication/status` answers with `"status":"ok"` and the same keys `GET /info` carries under `replication`, and answers `200` on a node without replication:
 
 ```json
-{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_connections_refused_limit":0,"replication_connections_refused_acl":0,"replication_handshakes_refused":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
 ```
 
 Errors return `{"error":"<text>","code":"<TOKEN>"}` with the same texts as TCP: 409 `CONFLICT` for a refusal or an invalid state (including `replication is not enabled` on follow, promote and handover), 502 `INTERNAL` for `cannot connect`, 400 `ARG` for `cannot follow self` and invalid arguments, and 504 `INTERNAL` for `handover timed out` and `handover unresolved`. An invalid argument echoes the JSON member as written, so a string port `"80"` is `Invalid port: "80" (must be 1 to 65535)`. See [HTTP API](./http-api.md).

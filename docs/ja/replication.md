@@ -256,6 +256,9 @@ replication_replicas: 0
 replication_config_mismatch: 0
 replication_records_skipped: 0
 replication_full_syncs: 1
+replication_connections_refused_limit: 0
+replication_connections_refused_acl: 0
+replication_handshakes_refused: 0
 replication_handover_state: none
 replication_last_handover_result: 
 END
@@ -274,6 +277,9 @@ END
 | `replication_config_mismatch` | 接続中の相手とイベント設定が異なる間は 1 |
 | `replication_records_skipped` | 起動時の再生がレコードを飛ばすのと同じ理由で飛ばした、複製されたレコードの数 |
 | `replication_full_syncs` | プロセスの起動以降に受けた（レプリカ）か、送った（プライマリ）全体同期の数。ハンドオーバーでは増えない |
+| `replication_connections_refused_limit` | 16 の接続枠が埋まっていたため、レプリケーションのリスナーが受け付けの時点でコード `capacity` で拒否した接続の数 |
+| `replication_connections_refused_acl` | `network.allow_cidrs` が接続元を許可しないため、レプリケーションのリスナーが受け付けの時点でコード `acl` で拒否した接続の数 |
+| `replication_handshakes_refused` | 相手の hello を読んだあと、レプリケーションのリスナーが `refuse` フレームで断ったハンドシェイクの数。`acl` と `capacity` 以外のすべての拒否のコードが対象（下の拒否のコードを参照）。受け付けの時点で拒否した接続はここに数えない |
 | `replication_handover_state` | `none`、`in-progress`、`unresolved` のいずれか |
 | `replication_last_handover_result` | このノードでの最後の `HANDOVER`。一度も実行していなければ空 |
 
@@ -287,7 +293,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 遅延は各ノード自身の単調時計で測り、ノード間で時計を比べることはありません。レプリカの `replication_lag_ms` はリンクが切れている間も増え続けるので、どれだけ遅れているかだけでなく、どれだけの間遅れているかも示します。プライマリでは、各レプリカの `lag_ms` は、そのレプリカが永続化済みのレコードをすべて確認応答した最後の時点から数えます。
 
-`/metrics` エンドポイントは、同じ状態を `nvecd_replication_role`（1 = プライマリ）、`nvecd_replication_link_up`（streaming の間は 1）、`nvecd_replication_lag_records`、`nvecd_replication_lag_seconds`、`nvecd_replication_applied_sequence`、`nvecd_replication_replicas`、`nvecd_replication_config_mismatch`、`nvecd_replication_handover_unresolved`、`nvecd_replication_records_skipped_total`、`nvecd_replication_full_syncs_total` として出し、あわせて `nvecd_wal_sequence` と `nvecd_wal_durable_sequence` も出します。[HTTP API](./http-api.md) を参照してください。
+`/metrics` エンドポイントは、同じ状態を `nvecd_replication_role`（1 = プライマリ）、`nvecd_replication_link_up`（streaming の間は 1）、`nvecd_replication_lag_records`、`nvecd_replication_lag_seconds`、`nvecd_replication_applied_sequence`、`nvecd_replication_replicas`、`nvecd_replication_config_mismatch`、`nvecd_replication_handover_unresolved`、`nvecd_replication_records_skipped_total`、`nvecd_replication_full_syncs_total`、`nvecd_replication_connections_refused_limit_total`、`nvecd_replication_connections_refused_acl_total`、`nvecd_replication_handshakes_refused_total` として出し、あわせて `nvecd_wal_sequence` と `nvecd_wal_durable_sequence` も出します。[HTTP API](./http-api.md) を参照してください。
 
 振り分けには 2 つのヘルスエンドポイントを使います。
 
@@ -331,7 +337,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 パスワードとすべてのレコードは平文で流れます。レプリケーション用ポートに TLS はありません。プライベートネットワークの中か、トンネルの中に置きます。
 
-レプリケーションのリスナーは、クライアント用ポートと同じ `network.allow_cidrs` で接続元を許可し、一覧が空なら何も許可しません。`network.monitoring_allow_cidrs` は適用されません。一覧に無い接続元には、コード `acl` の `refuse` フレームを待たずに 1 度だけ送ってから閉じ、`connection_rejected_acl` としてログに出します。接続の枠を超えた接続元には、同じ方法で `capacity` を送ります。リスナーは、クライアントの接続数の上限とは別に最大 16 接続（`capacity` が報告する枠）を受け付け、`replication.timeout_ms` の間にハンドシェイクを送らない接続元を切断します。
+レプリケーションのリスナーは、クライアント用ポートと同じ `network.allow_cidrs` で接続元を許可し、一覧が空なら何も許可しません。`network.monitoring_allow_cidrs` は適用されません。一覧に無い接続元には、コード `acl` の `refuse` フレームを待たずに 1 度だけ送ってから閉じ、`connection_rejected_acl` としてログに出します。接続の枠を超えた接続元には、同じ方法で `capacity` を送ります。リスナーは、クライアントの接続数の上限とは別に最大 16 接続（`capacity` が報告する枠）を受け付け、`replication.timeout_ms` の間にハンドシェイクを送らない接続元を切断します。受け付けの時点での 2 種類の拒否は `replication_connections_refused_acl` と `replication_connections_refused_limit` に、相手の hello を読んだあとに断ったハンドシェイクは `replication_handshakes_refused` に数えます。
 
 `REPLICATION FOLLOW`、`PROMOTE`、`HANDOVER` は管理コマンドです。`security.requirepass` を設定していると、TCP では `AUTH`、HTTP では認証情報が要ります。`REPLICATION STATUS` は読み取りコマンドです。
 
@@ -349,7 +355,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 `GET /replication/status` は `"status":"ok"` と、`GET /info` の `replication` と同じキーを返し、レプリケーションの無いノードでも `200` を返します。
 
 ```json
-{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
+{"status":"ok","role":"primary","replication_history_id":"4f1c9a0e7b2d4c6f8a1e3b5d7c9f0a2e","wal_sequence":48230,"wal_durable_sequence":48230,"replication_source":"","replication_link_state":"none","replication_applied_sequence":0,"replication_lag_records":0,"replication_lag_ms":0,"replication_replicas":1,"replication_config_mismatch":false,"replication_records_skipped":0,"replication_full_syncs":0,"replication_connections_refused_limit":0,"replication_connections_refused_acl":0,"replication_handshakes_refused":0,"replication_handover_state":"none","replication_last_handover_result":"","replicas":[{"addr":"10.0.0.12:11019","state":"streaming","acked_sequence":48230,"lag_records":0,"lag_ms":0}]}
 ```
 
 エラーは TCP と同じ文言で `{"error":"<text>","code":"<TOKEN>"}` を返します。拒否と不正な状態（follow、promote、handover での `replication is not enabled` を含む）は 409 の `CONFLICT`、`cannot connect` は 502 の `INTERNAL`、`cannot follow self` と不正な引数は 400 の `ARG`、`handover timed out` と `handover unresolved` は 504 の `INTERNAL` です。不正な引数のエラーには JSON のメンバーが書かれたとおりの値が入り、文字列のポート `"80"` は `Invalid port: "80" (must be 1 to 65535)` になります。[HTTP API](./http-api.md) を参照してください。

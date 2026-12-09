@@ -229,6 +229,11 @@ ReplicationStatus Manager::GetStatus() const {
   }
   status.replication_replicas = status.replicas.size();
   status.replication_records_skipped = ctx_->stats.replication_records_skipped.load(std::memory_order_relaxed);
+  status.replication_connections_refused_limit =
+      ctx_->stats.replication_connections_refused_limit.load(std::memory_order_relaxed);
+  status.replication_connections_refused_acl =
+      ctx_->stats.replication_connections_refused_acl.load(std::memory_order_relaxed);
+  status.replication_handshakes_refused = ctx_->stats.replication_handshakes_refused.load(std::memory_order_relaxed);
   if (handover_running_.load(std::memory_order_acquire)) {
     status.replication_handover_state = kHandoverInProgress;
   } else if (state.handover_pending()) {
