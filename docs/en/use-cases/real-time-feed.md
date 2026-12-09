@@ -24,7 +24,7 @@ For a feed, set the half-life to the span over which co-engagement is still mean
 
 ## Timestamps
 
-Event timestamps are Unix seconds. `EVENT` accepts an explicit `timestamp=<seconds>` after the score, and falls back to the server clock when it is omitted:
+Event timestamps are Unix seconds. `EVENT` accepts an explicit `timestamp=<seconds>` after the score. When it is omitted, the server's clock is used, and a `SET` or `DEL` is never stamped older than the state it meets:
 
 ```bash
 nvecd-cli -p 11017 EVENT u_alice ADD clip_sunset 90 timestamp=1788400000

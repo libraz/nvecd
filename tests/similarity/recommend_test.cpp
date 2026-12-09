@@ -352,7 +352,7 @@ TEST_F(RecommendTest, EventScoreSumsEverySeedRegardlessOfTopK) {
 TEST_F(RecommendTest, DelClearsTheSeedAndTimestampDecidesSeedCut) {
   ASSERT_TRUE(AddEvent("reader", "old_seed", 10, events::EventType::ADD, 100));
   ASSERT_TRUE(AddEvent("reader", "middle_seed", 10, events::EventType::ADD, 500));
-  ASSERT_TRUE(AddEvent("reader", "old_seed", 0, events::EventType::DEL, 10));
+  ASSERT_TRUE(AddEvent("reader", "old_seed", 0, events::EventType::DEL, 150));
   ASSERT_TRUE(AddEvent("reader", "later_seed", 10, events::EventType::ADD, 200));
   ASSERT_TRUE(AddEvent("reader", "last_seed", 10, events::EventType::ADD, 50));
   ASSERT_TRUE(co_index_->SetScore("old_seed", "old_candidate", 100.0F));

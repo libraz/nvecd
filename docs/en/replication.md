@@ -298,7 +298,7 @@ Two health endpoints serve routing:
 
 A replicated event record is applied with the replica's own `events` settings. When these differ between nodes, the same records produce different co-occurrence scores. The nodes compare a fingerprint of the settings that change what applying a record does: `context_buffer_size`, `max_contexts`, `retract_on_evict`, `max_neighbors_per_item`, `min_support`, `temporal_cooccurrence`, `temporal_half_life_sec`, `negative_signals` and `negative_weight`. A difference does not stop replication. Both nodes log `replication_config_mismatch` and report `replication_config_mismatch: 1`. On the primary it clears when that replica disconnects; on the replica, when a reconnect finds the settings equal or the replica stops following.
 
-The fingerprint also covers the eviction rule the build applies, so two builds that apply different rules report a mismatch. Records applied while the fingerprints differ can leave full contexts different on the two sides; resync such a replica as follows:
+The fingerprint also covers the rules the build applies to events: the order in which states and contexts make room, that a score-0 event never makes room, and that a `SET` or `DEL` older than the state it meets changes nothing. Two builds that apply different rules report a mismatch. Records applied while the fingerprints differ can leave contexts different on the two sides; resync such a replica as follows:
 
 1. Stop the replica.
 2. Empty its `wal.dir`, which holds `replication.state`, and its `snapshot.dir`.

@@ -137,7 +137,7 @@ The destructor disconnects.
 | `Expected<void> Ctxdel(const std::string& ctx) const` | success or error |
 | `Expected<std::vector<ContextState>> Ctxget(const std::string& ctx) const` | the context's item states, oldest change first |
 
-`EventType` is `kAdd`, `kSet` or `kDel`. `kAdd` and `kSet` take the overload with a score, which must lie in 0–100. `kDel` takes the three-argument overload, which has no score. Using the wrong overload for a type is refused locally with `ErrorCode::kInvalidClientArgument` and the server's arity text (`EVENT ADD requires 4-5 arguments: ...`, `EVENT DEL requires 3-4 arguments: ...`). `EventOptions::timestamp` sets the event time in seconds; when unset, the server's clock is used.
+`EventType` is `kAdd`, `kSet` or `kDel`. `kAdd` and `kSet` take the overload with a score, which must lie in 0–100. `kDel` takes the three-argument overload, which has no score. Using the wrong overload for a type is refused locally with `ErrorCode::kInvalidClientArgument` and the server's arity text (`EVENT ADD requires 4-5 arguments: ...`, `EVENT DEL requires 3-4 arguments: ...`). `EventOptions::timestamp` sets the event time in seconds; when unset or `0`, the server stamps the event, and a `SET` or `DEL` is never stamped older than the item's state.
 
 ```cpp
 client.Event("user_alice", EventType::kAdd, "item1", 90);

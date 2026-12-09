@@ -340,8 +340,10 @@ typedef struct NvecdRecOptions_C {
  */
 typedef struct NvecdEventOptions_C {
   size_t struct_size;
-  uint64_t timestamp;  ///< Event time in seconds (used when has_timestamp != 0)
-  int has_timestamp;   ///< Non-zero to send timestamp=
+  /// Event time in seconds, sent when has_timestamp != 0; unset or 0 = the server stamps it, and a SET or DEL never
+  /// older than the item's state
+  uint64_t timestamp;
+  int has_timestamp;  ///< Non-zero to send timestamp=
 } NvecdEventOptions_C;
 
 /**

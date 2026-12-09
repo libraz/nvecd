@@ -48,10 +48,10 @@ The absolute numbers matter less than the gaps between them. Choose the gaps so 
 | Type | Meaning | Effect on the item's score in the context |
 |---|---|---|
 | `ADD` | A stream event: a click, a view, a purchase | Added to the current score, saturating at 100; a repeat within `events.dedup_window_sec` is dropped |
-| `SET` | A state event: a rating, a bookmark, a like | Replaces the score; re-sending the same value is a no-op |
+| `SET` | A state event: a rating, a bookmark, a like | Replaces the score; re-sending the same value with the same `timestamp=` is a no-op |
 | `DEL` | A removal: an unlike, a removed bookmark | Sets the score to `0`, which takes back what the item contributed |
 
-`SET` is what makes a client safe to retry. Sending `EVENT dave SET widget 90` twice, with the same `timestamp=`, leaves the index in the same state as sending it once, so a resend after a timeout cannot inflate a score. Seeding a context from a list of favourites with `SET` can likewise be run twice without effect.
+`SET` is what makes a client safe to retry. Sending `EVENT dave SET widget 90` twice, with the same `timestamp=`, leaves the index in the same state as sending it once, so a resend after a timeout cannot inflate a score. Seeding a context from a list of favourites with `SET` can likewise be run twice without effect, as long as every event carries its own `timestamp=`, no two events for the same item share one, the list fits in `context_buffer_size`, and the context has been neither evicted by `max_contexts` nor removed by `CTXDEL` in between.
 
 ## A worked session
 

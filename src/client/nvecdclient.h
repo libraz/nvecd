@@ -106,7 +106,8 @@ struct RecOptions : SimOptions {
 
 /// EVENT options.
 struct EventOptions {
-  std::optional<uint64_t> timestamp;  ///< Event time in seconds; the server's clock when unset
+  /// Event time in seconds; unset or 0 = the server stamps it, and a SET or DEL never older than the item's state
+  std::optional<uint64_t> timestamp;
 };
 
 /**

@@ -57,6 +57,10 @@ struct NextState {
 /// @brief Apply @p event's verb to @p old (null when the item has no state in the context).
 template <typename State>
 NextState ComputeNextState(const State* old, const Event& event) {
+  // SET and DEL are ordered by timestamp: one older than the state it meets changes nothing.
+  if (old != nullptr && event.type != EventType::ADD && event.timestamp < old->timestamp) {
+    return {old->score, old->timestamp, /*changes=*/false};
+  }
   NextState next;
   switch (event.type) {
     case EventType::ADD:
@@ -69,10 +73,19 @@ NextState ComputeNextState(const State* old, const Event& event) {
       next.score = 0;
       break;
   }
-  // A late event never moves the state's recency backwards.
+  // A late ADD never moves the state's recency backwards.
   next.timestamp = old != nullptr ? std::max(old->timestamp, event.timestamp) : event.timestamp;
   next.changes = old == nullptr || next.score != old->score || next.timestamp != old->timestamp;
   return next;
+}
+
+/// @brief @p event as applied to @p old: an unstamped SET or DEL is never older than the state it meets.
+template <typename State>
+Event StampAgainstState(Event event, const State* old, bool unstamped) {
+  if (unstamped && old != nullptr && event.type != EventType::ADD) {
+    event.timestamp = std::max(event.timestamp, old->timestamp);
+  }
+  return event;
 }
 
 /// @brief Whether a new item's state makes @p states drop one (the list is at @p limit).
@@ -204,7 +217,9 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
   const auto item = item_ids_.Find(id);
   const StoredState* old = states != ctx_states_.end() && item.has_value() ? FindState(states->second, *item) : nullptr;
   const auto* list = states != ctx_states_.end() ? &states->second : nullptr;
-  if (!ChangesContext(old, ComputeNextState(old, event), list, config_.context_buffer_size, AtContextLimitLocked())) {
+  prepared.event = StampAgainstState(event, old, timestamp == 0);
+  if (!ChangesContext(old, ComputeNextState(old, prepared.event), list, config_.context_buffer_size,
+                      AtContextLimitLocked())) {
     prepared.deduped = true;
   } else if (type == EventType::ADD) {
     prepared.deduped =
@@ -223,7 +238,7 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ApplyEvent(c
   }
 
   std::unique_lock lock(mutex_);
-  return ApplyValidatedLocked(*validated, decay_log, DedupMode::kJudge);
+  return ApplyValidatedLocked(*validated, decay_log, DedupMode::kJudge, timestamp == 0);
 }
 
 utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(const std::string& ctx,
@@ -234,7 +249,7 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(
   }
 
   std::unique_lock lock(mutex_);
-  return ApplyValidatedLocked(*validated, decay_log, DedupMode::kSeed);
+  return ApplyValidatedLocked(*validated, decay_log, DedupMode::kSeed, false);
 }
 
 utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& ctx, const ItemState& state) {
@@ -333,7 +348,7 @@ utils::Expected<void, utils::Error> EventStore::RestoreLegacyEvent(const std::st
 
   std::unique_lock lock(mutex_);
   // Position 0.0 marks the state as carried over: its contribution is not tracked.
-  ApplyValidatedLocked(*validated, 0.0, DedupMode::kSkip);
+  ApplyValidatedLocked(*validated, 0.0, DedupMode::kSkip, false);
   return {};
 }
 
@@ -547,21 +562,21 @@ size_t EventStore::MemoryUsageLocked() const {
 }
 
 EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& validated, double decay_log,
-                                                          DedupMode dedup) {
+                                                          DedupMode dedup, bool unstamped) {
   const ContextEvent& pair = *validated;
-  const Event& event = pair.event;
   IngestResult result;
 
   // Checked before any counter or cache moves: a deleted item's event is neither processed nor deduplicated.
-  if (dedup != DedupMode::kSkip && deleted_items_.count(event.item_id) != 0) {
+  if (dedup != DedupMode::kSkip && deleted_items_.count(pair.event.item_id) != 0) {
     deleted_item_events_dropped_.fetch_add(1, std::memory_order_relaxed);
     result.deleted_item = true;
     return result;
   }
 
-  const ScopedItemRef item(item_ids_, event.item_id);
+  const ScopedItemRef item(item_ids_, pair.event.item_id);
   const auto existing = ctx_states_.find(pair.ctx);
   const StoredState* old = existing != ctx_states_.end() ? FindState(existing->second, item.id()) : nullptr;
+  const Event event = StampAgainstState(pair.event, old, unstamped);
   const NextState next = ComputeNextState(old, event);
 
   // The window records accepted events only, so an event that changes nothing never enters it.

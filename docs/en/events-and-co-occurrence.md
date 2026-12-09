@@ -61,17 +61,20 @@ any pair and is not a seed. A state at score 0 is also what `SET <ctx> <item> 0`
 and `ADD <ctx> <item> 0` on a new item leave behind. Forgetting a whole context
 is `CTXDEL`.
 
-The new timestamp is the later of the state's current timestamp and the event's,
-so an event that arrives late never makes a state look older. Scores on `ADD` and
+An `ADD` sets the timestamp to the later of the state's and the event's, so an `ADD`
+that arrives late never makes a state look older. A `SET` or `DEL` whose timestamp is
+older than the state it meets changes nothing; see
+[Events that change nothing](#events-that-change-nothing). Scores on `ADD` and
 `SET` are integers in the inclusive range 0–100, checked both at parse time and in
 the event store.
 
 A context that is sent only `ADD` events (which stop at 100) and `SET 100` ends up
 with the same state regardless of arrival order, because the sum saturates at the same
 value in any order and the timestamp is the latest of the events. Two limits apply: the
-`ADD` window of `dedup_window_sec` drops a repeat by arrival time, and the state that
-`context_buffer_size` pushes out depends on the scores and on which states were changed last. Any other `SET`
-overwrites, so the last one to arrive wins.
+`ADD` window of `dedup_window_sec` drops a repeat by the difference between the two events'
+timestamps, and the state that `context_buffer_size` pushes out depends on the scores and on
+which states were changed last. For any other `SET`, the one with the later timestamp wins;
+with the same timestamp, the last one to arrive.
 
 In a full context, a state at score 0 is the first to make room for the next new item
 (see [The state list](#the-state-list)). In a full context that holds no state at score 0,
@@ -97,33 +100,43 @@ timestamp no later than the stored one — is not stored, not written to the
 write-ahead log and answered `OK EVENT`, like any other deduplicated event. It
 is not counted in the `total_events` that `INFO`
 reports. Re-sending a `SET` or a `DEL` with the same `timestamp=` is therefore
-idempotent whatever the time between the two, and replaying a seeding run that
-carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
+idempotent whatever the time between the two. An `ADD` of 0 on
 an item that has a state is the same no-op, and so is a state at score 0 for a new item in a
 full context that holds no state at score 0, since that state would be the one pushed out.
+A `SET` or `DEL` whose timestamp is older than the item's state is a no-op as well: it is
+answered `OK EVENT`, is not counted in `total_events`, is not written to the write-ahead log
+and sends no negative signal.
 When a nonzero `max_contexts` is reached, a `DEL`, `SET 0` or `ADD 0` for a context that
 does not exist is the same no-op: it creates no state, so the item appears in neither
 `CTXGET` nor `exclude_seen`, and replay judges it the same way.
 
-That holds while every replayed item still has its state in the context. A state that
-`context_buffer_size` has already pushed out re-enters at the end of the list, and in a full
-context it pushes out another state, which may be one from live activity.
-With `retract_on_evict` off, the contribution of the first copy is also still in the index,
-so the replay counts it twice. With it on, the contribution is subtracted when the state
-is pushed out and nothing is counted twice, and a run of distinct items replayed into
-a context that holds only that run leaves the same states, and the same index when the run
-has no `DEL` with `negative_signals` on and no decay pass falls between the two runs; the
-order of the list can differ. A replay into a full context
-still pushes out live states. Replay only into contexts that hold fewer than
-`context_buffer_size` states, which `CTXGET` counts.
+Replaying a seeding run that carries its own timestamps changes nothing, event by event,
+when four conditions hold:
+
+- the run uses `SET` and `DEL` only; an `ADD` is recognised as a repeat only inside
+  `dedup_window_sec`,
+- no two events of the run for the same item carry the same timestamp; with a tie, a replay
+  stopped part-way can leave the value that arrived first, and a replay run to the end leaves
+  the same states,
+- the context holds fewer than `context_buffer_size` states, which `CTXGET` counts,
+- the context has not been evicted by `max_contexts` or removed by `CTXDEL` since the first
+  run.
+
+Each replayed event then meets a state at least as new as itself, so the states and the
+index stay as one run left them, wherever the replay stops. A replay that crosses the list's
+limit does not give the same result: an item that was pushed out re-enters as a new state and
+pushes out another, which may be one from live activity. With `retract_on_evict` off, the
+contribution of the first copy is also still in the index, so the replay counts it twice.
 
 An event that carries the same score and a newer timestamp is stored and
 logged, because it moves the state's recency, which decides its place in the
 context's list and its weight as a `REC` seed. It does not change the score, so it
 does not move the state's position in the decay schedule, and with
 `temporal_cooccurrence` disabled it changes no co-occurrence or popularity value.
-An event without `timestamp=` carries the server's clock and counts as newer, so a
-repeated `SET` without a timestamp is of this kind. To make an item count as
+An event without `timestamp=` is never older than the state it meets: the server stamps a
+`SET` or `DEL` with its clock, or with the state's timestamp when that is later. A repeated
+`SET` without a timestamp is therefore of this kind, except against a state whose timestamp
+is ahead of the server's clock, where it changes nothing. To make an item count as
 freshly engaged again, send `DEL` and then `SET`.
 
 ## The path an event takes

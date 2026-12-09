@@ -1099,6 +1099,7 @@ std::string ExpectedFingerprintText(const config::EventsConfig& e) {
   t += "events.negative_signals=" + b(e.negative_signals) + "\n";
   t += "events.negative_weight=" + FormatDouble(e.negative_weight) + "\n";
   t += "events.evict_order=zero_first\n";
+  t += "events.overwrite_order=timestamp\n";
   return t;
 }
 
@@ -1145,10 +1146,11 @@ TEST(ReplicationProtocolTest, FingerprintTextAndValueArePinnedForDefaults) {
       "events.temporal_half_life_sec=86400\n"
       "events.negative_signals=false\n"
       "events.negative_weight=0.5\n"
-      "events.evict_order=zero_first\n";
+      "events.evict_order=zero_first\n"
+      "events.overwrite_order=timestamp\n";
   EXPECT_EQ(EventsFingerprintText(e), literal);
-  EXPECT_EQ(Fnv1a64(literal), 0xf96d8d32dd033ba9ULL);
-  EXPECT_EQ(EventsFingerprint(e), 0xf96d8d32dd033ba9ULL);
+  EXPECT_EQ(Fnv1a64(literal), 0x6e24195af4281c4dULL);
+  EXPECT_EQ(EventsFingerprint(e), 0x6e24195af4281c4dULL);
 }
 
 TEST(ReplicationProtocolTest, FingerprintMatchesIndependentHashWhenEveryFieldChanged) {
@@ -1163,22 +1165,34 @@ TEST(ReplicationProtocolTest, FingerprintMatchesIndependentHashWhenEveryFieldCha
       "events.temporal_half_life_sec=3600\n"
       "events.negative_signals=true\n"
       "events.negative_weight=0.10000000000000001\n"
-      "events.evict_order=zero_first\n";
+      "events.evict_order=zero_first\n"
+      "events.overwrite_order=timestamp\n";
   EXPECT_EQ(ExpectedFingerprintText(e), literal);
   EXPECT_EQ(EventsFingerprintText(e), literal);
   EXPECT_EQ(EventsFingerprint(e), Fnv1a64(literal));
 }
 
-// The eviction rule is not a setting: a build that drops score-0 states first says so, so a node applying the
-// older rule reports a mismatch.
-TEST(ReplicationProtocolTest, FingerprintTextNamesTheEvictionOrder) {
+// A rule the build applies is not a setting: the text names it once, and a build without the line hashes
+// differently, so a node applying another rule reports a mismatch.
+void ExpectRuleLineIsHashed(const std::string& rule_line) {
   for (const config::EventsConfig& e : {config::EventsConfig{}, AllNineChanged()}) {
-    const std::string text = EventsFingerprintText(e);
-    EXPECT_NE(text.find("events.evict_order=zero_first\n"), std::string::npos);
-    const std::string without = text.substr(0, text.size() - std::string("events.evict_order=zero_first\n").size());
-    ASSERT_EQ(without + "events.evict_order=zero_first\n", text);
-    EXPECT_NE(EventsFingerprint(e), Fnv1a64(without));
+    std::string text = EventsFingerprintText(e);
+    const size_t at = text.find(rule_line);
+    ASSERT_NE(at, std::string::npos) << rule_line;
+    EXPECT_EQ(text.find(rule_line, at + 1), std::string::npos) << rule_line;
+    text.erase(at, rule_line.size());
+    EXPECT_NE(EventsFingerprint(e), Fnv1a64(text)) << rule_line;
   }
+}
+
+// The eviction order drops score-0 states first, and a score-0 event never makes room.
+TEST(ReplicationProtocolTest, FingerprintTextNamesTheEvictionOrder) {
+  ExpectRuleLineIsHashed("events.evict_order=zero_first\n");
+}
+
+// A SET or DEL older than the state it meets changes nothing.
+TEST(ReplicationProtocolTest, FingerprintTextNamesTheOverwriteOrder) {
+  ExpectRuleLineIsHashed("events.overwrite_order=timestamp\n");
 }
 
 TEST(ReplicationProtocolTest, FingerprintHashKnownVectors) {

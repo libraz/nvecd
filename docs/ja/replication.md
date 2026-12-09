@@ -298,7 +298,7 @@ replica0: addr=10.0.0.12:11019,state=streaming,acked_sequence=48230,lag_records=
 
 複製されたイベントのレコードは、レプリカ自身の `events` 設定で適用されます。ノード間でこの設定が異なると、同じレコードから異なる共起スコアができます。ノードは、レコードの適用結果を変える設定の指紋を比べます。対象は `context_buffer_size`、`max_contexts`、`retract_on_evict`、`max_neighbors_per_item`、`min_support`、`temporal_cooccurrence`、`temporal_half_life_sec`、`negative_signals`、`negative_weight` です。違っていてもレプリケーションは止まりません。両方のノードが `replication_config_mismatch` をログに出し、`replication_config_mismatch: 1` と報告します。プライマリでは、そのレプリカが切断すると消えます。レプリカでは、再接続で設定が一致したとき、またはフォローをやめたときに消えます。
 
-指紋はビルドが適用する押し出しの規則も含むので、違う規則を適用する 2 つのビルドは不一致を報告します。指紋が違う間に適用したレコードによって、満杯のコンテキストの中身が両側で食い違うことがあります。そのようなレプリカは次の手順で同期し直します。
+指紋は、ビルドがイベントに適用する規則も含みます。状態とコンテキストが場所を空ける順序、スコア 0 のイベントが場所を空けさせないこと、状態より古い `SET` や `DEL` が何も変えないことです。違う規則を適用する 2 つのビルドは不一致を報告します。指紋が違う間に適用したレコードによって、コンテキストの中身が両側で食い違うことがあります。そのようなレプリカは次の手順で同期し直します。
 
 1. レプリカを止めます。
 2. `replication.state` を含む `wal.dir` と、`snapshot.dir` を空にします。

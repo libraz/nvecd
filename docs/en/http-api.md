@@ -22,7 +22,7 @@ A connection counts against both connection limits from the moment it is accepte
 
 All request bodies are JSON, and a `POST` that carries a body must declare `Content-Type: application/json` (see [Content type](#content-type)). Every JSON response is served as `application/json` except `/metrics`.
 
-A request that times out on the client side may still be applied. The server handles a request once it has read it and does not undo a write because the client gave up or the connection dropped before the reply arrived, so a timeout means the outcome is unknown. `POST /event` with `SET` or `DEL` can be sent again. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`; read the context with `GET /ctxget` before deciding. The same applies to the TCP protocol, described in [protocol.md](./protocol.md).
+A request that times out on the client side may still be applied. The server handles a request once it has read it and does not undo a write because the client gave up or the connection dropped before the reply arrived, so a timeout means the outcome is unknown. `POST /event` with `SET` or `DEL` can be sent again with the same `timestamp`. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`; read the context with `GET /ctxget` before deciding. The same applies to the TCP protocol, described in [protocol.md](./protocol.md).
 
 ## Route table
 
@@ -271,7 +271,7 @@ The response can be lost if the peer is not reading.
 | `id` | string | yes | item ID |
 | `type` | string | yes | `ADD`, `SET` or `DEL`, case-insensitive |
 | `score` | integer | for `ADD` and `SET` | must be an integer, not a float; range 0–100 |
-| `timestamp` | unsigned integer | no | epoch seconds; the server's clock is used when omitted |
+| `timestamp` | unsigned integer | no | epoch seconds; when omitted or `0`, the server's clock, or for `SET` and `DEL` the state's timestamp when that is later |
 
 ```json
 {"status":"ok"}

@@ -16,7 +16,7 @@ nvecd-cli -p 11017 EVENT alice ADD bulb 100   # purchased
 
 Those three events leave alice's context holding all three, so the `lamp`–`bulb` edge receives `60 × 100` from the view and `85 × 100` from the cart addition. A purchase pair contributes `100 × 100`; a pair of views contributes `60 × 60`. Nothing in the configuration encodes the ladder — the scores themselves are the ladder.
 
-Use `ADD` for stream events of this kind. For a state a shopper toggles, such as a wishlist entry, use `SET`, which is idempotent on the last value and therefore safe to replay.
+Use `ADD` for stream events of this kind. For a state a shopper toggles, such as a wishlist entry, use `SET`. Replaying it with the same `timestamp=` is idempotent while the context holds fewer than `context_buffer_size` states and has been neither evicted by `max_contexts` nor removed by `CTXDEL`.
 
 ## Storing product vectors
 

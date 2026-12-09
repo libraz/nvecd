@@ -137,7 +137,7 @@ Replica; writes go to the primary (retried for 2000 ms)
 | `Expected<void> Ctxdel(const std::string& ctx) const` | 成功またはエラー |
 | `Expected<std::vector<ContextState>> Ctxget(const std::string& ctx) const` | コンテキストのアイテム状態（変化が古い順） |
 
-`EventType` は `kAdd`、`kSet`、`kDel` のいずれかです。`kAdd` と `kSet` はスコアつきのオーバーロードを使い、スコアは 0〜100 の範囲でなければなりません。`kDel` はスコアのない 3 引数のオーバーロードを使います。種別に合わないオーバーロードを使うと、`ErrorCode::kInvalidClientArgument` とサーバの引数個数の文面（`EVENT ADD requires 4-5 arguments: ...`、`EVENT DEL requires 3-4 arguments: ...`）でローカルに拒否されます。`EventOptions::timestamp` はイベントの時刻を秒で指定します。未設定ならサーバの時計が使われます。
+`EventType` は `kAdd`、`kSet`、`kDel` のいずれかです。`kAdd` と `kSet` はスコアつきのオーバーロードを使い、スコアは 0〜100 の範囲でなければなりません。`kDel` はスコアのない 3 引数のオーバーロードを使います。種別に合わないオーバーロードを使うと、`ErrorCode::kInvalidClientArgument` とサーバの引数個数の文面（`EVENT ADD requires 4-5 arguments: ...`、`EVENT DEL requires 3-4 arguments: ...`）でローカルに拒否されます。`EventOptions::timestamp` はイベントの時刻を秒で指定します。未設定か `0` ならサーバが刻印し、`SET` と `DEL` にはアイテムの状態より古い時刻は付きません。
 
 ```cpp
 client.Event("user_alice", EventType::kAdd, "item1", 90);

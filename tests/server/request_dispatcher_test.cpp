@@ -21,6 +21,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -512,6 +513,41 @@ TEST_F(RequestDispatcherWalTest, VecdelOfKnownIdAppendsOneWalRecord) {
   // The id is gone now, so repeating the delete writes nothing more.
   EXPECT_EQ(Dispatch("VECDEL item\r\n"), "OK VECDEL\r\n");
   EXPECT_EQ(wal_.CurrentSequence(), sequence_before + 1);
+}
+
+TEST_F(RequestDispatcherWalTest, UnstampedDelIsLoggedWithTheStateTimestamp) {
+  // A state stamped ahead of the server's clock.
+  constexpr uint64_t kFuture = 4'000'000'000ULL;
+  ASSERT_EQ(Dispatch("EVENT u SET item 40 timestamp=4000000000\r\n"), "OK EVENT\r\n");
+  const uint64_t sequence_before = wal_.CurrentSequence();
+
+  EXPECT_EQ(Dispatch("EVENT u DEL item\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(wal_.CurrentSequence(), sequence_before + 1);
+  EXPECT_EQ(Dispatch("CTXGET u\r\n"), "OK CTXGET 1\r\nitem 0 4000000000\r\nEND\r\n");
+
+  // The record carries the time the store applied, so replaying it reproduces the live state.
+  std::vector<Command> logged;
+  const auto replayed = wal_.Replay(sequence_before + 1, [&logged](const nvecd::storage::WalRecord& record) {
+    auto decoded = DecodeWalRecord(record);
+    ASSERT_TRUE(decoded.has_value());
+    logged.push_back(*decoded);
+  });
+  ASSERT_TRUE(replayed.has_value());
+  ASSERT_EQ(logged.size(), 1U);
+  EXPECT_EQ(logged[0].event_type, nvecd::events::EventType::DEL);
+  EXPECT_EQ(logged[0].timestamp, std::optional<uint64_t>(kFuture));
+
+  nvecd::events::EventStore fresh(events_cfg_);
+  ASSERT_TRUE(fresh.ReplayEvent("u", nvecd::events::Event("item", 40, kFuture, nvecd::events::EventType::SET), 0.0)
+                  .has_value());
+  const auto applied =
+      fresh.ReplayEvent("u", nvecd::events::Event("item", 0, *logged[0].timestamp, nvecd::events::EventType::DEL), 0.0);
+  ASSERT_TRUE(applied.has_value());
+  EXPECT_FALSE(applied->deduped);
+  const auto states = fresh.GetStates("u");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].score, 0);
+  EXPECT_EQ(states[0].timestamp, kFuture);
 }
 
 TEST_F(RequestDispatcherTest, AuthFailure) {
@@ -1738,6 +1774,27 @@ TEST_F(RequestDispatcherTest, NoOpEventWritesNoWalRecord) {
   EXPECT_EQ(after.deduped_events, before.deduped_events + 3);
   EXPECT_EQ(after.total_events, before.total_events);
   EXPECT_EQ(co_index_->GetGeneration(), generation_before);
+}
+
+TEST_F(RequestDispatcherTest, StaleSetWritesNoWalRecord) {
+  ASSERT_EQ(Dispatch("EVENT u SET item 40 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT u SET other 10 timestamp=1001\r\n"), "OK EVENT\r\n");
+  const auto before = event_store_->GetStatistics();
+  const auto generation_before = co_index_->GetGeneration();
+
+  // A closed log rejects every append, so an acknowledged event wrote none.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  EXPECT_EQ(Dispatch("EVENT u SET item 80 timestamp=999\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT u DEL item timestamp=999\r\n"), "OK EVENT\r\n");
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+  ctx_->wal = nullptr;
+
+  const auto after = event_store_->GetStatistics();
+  EXPECT_EQ(after.total_events, before.total_events);
+  EXPECT_EQ(after.deduped_events, before.deduped_events + 2);
+  EXPECT_EQ(co_index_->GetGeneration(), generation_before);
+  EXPECT_EQ(Dispatch("CTXGET u\r\n"), "OK CTXGET 2\r\nitem 40 1000\r\nother 10 1001\r\nEND\r\n");
 }
 
 // ============================================================================

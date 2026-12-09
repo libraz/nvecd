@@ -435,6 +435,89 @@ TEST(StateOracleTest, ReplayWithZeroStatesPastTheBufferIsIdempotentWhenEvictions
   }
 }
 
+// Within the buffer, with no two SET or DEL of one item sharing a timestamp, every replayed event meets a state at
+// least as new as itself: a replay stopped at any point changes nothing, whatever order the times arrived in.
+TEST(StateOracleTest, PartialReplayWithinTheBufferChangesNothing) {
+  constexpr int kTrials = 200;
+  constexpr int kStreamContexts = 3;
+  constexpr int kStreamItems = 8;
+  config::EventsConfig config = test::FeedEventsConfig();
+  config.context_buffer_size = 16;
+  config.max_contexts = 0;
+  CoOccurrenceIndex::IngestOptions options;
+  options.negative_signals = true;
+  options.temporal_enabled = true;
+  options.half_life_sec = 100.0;
+
+  std::mt19937 rng(20261209U);
+  for (int trial = 0; trial < kTrials; ++trial) {
+    SCOPED_TRACE("trial " + std::to_string(trial));
+    struct Sent {
+      std::string ctx;
+      std::string item;
+      int score;
+      EventType type;
+      uint64_t timestamp;
+    };
+    std::uniform_int_distribution<int> length(1, 60);
+    std::uniform_int_distribution<int> any_context(0, kStreamContexts - 1);
+    std::uniform_int_distribution<int> any_item(0, kStreamItems - 1);
+    std::uniform_int_distribution<int> verb(0, 2);
+    std::uniform_int_distribution<int> step(1, 10);
+    std::uniform_int_distribution<uint64_t> any_time(1000, 1100);
+    std::vector<Sent> stream;
+    std::map<std::pair<std::string, std::string>, std::vector<uint64_t>> used;
+    const int events = length(rng);
+    for (int k = 0; k < events; ++k) {
+      const std::string ctx = "c" + std::to_string(any_context(rng));
+      const std::string item = "i" + std::to_string(any_item(rng));
+      auto& times = used[{ctx, item}];
+      uint64_t timestamp = any_time(rng);
+      while (std::find(times.begin(), times.end(), timestamp) != times.end()) {
+        timestamp = any_time(rng);
+      }
+      times.push_back(timestamp);
+      switch (verb(rng)) {
+        case 0:
+          stream.push_back({ctx, item, step(rng) * 10, EventType::SET, timestamp});
+          break;
+        case 1:
+          stream.push_back({ctx, item, 0, EventType::SET, timestamp});
+          break;
+        default:
+          stream.push_back({ctx, item, 0, EventType::DEL, timestamp});
+          break;
+      }
+    }
+    std::uniform_int_distribution<size_t> cut(0, stream.size());
+    const size_t replayed = cut(rng);
+
+    EventFeed feed({}, options, config);
+    for (const Sent& sent : stream) {
+      feed.Apply(sent.ctx, sent.item, sent.score, sent.type, sent.timestamp);
+    }
+    std::map<std::string, std::map<std::string, std::tuple<int, uint64_t, double>>> states_before;
+    for (int c = 0; c < kStreamContexts; ++c) {
+      const std::string ctx = "c" + std::to_string(c);
+      states_before[ctx] = StatesByItem(feed.store, ctx);
+    }
+    const Reference index_before = ReadIndex(feed.index);
+    const uint64_t total_before = feed.store.GetStatistics().total_events;
+
+    for (size_t k = 0; k < replayed; ++k) {
+      const Sent& sent = stream[k];
+      const auto result = feed.Apply(sent.ctx, sent.item, sent.score, sent.type, sent.timestamp);
+      EXPECT_TRUE(result.deduped) << "event " << k;
+    }
+
+    for (const auto& [ctx, states] : states_before) {
+      EXPECT_EQ(StatesByItem(feed.store, ctx), states) << ctx;
+    }
+    ExpectReferencesMatch(index_before, ReadIndex(feed.index), Tolerance::kAbsolute);
+    EXPECT_EQ(feed.store.GetStatistics().total_events, total_before);
+  }
+}
+
 TEST(StateOracleTest, FullPositiveContextIgnoresAZeroStateForANewItem) {
   CoOccurrenceIndex::IngestOptions negative;
   negative.negative_signals = true;
@@ -708,9 +791,12 @@ TEST_P(StateTransitionMatrixTest, StateVerdictEdgesAndPopularityFollowTheDefinit
   const uint64_t generation_before = feed.index.GetGeneration();
   const Reference index_before = ReadIndex(feed.index);
 
-  // Expected outcome by the verb definitions.
+  // Expected outcome by the verb definitions; a SET or DEL older than the prior state keeps it.
+  const bool stale_overwrite = has_prior && verb.type != EventType::ADD && event_timestamp < old_timestamp;
   int new_score = 0;
-  if (verb.type == EventType::ADD) {
+  if (stale_overwrite) {
+    new_score = old_score;
+  } else if (verb.type == EventType::ADD) {
     new_score = std::min(100, old_score + verb.score);
   } else if (verb.type == EventType::SET) {
     new_score = verb.score;

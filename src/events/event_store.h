@@ -167,7 +167,7 @@ class EventStore {
   struct PreparedEvent {
     bool deduped = false;       ///< Applying the event would store nothing
     bool deleted_item = false;  ///< The item is deleted; accepting would store nothing
-    Event event;                ///< Event with its timestamp resolved
+    Event event;                ///< Event as it would be applied and logged, its timestamp resolved
   };
 
   /**
@@ -187,11 +187,13 @@ class EventStore {
   /**
    * @brief Apply a live event as a transition of the item's state
    *
-   * An event that would change nothing is deduped, including a score-0 state
-   * for a new item that a full list without a score-0 state would drop on
-   * arrival, and a score-0 state that would create a context while the store
-   * holds max_contexts contexts; an ADD that would change the state is then
-   * judged against the time window. A change replaces the item's state with
+   * An event that would change nothing is deduped, including a SET or DEL
+   * older than the item's state, a score-0 state for a new item that a full
+   * list without a score-0 state would drop on arrival, and a score-0 state
+   * that would create a context while the store holds max_contexts contexts;
+   * an ADD that would change the state is then judged against the time
+   * window. An unstamped SET or DEL takes the later of the clock and the
+   * state's timestamp, so it is never older than the state it meets. A change replaces the item's state with
    * one at the end of the context's list; when the list is full and the item is new, the oldest
    * score-0 state, or the oldest state when there is none, is dropped first.
    * With retract_on_evict the dropped state, or the states of a context evicted
@@ -204,7 +206,8 @@ class EventStore {
    * @param item_id Item ID
    * @param score Event score/weight (ignored for DEL)
    * @param type Event type (ADD/SET/DEL)
-   * @param timestamp Unix timestamp in seconds (0 = use current time)
+   * @param timestamp Unix timestamp in seconds (0 = stamp it: the clock, or for SET and DEL the state's timestamp
+   *                  when that is later)
    * @param decay_log Current CoOccurrenceIndex::GetDecayLog()
    * @return Expected<IngestResult, Error> Ingestion outcome or error
    */
@@ -413,10 +416,11 @@ class EventStore {
    * @param validated Event to apply
    * @param decay_log Position a state whose score changes is stamped with
    * @param dedup How the ADD dedup window is treated
+   * @param unstamped The caller sent no timestamp, so a SET or DEL is raised to the state's timestamp
    * @return Outcome, with the transition set when a state changed
    * @pre mutex_ is held exclusively
    */
-  IngestResult ApplyValidatedLocked(const ValidatedEvent& validated, double decay_log, DedupMode dedup);
+  IngestResult ApplyValidatedLocked(const ValidatedEvent& validated, double decay_log, DedupMode dedup, bool unstamped);
 
   /// Whether a new context would make the store drop one (max_contexts is set and reached); mutex_ held.
   bool AtContextLimitLocked() const;

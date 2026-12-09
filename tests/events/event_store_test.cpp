@@ -621,11 +621,11 @@ TEST(ContextStateTest, TimestampIsTheMaxOfTheStateAndTheEvent) {
 
   ASSERT_TRUE(Apply(store, "ctx", "item", 10, EventType::SET, 1000).has_value());
 
+  // A SET older than the state changes nothing, so it neither overwrites the score nor moves the timestamp.
   auto late = Apply(store, "ctx", "item", 20, EventType::SET, 500);
   ASSERT_TRUE(late.has_value());
-  ASSERT_TRUE(late->transition.has_value());
-  EXPECT_EQ(late->transition->after.score, 20);
-  EXPECT_EQ(late->transition->after.timestamp, 1000U);
+  EXPECT_TRUE(late->deduped);
+  EXPECT_FALSE(late->transition.has_value());
 
   auto newer = Apply(store, "ctx", "item", 30, EventType::SET, 2000);
   ASSERT_TRUE(newer.has_value());
@@ -769,12 +769,180 @@ TEST(ContextStateTest, ScoreChangeTakesTheCurrentDecayPosition) {
   EXPECT_EQ(created->transition->after.decay_log, 0.5);
 
   // The timestamp stays where it was, yet the score moved, so the position does too.
-  auto changed = Apply(store, "ctx", "item", 20, EventType::SET, 900, 3.25);
+  auto changed = Apply(store, "ctx", "item", 20, EventType::SET, 1000, 3.25);
   ASSERT_TRUE(changed.has_value());
   ASSERT_TRUE(changed->transition.has_value());
   EXPECT_EQ(changed->transition->before->decay_log, 0.5);
   EXPECT_EQ(changed->transition->after.decay_log, 3.25);
   EXPECT_EQ(store.GetStates("ctx")[0].decay_log, 3.25);
+}
+
+// A state stamped ahead of the server's clock, so an unstamped event resolves to an older time.
+constexpr uint64_t kFutureTimestamp = 4'000'000'000ULL;
+
+/// Expect every path to dedup @p type @p score at @p timestamp for "item" in "ctx" and to leave the store as it was.
+void ExpectStaleOverwriteChangesNothing(EventStore& store, int score, EventType type, uint64_t timestamp) {
+  const auto states_before = store.GetStates("ctx");
+  const auto order_before = store.GetContextsByWriteRecency();
+  const auto stats_before = store.GetStatistics();
+
+  const auto prepared = store.PrepareEvent("ctx", "item", score, type, timestamp);
+  ASSERT_TRUE(prepared.has_value());
+  EXPECT_TRUE(prepared->deduped);
+  const auto live = Apply(store, "ctx", "item", score, type, timestamp, 9.0);
+  ASSERT_TRUE(live.has_value());
+  EXPECT_TRUE(live->deduped);
+  EXPECT_FALSE(live->transition.has_value());
+  const auto replayed = store.ReplayEvent("ctx", Event("item", score, timestamp, type), 9.0);
+  ASSERT_TRUE(replayed.has_value());
+  EXPECT_TRUE(replayed->deduped);
+  EXPECT_FALSE(replayed->transition.has_value());
+  ASSERT_TRUE(store.RestoreLegacyEvent("ctx", Event("item", score, timestamp, type)).has_value());
+
+  const auto states_after = store.GetStates("ctx");
+  ASSERT_EQ(states_after.size(), states_before.size());
+  for (size_t i = 0; i < states_after.size(); ++i) {
+    EXPECT_EQ(states_after[i].item_id, states_before[i].item_id);
+    EXPECT_EQ(states_after[i].score, states_before[i].score);
+    EXPECT_EQ(states_after[i].timestamp, states_before[i].timestamp);
+    EXPECT_EQ(states_after[i].decay_log, states_before[i].decay_log);
+  }
+  EXPECT_EQ(store.GetContextsByWriteRecency(), order_before);
+  const auto stats_after = store.GetStatistics();
+  EXPECT_EQ(stats_after.total_events, stats_before.total_events);
+  EXPECT_EQ(stats_after.deduped_events, stats_before.deduped_events + 3);
+}
+
+TEST(ContextStateTest, SetOlderThanTheStateChangesNothing) {
+  auto config = MakeStateConfig();
+  config.max_contexts = 2;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "ctx", "item", 40, EventType::SET, 1000, 0.5).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "other", 10, EventType::SET, 1001).has_value());
+  ASSERT_TRUE(Apply(store, "newer", "item", 10, EventType::SET, 1002).has_value());
+
+  ExpectStaleOverwriteChangesNothing(store, 80, EventType::SET, 999);
+  ExpectStaleOverwriteChangesNothing(store, 0, EventType::SET, 999);
+  EXPECT_EQ(ItemIds(store.GetStates("ctx")), (std::vector<std::string>{"item", "other"}));
+  EXPECT_EQ(store.GetStates("ctx")[0].score, 40);
+}
+
+TEST(ContextStateTest, DelOlderThanTheStateChangesNothing) {
+  auto config = MakeStateConfig();
+  config.max_contexts = 2;
+  EventStore store(config);
+  ASSERT_TRUE(Apply(store, "ctx", "item", 40, EventType::SET, 1000, 0.5).has_value());
+  ASSERT_TRUE(Apply(store, "ctx", "other", 10, EventType::SET, 1001).has_value());
+  ASSERT_TRUE(Apply(store, "newer", "item", 10, EventType::SET, 1002).has_value());
+
+  // Deduped, so no transition and therefore no negative signal.
+  ExpectStaleOverwriteChangesNothing(store, 0, EventType::DEL, 999);
+  EXPECT_EQ(store.GetStates("ctx")[0].score, 40);
+
+  // The same DEL at the state's own timestamp applies.
+  const auto current = Apply(store, "ctx", "item", 0, EventType::DEL, 1000);
+  ASSERT_TRUE(current.has_value());
+  ASSERT_TRUE(current->transition.has_value());
+  EXPECT_EQ(current->transition->after.score, 0);
+  EXPECT_TRUE(current->transition->negative_signal);
+}
+
+TEST(ContextStateTest, AddOlderThanTheStateStillAdds) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 40, EventType::SET, 1000).has_value());
+
+  const auto live = Apply(store, "ctx", "item", 30, EventType::ADD, 500);
+  ASSERT_TRUE(live.has_value());
+  ASSERT_TRUE(live->transition.has_value());
+  EXPECT_EQ(live->transition->after.score, 70);
+  EXPECT_EQ(live->transition->after.timestamp, 1000U);
+
+  const auto replayed = store.ReplayEvent("ctx", Event("item", 20, 600, EventType::ADD), 0.0);
+  ASSERT_TRUE(replayed.has_value());
+  ASSERT_TRUE(replayed->transition.has_value());
+  EXPECT_EQ(replayed->transition->after.score, 90);
+  EXPECT_EQ(replayed->transition->after.timestamp, 1000U);
+}
+
+TEST(ContextStateTest, SameSecondSetAppliesInArrivalOrder) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 40, EventType::SET, 1000).has_value());
+
+  // DEL then SET within one second re-engages the item: each event of the same second applies as it arrives.
+  const auto deleted = Apply(store, "ctx", "item", 0, EventType::DEL, 1000);
+  ASSERT_TRUE(deleted.has_value());
+  ASSERT_TRUE(deleted->transition.has_value());
+  EXPECT_EQ(deleted->transition->after.score, 0);
+  const auto set = Apply(store, "ctx", "item", 70, EventType::SET, 1000);
+  ASSERT_TRUE(set.has_value());
+  ASSERT_TRUE(set->transition.has_value());
+  EXPECT_EQ(set->transition->after.score, 70);
+  const auto lowered = Apply(store, "ctx", "item", 20, EventType::SET, 1000);
+  ASSERT_TRUE(lowered.has_value());
+  ASSERT_TRUE(lowered->transition.has_value());
+
+  const auto states = store.GetStates("ctx");
+  ASSERT_EQ(states.size(), 1U);
+  EXPECT_EQ(states[0].score, 20);
+  EXPECT_EQ(states[0].timestamp, 1000U);
+}
+
+TEST(ContextStateTest, UnstampedSetIsNeverOlderThanTheState) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 40, EventType::SET, kFutureTimestamp).has_value());
+
+  // An explicit time before the state changes nothing.
+  const auto explicit_late = Apply(store, "ctx", "item", 90, EventType::SET, kFutureTimestamp - 1);
+  ASSERT_TRUE(explicit_late.has_value());
+  EXPECT_TRUE(explicit_late->deduped);
+
+  // Without a timestamp the SET takes the state's time, which is later than the clock, and applies.
+  const auto prepared = store.PrepareEvent("ctx", "item", 80, EventType::SET, 0);
+  ASSERT_TRUE(prepared.has_value());
+  EXPECT_FALSE(prepared->deduped);
+  EXPECT_EQ(prepared->event.timestamp, kFutureTimestamp);
+  const auto unstamped = Apply(store, "ctx", "item", 80, EventType::SET, 0);
+  ASSERT_TRUE(unstamped.has_value());
+  ASSERT_TRUE(unstamped->transition.has_value());
+  EXPECT_EQ(unstamped->transition->after.score, 80);
+  EXPECT_EQ(unstamped->transition->after.timestamp, kFutureTimestamp);
+
+  // Repeating it leaves the state as it is.
+  const auto repeat = Apply(store, "ctx", "item", 80, EventType::SET, 0);
+  ASSERT_TRUE(repeat.has_value());
+  EXPECT_TRUE(repeat->deduped);
+
+  const auto del_prepared = store.PrepareEvent("ctx", "item", 0, EventType::DEL, 0);
+  ASSERT_TRUE(del_prepared.has_value());
+  EXPECT_EQ(del_prepared->event.timestamp, kFutureTimestamp);
+  const auto deleted = Apply(store, "ctx", "item", 0, EventType::DEL, 0);
+  ASSERT_TRUE(deleted.has_value());
+  ASSERT_TRUE(deleted->transition.has_value());
+  EXPECT_EQ(deleted->transition->after.score, 0);
+  EXPECT_EQ(deleted->transition->after.timestamp, kFutureTimestamp);
+
+  // A new item has no state to meet, so it takes the clock.
+  const auto fresh = store.PrepareEvent("ctx", "fresh", 10, EventType::SET, 0);
+  ASSERT_TRUE(fresh.has_value());
+  EXPECT_LT(fresh->event.timestamp, kFutureTimestamp);
+}
+
+TEST(ContextStateTest, UnstampedAddKeepsTheClock) {
+  EventStore store(MakeStateConfig());
+  ASSERT_TRUE(Apply(store, "ctx", "item", 40, EventType::SET, kFutureTimestamp).has_value());
+
+  const auto prepared = store.PrepareEvent("ctx", "item", 10, EventType::ADD, 0);
+  ASSERT_TRUE(prepared.has_value());
+  EXPECT_FALSE(prepared->deduped);
+  EXPECT_GT(prepared->event.timestamp, 0U);
+  EXPECT_LT(prepared->event.timestamp, kFutureTimestamp);
+
+  // The sum applies; the state keeps the later of its own time and the clock.
+  const auto added = Apply(store, "ctx", "item", 10, EventType::ADD, 0);
+  ASSERT_TRUE(added.has_value());
+  ASSERT_TRUE(added->transition.has_value());
+  EXPECT_EQ(added->transition->after.score, 50);
+  EXPECT_EQ(added->transition->after.timestamp, kFutureTimestamp);
 }
 
 TEST(ContextStateTest, NegativeSignalAccompaniesADelOfAPositiveOrAbsentState) {
