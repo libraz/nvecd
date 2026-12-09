@@ -517,7 +517,9 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
   if (ctx.fork_snapshot_writer == nullptr) {
     // No fork writer — return idle status
     std::ostringstream idle;
-    idle << utils::kOkPrefix << utils::kReplyDumpStatus << "\r\nstatus: idle\r\n" << utils::kEndLineCrlf;
+    idle << utils::kOkPrefix << utils::kReplyDumpStatus
+         << "\r\nstatus: " << storage::SnapshotStatusWord(storage::SnapshotStatus::kIdle) << "\r\n"
+         << utils::kEndLineCrlf;
     return idle.str();
   }
 
@@ -528,26 +530,23 @@ utils::Expected<std::string, utils::Error> HandleDumpStatus(HandlerContext& ctx)
 
   std::ostringstream result;
   result << utils::kOkPrefix << utils::kReplyDumpStatus << "\r\n";
+  result << "status: " << storage::SnapshotStatusWord(status.status) << "\r\n";
 
   switch (status.status) {
     case storage::SnapshotStatus::kIdle:
-      result << "status: idle\r\n";
       break;
     case storage::SnapshotStatus::kInProgress:
-      result << "status: in_progress\r\n";
       result << "filepath: " << status.filepath << "\r\n";
       result << "pid: " << status.child_pid << "\r\n";
       result << "start_time: " << status.start_time << "\r\n";
       break;
     case storage::SnapshotStatus::kCompleted:
-      result << "status: completed\r\n";
       result << "filepath: " << status.filepath << "\r\n";
       result << "start_time: " << status.start_time << "\r\n";
       result << "end_time: " << status.end_time << "\r\n";
       result << "file_size: " << status.file_size << "\r\n";
       break;
     case storage::SnapshotStatus::kFailed:
-      result << "status: failed\r\n";
       result << "filepath: " << status.filepath << "\r\n";
       result << "start_time: " << status.start_time << "\r\n";
       result << "end_time: " << status.end_time << "\r\n";

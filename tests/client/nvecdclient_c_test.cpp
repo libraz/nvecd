@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "canned_response_server.h"
+#include "client/cache_statistics_fields.h"
 #include "client/nvecdclient.h"
 #include "client/server_info_fields.h"
 #include "config/config.h"
@@ -819,10 +820,10 @@ const std::vector<CInfoMember>& CInfoMembers() {
   return members;
 }
 
-template <typename T>
-T ReadCMember(const NvecdServerInfo_C* info, size_t offset) {
+template <typename T, typename Struct>
+T ReadCMember(const Struct* object, size_t offset) {
   T value{};
-  std::memcpy(&value, reinterpret_cast<const char*>(info) + offset, sizeof(value));  // NOLINT
+  std::memcpy(&value, reinterpret_cast<const char*>(object) + offset, sizeof(value));  // NOLINT
   return value;
 }
 
@@ -1016,6 +1017,117 @@ TEST(NvecdClientCShapeTest, ServerInfoMembersMatchTheCppClient) {
     }
     nvecdclient_free_server_info(c_info);
   }
+}
+
+namespace {
+
+/// One NvecdCacheStatistics_C member, written by hand as CInfoMembers() is.
+struct CCacheMember {
+  std::string_view key;
+  size_t offset;
+};
+
+const std::vector<CCacheMember>& CCacheMembers() {
+  static const std::vector<CCacheMember> members = {
+      {"cache_enabled", offsetof(NvecdCacheStatistics_C, cache_enabled)},
+      {"cache_entries", offsetof(NvecdCacheStatistics_C, cache_entries)},
+      {"cache_memory_bytes", offsetof(NvecdCacheStatistics_C, cache_memory_bytes)},
+      {"cache_memory_mb", offsetof(NvecdCacheStatistics_C, cache_memory_mb)},
+      {"min_query_cost_ms", offsetof(NvecdCacheStatistics_C, min_query_cost_ms)},
+      {"ttl_sec", offsetof(NvecdCacheStatistics_C, ttl_sec)},
+      {"compression_enabled", offsetof(NvecdCacheStatistics_C, compression_enabled)},
+      {"eviction_batch_size", offsetof(NvecdCacheStatistics_C, eviction_batch_size)},
+      {"max_memory_mb", offsetof(NvecdCacheStatistics_C, max_memory_mb)},
+      {"total_queries", offsetof(NvecdCacheStatistics_C, total_queries)},
+      {"cache_hits", offsetof(NvecdCacheStatistics_C, cache_hits)},
+      {"cache_misses", offsetof(NvecdCacheStatistics_C, cache_misses)},
+      {"cache_misses_invalidated", offsetof(NvecdCacheStatistics_C, cache_misses_invalidated)},
+      {"cache_misses_not_found", offsetof(NvecdCacheStatistics_C, cache_misses_not_found)},
+      {"cache_hit_rate", offsetof(NvecdCacheStatistics_C, cache_hit_rate)},
+      {"evictions", offsetof(NvecdCacheStatistics_C, evictions)},
+      {"ttl_expirations", offsetof(NvecdCacheStatistics_C, ttl_expirations)},
+      {"avg_hit_latency_ms", offsetof(NvecdCacheStatistics_C, avg_hit_latency_ms)},
+      {"avg_miss_latency_ms", offsetof(NvecdCacheStatistics_C, avg_miss_latency_ms)},
+      {"total_time_saved_ms", offsetof(NvecdCacheStatistics_C, total_time_saved_ms)},
+  };
+  return members;
+}
+
+}  // namespace
+
+TEST(NvecdClientCShapeTest, CacheStatisticsMembersMatchTheCppClient) {
+  // The C++ table is pinned to the server's CACHE STATS rows by
+  // NvecdClientShapeTest.CacheStatisticsMembersMatchCacheStatsKeys.
+  const auto& c_members = CCacheMembers();
+  ASSERT_EQ(c_members.size(), std::size(client::detail::kCacheStatisticsFields));
+  for (size_t index = 0; index < c_members.size(); ++index) {
+    EXPECT_EQ(c_members[index].key, client::detail::kCacheStatisticsFields[index].key) << index;
+    if (index > 0) {
+      EXPECT_GT(c_members[index].offset, c_members[index - 1].offset) << c_members[index].key;
+    }
+  }
+
+  // Distinct non-zero numbers and alternating flags, so a member read from a neighbour's slot differs.
+  std::string reply = "OK CACHE_STATS\r\n";
+  uint64_t next = 101;  // NOLINT(readability-magic-numbers)
+  size_t flag_index = 0;
+  for (const auto& field : client::detail::kCacheStatisticsFields) {
+    std::string value;
+    std::visit(
+        [&](auto member) {
+          using Member = std::decay_t<decltype(std::declval<client::CacheStatistics&>().*member)>;
+          if constexpr (std::is_same_v<Member, bool>) {
+            value = flag_index++ % 2 == 0 ? "1" : "0";
+          } else if constexpr (std::is_same_v<Member, uint64_t>) {
+            value = std::to_string(next++);
+          } else {
+            static_assert(std::is_same_v<Member, double>);
+            value = std::to_string(next++) + ".5";
+          }
+        },
+        field.member);
+    reply += std::string(field.key) + ": " + value + "\r\n";
+  }
+  reply += "END\r\n";
+
+  nvecd::testing::CannedResponseServer cpp_server({reply});
+  ASSERT_GT(cpp_server.Port(), 0);
+  client::ClientConfig cpp_config;
+  cpp_config.host = "127.0.0.1";
+  cpp_config.port = cpp_server.Port();
+  cpp_config.timeout_ms = 2000;  // NOLINT(readability-magic-numbers)
+  client::NvecdClient cpp_client(cpp_config);
+  ASSERT_TRUE(cpp_client.Connect());
+  const auto cpp_stats = cpp_client.GetCacheStatistics();
+  ASSERT_TRUE(cpp_stats) << cpp_stats.error().message();
+  cpp_client.Disconnect();
+
+  nvecd::testing::CannedResponseServer c_server({reply});
+  ASSERT_GT(c_server.Port(), 0);
+  ClientPtr c_client = CreateClient(c_server.Port());
+  ASSERT_NE(c_client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(c_client.get()), 0) << nvecdclient_get_last_error(c_client.get());
+  NvecdCacheStatistics_C* c_stats = nullptr;
+  ASSERT_EQ(nvecdclient_get_cache_statistics(c_client.get(), &c_stats), 0)
+      << nvecdclient_get_last_error(c_client.get());
+  ASSERT_NE(c_stats, nullptr);
+  EXPECT_EQ(c_stats->struct_size, sizeof(NvecdCacheStatistics_C));
+  for (size_t index = 0; index < c_members.size(); ++index) {
+    SCOPED_TRACE(std::string(c_members[index].key));
+    std::visit(
+        [&](auto member) {
+          const auto& cpp = (*cpp_stats).*member;
+          using Member = std::decay_t<decltype(cpp)>;
+          if constexpr (std::is_same_v<Member, bool>) {
+            EXPECT_EQ(ReadCMember<int>(c_stats, c_members[index].offset), cpp ? 1 : 0);
+          } else {
+            EXPECT_NE(cpp, Member{});
+            EXPECT_EQ(ReadCMember<Member>(c_stats, c_members[index].offset), cpp);
+          }
+        },
+        client::detail::kCacheStatisticsFields[index].member);
+  }
+  nvecdclient_free_cache_statistics(c_stats);
 }
 
 //

@@ -9,6 +9,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -26,6 +28,10 @@
 #include <vector>
 
 #include "canned_response_server.h"
+#include "client/cache_statistics_fields.h"
+#include "client/closed_set_words.h"
+#include "client/debug_info_fields.h"
+#include "client/dump_status_fields.h"
 #include "client/metaset_wire.h"
 #include "client/nvecdclient.h"
 #include "client/reply_parsers.h"
@@ -39,6 +45,7 @@
 #include "server/handlers/info_fields.h"
 #include "server/refusals.h"
 #include "server/replication/control.h"
+#include "storage/snapshot_fork.h"
 #include "utils/error_class.h"
 #include "utils/memory_utils.h"
 #include "utils/path_utils.h"
@@ -50,6 +57,7 @@ namespace handlers = nvecd::server::handlers;
 namespace server = nvecd::server;
 namespace utils = nvecd::utils;
 namespace replication = nvecd::server::replication;
+namespace storage = nvecd::storage;
 
 namespace {
 
@@ -612,6 +620,16 @@ const std::vector<EnumWord<MemoryHealth>>& HealthWords() {
   return words;
 }
 
+const std::vector<EnumWord<DumpState>>& DumpStateWords() {
+  static const std::vector<EnumWord<DumpState>> words = {
+      {DumpState::kIdle, std::string(storage::SnapshotStatusWord(storage::SnapshotStatus::kIdle))},
+      {DumpState::kInProgress, std::string(storage::SnapshotStatusWord(storage::SnapshotStatus::kInProgress))},
+      {DumpState::kCompleted, std::string(storage::SnapshotStatusWord(storage::SnapshotStatus::kCompleted))},
+      {DumpState::kFailed, std::string(storage::SnapshotStatusWord(storage::SnapshotStatus::kFailed))},
+  };
+  return words;
+}
+
 template <typename Enum>
 std::string WordOf(Enum value, const std::vector<EnumWord<Enum>>& words) {
   for (const auto& entry : words) {
@@ -822,60 +840,64 @@ TEST(NvecdClientShapeTest, ServerInfoValueThatDoesNotReadIsAProtocolError) {
   }
 }
 
+namespace {
+
+/**
+ * @brief Every word of a server closed set reads, through @p parse, as the enumerator the word maps to
+ *
+ * A word the server adds without the client fails here, and so does a word @p client_table reads that the
+ * server never writes; the parsed enumerators must also be distinct and cover every enumerator the client names.
+ */
+template <typename Enum, size_t N, size_t M, typename Parse>
+void ExpectEveryServerWordReads(const std::array<std::string_view, N>& server_words,
+                                const detail::WordValue<Enum> (&client_table)[M],  // NOLINT(*-avoid-c-arrays)
+                                const std::vector<EnumWord<Enum>>& client_words, Parse parse) {
+  std::set<Enum> seen;
+  for (const auto word : server_words) {
+    SCOPED_TRACE(std::string(word));
+    const std::optional<Enum> value = parse(std::string(word));
+    ASSERT_TRUE(value.has_value()) << "the client does not read the server word " << word;
+    EXPECT_EQ(WordOf(*value, client_words), word);
+    seen.insert(*value);
+  }
+  EXPECT_EQ(seen.size(), server_words.size()) << "two server words read as one enumerator";
+  EXPECT_EQ(seen.size(), client_words.size()) << "a client enumerator has no server word";
+  for (const auto& entry : client_table) {
+    SCOPED_TRACE(std::string(entry.word));
+    EXPECT_NE(std::find(server_words.begin(), server_words.end(), entry.word), server_words.end())
+        << "the client reads a word the server never writes";
+    EXPECT_EQ(WordOf(entry.value, client_words), entry.word);
+  }
+  EXPECT_EQ(M, client_words.size()) << "the client table and the client enumerators differ in size";
+}
+
+}  // namespace
+
 TEST(NvecdClientShapeTest, ServerInfoClosedSetsReadEveryServerWord) {
-  // Every enumerator, through the row the server renders for it.
+  // Every server word, through the row the server renders for it.
   auto inputs = DistinctInputs(false);
   const auto parse = [&inputs]() { return detail::ParseServerInfo(RenderInfo(inputs)); };
-  for (const auto& [value, word] : RoleWords()) {
-    SCOPED_TRACE(word);
-    inputs.replication.role = word;
-    const auto info = parse();
-    ASSERT_TRUE(info) << info.error().message();
-    EXPECT_EQ(info->role, value);
-  }
-  for (const auto& [value, word] : HandoverWords()) {
-    SCOPED_TRACE(word);
-    inputs.replication.replication_handover_state = word;
-    const auto info = parse();
-    ASSERT_TRUE(info) << info.error().message();
-    EXPECT_EQ(info->replication_handover_state, value);
-  }
-  for (const auto& [value, word] : HealthWords()) {
-    SCOPED_TRACE(word);
-    inputs.memory_health = word;
-    const auto info = parse();
-    ASSERT_TRUE(info) << info.error().message();
-    EXPECT_EQ(info->memory_health, value);
-  }
+  ExpectEveryServerWordReads(replication::kRoleWords, detail::kReplicationRoles, RoleWords(),
+                             [&](const std::string& word) -> std::optional<ReplicationRole> {
+                               inputs.replication.role = word;
+                               const auto info = parse();
+                               return info ? std::optional(info->role) : std::nullopt;
+                             });
+  ExpectEveryServerWordReads(replication::kHandoverWords, detail::kHandoverStates, HandoverWords(),
+                             [&](const std::string& word) -> std::optional<HandoverState> {
+                               inputs.replication.replication_handover_state = word;
+                               const auto info = parse();
+                               return info ? std::optional(info->replication_handover_state) : std::nullopt;
+                             });
+  ExpectEveryServerWordReads(utils::kMemoryHealthWords, detail::kMemoryHealths, HealthWords(),
+                             [&](const std::string& word) -> std::optional<MemoryHealth> {
+                               inputs.memory_health = word;
+                               const auto info = parse();
+                               return info ? std::optional(info->memory_health) : std::nullopt;
+                             });
 }
 
 TEST(NvecdClientShapeTest, CacheStatisticsMembersMatchCacheStatsKeys) {
-  using Number = std::function<double(const CacheStatistics&)>;
-  const std::vector<std::pair<std::string_view, Number>> members = {
-      {"cache_enabled", [](const CacheStatistics& s) { return s.cache_enabled ? 1.0 : 0.0; }},
-      {"cache_entries", [](const CacheStatistics& s) { return static_cast<double>(s.cache_entries); }},
-      {"cache_memory_bytes", [](const CacheStatistics& s) { return static_cast<double>(s.cache_memory_bytes); }},
-      {"cache_memory_mb", [](const CacheStatistics& s) { return s.cache_memory_mb; }},
-      {"min_query_cost_ms", [](const CacheStatistics& s) { return s.min_query_cost_ms; }},
-      {"ttl_sec", [](const CacheStatistics& s) { return static_cast<double>(s.ttl_sec); }},
-      {"compression_enabled", [](const CacheStatistics& s) { return s.compression_enabled ? 1.0 : 0.0; }},
-      {"eviction_batch_size", [](const CacheStatistics& s) { return static_cast<double>(s.eviction_batch_size); }},
-      {"max_memory_mb", [](const CacheStatistics& s) { return static_cast<double>(s.max_memory_mb); }},
-      {"total_queries", [](const CacheStatistics& s) { return static_cast<double>(s.total_queries); }},
-      {"cache_hits", [](const CacheStatistics& s) { return static_cast<double>(s.cache_hits); }},
-      {"cache_misses", [](const CacheStatistics& s) { return static_cast<double>(s.cache_misses); }},
-      {"cache_misses_invalidated",
-       [](const CacheStatistics& s) { return static_cast<double>(s.cache_misses_invalidated); }},
-      {"cache_misses_not_found",
-       [](const CacheStatistics& s) { return static_cast<double>(s.cache_misses_not_found); }},
-      {"cache_hit_rate", [](const CacheStatistics& s) { return s.cache_hit_rate; }},
-      {"evictions", [](const CacheStatistics& s) { return static_cast<double>(s.evictions); }},
-      {"ttl_expirations", [](const CacheStatistics& s) { return static_cast<double>(s.ttl_expirations); }},
-      {"avg_hit_latency_ms", [](const CacheStatistics& s) { return s.avg_hit_latency_ms; }},
-      {"avg_miss_latency_ms", [](const CacheStatistics& s) { return s.avg_miss_latency_ms; }},
-      {"total_time_saved_ms", [](const CacheStatistics& s) { return s.total_time_saved_ms; }},
-  };
-
   std::set<std::string_view> rendered_keys;
   for (const auto& field : handlers::kInfoFields) {
     if ((field.surfaces & handlers::kOnCacheStats) != 0) {
@@ -883,10 +905,13 @@ TEST(NvecdClientShapeTest, CacheStatisticsMembersMatchCacheStatsKeys) {
     }
   }
   std::set<std::string_view> member_keys;
-  for (const auto& member : members) {
-    member_keys.insert(member.first);
+  size_t member_count = 0;
+  for (const auto& field : detail::kCacheStatisticsFields) {
+    member_keys.insert(field.key);
+    ++member_count;
   }
   EXPECT_EQ(member_keys, rendered_keys);
+  EXPECT_EQ(member_count, member_keys.size()) << "two CacheStatistics members hold the same CACHE STATS key";
 
   const auto inputs = DistinctInputs(false);
   const std::string reply = "OK CACHE_STATS\n" +
@@ -898,11 +923,47 @@ TEST(NvecdClientShapeTest, CacheStatisticsMembersMatchCacheStatsKeys) {
   ASSERT_TRUE(client.Connect());
   const auto stats = client.GetCacheStatistics();
   ASSERT_TRUE(stats) << stats.error().message();
-  for (const auto& [key, member] : members) {
-    SCOPED_TRACE(std::string(key));
-    EXPECT_DOUBLE_EQ(member(*stats), AsNumber(FieldValue(key, inputs)));
+  for (const auto& field : detail::kCacheStatisticsFields) {
+    SCOPED_TRACE(std::string(field.key));
+    const auto row = FieldValue(field.key, inputs);
+    std::visit([&](auto member) { ExpectHolds((*stats).*member, row); }, field.member);
   }
   client.Disconnect();
+}
+
+TEST(NvecdClientShapeTest, PaddingIsTrimmedFromNumbersFlagsAndWordsButNotTexts) {
+  // A trailing space or tab pads a number, flag or closed-set word; a text is kept as sent. A doubled CR is
+  // dropped everywhere.
+  const std::string pad = " \t\r\r\n";
+
+  const auto info = detail::ParseServerInfo("OK INFO\r\ntotal_commands_processed: 5" + pad + "memory_limited: 1" + pad +
+                                            "memory_health: WARNING" + pad + "version: 1.0 \r\r\nEND\r\n");
+  ASSERT_TRUE(info) << info.error().message();
+  EXPECT_EQ(info->total_commands_processed, 5U);
+  EXPECT_TRUE(info->memory_limited);
+  EXPECT_EQ(info->memory_health, MemoryHealth::kWarning);
+  EXPECT_EQ(info->version, "1.0 ");
+
+  const auto stats =
+      detail::ParseCacheStatistics("OK CACHE_STATS\r\ncache_hits: 5" + pad + "cache_enabled: 1" + pad + "END\r\n");
+  ASSERT_TRUE(stats) << stats.error().message();
+  EXPECT_EQ(stats->cache_hits, 5U);
+  EXPECT_TRUE(stats->cache_enabled);
+
+  const auto dump = detail::ParseDumpStatus("OK DUMP_STATUS\r\nstatus: idle" + pad + "pid: 5" + pad +
+                                            "filepath: /tmp/a.dmp \r\r\nEND\r\n");
+  ASSERT_TRUE(dump) << dump.error().message();
+  EXPECT_EQ(dump->status, DumpState::kIdle);
+  EXPECT_EQ(dump->pid, 5U);
+  EXPECT_EQ(dump->filepath, "/tmp/a.dmp ");
+
+  const auto search =
+      detail::ParseSearchReply("OK RESULTS 1\r\nitem 0.9\r\n# DEBUG 4\r\nmode: fusion \r\r\nquery_time_us: 5" + pad +
+                               "candidates: 5" + pad + "results: 5" + pad + "END\r\n");
+  ASSERT_TRUE(search) << search.error().message();
+  ASSERT_TRUE(search->debug.has_value());
+  EXPECT_EQ(search->debug->mode, "fusion ");
+  EXPECT_EQ(search->debug->query_time_us, 5U);
 }
 
 TEST(NvecdClientShapeTest, DebugInfoMembersMatchDebugBlockKeys) {
@@ -915,7 +976,12 @@ TEST(NvecdClientShapeTest, DebugInfoMembersMatchDebugBlockKeys) {
   while (std::getline(lines, line)) {
     keys.insert(line.substr(0, line.find(':')));
   }
-  EXPECT_EQ(keys, (std::set<std::string>{"mode", "query_time_us", "candidates", "results"}));
+  std::set<std::string> member_keys;
+  for (const auto& field : detail::kDebugInfoFields) {
+    member_keys.insert(std::string(field.key));
+  }
+  EXPECT_EQ(member_keys, keys);
+  EXPECT_EQ(member_keys.size(), std::size(detail::kDebugInfoFields)) << "two DebugInfo members hold the same key";
 
   CannedResponseServer server({"OK RESULTS 1\r\nitem 0.9\r\n" + block + "END\r\n"});
   ASSERT_GT(server.Port(), 0);
@@ -924,10 +990,21 @@ TEST(NvecdClientShapeTest, DebugInfoMembersMatchDebugBlockKeys) {
   const auto result = client.Sim("item", 1, SearchMode::kFusion);
   ASSERT_TRUE(result) << result.error().message();
   ASSERT_TRUE(result->debug.has_value());
-  EXPECT_EQ(result->debug->mode, "fusion");
-  EXPECT_EQ(result->debug->query_time_us, 1500U);
-  EXPECT_EQ(result->debug->candidates, 7U);
-  EXPECT_EQ(result->debug->results, 3U);
+  const std::map<std::string_view, std::string> rendered = {
+      {"mode", "fusion"}, {"query_time_us", "1500"}, {"candidates", "7"}, {"results", "3"}};
+  for (const auto& field : detail::kDebugInfoFields) {
+    SCOPED_TRACE(std::string(field.key));
+    std::visit(
+        [&](auto member) {
+          const auto& value = (*result->debug).*member;
+          if constexpr (std::is_same_v<std::decay_t<decltype(value)>, std::string>) {
+            EXPECT_EQ(value, rendered.at(field.key));
+          } else {
+            EXPECT_EQ(std::to_string(value), rendered.at(field.key));
+          }
+        },
+        field.member);
+  }
   client.Disconnect();
 }
 
@@ -949,14 +1026,19 @@ TEST(NvecdClientShapeTest, DumpStatusKeysMatchTheRenderer) {
   for (auto it = std::sregex_iterator(body.begin(), body.end(), key_literal); it != std::sregex_iterator(); ++it) {
     keys.insert((*it)[1]);
   }
-  EXPECT_EQ(keys, (std::set<std::string>{"status", "filepath", "pid", "start_time", "end_time", "file_size", "error"}));
-
-  std::set<std::string> states;
-  const std::regex state_literal(R"re("(?:\\r\\n)?status: ([a-z_]+)\\r\\n")re");
-  for (auto it = std::sregex_iterator(body.begin(), body.end(), state_literal); it != std::sregex_iterator(); ++it) {
-    states.insert((*it)[1]);
+  std::set<std::string> member_keys;
+  for (const auto& field : detail::kDumpStatusFields) {
+    member_keys.insert(std::string(field.key));
   }
-  EXPECT_EQ(states, (std::set<std::string>{"idle", "in_progress", "completed", "failed"}));
+  EXPECT_EQ(member_keys, keys);
+  EXPECT_EQ(member_keys.size(), std::size(detail::kDumpStatusFields)) << "two DumpStatus members hold the same key";
+
+  ExpectEveryServerWordReads(storage::kSnapshotStatusWords, detail::kDumpStates, DumpStateWords(),
+                             [](const std::string& word) -> std::optional<DumpState> {
+                               const auto status =
+                                   detail::ParseDumpStatus("OK DUMP_STATUS\r\nstatus: " + word + "\r\nEND\r\n");
+                               return status ? std::optional(status->status) : std::nullopt;
+                             });
 
   CannedResponseServer server({
       "OK DUMP_STATUS\r\nstatus: idle\r\nEND\r\n",

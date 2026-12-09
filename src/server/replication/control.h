@@ -9,8 +9,10 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "server/replication/state_file.h"
@@ -22,11 +24,22 @@ namespace nvecd::server::replication {
 /// Role names as INFO, REPLICATION STATUS and /health report them.
 constexpr const char* kRolePrimary = "primary";
 constexpr const char* kRoleReplica = "replica";
+/// The word of each Role, indexed by the enumerator: the closed set a client reads.
+inline constexpr std::array<std::string_view, 2> kRoleWords = {kRolePrimary, kRoleReplica};
+static_assert(kRoleWords.size() == static_cast<size_t>(Role::kReplica) + 1, "one role word per Role");
+
+/// The INFO word of @p role.
+inline std::string_view RoleWord(Role role) {
+  return kRoleWords.at(static_cast<size_t>(role));
+}
 
 /// Handover states as the status surfaces report them.
 constexpr const char* kHandoverNone = "none";
 constexpr const char* kHandoverInProgress = "in-progress";
 constexpr const char* kHandoverUnresolved = "unresolved";
+/// Every kHandover... constant above, the closed set a client reads; a new state is added here too.
+inline constexpr std::array<std::string_view, 3> kHandoverWords = {kHandoverNone, kHandoverInProgress,
+                                                                   kHandoverUnresolved};
 
 /// "host:port" as status and log lines spell a peer.
 inline std::string Endpoint(const std::string& host, uint16_t port) {

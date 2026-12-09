@@ -289,17 +289,7 @@ MemoryHealthStatus GetMemoryHealthStatus(const SystemMemoryInfo& info) {
 }
 
 std::string MemoryHealthStatusToString(MemoryHealthStatus status) {
-  switch (status) {
-    case MemoryHealthStatus::HEALTHY:
-      return "HEALTHY";
-    case MemoryHealthStatus::WARNING:
-      return "WARNING";
-    case MemoryHealthStatus::CRITICAL:
-      return "CRITICAL";
-    case MemoryHealthStatus::UNKNOWN:
-      return "UNKNOWN";
-  }
-  return "UNKNOWN";
+  return std::string(kMemoryHealthWords.at(static_cast<size_t>(status)));
 }
 
 }  // namespace nvecd::utils

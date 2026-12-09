@@ -11,6 +11,7 @@
 
 #include <sys/types.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
@@ -42,6 +44,16 @@ enum class SnapshotStatus : uint8_t {
   kCompleted,   ///< Last snapshot succeeded
   kFailed       ///< Last snapshot failed
 };
+
+/// The DUMP STATUS word of each SnapshotStatus, indexed by the enumerator: the closed set a client reads.
+inline constexpr std::array<std::string_view, 4> kSnapshotStatusWords = {"idle", "in_progress", "completed", "failed"};
+static_assert(kSnapshotStatusWords.size() == static_cast<size_t>(SnapshotStatus::kFailed) + 1,
+              "one DUMP STATUS word per SnapshotStatus");
+
+/// The DUMP STATUS word of @p status.
+inline std::string_view SnapshotStatusWord(SnapshotStatus status) {
+  return kSnapshotStatusWords.at(static_cast<size_t>(status));
+}
 
 /// Result of a background snapshot operation
 struct SnapshotResult {

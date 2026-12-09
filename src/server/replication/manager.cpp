@@ -188,7 +188,7 @@ void Manager::SetMaxLagBytes(uint64_t bytes) {
 ReplicationStatus Manager::GetStatus() const {
   const ReplicationState state = store_.Get();
   ReplicationStatus status;
-  status.role = state.role == Role::kPrimary ? kRolePrimary : kRoleReplica;
+  status.role = std::string(RoleWord(state.role));
   if (!state.lineage.empty() && store_.persistent()) {
     status.replication_history_id = IdToHex(state.lineage.back().history_id);
   }

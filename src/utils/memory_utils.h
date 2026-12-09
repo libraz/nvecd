@@ -5,9 +5,11 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace nvecd::utils {
 
@@ -44,6 +46,11 @@ enum class MemoryHealthStatus : std::uint8_t {
   UNKNOWN    ///< Unable to determine status
 };
 
+/// The word of each MemoryHealthStatus, indexed by the enumerator: the closed set a client reads.
+inline constexpr std::array<std::string_view, 4> kMemoryHealthWords = {"HEALTHY", "WARNING", "CRITICAL", "UNKNOWN"};
+static_assert(kMemoryHealthWords.size() == static_cast<size_t>(MemoryHealthStatus::UNKNOWN) + 1,
+              "one memory health word per MemoryHealthStatus");
+
 /**
  * @brief Get system memory information
  *
@@ -72,7 +79,7 @@ MemoryHealthStatus GetMemoryHealthStatus(const SystemMemoryInfo& info);
  * @brief Get human-readable string for memory health status
  *
  * @param status Memory health status
- * @return String representation ("HEALTHY", "WARNING", "CRITICAL", "UNKNOWN")
+ * @return The status's word in kMemoryHealthWords
  */
 std::string MemoryHealthStatusToString(MemoryHealthStatus status);
 

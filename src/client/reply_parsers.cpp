@@ -14,6 +14,10 @@
 #include <variant>
 #include <vector>
 
+#include "client/cache_statistics_fields.h"
+#include "client/closed_set_words.h"
+#include "client/debug_info_fields.h"
+#include "client/dump_status_fields.h"
 #include "client/failure.h"
 #include "client/protocol_transport.h"
 #include "client/server_info_fields.h"
@@ -23,7 +27,7 @@ namespace nvecd::client::detail {
 
 namespace {
 
-/// Split "key: value" into its parts; false when the line has no colon.
+/// Split "key: value" into its parts, the value as sent; false when the line has no colon.
 bool SplitFieldLine(std::string_view line, std::string_view& key, std::string_view& value) {
   const size_t colon = line.find(':');
   if (colon == std::string_view::npos) {
@@ -34,7 +38,19 @@ bool SplitFieldLine(std::string_view line, std::string_view& key, std::string_vi
   while (!value.empty() && value.front() == ' ') {
     value.remove_prefix(1);
   }
+  // ReadResponseLine drops one CR; a doubled one is dropped here.
+  while (!value.empty() && value.back() == '\r') {
+    value.remove_suffix(1);
+  }
   return true;
+}
+
+/// @p text without the trailing spaces and tabs that may pad a number, flag or word.
+std::string_view TrimPadding(std::string_view text) {
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+    text.remove_suffix(1);
+  }
+  return text;
 }
 
 /**
@@ -87,13 +103,6 @@ bool ParseInto(std::string_view text, T& out) {
   return value.has_value();
 }
 
-/// A word of a closed set and the enumerator it reads as.
-template <typename Enum>
-struct WordValue {
-  std::string_view word;
-  Enum value;
-};
-
 template <typename Enum, size_t N>
 bool ParseWord(std::string_view text, const WordValue<Enum> (&words)[N], Enum& out) {  // NOLINT(*-avoid-c-arrays)
   for (const auto& entry : words) {
@@ -105,60 +114,52 @@ bool ParseWord(std::string_view text, const WordValue<Enum> (&words)[N], Enum& o
   return false;
 }
 
-// NOLINTBEGIN(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-constexpr WordValue<DumpState> kDumpStates[] = {
-    {"idle", DumpState::kIdle},
-    {"in_progress", DumpState::kInProgress},
-    {"completed", DumpState::kCompleted},
-    {"failed", DumpState::kFailed},
-};
-constexpr WordValue<ReplicationRole> kReplicationRoles[] = {
-    {"primary", ReplicationRole::kPrimary},
-    {"replica", ReplicationRole::kReplica},
-};
-constexpr WordValue<HandoverState> kHandoverStates[] = {
-    {"none", HandoverState::kNone},
-    {"in-progress", HandoverState::kInProgress},
-    {"unresolved", HandoverState::kUnresolved},
-};
-constexpr WordValue<MemoryHealth> kMemoryHealths[] = {
-    {"HEALTHY", MemoryHealth::kHealthy},
-    {"WARNING", MemoryHealth::kWarning},
-    {"CRITICAL", MemoryHealth::kCritical},
-    {"UNKNOWN", MemoryHealth::kUnknown},
-};
-// NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-
-// One INFO value into a ServerInfo member; false when the text does not read as the member's type.
-bool ReadInfoValue(std::string_view text, uint64_t& out) {
-  return ParseInto(text, out);
+// One reply value into a member of a field table; false when the text does not read as the member's type.
+// A number, flag or word may be padded; a text is kept as sent.
+bool ReadFieldValue(std::string_view text, uint64_t& out) {
+  return ParseInto(TrimPadding(text), out);
 }
-bool ReadInfoValue(std::string_view text, double& out) {
-  return ParseInto(text, out);
+bool ReadFieldValue(std::string_view text, double& out) {
+  return ParseInto(TrimPadding(text), out);
 }
-bool ReadInfoValue(std::string_view text, bool& out) {
-  return ParseFlag(text, out);
+bool ReadFieldValue(std::string_view text, bool& out) {
+  return ParseFlag(TrimPadding(text), out);
 }
-bool ReadInfoValue(std::string_view text, std::string& out) {
+bool ReadFieldValue(std::string_view text, std::string& out) {
   out = std::string(text);
   return true;
 }
-bool ReadInfoValue(std::string_view text, ReplicationRole& out) {
-  return ParseWord(text, kReplicationRoles, out);
+bool ReadFieldValue(std::string_view text, DumpState& out) {
+  return ParseWord(TrimPadding(text), kDumpStates, out);
 }
-bool ReadInfoValue(std::string_view text, HandoverState& out) {
-  return ParseWord(text, kHandoverStates, out);
+bool ReadFieldValue(std::string_view text, ReplicationRole& out) {
+  return ParseWord(TrimPadding(text), kReplicationRoles, out);
 }
-bool ReadInfoValue(std::string_view text, MemoryHealth& out) {
-  return ParseWord(text, kMemoryHealths, out);
+bool ReadFieldValue(std::string_view text, HandoverState& out) {
+  return ParseWord(TrimPadding(text), kHandoverStates, out);
+}
+bool ReadFieldValue(std::string_view text, MemoryHealth& out) {
+  return ParseWord(TrimPadding(text), kMemoryHealths, out);
 }
 template <typename T>
-bool ReadInfoValue(std::string_view text, std::optional<T>& out) {
+bool ReadFieldValue(std::string_view text, std::optional<T>& out) {
   T value{};
-  if (!ReadInfoValue(text, value)) {
+  if (!ReadFieldValue(text, value)) {
     return false;
   }
   out = std::move(value);
+  return true;
+}
+
+/// Read @p value into the member of @p out that @p fields holds @p key in; true for a key no member holds.
+template <typename Field, size_t N, typename Struct>
+bool ReadTableField(const Field (&fields)[N], std::string_view key, std::string_view value,  // NOLINT(*-avoid-c-arrays)
+                    Struct& out) {
+  for (const auto& field : fields) {
+    if (field.key == key) {
+      return std::visit([&](auto member) { return ReadFieldValue(value, out.*member); }, field.member);
+    }
+  }
   return true;
 }
 
@@ -219,20 +220,7 @@ std::optional<DebugInfo> ParseDebugBlock(std::string_view block) {
   while (transport::ReadResponseLine(block, next, line, next)) {
     std::string_view key;
     std::string_view value;
-    if (!SplitFieldLine(line, key, value)) {
-      return std::nullopt;
-    }
-    bool parsed = true;
-    if (key == "mode") {
-      debug.mode = std::string(value);
-    } else if (key == "query_time_us") {
-      parsed = ParseInto(value, debug.query_time_us);
-    } else if (key == "candidates") {
-      parsed = ParseInto(value, debug.candidates);
-    } else if (key == "results") {
-      parsed = ParseInto(value, debug.results);
-    }
-    if (!parsed) {
+    if (!SplitFieldLine(line, key, value) || !ReadTableField(kDebugInfoFields, key, value, debug)) {
       return std::nullopt;
     }
   }
@@ -322,16 +310,7 @@ utils::Expected<std::vector<ContextState>, Error> ParseContextStates(std::string
 utils::Expected<ServerInfo, Error> ParseServerInfo(std::string_view response) {
   ServerInfo info;
   const bool parsed = ForEachReplyField(response, utils::kReplyInfo, [&](std::string_view key, std::string_view value) {
-    // ReadResponseLine drops one CR; a doubled one is trimmed here with the padding.
-    while (!value.empty() && (value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) {
-      value.remove_suffix(1);
-    }
-    for (const auto& field : kServerInfoFields) {
-      if (field.key == key) {
-        return std::visit([&](auto member) { return ReadInfoValue(value, info.*member); }, field.member);
-      }
-    }
-    return true;
+    return ReadTableField(kServerInfoFields, key, value, info);
   });
   if (!parsed) {
     return ProtocolError("Unexpected INFO response format");
@@ -344,31 +323,8 @@ utils::Expected<DumpStatus, Error> ParseDumpStatus(std::string_view response) {
   bool has_status = false;
   const bool parsed =
       ForEachReplyField(response, utils::kReplyDumpStatus, [&](std::string_view key, std::string_view value) {
-        if (key == "status") {
-          has_status = true;
-          return ParseWord(value, kDumpStates, status.status);
-        }
-        if (key == "filepath") {
-          status.filepath = std::string(value);
-          return true;
-        }
-        if (key == "error") {
-          status.error = std::string(value);
-          return true;
-        }
-        if (key == "pid") {
-          return ParseInto(value, status.pid);
-        }
-        if (key == "start_time") {
-          return ParseInto(value, status.start_time);
-        }
-        if (key == "end_time") {
-          return ParseInto(value, status.end_time);
-        }
-        if (key == "file_size") {
-          return ParseInto(value, status.file_size);
-        }
-        return true;
+        has_status = has_status || key == "status";
+        return ReadTableField(kDumpStatusFields, key, value, status);
       });
   if (!parsed || !has_status) {
     return ProtocolError("Unexpected DUMP STATUS response format");
@@ -377,64 +333,10 @@ utils::Expected<DumpStatus, Error> ParseDumpStatus(std::string_view response) {
 }
 
 utils::Expected<CacheStatistics, Error> ParseCacheStatistics(std::string_view response) {
-  struct CounterField {
-    std::string_view key;
-    uint64_t CacheStatistics::*member;
-  };
-  struct RealField {
-    std::string_view key;
-    double CacheStatistics::*member;
-  };
-  struct FlagField {
-    std::string_view key;
-    bool CacheStatistics::*member;
-  };
-  static constexpr CounterField kCounters[] = {
-      {"cache_entries", &CacheStatistics::cache_entries},
-      {"cache_memory_bytes", &CacheStatistics::cache_memory_bytes},
-      {"ttl_sec", &CacheStatistics::ttl_sec},
-      {"eviction_batch_size", &CacheStatistics::eviction_batch_size},
-      {"max_memory_mb", &CacheStatistics::max_memory_mb},
-      {"total_queries", &CacheStatistics::total_queries},
-      {"cache_hits", &CacheStatistics::cache_hits},
-      {"cache_misses", &CacheStatistics::cache_misses},
-      {"cache_misses_invalidated", &CacheStatistics::cache_misses_invalidated},
-      {"cache_misses_not_found", &CacheStatistics::cache_misses_not_found},
-      {"evictions", &CacheStatistics::evictions},
-      {"ttl_expirations", &CacheStatistics::ttl_expirations},
-  };
-  static constexpr RealField kReals[] = {
-      {"cache_memory_mb", &CacheStatistics::cache_memory_mb},
-      {"min_query_cost_ms", &CacheStatistics::min_query_cost_ms},
-      {"cache_hit_rate", &CacheStatistics::cache_hit_rate},
-      {"avg_hit_latency_ms", &CacheStatistics::avg_hit_latency_ms},
-      {"avg_miss_latency_ms", &CacheStatistics::avg_miss_latency_ms},
-      {"total_time_saved_ms", &CacheStatistics::total_time_saved_ms},
-  };
-  static constexpr FlagField kFlags[] = {
-      {"cache_enabled", &CacheStatistics::cache_enabled},
-      {"compression_enabled", &CacheStatistics::compression_enabled},
-  };
-
   CacheStatistics stats;
   const bool parsed =
       ForEachReplyField(response, utils::kReplyCacheStats, [&](std::string_view key, std::string_view value) {
-        for (const auto& field : kCounters) {
-          if (field.key == key) {
-            return ParseInto(value, stats.*field.member);
-          }
-        }
-        for (const auto& field : kReals) {
-          if (field.key == key) {
-            return ParseInto(value, stats.*field.member);
-          }
-        }
-        for (const auto& field : kFlags) {
-          if (field.key == key) {
-            return ParseFlag(value, stats.*field.member);
-          }
-        }
-        return true;
+        return ReadTableField(kCacheStatisticsFields, key, value, stats);
       });
   if (!parsed) {
     return ProtocolError("Unexpected CACHE STATS response format");

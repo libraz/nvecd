@@ -122,7 +122,7 @@ replication::ReplicationStatus GatherReplicationStatus(const HandlerContext& ctx
     return ctx.replication->GetStatus();
   }
   replication::ReplicationStatus status;
-  status.role = replication::kRolePrimary;
+  status.role = std::string(replication::RoleWord(replication::Role::kPrimary));
   if (ctx.wal != nullptr) {
     status.wal_sequence = ctx.wal->CurrentSequence();
     status.wal_durable_sequence = ctx.wal->DurableSequence();
