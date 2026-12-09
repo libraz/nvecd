@@ -179,6 +179,11 @@ class IntrospectionParity : public ::testing::Test {
     ASSERT_TRUE(cache.Insert(cache::CacheKey{1, 2}, {{"a", 1.0F}}, 1.0));
     ASSERT_TRUE(cache.Lookup(cache::CacheKey{1, 2}).has_value());
     ASSERT_FALSE(cache.Lookup(cache::CacheKey{3, 4}).has_value());
+
+    // Distinct refusal counts, so a row that reads another reason's counter shows the wrong value.
+    stats_.connections_refused_limit.store(101);   // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.connections_refused_acl.store(102);     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.connections_refused_per_ip.store(103);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
   }
 
   void TearDown() override {

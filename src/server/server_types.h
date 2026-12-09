@@ -250,6 +250,10 @@ struct ServerStats {
   /// HTTP connections, reported apart; they take slots from the same performance.max_connections budget.
   alignas(64) std::atomic<uint64_t> http_total_connections{0};
   alignas(64) std::atomic<uint64_t> http_active_connections{0};
+  /// TCP, Unix-socket and HTTP connections refused at accept, by the first check that refused them.
+  std::atomic<uint64_t> connections_refused_limit{0};
+  std::atomic<uint64_t> connections_refused_acl{0};
+  std::atomic<uint64_t> connections_refused_per_ip{0};
   /// TCP and Unix-socket connections being served on, and with requests waiting for, a worker thread.
   alignas(64) std::atomic<uint64_t> busy_workers{0};
   std::atomic<uint64_t> queued_connections{0};

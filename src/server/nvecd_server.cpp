@@ -176,6 +176,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     acceptor_ = std::make_unique<ConnectionAcceptor>(server_config);
     acceptor_->SetConnectionBudget(connection_budget);
+    acceptor_->SetServerStats(&stats_);
     acceptor_->SetReactorHandler(register_connection);
 
     auto start_result = acceptor_->Start();
@@ -202,6 +203,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     unix_acceptor_ = std::make_unique<ConnectionAcceptor>(uds_config);
     unix_acceptor_->SetConnectionBudget(connection_budget);
+    unix_acceptor_->SetServerStats(&stats_);
     unix_acceptor_->SetReactorHandler(register_connection);
 
     auto uds_result = unix_acceptor_->Start();

@@ -649,6 +649,9 @@ total_connections_received: 1
 active_connections: 1
 http_connections_received: 0
 http_active_connections: 0
+connections_refused_limit: 0
+connections_refused_acl: 0
+connections_refused_per_ip: 0
 busy_workers: 1
 queued_connections: 0
 http_busy_workers: 0

@@ -100,6 +100,9 @@ class ConnectionAcceptor {
    */
   void SetConnectionBudget(std::shared_ptr<ConnectionBudget> budget) { budget_ = std::move(budget); }
 
+  /** Count each refused connection in @p stats under its reason; null (the default) counts nothing. Before Start(). */
+  void SetServerStats(ServerStats* stats) { stats_ = stats; }
+
   /** Remove a connection from accounting after the reactor releases it. */
   void RemoveConnection(int socket_fd);
 
@@ -137,10 +140,14 @@ class ConnectionAcceptor {
   /** Apply receive/send buffer settings to an accepted client socket. */
   void SetClientSocketOptions(int socket_fd) const;
 
+  /// Add one to @p counter of the installed ServerStats, if any.
+  void CountRefusal(std::atomic<uint64_t> ServerStats::*counter);
+
   ServerConfig config_;
   ReactorHandler reactor_handler_;
   RefusalWriter refusal_writer_;
   std::shared_ptr<ConnectionBudget> budget_;
+  ServerStats* stats_ = nullptr;
 
   /// Listening socket. Atomic because Stop() swaps it out and closes it while
   /// the accept thread is reading it; the thread must never pass a stale (and

@@ -627,6 +627,9 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
   "stats": {
     "active_connections": 0,
     "busy_workers": 0,
+    "connections_refused_acl": 0,
+    "connections_refused_limit": 0,
+    "connections_refused_per_ip": 0,
     "event_commands": 0,
     "failed_commands": 0,
     "http_active_connections": 1,
@@ -952,6 +955,18 @@ nvecd_http_connections_received_total 1
 # TYPE nvecd_http_active_connections gauge
 nvecd_http_active_connections 1
 
+# HELP nvecd_connections_refused_limit_total TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached
+# TYPE nvecd_connections_refused_limit_total counter
+nvecd_connections_refused_limit_total 0
+
+# HELP nvecd_connections_refused_acl_total TCP and HTTP connections refused at accept because neither network.allow_cidrs nor, on HTTP, network.monitoring_allow_cidrs admits the address
+# TYPE nvecd_connections_refused_acl_total counter
+nvecd_connections_refused_acl_total 0
+
+# HELP nvecd_connections_refused_per_ip_total TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
+# TYPE nvecd_connections_refused_per_ip_total counter
+nvecd_connections_refused_per_ip_total 0
+
 # HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
 # TYPE nvecd_busy_workers gauge
 nvecd_busy_workers 0
@@ -1132,6 +1147,9 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_active_connections` | gauge | `active_connections` | 現在開いている TCP と Unix ソケットの接続の数。`http_active_connections` と合わせて `performance.max_connections` の枠を使います |
 | `nvecd_http_connections_received_total` | counter | `http_connections_received` | 起動以降に受け付けた HTTP 接続の数 |
 | `nvecd_http_active_connections` | gauge | `http_active_connections` | 現在開いている HTTP 接続の数。待機中の keep-alive 接続も含みます。TCP と Unix ソケットの接続と同じ `performance.max_connections` の枠を使います |
+| `nvecd_connections_refused_limit_total` | counter | `connections_refused_limit` | `performance.max_connections` に達していたために受け付けの時点で拒否した、TCP・Unix ソケット・HTTP の接続の数 |
+| `nvecd_connections_refused_acl_total` | counter | `connections_refused_acl` | `network.allow_cidrs` にも、HTTP では `network.monitoring_allow_cidrs` にもアドレスが入っていないために受け付けの時点で拒否した、TCP・HTTP の接続の数 |
+| `nvecd_connections_refused_per_ip_total` | counter | `connections_refused_per_ip` | `performance.max_connections_per_ip` に達していたために受け付けの時点で拒否した、TCP・HTTP の接続の数 |
 | `nvecd_busy_workers` | gauge | `busy_workers` | TCP と Unix ソケットの接続を処理中のワーカースレッドの数 |
 | `nvecd_queued_connections` | gauge | `queued_connections` | リクエストがワーカースレッドを待っている TCP と Unix ソケットの接続の数 |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP のリクエストを処理中のワーカースレッドの数。`/metrics` を読んでいるリクエスト自身も含みます。HTTP のリクエストは待ち行列で待たないので、HTTP の飽和はこの数で見ます |

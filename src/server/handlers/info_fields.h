@@ -66,6 +66,9 @@ struct IntrospectionInputs {
   uint64_t active_connections = 0;
   uint64_t http_total_connections = 0;
   uint64_t http_active_connections = 0;
+  uint64_t connections_refused_limit = 0;
+  uint64_t connections_refused_acl = 0;
+  uint64_t connections_refused_per_ip = 0;
   uint64_t busy_workers = 0;
   uint64_t queued_connections = 0;
   uint64_t http_busy_workers = 0;
@@ -166,6 +169,12 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.http_total_connections); }},
     {InfoSection::kStats, "http_active_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_http_active_connections", MetricValue::kSame, "HTTP connections currently open",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.http_active_connections); }},
+    {InfoSection::kStats, "connections_refused_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_refused_limit_total", MetricValue::kSame, "TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_refused_limit); }},
+    {InfoSection::kStats, "connections_refused_acl", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_refused_acl_total", MetricValue::kSame, "TCP and HTTP connections refused at accept because neither network.allow_cidrs nor, on HTTP, network.monitoring_allow_cidrs admits the address",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_refused_acl); }},
+    {InfoSection::kStats, "connections_refused_per_ip", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_refused_per_ip_total", MetricValue::kSame, "TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_refused_per_ip); }},
     {InfoSection::kStats, "busy_workers", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_busy_workers", MetricValue::kSame, "Worker threads serving a TCP or Unix-socket connection",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.busy_workers); }},
     {InfoSection::kStats, "queued_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_queued_connections", MetricValue::kSame, "TCP and Unix-socket connections with requests waiting for a worker thread",

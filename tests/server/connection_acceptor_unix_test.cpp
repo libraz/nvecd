@@ -582,7 +582,8 @@ constexpr const char* kPerAddressText = "Too many connections from this address 
 /// A server with TCP, the Unix socket and HTTP all enabled, sharing one connection budget.
 class SharedConnectionBudgetTest : public ConnectionAcceptorUnixTest {
  protected:
-  std::unique_ptr<nvecd::server::NvecdServer> StartServer(int max_connections, int max_connections_per_ip) {
+  std::unique_ptr<nvecd::server::NvecdServer> StartServer(int max_connections, int max_connections_per_ip,
+                                                          std::vector<std::string> allow_cidrs = {"127.0.0.1/32"}) {
     nvecd::config::Config config;
     config.snapshot.dir = (test_directory_ / "snapshots").string();
     config.api.tcp.port = 0;
@@ -591,7 +592,7 @@ class SharedConnectionBudgetTest : public ConnectionAcceptorUnixTest {
     config.api.unix_socket.path = socket_path_;
     config.perf.max_connections = max_connections;
     config.perf.max_connections_per_ip = max_connections_per_ip;
-    config.network.allow_cidrs = {"127.0.0.1/32"};
+    config.network.allow_cidrs = std::move(allow_cidrs);
     config.perf.thread_pool_size = 2;
     config.vectors.index_presize_dimension = 3;
     auto server = std::make_unique<nvecd::server::NvecdServer>(config);
@@ -760,6 +761,116 @@ TEST_F(SharedConnectionBudgetTest, UnixConnectionsAreNotCountedPerAddress) {
       close(sock);
     }
   }
+  server->Stop();
+}
+
+namespace {
+
+/// The accept-time check that refused a connection.
+enum class Refusal { kLimit, kAcl, kPerIp };
+
+const char* RefusalName(Refusal refusal) {
+  switch (refusal) {
+    case Refusal::kLimit:
+      return "limit";
+    case Refusal::kAcl:
+      return "acl";
+    case Refusal::kPerIp:
+      return "per_ip";
+  }
+  return "";
+}
+
+/// The refused-connection counters in Refusal order.
+std::vector<uint64_t> RefusalCounts(const nvecd::server::NvecdServer& server) {
+  const auto& stats = server.GetStats();
+  return {stats.connections_refused_limit.load(), stats.connections_refused_acl.load(),
+          stats.connections_refused_per_ip.load()};
+}
+
+}  // namespace
+
+TEST_F(SharedConnectionBudgetTest, RefusalsAreCountedOnceByReasonOnEveryListener) {
+  struct Case {
+    Surface surface;
+    Refusal refusal;
+  };
+  // A Unix-socket peer has no address, so neither the allow-list nor the per-address limit applies to it.
+  const std::vector<Case> cases = {
+      {Surface::kTcp, Refusal::kLimit},  {Surface::kUnix, Refusal::kLimit}, {Surface::kHttp, Refusal::kLimit},
+      {Surface::kTcp, Refusal::kAcl},    {Surface::kHttp, Refusal::kAcl},   {Surface::kTcp, Refusal::kPerIp},
+      {Surface::kHttp, Refusal::kPerIp},
+  };
+  for (const Case& test_case : cases) {
+    const std::string label = std::string(SurfaceName(test_case.surface)) + " " + RefusalName(test_case.refusal);
+    std::unique_ptr<nvecd::server::NvecdServer> server;
+    int held = -1;
+    switch (test_case.refusal) {
+      case Refusal::kLimit:
+        server = StartServer(1, 0);
+        ASSERT_NE(server, nullptr) << label;
+        held = OpenServed(*server, Surface::kUnix);
+        break;
+      case Refusal::kAcl:
+        server = StartServer(10, 0, {"10.0.0.0/8"});  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+        ASSERT_NE(server, nullptr) << label;
+        break;
+      case Refusal::kPerIp:
+        server = StartServer(10, 1);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+        ASSERT_NE(server, nullptr) << label;
+        held = OpenServed(*server, Surface::kTcp);
+        break;
+    }
+    if (test_case.refusal != Refusal::kAcl) {
+      ASSERT_GE(held, 0) << label;
+    }
+    // An admitted connection is not a refusal.
+    EXPECT_EQ(RefusalCounts(*server), (std::vector<uint64_t>{0, 0, 0})) << label;
+
+    const int refused = Connect(*server, test_case.surface);
+    ASSERT_GE(refused, 0) << label;
+    const std::string refusal = ReadUntilClosed(refused);
+    EXPECT_FALSE(refusal.empty() || refusal == "<timeout>") << label << ": " << refusal;
+    close(refused);
+
+    std::vector<uint64_t> expected = {0, 0, 0};
+    expected[static_cast<size_t>(test_case.refusal)] = 1;
+    EXPECT_EQ(RefusalCounts(*server), expected) << label;
+
+    if (held >= 0) {
+      close(held);
+    }
+    server->Stop();
+  }
+}
+
+TEST_F(SharedConnectionBudgetTest, ReplicationRefusalsAreNotCounted) {
+  nvecd::config::Config config;
+  config.snapshot.dir = (test_directory_ / "snapshots").string();
+  config.wal.enabled = true;
+  config.wal.dir = (test_directory_ / "wal").string();
+  config.api.tcp.port = 0;
+  config.api.http.enabled = true;
+  config.api.http.port = 0;
+  config.network.allow_cidrs = {"10.0.0.0/8"};
+  config.replication.listen.enabled = true;
+  config.replication.listen.bind = "127.0.0.1";
+  config.replication.listen.port = 0;
+  config.perf.thread_pool_size = 2;
+  config.vectors.index_presize_dimension = 3;
+  auto server = std::make_unique<nvecd::server::NvecdServer>(config);
+  auto started = server->Start();
+  ASSERT_TRUE(started.has_value()) << started.error().message();
+  ASSERT_NE(server->GetReplicationPort(), 0);
+
+  const int sock = ConnectTcp(server->GetReplicationPort());
+  ASSERT_GE(sock, 0);
+  // The listener answers with a REFUSE frame and closes.
+  const std::string refusal = ReadUntilClosed(sock);
+  EXPECT_FALSE(refusal.empty() || refusal == "<timeout>") << refusal;
+  close(sock);
+
+  EXPECT_EQ(RefusalCounts(*server), (std::vector<uint64_t>{0, 0, 0}));
   server->Stop();
 }
 

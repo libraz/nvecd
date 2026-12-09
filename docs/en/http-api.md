@@ -625,6 +625,9 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
   "stats": {
     "active_connections": 0,
     "busy_workers": 0,
+    "connections_refused_acl": 0,
+    "connections_refused_limit": 0,
+    "connections_refused_per_ip": 0,
     "event_commands": 0,
     "failed_commands": 0,
     "http_active_connections": 1,
@@ -950,6 +953,18 @@ nvecd_http_connections_received_total 1
 # TYPE nvecd_http_active_connections gauge
 nvecd_http_active_connections 1
 
+# HELP nvecd_connections_refused_limit_total TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached
+# TYPE nvecd_connections_refused_limit_total counter
+nvecd_connections_refused_limit_total 0
+
+# HELP nvecd_connections_refused_acl_total TCP and HTTP connections refused at accept because neither network.allow_cidrs nor, on HTTP, network.monitoring_allow_cidrs admits the address
+# TYPE nvecd_connections_refused_acl_total counter
+nvecd_connections_refused_acl_total 0
+
+# HELP nvecd_connections_refused_per_ip_total TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
+# TYPE nvecd_connections_refused_per_ip_total counter
+nvecd_connections_refused_per_ip_total 0
+
 # HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
 # TYPE nvecd_busy_workers gauge
 nvecd_busy_workers 0
@@ -1130,6 +1145,9 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_active_connections` | gauge | `active_connections` | TCP and Unix-socket connections currently open; with `http_active_connections`, it takes slots from `performance.max_connections` |
 | `nvecd_http_connections_received_total` | counter | `http_connections_received` | HTTP connections accepted since start |
 | `nvecd_http_active_connections` | gauge | `http_active_connections` | HTTP connections currently open, idle keep-alive connections included; they take slots from the same `performance.max_connections` as TCP and Unix-socket connections |
+| `nvecd_connections_refused_limit_total` | counter | `connections_refused_limit` | TCP, Unix-socket and HTTP connections refused at accept because `performance.max_connections` was reached |
+| `nvecd_connections_refused_acl_total` | counter | `connections_refused_acl` | TCP and HTTP connections refused at accept because neither `network.allow_cidrs` nor, on HTTP, `network.monitoring_allow_cidrs` admits the address |
+| `nvecd_connections_refused_per_ip_total` | counter | `connections_refused_per_ip` | TCP and HTTP connections refused at accept because `performance.max_connections_per_ip` was reached |
 | `nvecd_busy_workers` | gauge | `busy_workers` | worker threads serving a TCP or Unix-socket connection |
 | `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |

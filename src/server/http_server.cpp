@@ -90,17 +90,20 @@ class AdmissionControlledHttpServer final : public httplib::Server {
   /// Take a connection slot for @p peer in the order TCP uses: budget, allow-list, per-address limit.
   std::optional<utils::Error> Acquire(const std::string& peer) {
     if (!budget_->TryAcquire()) {
+      stats_.connections_refused_limit.fetch_add(1, std::memory_order_relaxed);
       refusal_log::ConnectionLimitReached(budget_->Used(), budget_->Max());
       return refusal::TooManyConnections();
     }
     if (!admits_address_(peer)) {
       budget_->Release();
+      stats_.connections_refused_acl.fetch_add(1, std::memory_order_relaxed);
       auto denied = refusal::AccessDenied();
       refusal_log::ConnectionRejectedAcl(peer, denied, allow_list_empty_);
       return denied;
     }
     if (!budget_->TryAcquireAddress(peer)) {
       budget_->Release();
+      stats_.connections_refused_per_ip.fetch_add(1, std::memory_order_relaxed);
       refusal_log::PerIpLimitReached(peer, budget_->AddressCount(peer), budget_->MaxPerAddress());
       return refusal::TooManyConnectionsFromAddress();
     }
