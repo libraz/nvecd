@@ -1861,6 +1861,43 @@ TEST_F(RequestDispatcherTest, CtxgetDoesNotChangeWriteRecency) {
   ctx_->event_store = event_store_.get();
 }
 
+TEST_F(RequestDispatcherTest, ZeroScoreEventForANewContextAtTheContextLimitWritesNoWalRecord) {
+  nvecd::config::EventsConfig capped = events_cfg_;
+  capped.max_contexts = 2;
+  nvecd::events::EventStore store(capped);
+  ctx_->event_store = &store;
+  config_->events = capped;
+
+  ASSERT_EQ(Dispatch("EVENT older ADD a 10 timestamp=1000\r\n"), "OK EVENT\r\n");
+  ASSERT_EQ(Dispatch("EVENT newer ADD b 10 timestamp=1001\r\n"), "OK EVENT\r\n");
+  const auto before = store.GetStatistics();
+  const auto order_before = store.GetContextsByWriteRecency();
+
+  // A closed log rejects every append, so an acknowledged event wrote none.
+  nvecd::storage::WriteAheadLog closed_wal;
+  ctx_->wal = &closed_wal;
+  EXPECT_EQ(Dispatch("EVENT fresh DEL x timestamp=2000\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT fresh SET x 0 timestamp=2000\r\n"), "OK EVENT\r\n");
+  EXPECT_EQ(Dispatch("EVENT fresh ADD x 0 timestamp=2000\r\n"), "OK EVENT\r\n");
+  EXPECT_FALSE(ctx_->durability_failed.load(std::memory_order_acquire));
+  ctx_->wal = nullptr;
+
+  const auto after = store.GetStatistics();
+  EXPECT_EQ(after.deduped_events, before.deduped_events + 3);
+  EXPECT_EQ(after.total_events, before.total_events);
+  EXPECT_EQ(after.contexts_evicted, before.contexts_evicted);
+  EXPECT_FALSE(store.HasContext("fresh"));
+  EXPECT_EQ(store.GetContextsByWriteRecency(), order_before);
+  EXPECT_EQ(Dispatch("CTXGET fresh\r\n"), "OK CTXGET 0\r\nEND\r\n");
+  EXPECT_EQ(Dispatch("CTXGET older\r\n"), "OK CTXGET 1\r\na 10 1000\r\nEND\r\n");
+
+  // A positive score for the same new context still makes room for it.
+  ASSERT_EQ(Dispatch("EVENT fresh SET x 10 timestamp=2000\r\n"), "OK EVENT\r\n");
+  EXPECT_FALSE(store.HasContext("older"));
+  EXPECT_EQ(Dispatch("CTXGET fresh\r\n"), "OK CTXGET 1\r\nx 10 2000\r\nEND\r\n");
+  ctx_->event_store = event_store_.get();
+}
+
 TEST_F(RequestDispatcherTest, CtxgetWritesNothingAndLeavesTheIndexAlone) {
   ASSERT_EQ(Dispatch("EVENT u ADD a 10 timestamp=1000\r\n"), "OK EVENT\r\n");
   ASSERT_EQ(Dispatch("EVENT u ADD b 10 timestamp=1000\r\n"), "OK EVENT\r\n");

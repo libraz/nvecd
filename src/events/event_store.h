@@ -189,9 +189,10 @@ class EventStore {
    *
    * An event that would change nothing is deduped, including a score-0 state
    * for a new item that a full list without a score-0 state would drop on
-   * arrival; an ADD that would change the state is then judged against the
-   * time window. A change replaces the item's state with one at the end of the
-   * context's list; when the list is full and the item is new, the oldest
+   * arrival, and a score-0 state that would create a context while the store
+   * holds max_contexts contexts; an ADD that would change the state is then
+   * judged against the time window. A change replaces the item's state with
+   * one at the end of the context's list; when the list is full and the item is new, the oldest
    * score-0 state, or the oldest state when there is none, is dropped first.
    * With retract_on_evict the dropped state, or the states of a context evicted
    * to make room for a new one, are reported so the index can retract them.
@@ -416,6 +417,9 @@ class EventStore {
    * @pre mutex_ is held exclusively
    */
   IngestResult ApplyValidatedLocked(const ValidatedEvent& validated, double decay_log, DedupMode dedup);
+
+  /// Whether a new context would make the store drop one (max_contexts is set and reached); mutex_ held.
+  bool AtContextLimitLocked() const;
 
   /**
    * @brief Make room for a new context according to the configured cap.

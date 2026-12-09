@@ -1592,10 +1592,14 @@ void BuildRowContexts(test::EventFeed& feed, const EvictionRow& row) {
   }
 }
 
-/// Whether the row's write stores nothing: a score-0 state for a new item in a full list without a score-0 state.
+/// Whether the row's write stores nothing: a score-0 state for a new item in a full list without a score-0 state,
+/// or a score-0 state that would open a context while the store is at max_contexts.
 bool WriteStoresNothing(const EvictionRow& row) {
-  return row.eviction == Eviction::kStateOverflow && row.write == EvictingWrite::kDelOfNewItem &&
-         row.victim != VictimScore::kZero;
+  if (row.write != EvictingWrite::kDelOfNewItem) {
+    return false;
+  }
+  return row.eviction == Eviction::kContextLru ||
+         (row.eviction == Eviction::kStateOverflow && row.victim != VictimScore::kZero);
 }
 
 /// The write that overflows the victim context, or opens a fourth context.

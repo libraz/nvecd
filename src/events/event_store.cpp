@@ -100,14 +100,19 @@ std::vector<size_t> EvictionOrder(const States& states, size_t count) {
   return order;
 }
 
-/// @brief Whether @p next changes the context: false for an unchanged state, and for a new item's score-0 state
-/// that a list at @p limit without a score-0 state would drop on arrival.
+/// @brief Whether @p next changes the context: false for an unchanged state, for a score-0 state that would
+/// create a context while the store is at its context limit, and for a new item's score-0 state that a list at
+/// @p limit without a score-0 state would drop on arrival.
 template <typename State, typename States>
-bool ChangesContext(const State* old, const NextState& next, const States* states, size_t limit) {
+bool ChangesContext(const State* old, const NextState& next, const States* states, size_t limit,
+                    bool at_context_limit) {
   if (!next.changes) {
     return false;
   }
-  if (old != nullptr || next.score != 0 || states == nullptr || !IsAtLimit(*states, limit)) {
+  if (states == nullptr) {
+    return next.score != 0 || !at_context_limit;
+  }
+  if (old != nullptr || next.score != 0 || !IsAtLimit(*states, limit)) {
     return true;
   }
   return (*states)[EvictionOrder(*states, 1).front()].score == 0;
@@ -199,7 +204,7 @@ utils::Expected<EventStore::PreparedEvent, utils::Error> EventStore::PrepareEven
   const auto item = item_ids_.Find(id);
   const StoredState* old = states != ctx_states_.end() && item.has_value() ? FindState(states->second, *item) : nullptr;
   const auto* list = states != ctx_states_.end() ? &states->second : nullptr;
-  if (!ChangesContext(old, ComputeNextState(old, event), list, config_.context_buffer_size)) {
+  if (!ChangesContext(old, ComputeNextState(old, event), list, config_.context_buffer_size, AtContextLimitLocked())) {
     prepared.deduped = true;
   } else if (type == EventType::ADD) {
     prepared.deduped =
@@ -561,7 +566,7 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
 
   // The window records accepted events only, so an event that changes nothing never enters it.
   const auto* list = existing != ctx_states_.end() ? &existing->second : nullptr;
-  bool deduped = !ChangesContext(old, next, list, config_.context_buffer_size);
+  bool deduped = !ChangesContext(old, next, list, config_.context_buffer_size, AtContextLimitLocked());
   if (!deduped && event.type == EventType::ADD && dedup_cache_ != nullptr) {
     const EventKey key(pair.ctx, event.item_id, event.score);
     if (dedup == DedupMode::kJudge) {
@@ -614,8 +619,12 @@ EventStore::IngestResult EventStore::ApplyValidatedLocked(const ValidatedEvent& 
   return result;
 }
 
+bool EventStore::AtContextLimitLocked() const {
+  return config_.max_contexts != 0 && ctx_states_.size() >= config_.max_contexts;
+}
+
 std::vector<ItemState> EventStore::EvictLeastRecentlyWrittenContextLocked() {
-  if (config_.max_contexts == 0 || ctx_states_.size() < config_.max_contexts) {
+  if (!AtContextLimitLocked()) {
     return {};
   }
   if (ctx_lru_.empty()) {

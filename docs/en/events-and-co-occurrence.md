@@ -95,12 +95,15 @@ zero states. The HTTP form is `GET /ctxget?ctx=<ctx>`. Both forms are described 
 An event that leaves the item's state exactly as it is — the same score and a
 timestamp no later than the stored one — is not stored, not written to the
 write-ahead log and answered `OK EVENT`, like any other deduplicated event. It
-is counted in `deduped_events` rather than in the `total_events` that `INFO`
+is not counted in the `total_events` that `INFO`
 reports. Re-sending a `SET` or a `DEL` with the same `timestamp=` is therefore
 idempotent whatever the time between the two, and replaying a seeding run that
 carries its own timestamps leaves the index as one run left it. An `ADD` of 0 on
 an item that has a state is the same no-op, and so is a state at score 0 for a new item in a
 full context that holds no state at score 0, since that state would be the one pushed out.
+When a nonzero `max_contexts` is reached, a `DEL`, `SET 0` or `ADD 0` for a context that
+does not exist is the same no-op: it creates no state, so the item appears in neither
+`CTXGET` nor `exclude_seen`, and replay judges it the same way.
 
 That holds while every replayed item still has its state in the context. A state that
 `context_buffer_size` has already pushed out re-enters at the end of the list, and in a full
@@ -479,8 +482,12 @@ too drop below it.
 
 `max_contexts` caps how many contexts the event store keeps. When a new context
 arrives and the cap is reached, the context written least recently is evicted,
-which is the one whose newest state change is oldest; reads do not count. The
-limit accepts values up to 100,000,000, and 0 (the default) means unlimited. The
+which is the one whose newest state change is oldest; reads do not count. An event at
+score 0 (`DEL`, `SET 0`, `ADD 0`) for a context that does not exist evicts nothing: while
+the cap is reached it changes nothing, is answered `OK EVENT`, is not counted in
+`total_events` and is not written to the write-ahead log. It creates no state, so the
+item appears in neither `CTXGET` nor `exclude_seen`, and replay judges such an event the
+same way. The limit accepts values up to 100,000,000, and 0 (the default) means unlimited. The
 evicted context starts from an empty list, so its next event pairs with nothing and the
 association between its older and newer items is never formed. What becomes of the
 scores the context already contributed is decided by `retract_on_evict`, below. A deployment
