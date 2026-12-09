@@ -170,7 +170,7 @@ nlohmann::json YamlToJson(const YAML::Node& yaml_node) {
   }
 
   if (yaml_node.IsMap()) {
-    nlohmann::json json_object;
+    nlohmann::json json_object = nlohmann::json::object();
     for (const auto& pair : yaml_node) {
       auto key = pair.first.as<std::string>();
       json_object[key] = YamlToJson(pair.second);

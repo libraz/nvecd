@@ -372,6 +372,21 @@ TEST(ConfigTest, QuotedNumericAndBooleanScalarsStayStrings) {
 }
 
 /**
+ * @brief An empty mapping is an empty section and an empty sequence an empty list
+ */
+TEST(ConfigTest, EmptyMappingAndSequenceLoadAsDefaults) {
+  std::ofstream ofs("empty_collection_test_config.yaml");
+  ofs << "events: {}\nvectors: {}\nnetwork:\n  monitoring_allow_cidrs: []\n";
+  ofs.close();
+  auto config_result = LoadConfig("empty_collection_test_config.yaml");
+  ASSERT_TRUE(config_result) << config_result.error().message();
+  EXPECT_EQ(config_result->events.context_buffer_size, defaults::kContextBufferSize);
+  EXPECT_EQ(config_result->vectors.index_presize_dimension, defaults::kIndexPresizeDimension);
+  EXPECT_TRUE(config_result->network.monitoring_allow_cidrs.empty());
+  std::remove("empty_collection_test_config.yaml");
+}
+
+/**
  * @brief Validation diagnostics never claim a constraint the schema lacks
  */
 TEST(ConfigTest, ValidationErrorDoesNotClaimRequiredFields) {
