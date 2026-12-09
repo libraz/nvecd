@@ -195,8 +195,8 @@ typedef struct NvecdServerInfo_C {
   uint64_t uptime_seconds;               ///< Seconds since the server started
   uint64_t total_commands_processed;     ///< Commands processed since start, refused ones included
   uint64_t failed_commands;              ///< Commands answered with ERROR since start
-  uint64_t total_connections_received;   ///< Connections accepted since start
-  uint64_t active_connections;           ///< Connections open now
+  uint64_t total_connections_received;   ///< TCP and Unix-socket connections accepted since start
+  uint64_t active_connections;           ///< TCP and Unix-socket connections open now
   uint64_t total_events;                 ///< Events that changed a context's state since start
   uint64_t vectors;                      ///< Vectors stored
   uint64_t tracked_ids;                  ///< Distinct co-occurrence IDs

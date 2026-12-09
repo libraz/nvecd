@@ -189,7 +189,7 @@ The check is a sample, so writes in the second before it can take RSS past the l
 nvecd-cli INFO
 ```
 
-The response is grouped into sections and ends with `END`. `total_commands_processed` and `failed_commands` give the error rate; `active_connections` against `performance.max_connections` gives connection headroom; `event_commands`, `sim_commands` and `vecset_commands` give the read-write mix; `memory_health` is the server's own assessment of memory pressure; `cache_hit_rate` repeats the cache's headline number; the `cmdstat_*` lines give calls and failures per command group, and `tracked_ids`, `contexts`, `vectors` and `total_events` give the data volume the rest of the numbers apply to.
+The response is grouped into sections and ends with `END`. `total_commands_processed` and `failed_commands` give the error rate; `active_connections` against `performance.max_connections` gives TCP and Unix-socket connection headroom, and `http_active_connections` against the same limit gives HTTP headroom, idle keep-alive connections included; `busy_workers` and `queued_connections` show whether TCP connections wait for a worker, and `http_busy_workers` against the number of CPU cores shows HTTP saturation, since HTTP requests do not queue; `event_commands`, `sim_commands` and `vecset_commands` give the read-write mix; `memory_health` is the server's own assessment of memory pressure; `cache_hit_rate` repeats the cache's headline number; the `cmdstat_*` lines give calls and failures per command group, and `tracked_ids`, `contexts`, `vectors` and `total_events` give the data volume the rest of the numbers apply to.
 
 ### The metrics endpoint
 

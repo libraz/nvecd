@@ -352,32 +352,32 @@
       "properties": {
         "thread_pool_size": {
           "type": "integer",
-          "description": "Worker thread pool size (0 = one worker per detected hardware thread)",
-          "description_ja": "ワーカースレッドプールのサイズ（0 = 検出したハードウェアスレッド数に合わせる）",
+          "description": "Worker threads (0 = one per detected hardware thread); HTTP starts with this many and adds threads while requests are in progress, up to max_connections when that is larger",
+          "description_ja": "ワーカースレッド数（0 = 検出したハードウェアスレッドごとに 1 本）。HTTP はこの本数から始まり、処理中のリクエストに応じて、max_connections のほうが大きければその本数まで増やす",
           "default": 8,
           "minimum": 0,
           "maximum": 128
         },
         "max_connections": {
           "type": "integer",
-          "description": "Maximum concurrent connections",
-          "description_ja": "最大同時接続数",
+          "description": "Maximum concurrent connections, applied to TCP and Unix sockets and to HTTP separately; HTTP counts idle keep-alive connections",
+          "description_ja": "最大同時接続数。TCP・Unix ソケットと HTTP に別々に適用する。HTTP は待機中の keep-alive 接続も数える",
           "default": 1000,
           "minimum": 1,
           "maximum": 100000
         },
         "max_connections_per_ip": {
           "type": "integer",
-          "description": "Maximum connections per IP address (0 = unlimited)",
-          "description_ja": "IP アドレスごとの最大接続数（0 = 無制限）",
+          "description": "Maximum connections per IP address, idle HTTP keep-alive connections included (0 = unlimited)",
+          "description_ja": "IP アドレスごとの最大接続数。待機中の HTTP keep-alive 接続も数える（0 = 無制限）",
           "default": 100,
           "minimum": 0,
           "maximum": 100000
         },
         "connection_timeout_sec": {
           "type": "integer",
-          "description": "Idle timeout, and the deadline for receiving the first complete request, in seconds",
-          "description_ja": "アイドル接続のタイムアウト、および最初の完全なリクエストを受け取るまでの期限（秒）",
+          "description": "Idle timeout, and the deadline for receiving the first complete request, in seconds; idle HTTP keep-alive connections also close after it",
+          "description_ja": "アイドル接続のタイムアウト、および最初の完全なリクエストを受け取るまでの期限（秒）。待機中の HTTP keep-alive 接続もこの秒数で閉じる",
           "default": 300,
           "minimum": 1,
           "maximum": 3600

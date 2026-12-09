@@ -255,8 +255,8 @@ struct ServerInfo {
   uint64_t uptime_seconds;
   uint64_t total_commands_processed;
   uint64_t failed_commands;
-  uint64_t total_connections_received;
-  uint64_t active_connections;
+  uint64_t total_connections_received;   // TCP and Unix-socket connections accepted since start
+  uint64_t active_connections;           // TCP and Unix-socket connections open now
   uint64_t total_events;   // events that changed a context's state, not deduplicated or no-op ones
   uint64_t vectors;        // vectors stored
   uint64_t tracked_ids;    // distinct co-occurrence IDs

@@ -160,10 +160,10 @@ At startup the server creates `dir` when it is missing, parents included, each c
 <!-- BEGIN GENERATED: options performance -->
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `thread_pool_size` | int | 8 | Worker thread pool size (0 = one worker per detected hardware thread) (0-128) |
-| `max_connections` | int | 1000 | Maximum concurrent connections (1-100000) |
-| `max_connections_per_ip` | int | 100 | Maximum connections per IP address (0 = unlimited) (0-100000) |
-| `connection_timeout_sec` | int | 300 | Idle timeout, and the deadline for receiving the first complete request, in seconds (1-3600) |
+| `thread_pool_size` | int | 8 | Worker threads (0 = one per detected hardware thread); HTTP starts with this many and adds threads while requests are in progress, up to max_connections when that is larger (0-128) |
+| `max_connections` | int | 1000 | Maximum concurrent connections, applied to TCP and Unix sockets and to HTTP separately; HTTP counts idle keep-alive connections (1-100000) |
+| `max_connections_per_ip` | int | 100 | Maximum connections per IP address, idle HTTP keep-alive connections included (0 = unlimited) (0-100000) |
+| `connection_timeout_sec` | int | 300 | Idle timeout, and the deadline for receiving the first complete request, in seconds; idle HTTP keep-alive connections also close after it (1-3600) |
 | `recv_buffer_bytes` | int | 4096 | TCP receive buffer size in bytes (1024-1048576) |
 | `send_buffer_bytes` | int | 65536 | TCP send buffer size in bytes (1024-16777216) |
 | `max_query_bytes` | int | 1048576 | Maximum bytes accepted for a single request (1024-16777216) |
@@ -173,7 +173,7 @@ At startup the server creates `dir` when it is missing, parents included, each c
 
 `thread_pool_size` must not be negative, and `max_connections` and `connection_timeout_sec` must be greater than zero.
 
-These keys are not TCP-only. The HTTP server derives its own limits from them: `thread_pool_size` becomes its worker count (resolved the same way as for TCP, so `0` means one worker per detected hardware thread on both), `max_connections` and `max_connections_per_ip` its admission limits, `max_query_bytes` its maximum request body, and its listen queue is `max_connections` minus that resolved worker count, with a floor of one. A request body above `max_query_bytes` is refused on both surfaces.
+These keys are not TCP-only. The HTTP server takes its limits from them too. `thread_pool_size` is the number of HTTP worker threads it starts with (resolved the same way as for TCP, so `0` means one per detected hardware thread on both); it adds threads while requests are in progress, up to `max_connections` or `thread_pool_size`, whichever is larger. `max_connections` and `max_connections_per_ip` limit HTTP connections separately from TCP and Unix-socket ones. An HTTP connection is counted from the moment it is accepted until it closes, so an idle keep-alive connection holds its slot although it holds no worker thread, and `/health/*` and `/metrics` use the same slots. An idle HTTP keep-alive connection is closed after `connection_timeout_sec`, which is also the TCP idle timeout and the deadline for a TCP connection's first complete request, so lowering it to close idle HTTP connections sooner shortens both of those as well. `max_query_bytes` is the maximum request body on both surfaces, and a body above it is refused.
 
 ## `api`
 

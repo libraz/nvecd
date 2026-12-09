@@ -18,6 +18,8 @@ network:
 
 リスナーはルーティングの前に `network.allow_cidrs` を適用するため、リストの外側のアドレスにはルートを問わず `403` を返します。空のリストはすべてのアドレスを拒否します。このとき起動時に警告 `network_acl_empty` が 1 回ログに出力され、拒否した各リクエストには理由 `allow_cidrs_empty` が付きます。リクエストボディは `performance.max_query_bytes` で、同時接続は `performance.max_connections` と `performance.max_connections_per_ip` で上限が決まり、`api.rate_limiting.enabled` を設定した場合はクライアントアドレスごとにトークンバケットで制限されます。
 
+接続は、受け付けた時点から閉じるまで、リクエストの合間に待機している間も含めて、2 つの接続数の上限の枠を使います。`/health/*` と `/metrics` も同じ枠を使うので、接続を開いたままにする呼び手がいると、これらも `503` を返すことがあります。1 本の接続で送れるリクエストの数に上限はありません。待機中の keep-alive 接続はワーカースレッドを使わず、`performance.connection_timeout_sec` が過ぎると閉じられます。読み取りを送り続ける接続をサーバーが閉じることはないので、L4 のロードバランサーの背後や役割の交代のあとで読み取りを別のノードに移す必要がある呼び手は、自分で接続を張り直します。
+
 リクエストボディはすべて JSON で、ボディを持つ `POST` は `Content-Type: application/json` を宣言する必要があります（[Content-Type](#content-type)を参照）。`/metrics` を除くすべての JSON 応答は `application/json` として返します。
 
 クライアント側でタイムアウトしたリクエストは、適用されていることがあります。サーバーはリクエストを読み終えた時点で処理し、クライアントが待つのをやめた場合や、応答が届く前に接続が切れた場合でも、書き込みを取り消しません。したがってタイムアウトは、結果が不明であることを意味します。`SET` や `DEL` の `POST /event` は送り直せます。`ADD` を送り直すと、最初の 1 件が `events.dedup_window_sec` の時間窓の中にある場合を除き、二重に数えられます。判断する前に `GET /ctxget` でコンテキストを読んでください。TCP プロトコルでも同じで、[protocol.md](./protocol.md) に記載しています。
@@ -620,12 +622,17 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "version": "0.8.1"
   },
   "stats": {
-    "active_connections": 1,
+    "active_connections": 0,
+    "busy_workers": 0,
     "event_commands": 0,
     "failed_commands": 0,
+    "http_active_connections": 1,
+    "http_busy_workers": 1,
+    "http_connections_received": 1,
+    "queued_connections": 0,
     "sim_commands": 0,
     "total_commands_processed": 1,
-    "total_connections_received": 1,
+    "total_connections_received": 0,
     "vecset_commands": 0,
     "wal_replay_records_skipped": 0
   }
@@ -926,13 +933,33 @@ nvecd_commands_failed_total{command="other"} 0
 # TYPE nvecd_start_time_seconds gauge
 nvecd_start_time_seconds 1788427609
 
-# HELP nvecd_connections_received_total Connections accepted since start
+# HELP nvecd_connections_received_total TCP and Unix-socket connections accepted since start
 # TYPE nvecd_connections_received_total counter
-nvecd_connections_received_total 1
+nvecd_connections_received_total 0
 
-# HELP nvecd_active_connections Connections currently open
+# HELP nvecd_active_connections TCP and Unix-socket connections currently open
 # TYPE nvecd_active_connections gauge
-nvecd_active_connections 1
+nvecd_active_connections 0
+
+# HELP nvecd_http_connections_received_total HTTP connections accepted since start
+# TYPE nvecd_http_connections_received_total counter
+nvecd_http_connections_received_total 1
+
+# HELP nvecd_http_active_connections HTTP connections currently open
+# TYPE nvecd_http_active_connections gauge
+nvecd_http_active_connections 1
+
+# HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
+# TYPE nvecd_busy_workers gauge
+nvecd_busy_workers 0
+
+# HELP nvecd_queued_connections TCP and Unix-socket connections with requests waiting for a worker thread
+# TYPE nvecd_queued_connections gauge
+nvecd_queued_connections 0
+
+# HELP nvecd_http_busy_workers HTTP worker threads serving a request
+# TYPE nvecd_http_busy_workers gauge
+nvecd_http_busy_workers 1
 
 # HELP nvecd_wal_replay_records_skipped_total WAL records startup replay skipped as an intended gap
 # TYPE nvecd_wal_replay_records_skipped_total counter
@@ -1098,8 +1125,13 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_commands_total` | counter | — | 処理したコマンドの数。コマンドグループ（`event`、`sim`、`vecset`、`vecdel`、`metaset`、`itemdel`、`ctxdel`、`ctxget`、`rec`、`top`、`info`、`config`、`dump`、`cache`、`replication`、`other`）ごとに 1 系列で、合計が全体と一致します |
 | `nvecd_commands_failed_total` | counter | — | 成功しなかったコマンドの数。`command` ラベルは同じです |
 | `nvecd_start_time_seconds` | gauge | `uptime_seconds` | サーバーが起動した Unix 時刻（秒） |
-| `nvecd_connections_received_total` | counter | `total_connections_received` | 起動以降に受け付けた接続の数 |
-| `nvecd_active_connections` | gauge | `active_connections` | 現在開いている接続の数 |
+| `nvecd_connections_received_total` | counter | `total_connections_received` | 起動以降に受け付けた TCP と Unix ソケットの接続の数 |
+| `nvecd_active_connections` | gauge | `active_connections` | 現在開いている TCP と Unix ソケットの接続の数。`performance.max_connections` と比べます |
+| `nvecd_http_connections_received_total` | counter | `http_connections_received` | 起動以降に受け付けた HTTP 接続の数 |
+| `nvecd_http_active_connections` | gauge | `http_active_connections` | 現在開いている HTTP 接続の数。待機中の keep-alive 接続も含みます。`performance.max_connections` は TCP とは別にこの数に適用されます |
+| `nvecd_busy_workers` | gauge | `busy_workers` | TCP と Unix ソケットの接続を処理中のワーカースレッドの数 |
+| `nvecd_queued_connections` | gauge | `queued_connections` | リクエストがワーカースレッドを待っている TCP と Unix ソケットの接続の数 |
+| `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP のリクエストを処理中のワーカースレッドの数。`/metrics` を読んでいるリクエスト自身も含みます。HTTP のリクエストは待ち行列で待たないので、HTTP の飽和はこの数で見ます |
 | `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | 起動時のリプレイが想定された欠落として読み飛ばした WAL レコードの数 |
 | `nvecd_memory_bytes` | gauge | `used_memory_bytes` | イベントストア、ベクトルストア、共起索引の合計で、`used_memory_bytes` と同じ値です。キャッシュと ANN 索引は含みません |
 | `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | ANN 索引のメモリ。索引が無ければ 0 |

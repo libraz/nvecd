@@ -25,6 +25,7 @@
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
 #include "server/http_surface.h"
+#include "server/http_task_queue.h"
 #include "server/refusals.h"
 #include "server/send_once.h"
 #include "server/write_admission.h"
@@ -43,10 +44,41 @@ constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
 
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
-  AdmissionControlledHttpServer(size_t max_connections, size_t max_connections_per_ip)
-      : max_connections_(max_connections), max_connections_per_ip_(max_connections_per_ip) {}
+  AdmissionControlledHttpServer(size_t max_connections, size_t max_connections_per_ip, ServerStats& stats)
+      : max_connections_(max_connections), max_connections_per_ip_(max_connections_per_ip), stats_(stats) {
+    set_accept_handler([this](socket_t socket) { return Admit(socket); });
+  }
+
+  /// Keep idle keep-alive connections in the event loop; false when it cannot be set up.
+  bool EnableKeepAliveParking() {
+    set_keep_alive_parking(true);
+    return parking_ != nullptr;
+  }
 
  private:
+  /// A connection the accept handler admitted; giving it up returns its slot.
+  struct AdmittedConnection final : KeepAliveConnection {
+    AdmittedConnection(socket_t socket, AdmissionControlledHttpServer& server, std::string admitted_peer)
+        : KeepAliveConnection(socket, server),
+          owner(server),
+          peer(std::move(admitted_peer)),
+          strm(socket, server.read_timeout_sec_, server.read_timeout_usec_, server.write_timeout_sec_,
+               server.write_timeout_usec_) {}
+    ~AdmittedConnection() override { owner.Release(peer); }
+    AdmittedConnection(const AdmittedConnection&) = delete;
+    AdmittedConnection& operator=(const AdmittedConnection&) = delete;
+    AdmittedConnection(AdmittedConnection&&) = delete;
+    AdmittedConnection& operator=(AdmittedConnection&&) = delete;
+
+    bool serve() override { return serve_on(strm); }
+    void release_buffers() override { strm.release_buffer(); }
+
+    AdmissionControlledHttpServer& owner;
+    std::string peer;
+    // Kept across requests: it may hold the start of a pipelined request.
+    httplib::detail::SocketStream strm;
+  };
+
   /// Take a connection slot for @p peer; the refusal when a limit is reached.
   std::optional<utils::Error> Acquire(const std::string& peer) {
     std::lock_guard<std::mutex> lock(admission_mutex_);
@@ -60,6 +92,7 @@ class AdmissionControlledHttpServer final : public httplib::Server {
     }
     ++active_connections_;
     ++active_by_ip_[peer];
+    stats_.http_active_connections.fetch_add(1, std::memory_order_relaxed);
     return std::nullopt;
   }
 
@@ -82,6 +115,7 @@ class AdmissionControlledHttpServer final : public httplib::Server {
     std::lock_guard<std::mutex> lock(admission_mutex_);
     if (active_connections_ > 0) {
       --active_connections_;
+      stats_.http_active_connections.fetch_sub(1, std::memory_order_relaxed);
     }
     auto current = active_by_ip_.find(peer);
     if (current != active_by_ip_.end() && --current->second == 0) {
@@ -89,49 +123,37 @@ class AdmissionControlledHttpServer final : public httplib::Server {
     }
   }
 
-  // Mirrors the base implementation, with admission control in front of it. The
-  // peer address is resolved once and used both to key the per-IP limit and to
-  // populate the request, so the limit counts the same peer the handlers see.
-  bool process_and_close_socket(socket_t socket) override {
-    std::string remote_addr;
-    int remote_port = 0;
-    httplib::detail::get_remote_ip_and_port(socket, remote_addr, remote_port);
-
-    if (const auto refused = Acquire(remote_addr)) {
-      // The refusal goes out in one non-blocking send without reading the
-      // request, and the socket is closed outright rather than drained:
-      // draining would hold the slot the limit just declined to grant.
+  // Runs on the event-loop thread, before the request is read. The peer is
+  // resolved once and keys both the slot taken here and its release, so the
+  // two cannot disagree when the peer has gone by the time the connection ends.
+  // A refusal goes out in one non-blocking send, so the loop never waits on a
+  // peer; httplib closes the socket when this returns false.
+  bool Admit(socket_t socket) {
+    std::string peer;
+    int peer_port = 0;
+    httplib::detail::get_remote_ip_and_port(socket, peer, peer_port);
+    if (const auto refused = Acquire(peer)) {
       SendOnce(socket, RefusalResponse(*refused));
-      httplib::detail::shutdown_socket(socket);
-      httplib::detail::close_socket(socket);
       return false;
     }
-    const auto release = httplib::detail::scope_exit([this, &remote_addr]() { Release(remote_addr); });
+    stats_.http_total_connections.fetch_add(1, std::memory_order_relaxed);
+    admitted_peer_ = std::move(peer);
+    return true;
+  }
 
-    std::string local_addr;
-    int local_port = 0;
-    httplib::detail::get_local_ip_and_port(socket, local_addr, local_port);
-
-    bool websocket_upgraded = false;
-    const bool result = serve_guarded([&]() {
-      return httplib::detail::process_server_socket(
-          svr_sock_, socket, keep_alive_max_count_, keep_alive_timeout_sec_, read_timeout_sec_, read_timeout_usec_,
-          write_timeout_sec_, write_timeout_usec_,
-          [&](httplib::Stream& stream, bool close_connection, bool& connection_closed) {
-            return process_request(stream, remote_addr, remote_port, local_addr, local_port, close_connection,
-                                   connection_closed, nullptr, &websocket_upgraded);
-          });
-    });
-
-    httplib::detail::drain_and_close_socket(socket);
-    return result;
+  // httplib calls this right after Admit() accepted the same socket, on the same thread.
+  std::shared_ptr<KeepAliveConnection> new_keep_alive_connection(socket_t socket) override {
+    return std::make_shared<AdmittedConnection>(socket, *this, std::move(admitted_peer_));
   }
 
   const size_t max_connections_;
   const size_t max_connections_per_ip_;
+  ServerStats& stats_;
   std::mutex admission_mutex_;
   size_t active_connections_ = 0;
   std::unordered_map<std::string, size_t> active_by_ip_;
+  /// Peer of the socket Admit() last accepted; event-loop thread only.
+  std::string admitted_peer_;
 };
 
 /**
@@ -223,11 +245,13 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
     rate_limiter_ = owned_rate_limiter_.get();
   }
 
-  server_ = std::make_unique<AdmissionControlledHttpServer>(config_.max_connections, config_.max_connections_per_ip);
+  server_ = std::make_unique<AdmissionControlledHttpServer>(config_.max_connections, config_.max_connections_per_ip,
+                                                            EffectiveStats());
   const size_t worker_threads = std::max<size_t>(1, config_.worker_threads);
-  const size_t max_queued_connections = std::max<size_t>(1, config_.max_queued_connections);
-  server_->new_task_queue = [worker_threads, max_queued_connections] {
-    return new httplib::ThreadPool(worker_threads, max_queued_connections);
+  const size_t max_worker_threads = std::max(worker_threads, config_.max_worker_threads);
+  std::atomic<uint64_t>* const busy_workers = &EffectiveStats().http_busy_workers;
+  server_->new_task_queue = [worker_threads, max_worker_threads, busy_workers] {
+    return new HttpTaskQueue(worker_threads, max_worker_threads, *busy_workers);
   };
 
   // Replace httplib's default socket options. On POSIX those set SO_REUSEPORT
@@ -258,6 +282,10 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
   // Set timeouts
   server_->set_read_timeout(config_.read_timeout_sec, 0);
   server_->set_write_timeout(config_.write_timeout_sec, 0);
+  // An idle connection waits in the event loop, so it costs no worker while it
+  // stays open; 0 lifts httplib's per-connection request count.
+  server_->set_keep_alive_timeout(config_.keep_alive_timeout_sec);
+  server_->set_keep_alive_max_count(0);
 
   // Bound the request body size. httplib defaults CPPHTTPLIB_PAYLOAD_MAX_LENGTH
   // to SIZE_MAX, so without this an unbounded body could exhaust memory.
@@ -603,6 +631,19 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
   std::lock_guard lifecycle_lock(lifecycle_mutex_);
   if (running_ || (server_thread_ && server_thread_->joinable())) {
     auto error = MakeError(ErrorCode::kNetworkAlreadyRunning, "HTTP server already running");
+    nvecd::utils::StructuredLog()
+        .Event("server_error")
+        .Field("operation", "http_server_start")
+        .Field("error", error.to_string())
+        .Error();
+    return MakeUnexpected(error);
+  }
+
+  // Without the event loop httplib falls back to serving each connection on a
+  // worker, a path that never ends an AdmittedConnection and so never returns
+  // its admission slot.
+  if (!static_cast<AdmissionControlledHttpServer&>(*server_).EnableKeepAliveParking()) {
+    auto error = MakeError(ErrorCode::kNetworkListenFailed, "HTTP server could not set up its connection event loop");
     nvecd::utils::StructuredLog()
         .Event("server_error")
         .Field("operation", "http_server_start")

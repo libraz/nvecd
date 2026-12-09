@@ -101,7 +101,8 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     worker_threads = static_cast<int>(std::thread::hardware_concurrency());
   }
   worker_threads = std::max(1, worker_threads);
-  thread_pool_ = std::make_unique<ThreadPool>(static_cast<size_t>(worker_threads));
+  thread_pool_ = std::make_unique<ThreadPool>(static_cast<size_t>(worker_threads), 0,
+                                              ThreadPoolGauges{&stats_.busy_workers, &stats_.queued_connections});
 
   spdlog::info("Thread pool created with {} workers", worker_threads);
 
@@ -230,8 +231,10 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     http_config.worker_threads = static_cast<size_t>(worker_threads);
     http_config.max_connections = static_cast<size_t>(std::max(0, config_.perf.max_connections));
     http_config.max_connections_per_ip = static_cast<size_t>(std::max(0, config_.perf.max_connections_per_ip));
-    const int queued_connections = std::max(1, config_.perf.max_connections - worker_threads);
-    http_config.max_queued_connections = static_cast<size_t>(queued_connections);
+    // A connection runs at most one request at a time, so with as many threads
+    // as connections admitted no request waits for a worker.
+    http_config.max_worker_threads = static_cast<size_t>(std::max(worker_threads, config_.perf.max_connections));
+    http_config.keep_alive_timeout_sec = config_.perf.connection_timeout_sec;
     // Apply the same per-request query-length budget to HTTP and TCP.
     if (config_.perf.max_query_bytes > 0) {
       http_config.max_payload_bytes = static_cast<size_t>(config_.perf.max_query_bytes);

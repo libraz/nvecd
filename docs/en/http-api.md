@@ -18,6 +18,8 @@ network:
 
 The listener applies `network.allow_cidrs` before routing, so an address outside the list is answered `403` regardless of the route. An empty list denies every address; the server logs the warning `network_acl_empty` once at startup and tags each refused request with the reason `allow_cidrs_empty`. Request bodies are capped at `performance.max_query_bytes`, concurrent connections at `performance.max_connections` and `performance.max_connections_per_ip`, and, when `api.rate_limiting.enabled` is set, requests are token-bucketed per client address.
 
+A connection counts against both connection limits from the moment it is accepted until it closes, including while it waits idle between requests, and `/health/*` and `/metrics` draw on the same budget, so a caller that leaves connections open can make them answer `503`. A connection carries any number of requests. An idle keep-alive connection holds no worker thread and is closed after `performance.connection_timeout_sec`. The server does not close a connection that keeps sending reads, so a caller that has to move its reads to another node, behind a layer-4 load balancer or after a role change, opens a new connection itself.
+
 All request bodies are JSON, and a `POST` that carries a body must declare `Content-Type: application/json` (see [Content type](#content-type)). Every JSON response is served as `application/json` except `/metrics`.
 
 A request that times out on the client side may still be applied. The server handles a request once it has read it and does not undo a write because the client gave up or the connection dropped before the reply arrived, so a timeout means the outcome is unknown. `POST /event` with `SET` or `DEL` can be sent again. An `ADD` sent again is counted twice unless the first copy is still inside `events.dedup_window_sec`; read the context with `GET /ctxget` before deciding. The same applies to the TCP protocol, described in [protocol.md](./protocol.md).
@@ -618,12 +620,17 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "version": "0.8.1"
   },
   "stats": {
-    "active_connections": 1,
+    "active_connections": 0,
+    "busy_workers": 0,
     "event_commands": 0,
     "failed_commands": 0,
+    "http_active_connections": 1,
+    "http_busy_workers": 1,
+    "http_connections_received": 1,
+    "queued_connections": 0,
     "sim_commands": 0,
     "total_commands_processed": 1,
-    "total_connections_received": 1,
+    "total_connections_received": 0,
     "vecset_commands": 0,
     "wal_replay_records_skipped": 0
   }
@@ -924,13 +931,33 @@ nvecd_commands_failed_total{command="other"} 0
 # TYPE nvecd_start_time_seconds gauge
 nvecd_start_time_seconds 1788427609
 
-# HELP nvecd_connections_received_total Connections accepted since start
+# HELP nvecd_connections_received_total TCP and Unix-socket connections accepted since start
 # TYPE nvecd_connections_received_total counter
-nvecd_connections_received_total 1
+nvecd_connections_received_total 0
 
-# HELP nvecd_active_connections Connections currently open
+# HELP nvecd_active_connections TCP and Unix-socket connections currently open
 # TYPE nvecd_active_connections gauge
-nvecd_active_connections 1
+nvecd_active_connections 0
+
+# HELP nvecd_http_connections_received_total HTTP connections accepted since start
+# TYPE nvecd_http_connections_received_total counter
+nvecd_http_connections_received_total 1
+
+# HELP nvecd_http_active_connections HTTP connections currently open
+# TYPE nvecd_http_active_connections gauge
+nvecd_http_active_connections 1
+
+# HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
+# TYPE nvecd_busy_workers gauge
+nvecd_busy_workers 0
+
+# HELP nvecd_queued_connections TCP and Unix-socket connections with requests waiting for a worker thread
+# TYPE nvecd_queued_connections gauge
+nvecd_queued_connections 0
+
+# HELP nvecd_http_busy_workers HTTP worker threads serving a request
+# TYPE nvecd_http_busy_workers gauge
+nvecd_http_busy_workers 1
 
 # HELP nvecd_wal_replay_records_skipped_total WAL records startup replay skipped as an intended gap
 # TYPE nvecd_wal_replay_records_skipped_total counter
@@ -1096,8 +1123,13 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_commands_total` | counter | — | commands processed, one series per command group (`event`, `sim`, `vecset`, `vecdel`, `metaset`, `itemdel`, `ctxdel`, `ctxget`, `rec`, `top`, `info`, `config`, `dump`, `cache`, `replication`, `other`); the series sum to the total |
 | `nvecd_commands_failed_total` | counter | — | commands that did not succeed, with the same `command` labels |
 | `nvecd_start_time_seconds` | gauge | `uptime_seconds` | the Unix time the server started, in seconds |
-| `nvecd_connections_received_total` | counter | `total_connections_received` | connections accepted since start |
-| `nvecd_active_connections` | gauge | `active_connections` | connections currently open |
+| `nvecd_connections_received_total` | counter | `total_connections_received` | TCP and Unix-socket connections accepted since start |
+| `nvecd_active_connections` | gauge | `active_connections` | TCP and Unix-socket connections currently open; compare it with `performance.max_connections` |
+| `nvecd_http_connections_received_total` | counter | `http_connections_received` | HTTP connections accepted since start |
+| `nvecd_http_active_connections` | gauge | `http_active_connections` | HTTP connections currently open, idle keep-alive connections included; `performance.max_connections` applies to them separately from TCP |
+| `nvecd_busy_workers` | gauge | `busy_workers` | worker threads serving a TCP or Unix-socket connection |
+| `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
+| `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |
 | `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | WAL records that startup replay skipped as an intended gap |
 | `nvecd_memory_bytes` | gauge | `used_memory_bytes` | event store, vector store and co-occurrence index combined, the same figure as `used_memory_bytes`; the cache and the ANN index are not in it |
 | `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | memory of the ANN index, 0 without one |

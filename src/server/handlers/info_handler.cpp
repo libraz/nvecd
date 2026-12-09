@@ -155,6 +155,11 @@ IntrospectionInputs GatherIntrospectionInputs(const HandlerContext* ctx, const S
   inputs.failed_commands = stats.failed_commands.load(std::memory_order_relaxed);
   inputs.total_connections = stats.total_connections.load(std::memory_order_relaxed);
   inputs.active_connections = stats.active_connections.load(std::memory_order_relaxed);
+  inputs.http_total_connections = stats.http_total_connections.load(std::memory_order_relaxed);
+  inputs.http_active_connections = stats.http_active_connections.load(std::memory_order_relaxed);
+  inputs.busy_workers = stats.busy_workers.load(std::memory_order_relaxed);
+  inputs.queued_connections = stats.queued_connections.load(std::memory_order_relaxed);
+  inputs.http_busy_workers = stats.http_busy_workers.load(std::memory_order_relaxed);
   inputs.event_calls = stats.calls_by_group[GroupIndex(CommandGroup::kEvent)].load(std::memory_order_relaxed);
   inputs.sim_calls = stats.calls_by_group[GroupIndex(CommandGroup::kSim)].load(std::memory_order_relaxed);
   inputs.vecset_calls = stats.calls_by_group[GroupIndex(CommandGroup::kVecset)].load(std::memory_order_relaxed);

@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -15,6 +16,14 @@
 #include <vector>
 
 namespace nvecd::server {
+
+/**
+ * @brief Counters a ThreadPool keeps current for an observer; a null pointer is not kept
+ */
+struct ThreadPoolGauges {
+  std::atomic<uint64_t>* busy = nullptr;    ///< Tasks running on a worker
+  std::atomic<uint64_t>* queued = nullptr;  ///< Tasks waiting for a worker
+};
 
 /**
  * @brief Thread pool for executing tasks concurrently
@@ -33,8 +42,9 @@ class ThreadPool {
    * @brief Construct thread pool
    * @param num_threads Number of worker threads (0 = CPU count)
    * @param queue_size Maximum queue size (0 = unbounded)
+   * @param gauges Counters to keep current with the running and waiting tasks
    */
-  explicit ThreadPool(size_t num_threads = 0, size_t queue_size = 0);
+  explicit ThreadPool(size_t num_threads = 0, size_t queue_size = 0, ThreadPoolGauges gauges = {});
 
   /**
    * @brief Destructor - runs every queued task and joins all workers
@@ -97,6 +107,7 @@ class ThreadPool {
     std::atomic<bool> shutdown{false};
     std::atomic<size_t> active_workers{0};
     size_t max_queue_size = 0;
+    ThreadPoolGauges gauges;
   };
 
   std::vector<std::thread> workers_;

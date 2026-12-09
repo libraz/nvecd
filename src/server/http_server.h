@@ -58,7 +58,8 @@ struct HttpServerConfig {
   /// payload are rejected by httplib before reaching a handler. Defaults to 8MB.
   size_t max_payload_bytes = 8UL * 1024UL * 1024UL;
   size_t worker_threads = 8;
-  size_t max_queued_connections = 128;
+  size_t max_worker_threads = 256;      ///< Thread ceiling; below worker_threads it is worker_threads.
+  int keep_alive_timeout_sec = 300;     ///< An idle keep-alive connection closes after this long.
   size_t max_connections = 256;         ///< 0 means unlimited.
   size_t max_connections_per_ip = 100;  ///< 0 means unlimited.
 };

@@ -255,8 +255,8 @@ struct ServerInfo {
   uint64_t uptime_seconds = 0;              ///< Seconds since the server started
   uint64_t total_commands_processed = 0;    ///< Commands processed since start, refused ones included
   uint64_t failed_commands = 0;             ///< Commands answered with ERROR since start
-  uint64_t total_connections_received = 0;  ///< Connections accepted since start
-  uint64_t active_connections = 0;          ///< Connections open now
+  uint64_t total_connections_received = 0;  ///< TCP and Unix-socket connections accepted since start
+  uint64_t active_connections = 0;          ///< TCP and Unix-socket connections open now
   /// Events that changed a context's state since start, deduplicated and no-op events excluded
   uint64_t total_events = 0;
   uint64_t vectors = 0;                      ///< Vectors stored

@@ -248,6 +248,14 @@ struct ServerStats {
   // Hot counters - separate cache lines for frequently updated counters
   alignas(64) std::atomic<uint64_t> total_connections{0};
   alignas(64) std::atomic<uint64_t> active_connections{0};
+  /// HTTP connections, counted apart: HTTP admission has its own performance.max_connections budget.
+  alignas(64) std::atomic<uint64_t> http_total_connections{0};
+  alignas(64) std::atomic<uint64_t> http_active_connections{0};
+  /// TCP and Unix-socket connections being served on, and with requests waiting for, a worker thread.
+  alignas(64) std::atomic<uint64_t> busy_workers{0};
+  std::atomic<uint64_t> queued_connections{0};
+  /// HTTP worker threads serving a request.
+  alignas(64) std::atomic<uint64_t> http_busy_workers{0};
   alignas(64) std::atomic<uint64_t> total_commands{0};
   std::atomic<uint64_t> failed_commands{0};
 

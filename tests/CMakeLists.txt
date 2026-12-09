@@ -331,6 +331,26 @@ gtest_discover_tests(http_server_test
     LABELS "http"
 )
 
+add_executable(http_keepalive_test
+  server/http_keepalive_test.cpp
+)
+target_link_libraries(http_keepalive_test
+  nvecd_server
+  nvecd_cache
+  nvecd_similarity
+  nvecd_events
+  nvecd_vectors
+  nvecd_config
+  nvecd_utils
+  gtest
+  gtest_main
+)
+gtest_discover_tests(http_keepalive_test
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    LABELS "http"
+)
+
 add_executable(thread_pool_test
   server/thread_pool_test.cpp
 )

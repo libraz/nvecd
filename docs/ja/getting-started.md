@@ -223,6 +223,11 @@ total_commands_processed: 24
 failed_commands: 0
 total_connections_received: 24
 active_connections: 1
+http_connections_received: 0
+http_active_connections: 0
+busy_workers: 1
+queued_connections: 0
+http_busy_workers: 0
 event_commands: 6
 sim_commands: 9
 vecset_commands: 4

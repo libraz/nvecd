@@ -37,7 +37,7 @@ The reactor and the thread pool are both always in the path; it is not a choice 
 5. **Dispatch.** On the worker, the request goes through the rate limiter, is parsed, is checked against the authentication requirement and the lifecycle gates, and reaches its handler.
 6. **Respond.** The response is queued back on the connection. If the socket cannot take it all, the reactor arms for writability and drains the remainder on the loop thread.
 
-The HTTP surface runs its own listener and its own worker threads and does not go through the reactor. It converges at the same point: it builds the same `Command` and calls the same write path and the same engine, sharing the stores, the cache and the generation counters with the TCP surface.
+The HTTP surface runs its own listener and its own worker threads and does not go through the reactor. It checks the same connection limits when it accepts a connection. An idle keep-alive connection waits in the HTTP server's own event loop and is handed to a worker thread only when a request arrives on it. The HTTP worker threads start at `performance.thread_pool_size` and grow with the number of requests in progress, up to `performance.max_connections` or `performance.thread_pool_size`, whichever is larger. It converges at the same point: it builds the same `Command` and calls the same write path and the same engine, sharing the stores, the cache and the generation counters with the TCP surface.
 
 ## Read path
 

@@ -98,13 +98,13 @@ snapshot:
 
 # Performance and threading configuration
 performance:
-  # Worker thread pool size (0 = one worker per detected hardware thread) [0-128]
+  # Worker threads (0 = one per detected hardware thread); HTTP starts with this many and adds threads while requests are in progress, up to max_connections when that is larger [0-128]
   thread_pool_size: 8
-  # Maximum concurrent connections [1-100000]
+  # Maximum concurrent connections, applied to TCP and Unix sockets and to HTTP separately; HTTP counts idle keep-alive connections [1-100000]
   max_connections: 1000
-  # Maximum connections per IP address (0 = unlimited) [0-100000]
+  # Maximum connections per IP address, idle HTTP keep-alive connections included (0 = unlimited) [0-100000]
   max_connections_per_ip: 100
-  # Idle timeout, and the deadline for receiving the first complete request, in seconds [1-3600]
+  # Idle timeout, and the deadline for receiving the first complete request, in seconds; idle HTTP keep-alive connections also close after it [1-3600]
   connection_timeout_sec: 300
   # TCP receive buffer size in bytes [1024-1048576]
   recv_buffer_bytes: 4096

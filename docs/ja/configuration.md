@@ -160,10 +160,10 @@ nvecd -t -c /etc/nvecd/config.yaml
 <!-- BEGIN GENERATED: options performance -->
 | オプション | 型 | 既定値 | 説明 |
 |--------|------|---------|-------------|
-| `thread_pool_size` | int | 8 | ワーカースレッドプールのサイズ（0 = 検出したハードウェアスレッド数に合わせる） (0-128) |
-| `max_connections` | int | 1000 | 最大同時接続数 (1-100000) |
-| `max_connections_per_ip` | int | 100 | IP アドレスごとの最大接続数（0 = 無制限） (0-100000) |
-| `connection_timeout_sec` | int | 300 | アイドル接続のタイムアウト、および最初の完全なリクエストを受け取るまでの期限（秒） (1-3600) |
+| `thread_pool_size` | int | 8 | ワーカースレッド数（0 = 検出したハードウェアスレッドごとに 1 本）。HTTP はこの本数から始まり、処理中のリクエストに応じて、max_connections のほうが大きければその本数まで増やす (0-128) |
+| `max_connections` | int | 1000 | 最大同時接続数。TCP・Unix ソケットと HTTP に別々に適用する。HTTP は待機中の keep-alive 接続も数える (1-100000) |
+| `max_connections_per_ip` | int | 100 | IP アドレスごとの最大接続数。待機中の HTTP keep-alive 接続も数える（0 = 無制限） (0-100000) |
+| `connection_timeout_sec` | int | 300 | アイドル接続のタイムアウト、および最初の完全なリクエストを受け取るまでの期限（秒）。待機中の HTTP keep-alive 接続もこの秒数で閉じる (1-3600) |
 | `recv_buffer_bytes` | int | 4096 | TCP 受信バッファサイズ（バイト） (1024-1048576) |
 | `send_buffer_bytes` | int | 65536 | TCP 送信バッファサイズ（バイト） (1024-16777216) |
 | `max_query_bytes` | int | 1048576 | リクエスト 1 件あたりの最大バイト数 (1024-16777216) |
@@ -173,7 +173,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 `thread_pool_size` は負であってはならず、`max_connections` と `connection_timeout_sec` は 0 より大きい必要があります。
 
-これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから導きます。`thread_pool_size` がワーカー数（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 ワーカーを意味します）、`max_connections` と `max_connections_per_ip` が受け入れ上限、`max_query_bytes` がリクエストボディの上限になり、待ち行列は `max_connections` からその解決後のワーカー数を引いた値（最低 1）です。`max_query_bytes` を超えるリクエストボディは両方の面で拒否されます。
+これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから取ります。`thread_pool_size` は HTTP のワーカースレッドの最初の本数です（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 本を意味します）。処理中のリクエストに応じてスレッドを増やし、`max_connections` と `thread_pool_size` の大きいほうの本数まで増えます。`max_connections` と `max_connections_per_ip` は、TCP・Unix ソケットの接続とは別に HTTP の接続を制限します。HTTP の接続は受け付けた時点から閉じるまで数えられるので、待機中の keep-alive 接続はワーカースレッドを使わなくても枠を使い続けます。`/health/*` と `/metrics` も同じ枠を使います。待機中の HTTP keep-alive 接続は `connection_timeout_sec` が過ぎると閉じられます。この値は TCP のアイドルタイムアウトと、TCP の接続が最初の完全なリクエストを送るまでの期限でもあるので、待機中の HTTP 接続を早く閉じるために下げると、その 2 つも短くなります。`max_query_bytes` は両方の面でリクエストボディの上限で、超えるボディは拒否されます。
 
 ## `api`
 

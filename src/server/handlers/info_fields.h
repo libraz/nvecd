@@ -64,6 +64,11 @@ struct IntrospectionInputs {
   uint64_t failed_commands = 0;
   uint64_t total_connections = 0;
   uint64_t active_connections = 0;
+  uint64_t http_total_connections = 0;
+  uint64_t http_active_connections = 0;
+  uint64_t busy_workers = 0;
+  uint64_t queued_connections = 0;
+  uint64_t http_busy_workers = 0;
   uint64_t event_calls = 0;
   uint64_t sim_calls = 0;
   uint64_t vecset_calls = 0;
@@ -153,10 +158,20 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.total_commands); }},
     {InfoSection::kStats, "failed_commands", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.failed_commands); }},
-    {InfoSection::kStats, "total_connections_received", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_received_total", MetricValue::kSame, "Connections accepted since start",
+    {InfoSection::kStats, "total_connections_received", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_received_total", MetricValue::kSame, "TCP and Unix-socket connections accepted since start",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.total_connections); }},
-    {InfoSection::kStats, "active_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_active_connections", MetricValue::kSame, "Connections currently open",
+    {InfoSection::kStats, "active_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_active_connections", MetricValue::kSame, "TCP and Unix-socket connections currently open",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.active_connections); }},
+    {InfoSection::kStats, "http_connections_received", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_http_connections_received_total", MetricValue::kSame, "HTTP connections accepted since start",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.http_total_connections); }},
+    {InfoSection::kStats, "http_active_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_http_active_connections", MetricValue::kSame, "HTTP connections currently open",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.http_active_connections); }},
+    {InfoSection::kStats, "busy_workers", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_busy_workers", MetricValue::kSame, "Worker threads serving a TCP or Unix-socket connection",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.busy_workers); }},
+    {InfoSection::kStats, "queued_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_queued_connections", MetricValue::kSame, "TCP and Unix-socket connections with requests waiting for a worker thread",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.queued_connections); }},
+    {InfoSection::kStats, "http_busy_workers", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_http_busy_workers", MetricValue::kSame, "HTTP worker threads serving a request",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.http_busy_workers); }},
     {InfoSection::kStats, "event_commands", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.event_calls); }},
     {InfoSection::kStats, "sim_commands", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",

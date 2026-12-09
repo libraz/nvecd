@@ -13,8 +13,26 @@
 
 namespace nvecd::server {
 
-ThreadPool::ThreadPool(size_t num_threads, size_t queue_size) : state_(std::make_shared<State>()) {
+namespace {
+
+void AddTo(std::atomic<uint64_t>* gauge, uint64_t amount) {
+  if (gauge != nullptr) {
+    gauge->fetch_add(amount, std::memory_order_relaxed);
+  }
+}
+
+void SubtractFrom(std::atomic<uint64_t>* gauge, uint64_t amount) {
+  if (gauge != nullptr) {
+    gauge->fetch_sub(amount, std::memory_order_relaxed);
+  }
+}
+
+}  // namespace
+
+ThreadPool::ThreadPool(size_t num_threads, size_t queue_size, ThreadPoolGauges gauges)
+    : state_(std::make_shared<State>()) {
   state_->max_queue_size = queue_size;
+  state_->gauges = gauges;
   // Default to CPU count if not specified
   if (num_threads == 0) {
     num_threads = std::thread::hardware_concurrency();
@@ -57,6 +75,7 @@ bool ThreadPool::Submit(Task task) {
 
     // Add task to queue
     state_->tasks.push(std::move(task));
+    AddTo(state_->gauges.queued, 1);
   }
 
   // Notify one worker
@@ -99,6 +118,7 @@ void ThreadPool::Shutdown(uint32_t timeout_ms) {
       while (!state_->tasks.empty()) {
         state_->tasks.pop();
       }
+      SubtractFrom(state_->gauges.queued, queued);
       lock.unlock();
       state_->condition.notify_all();
 
@@ -141,6 +161,8 @@ void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
       state->active_workers++;  // Increment while holding lock to prevent premature shutdown detection
       task = std::move(state->tasks.front());
       state->tasks.pop();
+      SubtractFrom(state->gauges.queued, 1);
+      AddTo(state->gauges.busy, 1);
     }
 
     // Execute task (outside lock); Submit() never queues an empty task.
@@ -155,6 +177,7 @@ void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
     } catch (...) {
       nvecd::utils::StructuredLog().Event("server_error").Field("type", "worker_thread_unknown_exception").Error();
     }
+    SubtractFrom(state->gauges.busy, 1);
     state->active_workers--;  // Decrement after task completes
     state->idle_condition.notify_all();
   }

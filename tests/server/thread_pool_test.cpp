@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <thread>
 #include <vector>
 
@@ -366,6 +367,77 @@ TEST_F(ThreadPoolTest, TaskOrdering) {
   for (int i = 0; i < 10; ++i) {
     EXPECT_EQ(execution_order[i], i);
   }
+}
+
+/// Polls @p predicate until it holds or @p timeout passes; the last evaluation.
+template <typename Predicate>
+bool EventuallyTrue(Predicate predicate, std::chrono::milliseconds timeout = std::chrono::milliseconds(2000)) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!predicate()) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      return predicate();
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
+TEST_F(ThreadPoolTest, GaugesFollowQueuedAndRunningTasks) {
+  std::atomic<uint64_t> busy{0};
+  std::atomic<uint64_t> queued{0};
+  std::atomic<bool> release{false};
+  std::atomic<int> finished{0};
+  {
+    ThreadPool pool(1, 0, ThreadPoolGauges{&busy, &queued});
+    for (int i = 0; i < 3; ++i) {
+      ASSERT_TRUE(pool.Submit([&release, &finished]() {
+        while (!release.load()) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        finished.fetch_add(1);
+      }));
+    }
+
+    EXPECT_TRUE(EventuallyTrue([&] { return busy.load() == 1 && queued.load() == 2; }))
+        << "busy " << busy.load() << ", queued " << queued.load();
+
+    release = true;
+    EXPECT_TRUE(EventuallyTrue([&] { return finished.load() == 3; }));
+    EXPECT_TRUE(EventuallyTrue([&] { return busy.load() == 0 && queued.load() == 0; }))
+        << "busy " << busy.load() << ", queued " << queued.load();
+  }
+  EXPECT_EQ(busy.load(), 0U);
+  EXPECT_EQ(queued.load(), 0U);
+}
+
+TEST_F(ThreadPoolTest, GaugesReturnToZeroWhenShutdownDiscardsTasks) {
+  std::atomic<uint64_t> busy{0};
+  std::atomic<uint64_t> queued{0};
+  std::atomic<bool> started{false};
+  std::atomic<bool> allow_exit{false};
+  ThreadPool pool(1, 0, ThreadPoolGauges{&busy, &queued});
+
+  ASSERT_TRUE(pool.Submit([&started, &allow_exit]() {
+    started = true;
+    while (!allow_exit.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }));
+  ASSERT_TRUE(EventuallyTrue([&] { return started.load(); }));
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(pool.Submit([]() {}));
+  }
+  EXPECT_TRUE(EventuallyTrue([&] { return queued.load() == 3; })) << "queued " << queued.load();
+
+  std::thread releaser([&allow_exit]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    allow_exit = true;
+  });
+  pool.Shutdown(25);
+  releaser.join();
+
+  EXPECT_EQ(busy.load(), 0U);
+  EXPECT_EQ(queued.load(), 0U);
 }
 
 }  // namespace nvecd::server

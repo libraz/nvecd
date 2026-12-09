@@ -363,6 +363,9 @@ TEST_F(IntrospectionParity, MetricsCarryEveryRowWithAMetricInTableOrderWithItsTy
   const std::string& body = res->body;
 
   std::set<std::string> expected_names = {"nvecd_commands_total", "nvecd_commands_failed_total"};
+  // Figures the /metrics request itself moves after Gather() read them.
+  const std::set<std::string> volatile_keys = {"http_connections_received", "http_active_connections", "busy_workers",
+                                               "queued_connections", "http_busy_workers"};
   size_t cursor = 0;
   size_t checked = 0;
   for (const InfoField& row : kInfoFields) {
@@ -381,7 +384,7 @@ TEST_F(IntrospectionParity, MetricsCarryEveryRowWithAMetricInTableOrderWithItsTy
     ++checked;
 
     // Plain integers and booleans are the sample as it stands.
-    if (row.metric_value == server::handlers::MetricValue::kSame) {
+    if (row.metric_value == server::handlers::MetricValue::kSame && volatile_keys.count(std::string(row.key)) == 0) {
       const auto sample = body.substr(cursor, body.find('\n', cursor) - cursor);
       const auto reading = *row.get(inputs);
       if (const auto* number = std::get_if<uint64_t>(&reading)) {

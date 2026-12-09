@@ -3783,7 +3783,7 @@ class HttpServerAdmissionTest : public HttpServerTest {
  protected:
   void ConfigureHttpServer(server::HttpServerConfig* config) override {
     config->worker_threads = 2;
-    config->max_queued_connections = 2;
+    config->max_worker_threads = 2;
     config->max_connections = 2;
     config->max_connections_per_ip = 1;
     config->read_timeout_sec = 2;
