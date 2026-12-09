@@ -247,7 +247,11 @@ TEST_F(MainLoggingTest, StartupAppendsToTheExistingLog) {
   const auto log = WritePreviousLog();
   const std::string contents = RunUntilAccepting(WriteConfig(log), log);
   EXPECT_EQ(contents.rfind(kPreviousLog, 0), 0U) << contents;
-  EXPECT_NE(contents.find("Server is running"), std::string::npos) << contents;
+  const auto starting = contents.find("server_starting");
+  const auto started = contents.find("server_started");
+  ASSERT_NE(starting, std::string::npos) << contents;
+  ASSERT_NE(started, std::string::npos) << contents;
+  EXPECT_LT(starting, started) << contents;
 }
 
 TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmpty) {
@@ -268,15 +272,48 @@ TEST_F(MainLoggingTest, NoAclWarningWhenAllowCidrsIsConfigured) {
   const auto log = root_ / "configured_acl.log";
   const std::string contents =
       RunUntilAccepting(WriteConfig(log, "network:\n  allow_cidrs:\n    - \"127.0.0.1/32\"\n"), log);
-  EXPECT_NE(contents.find("Server is running"), std::string::npos) << contents;
+  EXPECT_NE(contents.find("server_started"), std::string::npos) << contents;
   EXPECT_EQ(contents.find("network_acl_empty"), std::string::npos) << contents;
 }
 
 TEST_F(MainLoggingTest, NoAclWarningWithTheDefaultAllowCidrs) {
   const auto log = root_ / "default_acl.log";
   const std::string contents = RunUntilAccepting(WriteConfig(log), log);
-  EXPECT_NE(contents.find("Server is running"), std::string::npos) << contents;
+  EXPECT_NE(contents.find("server_started"), std::string::npos) << contents;
   EXPECT_EQ(contents.find("network_acl_empty"), std::string::npos) << contents;
+}
+
+TEST_F(MainLoggingTest, EachListenerAndThePoolLogTheirLifecycleOnce) {
+  const auto log = root_ / "lifecycle.log";
+  const std::string contents = RunUntilAccepting(WriteConfig(log), log);
+  const auto count = [&](const std::string& needle) {
+    size_t found = 0;
+    for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
+      ++found;
+    }
+    return found;
+  };
+
+  // TCP is enabled; WriteConfig disables HTTP and replication has no WAL. The Unix socket has no switch, so an
+  // empty path writes no listener line at all.
+  EXPECT_EQ(count(R"("event":"listener_started","listener":"tcp")"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"listener_stopped","listener":"tcp")"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"listener_started")"), 1U) << contents;
+  EXPECT_EQ(count(R"("event":"listener_stopped")"), 1U) << contents;
+  for (const std::string listener : {"http", "replication"}) {
+    EXPECT_EQ(count(R"("event":"listener_disabled","listener":")" + listener + "\""), 1U) << listener << "\n"
+                                                                                          << contents;
+  }
+  EXPECT_EQ(count(R"("event":"listener_disabled")"), 2U) << contents;
+  EXPECT_EQ(count(R"("listener":"unix_socket")"), 0U) << contents;
+  EXPECT_EQ(count(R"({"event":"component_stopped","component":"thread_pool"})"), 1U) << contents;
+
+  const auto stopped = contents.find(R"({"event":"server_stopped")");
+  ASSERT_NE(stopped, std::string::npos) << contents;
+  const std::string line = contents.substr(stopped, contents.find('\n', stopped) - stopped);
+  EXPECT_NE(line.find(R"("total_commands_processed":)"), std::string::npos) << line;
+  EXPECT_NE(line.find(R"("total_connections_received":)"), std::string::npos) << line;
+  EXPECT_EQ(count(R"({"event":"server_stopped")"), 1U) << contents;
 }
 
 TEST_F(MainLoggingTest, RepeatedConfigPathIsAnError) {
@@ -325,7 +362,8 @@ TEST_F(MainLoggingTest, UnknownOptionUsageErrorsExitTwo) {
     ASSERT_TRUE(WIFEXITED(result.status));
     EXPECT_EQ(WEXITSTATUS(result.status), 2);
     EXPECT_EQ(result.err, row.message + suffix);
-    EXPECT_EQ(result.out.find("nvecd server starting"), std::string::npos) << "usage errors precede startup";
+    EXPECT_EQ(result.out.find("config_load"), std::string::npos) << "usage errors precede the configuration";
+    EXPECT_EQ(result.out.find("server_starting"), std::string::npos) << "usage errors precede startup";
   }
 }
 
@@ -399,7 +437,7 @@ TEST_F(MainLoggingTest, SecretsFromEnvironmentReachTheServer) {
   const std::string line = log.substr(line_start, log.find('\n', line_start) - line_start);
   EXPECT_NE(line.find("security.requirepass"), std::string::npos) << line;
   EXPECT_NE(line.find("NVECD_SECURITY_REQUIREPASS"), std::string::npos) << line;
-  EXPECT_LT(log.find("Configuration loaded successfully"), line_start) << log;
+  EXPECT_LT(log.find("config_loaded"), line_start) << log;
   EXPECT_NE(result.out.find("config_secret_from_env"), std::string::npos) << result.out;
   EXPECT_EQ(result.out.find(kSecret), std::string::npos) << result.out;
   EXPECT_EQ(result.err.find(kSecret), std::string::npos) << result.err;

@@ -42,11 +42,11 @@ replication:
 
 `replication.listen.bind` の既定は `127.0.0.1` で、他のノードからは届きません。リスナーが受け入れるのは `network.allow_cidrs` に含まれる接続元だけで、一覧が空なら何も受け入れないので、他のノードのアドレスを含めておきます。
 
-`initial_role` を読むのは初回起動時、つまり `<wal.dir>/replication.state` がまだ無い間だけです。それ以降は状態ファイルが役割を決め、役割は後述の `REPLICATION` コマンドでしか変わりません。`listen.enabled` が true のとき、`initial_role` を明示し、WAL の 2 つの設定をどちらも true にしていなければ、起動時に設定が拒否されます。
+`initial_role` を読むのは初回起動時、つまり `<wal.dir>/replication.state` がまだ無い間だけです。それ以降は状態ファイルが役割を決め、役割は後述の `REPLICATION` コマンドでしか変わりません。`listen.enabled` が true のとき、`initial_role` を明示し、WAL の 2 つの設定をどちらも true にしていなければ、起動時に `config_load_failed` の行を出して設定が拒否されます。
 
 ```text
-Failed to load config: replication.initial_role must be set when replication.listen.enabled is true
-Failed to load config: replication.listen.enabled requires wal.enabled and wal.include_vectors to be true
+[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.initial_role must be set when replication.listen.enabled is true"}
+[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.listen.enabled requires wal.enabled and wal.include_vectors to be true"}
 ```
 
 `wal.dir` はノード自身が作ります。作れないときは `Error: wal.dir <dir>: <reason>` を出し、終了ステータス 1 で起動が止まります。

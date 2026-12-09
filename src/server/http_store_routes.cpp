@@ -3,8 +3,6 @@
  * @brief HTTP routes that write to or search the stores
  */
 
-#include <spdlog/spdlog.h>
-
 #include <algorithm>
 #include <string_view>
 
@@ -19,6 +17,7 @@
 #include "server/score_format.h"
 #include "server/write_admission.h"
 #include "similarity/similarity_result.h"
+#include "utils/structured_log.h"
 #include "utils/wire_limits.h"
 
 using json = nlohmann::json;
@@ -166,7 +165,14 @@ void HttpServer::HandleEvents(const httplib::Request& req, httplib::Response& re
       }
       return std::nullopt;
     } catch (const std::exception& e) {
-      spdlog::error("Unexpected exception in HandleEvents item: {}", e.what());
+      utils::StructuredLog()
+          .Event(utils::kLogServerError)
+          .Type(utils::kLogException)
+          .Field("method", req.method)
+          .Field("route", req.path)
+          .ClientIp(req.remote_addr)
+          .Field("error", e.what())
+          .Error();
       return ErrorFailure(refusal::Internal());
     }
   };

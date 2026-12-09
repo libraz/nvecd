@@ -37,14 +37,18 @@ void DecayScheduler::Start() {
   if (running_) {
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
-        .Field("component", "decay_scheduler")
+        .Component(utils::kLogComponentDecayScheduler)
         .Type(utils::kLogAlreadyRunning)
         .Warn();
     return;
   }
 
   if (co_index_ == nullptr) {
-    utils::StructuredLog().Event(utils::kLogDecaySchedulerDisabled).Field("reason", "co_index is null").Info();
+    utils::StructuredLog()
+        .Event(utils::kLogComponentDisabled)
+        .Component(utils::kLogComponentDecayScheduler)
+        .Field("reason", "no co-occurrence index")
+        .Info();
     return;
   }
 
@@ -52,14 +56,19 @@ void DecayScheduler::Start() {
   sweep_worker_.Start(kSweepPeriod, [this]() { RunSweepTick(); });
 
   if (interval_sec_ <= 0) {
-    utils::StructuredLog().Event(utils::kLogDecaySchedulerDisabled).Field("reason", "interval_sec <= 0").Info();
+    utils::StructuredLog()
+        .Event(utils::kLogComponentDisabled)
+        .Component(utils::kLogComponentDecayScheduler)
+        .Field("reason", "interval_sec <= 0")
+        .Info();
     return;
   }
 
   RunDecayTick();
   first_delay_sec_ = NextDelaySec();
   utils::StructuredLog()
-      .Event(utils::kLogDecaySchedulerStarting)
+      .Event(utils::kLogComponentStarted)
+      .Component(utils::kLogComponentDecayScheduler)
       .Field("interval_sec", static_cast<uint64_t>(interval_sec_))
       .Field("alpha", alpha_)
       .Field("first_delay_sec", first_delay_sec_)
@@ -73,13 +82,12 @@ void DecayScheduler::Stop() {
     return;
   }
 
-  utils::StructuredLog().Event(utils::kLogDecaySchedulerStopping).Info();
   running_ = false;
 
   decay_worker_.Stop();
   sweep_worker_.Stop();
 
-  utils::StructuredLog().Event(utils::kLogDecaySchedulerStopped).Info();
+  utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentDecayScheduler).Info();
 }
 
 uint64_t DecayScheduler::FirstDelaySecForTest() const {

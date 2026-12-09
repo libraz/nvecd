@@ -7,7 +7,6 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 
 #include <algorithm>
@@ -66,6 +65,25 @@ void ApplyAllowList(ServerConfig& server_config, const config::Config& config) {
   server_config.parsed_allow_cidrs = utils::ParseCidrList(config.network.allow_cidrs);
 }
 
+/// Write listener_stopped for a listener bound to @p bind:@p port.
+void LogListenerStopped(utils::LogListener listener, const std::string& bind, uint16_t port) {
+  utils::StructuredLog()
+      .Event(utils::kLogListenerStopped)
+      .Listener(listener)
+      .Field("bind", bind)
+      .Field("port", static_cast<uint64_t>(port))
+      .Info();
+}
+
+/// Write listener_stopped for the Unix-socket listener at @p path.
+void LogUnixListenerStopped(const std::string& path) {
+  utils::StructuredLog()
+      .Event(utils::kLogListenerStopped)
+      .Listener(utils::kLogListenerUnixSocket)
+      .Field("path", path)
+      .Info();
+}
+
 /// Dotted IPv4 address of @p fd's peer, or empty when it cannot be read.
 std::string PeerIpv4(int fd) {
   sockaddr_storage peer{};
@@ -94,8 +112,6 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kNetworkAlreadyRunning, "Server already running"));
   }
 
-  spdlog::info("Starting nvecd server...");
-
   // Initialize components
   auto init_result = InitializeComponents();
   if (!init_result) {
@@ -111,8 +127,6 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
   worker_threads = std::max(1, worker_threads);
   thread_pool_ = std::make_unique<ThreadPool>(static_cast<size_t>(worker_threads), 0,
                                               ThreadPoolGauges{&stats_.busy_workers, &stats_.queued_connections});
-
-  spdlog::info("Thread pool created with {} workers", worker_threads);
 
   // Start() can fail after worker/reactor construction (for example, an
   // unsupported poller or a bind failure). NvecdServer is not marked running
@@ -144,6 +158,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     IOConfig io_config;
     io_config.max_query_bytes = static_cast<size_t>(config_.perf.max_query_bytes);
     io_config.max_accumulated_bytes = static_cast<size_t>(config_.perf.max_query_bytes) * 2;
+    io_config.refusal_log = &refusal_log_;
     // Increment before Register: the event loop may close a peer immediately
     // after registration and invoke the close callback on another thread.
     stats_.total_connections.fetch_add(1, std::memory_order_relaxed);
@@ -153,7 +168,12 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
         [this](const std::string& request, ConnectionContext& context) { return ProcessRequest(request, context); });
     if (!result) {
       stats_.active_connections.fetch_sub(1, std::memory_order_relaxed);
-      spdlog::warn("Failed to register accepted fd with reactor: {}", result.error().message());
+      utils::StructuredLog()
+          .Event(utils::kLogServerWarning)
+          .Operation(utils::kLogOpIoReactorRegister)
+          .Field("fd", static_cast<int64_t>(client_fd))
+          .Field("error", result.error().message())
+          .Warn();
       // Registration did not take the fd; the acceptor remains its only closer.
       return false;
     }
@@ -189,13 +209,24 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     auto start_result = acceptor_->Start();
     if (!start_result) {
-      spdlog::error("Failed to start connection acceptor: {}", start_result.error().message());
+      utils::StructuredLog()
+          .Event(utils::kLogListenerStartFailed)
+          .Listener(utils::kLogListenerTcp)
+          .Field("bind", config_.api.tcp.bind)
+          .Field("port", static_cast<uint64_t>(config_.api.tcp.port))
+          .Field("error", start_result.error().message())
+          .Error();
       AbortStart();
       return start_result;
     }
-    spdlog::info("nvecd server started on {}:{}", config_.api.tcp.bind, acceptor_->GetPort());
+    utils::StructuredLog()
+        .Event(utils::kLogListenerStarted)
+        .Listener(utils::kLogListenerTcp)
+        .Field("bind", config_.api.tcp.bind)
+        .Field("port", static_cast<uint64_t>(acceptor_->GetPort()))
+        .Info();
   } else {
-    spdlog::info("TCP listener disabled (api.tcp.enabled = false)");
+    utils::StructuredLog().Event(utils::kLogListenerDisabled).Listener(utils::kLogListenerTcp).Info();
   }
 
   running_.store(true);
@@ -216,15 +247,22 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     auto uds_result = unix_acceptor_->Start();
     if (!uds_result) {
-      spdlog::warn("Failed to start Unix socket acceptor: {}", uds_result.error().message());
+      utils::StructuredLog()
+          .Event(utils::kLogListenerStartFailed)
+          .Listener(utils::kLogListenerUnixSocket)
+          .Field("path", config_.api.unix_socket.path)
+          .Field("error", uds_result.error().message())
+          .Error();
       unix_acceptor_.reset();
       listener_error = uds_result.error();
     } else {
-      spdlog::info("Unix domain socket listening on {}", config_.api.unix_socket.path);
+      utils::StructuredLog()
+          .Event(utils::kLogListenerStarted)
+          .Listener(utils::kLogListenerUnixSocket)
+          .Field("path", config_.api.unix_socket.path)
+          .Info();
     }
   }
-
-  spdlog::info("Ready to accept connections");
 
   // Start HTTP server if enabled
   if (config_.api.http.enabled) {
@@ -252,12 +290,25 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
 
     auto http_start_result = http_server_->Start();
     if (!http_start_result) {
-      spdlog::error("Failed to start HTTP server: {}", http_start_result.error().message());
+      utils::StructuredLog()
+          .Event(utils::kLogListenerStartFailed)
+          .Listener(utils::kLogListenerHttp)
+          .Field("bind", config_.api.http.bind)
+          .Field("port", static_cast<uint64_t>(config_.api.http.port))
+          .Field("error", http_start_result.error().message())
+          .Error();
       listener_error = http_start_result.error();
       http_server_.reset();
     } else {
-      spdlog::info("HTTP server started on {}:{}", config_.api.http.bind, http_server_->GetPort());
+      utils::StructuredLog()
+          .Event(utils::kLogListenerStarted)
+          .Listener(utils::kLogListenerHttp)
+          .Field("bind", config_.api.http.bind)
+          .Field("port", static_cast<uint64_t>(http_server_->GetPort()))
+          .Info();
     }
+  } else {
+    utils::StructuredLog().Event(utils::kLogListenerDisabled).Listener(utils::kLogListenerHttp).Info();
   }
 
   // Configuration validation guarantees one listener is enabled, so having none up means one failed.
@@ -275,7 +326,7 @@ void NvecdServer::Stop() {
     return;
   }
 
-  spdlog::info("Stopping nvecd server...");
+  utils::StructuredLog().Event(utils::kLogServerStopping).Info();
 
   running_.store(false);
 
@@ -283,22 +334,28 @@ void NvecdServer::Stop() {
   // while the request surfaces below are still draining.
   StopBackgroundWork();
 
-  // Stop HTTP server
+  // Stop HTTP server; the bound port is read first because Stop() reports the configured one again.
   if (http_server_) {
+    const uint16_t http_port = http_server_->GetPort();
     http_server_->Stop();
+    LogListenerStopped(utils::kLogListenerHttp, config_.api.http.bind, http_port);
   }
 
   // Stop Unix domain socket acceptor
   if (unix_acceptor_) {
     unix_acceptor_->Stop();
+    LogUnixListenerStopped(config_.api.unix_socket.path);
   }
 
   // Stop accepting new connections
   if (acceptor_) {
     acceptor_->Stop();
+    LogListenerStopped(utils::kLogListenerTcp, config_.api.tcp.bind, acceptor_->GetPort());
   }
   if (replication_acceptor_) {
     replication_acceptor_->Stop();
+    LogListenerStopped(utils::kLogListenerReplication, config_.replication.listen.bind,
+                       replication_acceptor_->GetPort());
   }
 
   // The acceptors have stopped admitting sockets. Requests already read from
@@ -314,7 +371,12 @@ void NvecdServer::Stop() {
     };
     while (!drained()) {
       if (std::chrono::steady_clock::now() >= deadline) {
-        spdlog::warn("Shutdown timeout reached with {} request(s) in flight", in_flight_requests_.load());
+        utils::StructuredLog()
+            .Event(utils::kLogServerWarning)
+            .Operation(utils::kLogOpServerShutdown)
+            .Type(utils::kLogTimeoutReached)
+            .Field("in_flight_requests", static_cast<uint64_t>(in_flight_requests_.load()))
+            .Warn();
         break;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(kShutdownCheckIntervalMs));
@@ -348,9 +410,11 @@ void NvecdServer::Stop() {
     wal_.Close();
   }
 
-  spdlog::info("nvecd server stopped");
-  spdlog::info("Total commands processed: {}", stats_.total_commands.load());
-  spdlog::info("Total connections: {}", stats_.total_connections.load());
+  utils::StructuredLog()
+      .Event(utils::kLogServerStopped)
+      .Field("total_commands_processed", static_cast<uint64_t>(stats_.total_commands.load()))
+      .Field("total_connections_received", static_cast<uint64_t>(stats_.total_connections.load()))
+      .Info();
 }
 
 void NvecdServer::StopBackgroundWork() {
@@ -385,16 +449,30 @@ void NvecdServer::StopBackgroundWork() {
 }
 
 void NvecdServer::AbortStart() {
+  // A listener that never opened wrote no listener_started, so it writes no listener_stopped.
   if (unix_acceptor_) {
+    const bool was_running = unix_acceptor_->IsRunning();
     unix_acceptor_->Stop();
     unix_acceptor_.reset();
+    if (was_running) {
+      LogUnixListenerStopped(config_.api.unix_socket.path);
+    }
   }
   if (acceptor_) {
+    const bool was_running = acceptor_->IsRunning();
     acceptor_->Stop();
+    if (was_running) {
+      LogListenerStopped(utils::kLogListenerTcp, config_.api.tcp.bind, acceptor_->GetPort());
+    }
     acceptor_.reset();
   }
   if (replication_acceptor_) {
+    const bool was_running = replication_acceptor_->IsRunning();
     replication_acceptor_->Stop();
+    if (was_running) {
+      LogListenerStopped(utils::kLogListenerReplication, config_.replication.listen.bind,
+                         replication_acceptor_->GetPort());
+    }
   }
   if (reactor_) {
     reactor_->Stop();
@@ -414,32 +492,43 @@ void NvecdServer::AbortStart() {
 
 utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   handler_ctx_.write_serialization_gate = &write_serialization_gate_;
-  spdlog::info("Initializing server components...");
 
   // Create EventStore
   event_store_ = std::make_unique<events::EventStore>(config_.events);
-  spdlog::info("EventStore initialized (context_buffer_size={})", config_.events.context_buffer_size);
+  utils::StructuredLog()
+      .Event(utils::kLogComponentInitialized)
+      .Component(utils::kLogComponentEventStore)
+      .Field("context_buffer_size", static_cast<uint64_t>(config_.events.context_buffer_size))
+      .Info();
 
   // Create CoOccurrenceIndex with the pruning policy configured alongside
   // the event store. Keeping this wiring here makes the YAML settings apply
   // to both TCP and HTTP ingestion paths through the shared index.
   co_index_ = std::make_unique<events::CoOccurrenceIndex>(handlers::MakeCoOccurrenceConfig(config_.events));
-  spdlog::info("CoOccurrenceIndex initialized");
+  utils::StructuredLog().Event(utils::kLogComponentInitialized).Component(utils::kLogComponentCooccurrenceIndex).Info();
 
   // Create VectorStore
   vector_store_ = std::make_unique<vectors::VectorStore>(config_.vectors);
-  spdlog::info("VectorStore initialized (index_presize_dimension={})", config_.vectors.index_presize_dimension);
+  utils::StructuredLog()
+      .Event(utils::kLogComponentInitialized)
+      .Component(utils::kLogComponentVectorStore)
+      .Field("index_presize_dimension", static_cast<uint64_t>(config_.vectors.index_presize_dimension))
+      .Info();
 
   // Create MetadataStore
   metadata_store_ = std::make_unique<vectors::MetadataStore>();
-  spdlog::info("MetadataStore initialized");
+  utils::StructuredLog().Event(utils::kLogComponentInitialized).Component(utils::kLogComponentMetadataStore).Info();
 
   // Create SimilarityEngine
   similarity_engine_ =
       std::make_unique<similarity::SimilarityEngine>(event_store_.get(), co_index_.get(), vector_store_.get(),
                                                      config_.similarity, config_.vectors, metadata_store_.get());
-  spdlog::info("SimilarityEngine initialized (fusion: vector_weight={}, event_weight={})",
-               config_.similarity.fusion_vector_weight, config_.similarity.fusion_event_weight);
+  utils::StructuredLog()
+      .Event(utils::kLogComponentInitialized)
+      .Component(utils::kLogComponentSimilarityEngine)
+      .Field("fusion_vector_weight", config_.similarity.fusion_vector_weight)
+      .Field("fusion_event_weight", config_.similarity.fusion_event_weight)
+      .Info();
 
   // The controller owns a cache instance for the full server lifetime. A
   // disabled cache is retained but unpublished, so runtime re-enable is always
@@ -448,21 +537,28 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       config_.cache.max_memory_bytes, config_.cache.min_query_cost_ms, config_.cache.ttl_sec,
       config_.cache.compression_enabled, static_cast<size_t>(config_.cache.eviction_batch_size), config_.cache.enabled,
       &handler_ctx_.cache);
-  spdlog::info("SimilarityCache initialized (enabled={}, max_memory={}MB, min_cost={}ms, ttl={}s)",
-               config_.cache.enabled, config_.cache.max_memory_bytes / config::defaults::kBytesPerMB,
-               config_.cache.min_query_cost_ms, config_.cache.ttl_sec);
+  utils::StructuredLog()
+      .Event(utils::kLogComponentInitialized)
+      .Component(utils::kLogComponentCache)
+      .Field("enabled", config_.cache.enabled)
+      .Field("max_memory_mb", static_cast<uint64_t>(config_.cache.max_memory_bytes / config::defaults::kBytesPerMB))
+      .Field("min_query_cost_ms", config_.cache.min_query_cost_ms)
+      .Field("ttl_sec", static_cast<int64_t>(config_.cache.ttl_sec))
+      .Info();
 
   // Create RuntimeVariableManager
   auto variable_mgr_result = config::RuntimeVariableManager::Create(config_);
   if (!variable_mgr_result) {
-    spdlog::error("Failed to create RuntimeVariableManager: {}", variable_mgr_result.error().message());
     return utils::MakeUnexpected(variable_mgr_result.error());
   }
   variable_manager_ = std::move(*variable_mgr_result);
 
   variable_manager_->SetCacheController(cache_controller_.get());
 
-  spdlog::info("RuntimeVariableManager initialized");
+  utils::StructuredLog()
+      .Event(utils::kLogComponentInitialized)
+      .Component(utils::kLogComponentRuntimeVariableManager)
+      .Info();
 
   // Update HandlerContext with initialized components
   handler_ctx_.event_store = event_store_.get();
@@ -480,7 +576,6 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   if (auto ensured = utils::EnsurePrivateDirectory("snapshot.dir", config_.snapshot.dir); !ensured) {
     return ensured;
   }
-  spdlog::info("Snapshot directory: {}", config_.snapshot.dir);
   if (config_.wal.enabled) {
     if (auto ensured = utils::EnsurePrivateDirectory("wal.dir", config_.wal.dir); !ensured) {
       return ensured;
@@ -498,11 +593,16 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   // Create ForkSnapshotWriter (always create, even in lock mode, for DUMP STATUS)
   fork_writer_ = std::make_unique<storage::ForkSnapshotWriter>();
   handler_ctx_.fork_snapshot_writer = fork_writer_.get();
-  spdlog::info("ForkSnapshotWriter initialized (mode: {})", config_.snapshot.mode);
+  utils::StructuredLog()
+      .Event(utils::kLogComponentInitialized)
+      .Component(utils::kLogComponentSnapshotWriter)
+      .Field("mode", config_.snapshot.mode)
+      .Field("directory", config_.snapshot.dir)
+      .Info();
 
   // Create RequestDispatcher
   dispatcher_ = std::make_unique<RequestDispatcher>(handler_ctx_);
-  spdlog::info("RequestDispatcher initialized");
+  utils::StructuredLog().Event(utils::kLogComponentInitialized).Component(utils::kLogComponentRequestDispatcher).Info();
 
   // Crash recovery (durability) once the stores are populated.
   //
@@ -528,11 +628,15 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     handlers::StagedStores staged(config_, handler_ctx_.metadata_store != nullptr);
     auto load = staged.Read(snapshot_path);
     if (!load) {
-      spdlog::warn("Skipping invalid snapshot {} during recovery: {}", snapshot_path, staged.Describe(load.error()));
+      utils::StructuredLog()
+          .Event(utils::kLogRecoverySnapshotSkipped)
+          .Field("path", snapshot_path)
+          .Field("error", staged.Describe(load.error()))
+          .Warn();
       return utils::MakeUnexpected(load.error());
     }
     staged.Publish(handler_ctx_, /*rebuild_ann=*/false);
-    spdlog::info("Recovery loaded snapshot: {}", snapshot_path);
+    utils::StructuredLog().Event(utils::kLogRecoverySnapshotLoaded).Field("path", snapshot_path).Info();
     return {};
   };
 
@@ -545,7 +649,11 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     for (const auto& candidate : storage::ListRecoveryCandidates(config_.snapshot.dir, require_checkpoint)) {
       auto checkpoint = storage::RecoveryCheckpoint(candidate, require_checkpoint);
       if (!checkpoint) {
-        spdlog::warn("Skipping snapshot with invalid WAL checkpoint {}: {}", candidate, checkpoint.error().message());
+        utils::StructuredLog()
+            .Event(utils::kLogRecoverySnapshotSkipped)
+            .Field("path", candidate)
+            .Field("error", checkpoint.error().message())
+            .Warn();
         last_error = checkpoint.error();
         continue;
       }
@@ -576,7 +684,10 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
   // An interrupted full sync left data of no known history; the manager discards it at Start().
   const bool sync_pending = replication_manager_ && replication_manager_->SyncPending();
   if (sync_pending) {
-    spdlog::warn("Full sync was interrupted; skipping recovery until the replica syncs again");
+    utils::StructuredLog()
+        .Event(utils::kLogRecoverySkipped)
+        .Field("reason", "full sync was interrupted; skipping recovery until the replica syncs again")
+        .Warn();
   }
 
   if (config_.wal.enabled) {
@@ -593,7 +704,11 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       if (!wal_open) {
         // Durability was requested but the WAL is unavailable: fail startup rather
         // than silently degrading to non-durable operation.
-        spdlog::error("Failed to open WAL at {}: {}", config_.wal.dir, wal_open.error().message());
+        utils::StructuredLog()
+            .Event(utils::kLogWalOpenFailed)
+            .Field("directory", config_.wal.dir)
+            .Field("error", wal_open.error().message())
+            .Error();
       }
       return wal_open;
     };
@@ -653,10 +768,18 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
       auto replayed =
           wal_.Replay(from, [this](const storage::WalRecord& record) { return dispatcher_->ReplayRecord(record); });
       if (!replayed) {
-        spdlog::error("WAL replay failed from sequence {}: {}", from, replayed.error().message());
+        utils::StructuredLog()
+            .Event(utils::kLogWalReplayFailed)
+            .Field("first_sequence", from)
+            .Field("error", replayed.error().message())
+            .Error();
         return utils::MakeUnexpected(replayed.error());
       }
-      spdlog::info("WAL replay applied {} record(s) from sequence {}", *replayed, from);
+      utils::StructuredLog()
+          .Event(utils::kLogWalReplayed)
+          .Field("records", static_cast<uint64_t>(*replayed))
+          .Field("first_sequence", from)
+          .Info();
     }
 
     // 4. Publish the WAL so both surfaces append live writes, and wire it into
@@ -667,7 +790,6 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     if (config_.replication.listen.enabled) {
       wal_.SetRetainBytes(config_.replication.wal_retain_mb * config::defaults::kBytesPerMB);
     }
-    spdlog::info("WAL enabled (dir={}, current_sequence={})", config_.wal.dir, wal_.CurrentSequence());
   } else {
     // WAL-off is the default configuration. Its snapshots have no checkpoint
     // sidecar, so recover the latest snapshot directly instead of starting
@@ -722,9 +844,20 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
         const auto maintenance_path =
             (std::filesystem::path(config_.snapshot.dir) / kMaintenanceSnapshotFilename).string();
         auto started = handlers::StartForkSnapshot(handler_ctx_, maintenance_path);
-        if (!started) {
-          // Scores are already decayed in memory; the next decay persists them.
-          spdlog::warn("Maintenance snapshot not started: {}", started.error().message());
+        // Scores are already decayed in memory; the next decay persists them.
+        if (!started && started.error().code() == utils::ErrorCode::kSnapshotAlreadyInProgress) {
+          utils::StructuredLog()
+              .Event(utils::kLogSnapshotDeferred)
+              .Field("path", maintenance_path)
+              .Field("reason", started.error().message())
+              .Info();
+        } else if (!started) {
+          utils::StructuredLog()
+              .Event(utils::kLogServerError)
+              .Operation(utils::kLogOpSnapshotSave)
+              .Field("filepath", maintenance_path)
+              .Field("error", started.error().message())
+              .Error();
         }
         return {};
       },
@@ -746,6 +879,9 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     if (!started) {
       return started;
     }
+  } else {
+    // replication.listen.enabled requires the WAL the manager needs, so no manager means no listener.
+    utils::StructuredLog().Event(utils::kLogListenerDisabled).Listener(utils::kLogListenerReplication).Info();
   }
   decay_scheduler_->Start();
 
@@ -754,12 +890,14 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     rate_limiter_ =
         std::make_unique<RateLimiter>(config_.api.rate_limiting.capacity, config_.api.rate_limiting.refill_rate,
                                       config_.api.rate_limiting.max_clients);
-    spdlog::info("RateLimiter initialized (capacity={}, refill_rate={}/s, max_clients={})",
-                 config_.api.rate_limiting.capacity, config_.api.rate_limiting.refill_rate,
-                 config_.api.rate_limiting.max_clients);
+    utils::StructuredLog()
+        .Event(utils::kLogComponentInitialized)
+        .Component(utils::kLogComponentRateLimiter)
+        .Field("capacity", static_cast<int64_t>(config_.api.rate_limiting.capacity))
+        .Field("refill_rate", static_cast<int64_t>(config_.api.rate_limiting.refill_rate))
+        .Field("max_clients", static_cast<int64_t>(config_.api.rate_limiting.max_clients))
+        .Info();
   }
-
-  spdlog::info("All components initialized successfully");
 
   return {};
 }
@@ -781,7 +919,11 @@ utils::Expected<void, utils::Error> NvecdServer::OpenReplicationManager() {
   options.node_version = Version::String();
   auto opened = replication::Manager::Open(&handler_ctx_, std::move(options));
   if (!opened) {
-    spdlog::error("Failed to open replication state in {}: {}", config_.wal.dir, opened.error().message());
+    utils::StructuredLog()
+        .Event(utils::kLogReplicationStateOpenFailed)
+        .Field("directory", config_.wal.dir)
+        .Field("error", opened.error().message())
+        .Error();
     return utils::MakeUnexpected(opened.error());
   }
   replication_manager_ = std::move(*opened);
@@ -810,15 +952,27 @@ utils::Expected<void, utils::Error> NvecdServer::StartReplication() {
     });
     auto listening = replication_acceptor_->Start();
     if (!listening) {
-      spdlog::error("Failed to start replication listener: {}", listening.error().message());
+      utils::StructuredLog()
+          .Event(utils::kLogListenerStartFailed)
+          .Listener(utils::kLogListenerReplication)
+          .Field("bind", replication.listen.bind)
+          .Field("port", static_cast<uint64_t>(replication.listen.port))
+          .Field("error", listening.error().message())
+          .Error();
       return listening;
     }
-    spdlog::info("Replication listener started on {}:{}", replication.listen.bind, GetReplicationPort());
+    utils::StructuredLog()
+        .Event(utils::kLogListenerStarted)
+        .Listener(utils::kLogListenerReplication)
+        .Field("bind", replication.listen.bind)
+        .Field("port", static_cast<uint64_t>(GetReplicationPort()))
+        .Info();
+  } else {
+    utils::StructuredLog().Event(utils::kLogListenerDisabled).Listener(utils::kLogListenerReplication).Info();
   }
 
   auto started = replication_manager_->Start();
   if (!started) {
-    spdlog::error("Failed to start replication: {}", started.error().message());
     return started;
   }
   handler_ctx_.replication = replication_manager_.get();

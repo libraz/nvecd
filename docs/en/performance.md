@@ -148,11 +148,13 @@ The scanning path is linear in dimension, so halving the dimension roughly halve
 
 ## Confirming SIMD is active
 
-The distance kernels have AVX2, NEON and scalar implementations, selected at run time from the CPU's reported features. The server logs the selection once at startup:
+The distance kernels have AVX2, NEON and scalar implementations, selected at run time from the CPU's reported features. The server logs the selection once at startup, in the `simd` field of the `server_starting` line:
 
 ```text
-[info] Vector SIMD: NEON
+[<time>] [info] {"event":"server_starting","version":"<version>","simd":"NEON"}
 ```
+
+With `logging.json: false` the same fields come as `[<time>] [info] event=server_starting version=<version> simd=NEON`.
 
 The value is `AVX2` on x86_64 with AVX2, `NEON` on 64-bit ARM, and `Scalar` where neither is available. `Scalar` on a machine that should have one of the others points at the build rather than the CPU: an AVX2 build is only produced when the compiler accepted `-mavx2` at configure time, which CMake reports as a status line during configuration.
 
@@ -193,7 +195,7 @@ The response is grouped into sections and ends with `END`. `total_commands_proce
 
 The three `connections_refused_*` counters count TCP, Unix-socket and HTTP connections refused when they were accepted, each under the first check that refused it, in the order the checks run (connection limit, allow lists, per-address limit); a Unix-socket connection has no address, so it can only be counted under `connections_refused_limit`: `connections_refused_limit` rising means `performance.max_connections` is too low for the load, `connections_refused_acl` means connections arrive from addresses outside the allow lists, and `connections_refused_per_ip` means one address is using up its share. A request refused on a command route after its connection was admitted is counted in `failed_commands` instead. The replication listener counts its own refusals in `replication_connections_refused_limit`, `replication_connections_refused_acl` and `replication_handshakes_refused` (see [Replication](./replication.md#monitoring)).
 
-A listener logs each refusal type at most once per address in a 60-second window, and for at most 10 addresses per window. The lines held back are reported in `suppressed_since_last_log` on the first line of that type logged after the window ends; until another refusal of that type arrives they are not reported. The counts stay exact: `connections_refused_*` and `replication_connections_refused_*` for refused connections, `replication_handshakes_refused` for refused handshakes, and `failed_commands` for refused requests.
+A listener logs each refusal type at most once per address in a 60-second window, and for at most 10 addresses per window. The lines held back are reported in `suppressed_since_last_log` on the first line of that type logged after the window ends; until another refusal of that type arrives they are not reported. The counts stay exact: `connections_refused_*` and `replication_connections_refused_*` for refused connections, `replication_handshakes_refused` for refused handshakes, and `failed_commands` for refused requests. Request and response buffer-limit refusals (`request_buffer_limit_reached`, `response_buffer_limit_reached`) are logged under the same limit but are not counted.
 
 ### The metrics endpoint
 

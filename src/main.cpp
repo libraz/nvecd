@@ -193,33 +193,33 @@ int main(int argc, char* argv[]) {
     return usage_error("option '" + test_flag + "' requires a configuration file");
   }
 
-  spdlog::info("nvecd server starting...");
-  spdlog::info("Version: {}", nvecd::Version::String());
-  spdlog::info("Vector SIMD: {}", nvecd::vectors::simd::GetImplementationName());
+  using nvecd::utils::StructuredLog;
+  const auto log_config_load_failed = [config_path](const std::string& error) {
+    StructuredLog().Event(nvecd::utils::kLogConfigLoadFailed).Field("path", config_path).Field("error", error).Error();
+  };
 
   // Load configuration
   nvecd::config::Config config;
   if (config_path != nullptr) {
-    spdlog::info("Loading configuration from: {}", config_path);
     std::vector<nvecd::config::EnvironmentSecret> secrets_used;
     auto config_result = nvecd::config::LoadConfig(config_path, nvecd::config::ProcessEnvironment, &secrets_used);
     if (!config_result) {
-      spdlog::error("Failed to load config: {}", config_result.error().message());
+      log_config_load_failed(config_result.error().message());
       return 1;
     }
     config = *config_result;
     auto logging = ApplyLoggingConfig(config, /*open_file_sink=*/!config_test_mode);
     if (!logging) {
-      spdlog::error("Failed to apply logging config: {}", logging.error().message());
+      log_config_load_failed(logging.error().message());
       return 1;
     }
-    spdlog::info("Configuration loaded successfully");
+    StructuredLog().Event(nvecd::utils::kLogConfigLoaded).Field("path", config_path).Info();
     nvecd::config::LogEnvironmentSecrets(secrets_used);
     // CONFIG VERIFY is rooted here; the handler canonicalises it.
     std::error_code cwd_error;
     const auto config_file = std::filesystem::absolute(config_path, cwd_error);
     if (cwd_error) {
-      spdlog::error("Failed to resolve the configuration file's directory: {}", cwd_error.message());
+      log_config_load_failed(cwd_error.message());
       return 1;
     }
     server_options.config_dir = config_file.parent_path().string();
@@ -235,45 +235,50 @@ int main(int argc, char* argv[]) {
       return 0;
     }
   } else {
-    spdlog::info("No configuration file specified, using defaults");
     // Config struct is default-initialized from config.h defaults.
     const auto secrets_used = nvecd::config::ApplyEnvironmentSecrets(config);
     auto valid = nvecd::config::ValidateConfig(config);
     if (!valid) {
-      spdlog::error("Failed to validate config: {}", valid.error().message());
+      StructuredLog()
+          .Event(nvecd::utils::kLogConfigValidation)
+          .Field("status", "failed")
+          .Field("error", valid.error().message())
+          .Error();
       return 1;
     }
     // Defaults carry no logging.file, so this cannot fail.
     static_cast<void>(ApplyLoggingConfig(config, /*open_file_sink=*/true));
+    StructuredLog().Event(nvecd::utils::kLogConfigLoaded).Info();
     nvecd::config::LogEnvironmentSecrets(secrets_used);
   }
+
+  // Written once the logging configuration is applied, so it takes the configured format.
+  StructuredLog()
+      .Event(nvecd::utils::kLogServerStarting)
+      .Field("version", nvecd::Version::String())
+      .Field("simd", nvecd::vectors::simd::GetImplementationName())
+      .Info();
 
   // Create and start server
   nvecd::server::NvecdServer server(config, server_options);
 
   auto start_result = server.Start();
   if (!start_result) {
-    spdlog::error("Failed to start server: {}", start_result.error().message());
+    StructuredLog().Event(nvecd::utils::kLogServerStartFailed).Field("error", start_result.error().message()).Error();
     std::cerr << "Error: " << start_result.error().message() << "\n";
     return 1;
   }
 
-  spdlog::info("Server is running. Press Ctrl+C to stop.");
-  if (config.api.tcp.enabled) {
-    spdlog::info("Listening on {}:{}", config.api.tcp.bind, server.GetPort());
-  }
+  StructuredLog().Event(nvecd::utils::kLogServerStarted).Info();
 
   // Main loop: wait for shutdown signal
   while (g_shutdown_requested == 0) {
     std::this_thread::sleep_for(std::chrono::milliseconds(kShutdownPollIntervalMs));
   }
 
-  spdlog::info("Shutdown signal received");
+  StructuredLog().Event(nvecd::utils::kLogShutdownSignalReceived).Info();
 
-  // Stop server
   server.Stop();
-
-  spdlog::info("Server stopped gracefully");
 
   return 0;
 }

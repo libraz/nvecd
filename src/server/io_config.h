@@ -12,6 +12,7 @@
 namespace nvecd::server {
 
 struct ConnectionContext;
+class RefusalLog;
 
 inline constexpr size_t kDefaultMaxQueryLength = 1024 * 1024;           // 1MB
 inline constexpr size_t kDefaultMaxAccumulatedBytes = 2 * 1024 * 1024;  // 2MB
@@ -22,6 +23,7 @@ inline constexpr size_t kDefaultMaxAccumulatedBytes = 2 * 1024 * 1024;  // 2MB
 struct IOConfig {
   size_t max_query_bytes = kDefaultMaxQueryLength;
   size_t max_accumulated_bytes = kDefaultMaxAccumulatedBytes;
+  RefusalLog* refusal_log = nullptr;  ///< Logs buffer-limit refusals; null logs nothing
 };
 
 /**

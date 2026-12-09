@@ -22,7 +22,7 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 ./build/bin/nvecd -c /tmp/nvecd.yaml
 ```
 
-The log ends with `nvecd server started on 127.0.0.1:11017`. Leave it running and use a second terminal for everything below. Every configuration key is described in [Configuration](./configuration.md).
+The log writes `server_started` once the server accepts connections; each listener that opened has written its `listener_started` line before it, and one that failed `listener_start_failed`. Leave it running and use a second terminal for everything below. Every configuration key is described in [Configuration](./configuration.md).
 
 ## Record events
 
@@ -362,6 +362,6 @@ file_size: 1065
 END
 ```
 
-Restarting the server with the same configuration loads it — the log reports `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp`, and `SIM widget 10 mode=events` answers as it did before the restart. Automatic snapshots (`snapshot.interval_sec`), the write-ahead log and what a restart replays are covered in [Persistence](./persistence.md).
+Restarting the server with the same configuration loads it — the log writes a `recovery_snapshot_loaded` line whose `path` is `/tmp/nvecd-data/nvecd.dmp`, and `SIM widget 10 mode=events` answers as it did before the restart. Automatic snapshots (`snapshot.interval_sec`), the write-ahead log and what a restart replays are covered in [Persistence](./persistence.md).
 
 The same commands are available over HTTP when `api.http.enabled` is on ([HTTP API](./http-api.md)), and from C and C++ through the client library ([Client library](./client-library.md)).

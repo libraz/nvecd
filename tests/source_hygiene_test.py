@@ -17,6 +17,14 @@
 * A reply word is spelled in one place, src/utils/response_words.h: no other
   string literal in src/ is the "OK " prefix or starts with it and an
   upper-case word, and OkLine() is never handed a literal word.
+* A log line is written through StructuredLog: no spdlog::<level>( or
+  spdlog::log( call, SPDLOG_<LEVEL> macro or logger-><level>( call outside
+  src/utils/structured_log.h, and no Field("operation"), "component"
+  or "listener" outside it. LogEvent, LogType, LogOperation, LogComponent
+  and LogListener are constructed only in src/utils/log_words.h; each writer
+  takes its own type, so the compiler keeps a word in its block.
+* The peer-address placeholders "<unknown>" and "unix" are spelled only at
+  their constants, in src/utils/network_utils.h and src/server/server_types.h.
 * An HTTP command route is named after its command: "/" plus the command type
   in lower case, one path segment per word; reads are GET, the rest POST.
 * The C client header keeps one shape: every struct is tagged, every options
@@ -62,11 +70,12 @@ OK_LINE_LITERAL = re.compile(r"\bOk" + r'Line\(\s*"')
 
 LOG_WORD_OWNER = Path("src/utils/log_words.h")
 LOG_FIELD_OWNER = Path("src/utils/structured_log.h")
-# A LogWord is built only in its owner; Event and Type take no literal or braced word.
+# The five log word types are built only in their owner; no writer takes a literal or braced word.
+LOG_WORD_TYPE = r"\bLog(?:Event|Type|Operation|Component|Listener)"
 LOG_WORD_OUTSIDE_OWNER = [
-    re.compile(r"\bLogWord\s*[{(]"),
-    re.compile(r"\bLogWord\s+\w+\s*[={;]"),
-    re.compile(r'\.(?:Event|Type)\(\s*[{"]'),
+    re.compile(LOG_WORD_TYPE + r"\s*[{(]"),
+    re.compile(LOG_WORD_TYPE + r"\s+\w+\s*[={;]"),
+    re.compile(r'\.(?:Event|Type|Operation|Component|Listener)\(\s*[{"]'),
 ]
 # The type field and the peer address field are written only by StructuredLog::Type and ::ClientIp.
 LOG_FIELD_OUTSIDE_OWNER = [
@@ -75,7 +84,22 @@ LOG_FIELD_OUTSIDE_OWNER = [
     re.compile(r'"remote_addr"'),
     # Any other field named for a peer address (peer, peer_ip, remote, addr, ...); a bound or local address is not one.
     re.compile(r'Field\(\s*"(?!bind_|listen_|local_)(?:\w+_)?(?:ip|addr|address|peer|remote)(?:_\w+)?"'),
+    # Operation, component and listener are written only by their StructuredLog writers.
+    re.compile(r'Field\(\s*"(?:operation|component|listener)"'),
 ]
+# A line is written only through StructuredLog, whose emitters are the one plain call site. A logger
+# object counts when it is named as one, so Expected's ->error() is not a log call.
+LOG_LEVELS = "trace|debug|info|warn|error|critical"
+PLAIN_LOG_CALL = re.compile(
+    rf"\bspdlog::(?:log|{LOG_LEVELS})\s*\("
+    rf"|\bSPDLOG_(?:{LOG_LEVELS.upper()})\b"
+    rf"|(?:\b\w*logger\w*|\bspdlog::default_logger(?:_raw)?\(\)|\bspdlog::get\([^)]*\))\s*->\s*(?:{LOG_LEVELS})\s*\("
+)
+# Peer-address placeholders are spelled once, at their constants.
+PEER_PLACEHOLDER_OWNERS = {
+    '"<unknown>"': Path("src/utils/network_utils.h"),
+    '"unix"': Path("src/server/server_types.h"),
+}
 
 HTTP_SERVER = Path("src/server/http_server.cpp")
 ROUTE = re.compile(r'Register(Batch)?Route\(\s*RouteMethod::k(\w+),\s*"([^"]+)",\s*CommandType::k(\w+)')
@@ -274,6 +298,22 @@ def check_log_word_owner(root: Path) -> None:
             for match in pattern.finditer(code):
                 line = code.count("\n", 0, match.start()) + 1
                 fail(f"{relative}:{line}: log word or field spelled outside its owner: {match.group(0)}")
+        if relative != LOG_FIELD_OWNER:
+            for match in PLAIN_LOG_CALL.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: plain log call; write the line through StructuredLog: {match.group(0)}")
+
+
+def check_peer_placeholder_owners(root: Path) -> None:
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for literal, owner in PEER_PLACEHOLDER_OWNERS.items():
+            if relative == owner:
+                continue
+            for match in re.finditer(re.escape(literal), code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: peer placeholder {literal} spelled outside {owner}")
 
 
 def check_http_route_names(root: Path) -> None:
@@ -331,6 +371,7 @@ def main() -> int:
     check_transport_reads_no_option(root)
     check_reply_word_owner(root)
     check_log_word_owner(root)
+    check_peer_placeholder_owners(root)
     check_http_route_names(root)
     check_c_api_shape(root)
 

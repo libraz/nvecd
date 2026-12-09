@@ -55,7 +55,7 @@ utils::Expected<void, utils::Error> WriteSnapshotWithLock(
       return utils::MakeUnexpected(preserved.error());
     }
   }
-  utils::LogStorageInfo("snapshot_lock", "Acquiring write locks as barrier for consistent snapshot");
+  utils::LogStorageInfo(utils::kLogOpSnapshotLock, "Acquiring write locks as barrier for consistent snapshot");
 
   // Write lock barrier: drain all in-flight writes by acquiring exclusive
   // locks on all stores, then release them immediately. This ensures a
@@ -91,7 +91,7 @@ utils::Expected<void, utils::Error> WriteSnapshotWithLock(
     // All writes drained. Release write locks.
   }
 
-  utils::LogStorageInfo("snapshot_lock", "Write barrier complete, serializing snapshot");
+  utils::LogStorageInfo(utils::kLogOpSnapshotLock, "Write barrier complete, serializing snapshot");
 
   // Serialize stores — each const getter acquires its own read lock
   auto written = snapshot_v1::WriteSnapshotV1(filepath, config, event_store, co_index, vector_store, stats, store_stats,
@@ -99,9 +99,9 @@ utils::Expected<void, utils::Error> WriteSnapshotWithLock(
   report(written);
 
   if (written) {
-    utils::LogStorageInfo("snapshot_lock", "Lock-mode snapshot completed: " + filepath);
+    utils::LogStorageInfo(utils::kLogOpSnapshotLock, "Lock-mode snapshot completed: " + filepath);
   } else {
-    utils::LogStorageError("snapshot_lock", filepath, written.error().message());
+    utils::LogStorageError(utils::kLogOpSnapshotLock, filepath, written.error().message());
   }
 
   return written;

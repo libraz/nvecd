@@ -201,10 +201,8 @@ class HttpServer {
    * @param path Route path
    * @param command TCP command this route is the HTTP form of
    * @param handler Member handler to invoke once admitted
-   * @param guard_name Label for the exception log; an exception escaping the handler becomes a 500
    */
-  void RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
-                     const char* guard_name);
+  void RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler);
 
   /**
    * @brief Register a route whose handler accounts its own statistics
@@ -212,17 +210,15 @@ class HttpServer {
    * Same route table entry and authorization gate as RegisterRoute(), but no
    * CommandStatsScope is opened: the handler counts the command once per item it
    * applies, and once for a request it refuses as a whole, via CountWholeRequestFailure().
-   * @p guard_name is as for RegisterRoute().
    */
-  void RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
-                          const char* guard_name);
+  void RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler);
 
   /// Run the checks both route wrappers share: the privilege gate, then the request's shape. @return false when
   /// @p res holds the refusal
   bool AdmitRouteRequest(RouteMethod method, CommandType command, const httplib::Request& req, httplib::Response& res);
 
-  /// Run @p handler; an exception it throws is logged under @p guard_name and answered with a 500.
-  void InvokeHandler(RouteHandler handler, const char* guard_name, const httplib::Request& req, httplib::Response& res);
+  /// Run @p handler; an exception it throws is logged and answered with a 500.
+  void InvokeHandler(RouteHandler handler, const httplib::Request& req, httplib::Response& res);
 
   /// Count one failed @p command, for a request refused before any item was applied.
   void CountWholeRequestFailure(CommandType command);

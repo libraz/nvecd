@@ -59,7 +59,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
   if (config == nullptr) {
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
-        .Field("operation", "config_show")
+        .Operation(utils::kLogOpConfigShow)
         .Field("reason", "config_not_available")
         .Warn();
     return utils::MakeUnexpected(refusal::ConfigUnavailable());
@@ -69,7 +69,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
   if (!result) {
     utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "config_show")
+        .Operation(utils::kLogOpConfigShow)
         .Field("error", result.error().message())
         .Error();
     return utils::MakeUnexpected(result.error());
@@ -149,7 +149,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
   if (!resolved) {
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
-        .Field("operation", "config_verify")
+        .Operation(utils::kLogOpConfigVerify)
         .Field("reason", "path_not_allowed")
         .Warn();
     return utils::MakeUnexpected(resolved.error());
@@ -160,7 +160,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
   if (!config_result) {
     utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "config_verify")
+        .Operation(utils::kLogOpConfigVerify)
         .Field("filepath", *resolved)
         .Field("error", config_result.error().to_string())
         .Error();

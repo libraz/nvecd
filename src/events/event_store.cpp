@@ -26,7 +26,7 @@ EventStore::EventStore(const config::EventsConfig& config) : config_(config) {
 namespace {
 
 /// @brief Log a rejected request and wrap the error for return.
-utils::Unexpected<utils::Error> LogAndFail(const char* op, const std::string& ctx, const utils::Error& error) {
+utils::Unexpected<utils::Error> LogAndFail(utils::LogOperation op, const std::string& ctx, const utils::Error& error) {
   utils::LogEventStoreError(op, ctx, error.message());
   return utils::MakeUnexpected(error);
 }
@@ -234,7 +234,7 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ApplyEvent(c
                                                                                double decay_log) {
   auto validated = ValidateLiveEvent(ctx, id, score, type, timestamp);
   if (!validated) {
-    return LogAndFail("apply_event", ctx, validated.error());
+    return LogAndFail(utils::kLogOpApplyEvent, ctx, validated.error());
   }
 
   std::unique_lock lock(mutex_);
@@ -245,7 +245,7 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(
                                                                                 const Event& event, double decay_log) {
   auto validated = EventValidator::Validate(ctx, event);
   if (!validated) {
-    return LogAndFail("replay_event", ctx, validated.error());
+    return LogAndFail(utils::kLogOpReplayEvent, ctx, validated.error());
   }
 
   std::unique_lock lock(mutex_);
@@ -255,11 +255,11 @@ utils::Expected<EventStore::IngestResult, utils::Error> EventStore::ReplayEvent(
 utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& ctx, const ItemState& state) {
   auto ctx_valid = ValidateIdentifier("Context", ctx);
   if (!ctx_valid) {
-    return LogAndFail("restore_state", ctx, ctx_valid.error());
+    return LogAndFail(utils::kLogOpRestoreState, ctx, ctx_valid.error());
   }
   auto state_valid = ValidateItemState(state);
   if (!state_valid) {
-    return LogAndFail("restore_state", ctx, state_valid.error());
+    return LogAndFail(utils::kLogOpRestoreState, ctx, state_valid.error());
   }
 
   std::unique_lock lock(mutex_);
@@ -268,7 +268,7 @@ utils::Expected<void, utils::Error> EventStore::RestoreState(const std::string& 
   if (existing != ctx_states_.end() && FindState(existing->second, item.id()) != nullptr) {
     auto error = utils::MakeError(utils::ErrorCode::kEventStoreError,
                                   "Context already holds a state for item: " + state.item_id);
-    return LogAndFail("restore_state", ctx, error);
+    return LogAndFail(utils::kLogOpRestoreState, ctx, error);
   }
 
   // Both caps wait for EnforceLimits(), which sees the whole restored table.
@@ -343,7 +343,7 @@ utils::Expected<void, utils::Error> EventStore::RestoreLegacyEvent(const std::st
   // something the live path would have refused.
   auto validated = EventValidator::Validate(ctx, event);
   if (!validated) {
-    return LogAndFail("restore_event", ctx, validated.error());
+    return LogAndFail(utils::kLogOpRestoreEvent, ctx, validated.error());
   }
 
   std::unique_lock lock(mutex_);

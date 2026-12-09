@@ -5,8 +5,6 @@
 
 #include "thread_pool.h"
 
-#include <spdlog/spdlog.h>
-
 #include <chrono>
 
 #include "utils/structured_log.h"
@@ -41,8 +39,14 @@ ThreadPool::ThreadPool(size_t num_threads, size_t queue_size, ThreadPoolGauges g
     }
   }
 
-  spdlog::info("Creating thread pool with {} workers, queue size: {}", num_threads,
-               queue_size == 0 ? "unbounded" : std::to_string(queue_size));
+  utils::StructuredLog started;
+  started.Event(utils::kLogComponentStarted)
+      .Component(utils::kLogComponentThreadPool)
+      .Field("thread_pool_size", static_cast<uint64_t>(num_threads));
+  if (queue_size > 0) {  // 0 is an unbounded queue
+    started.Field("queue_size", static_cast<uint64_t>(queue_size));
+  }
+  started.Info();
 
   // Start worker threads
   workers_.reserve(num_threads);
@@ -95,11 +99,12 @@ bool ThreadPool::IsShutdown() const {
 void ThreadPool::Shutdown(uint32_t timeout_ms) {
   std::scoped_lock lifecycle_lock(shutdown_mutex_);
 
+  bool first_shutdown = false;
   {
     // Publish under the queue lock so a worker that just evaluated its wait
     // predicate cannot miss the notification below.
     std::scoped_lock lock(state_->queue_mutex);
-    state_->shutdown.store(true);
+    first_shutdown = !state_->shutdown.exchange(true);
   }
 
   // Wake up all workers
@@ -124,7 +129,7 @@ void ThreadPool::Shutdown(uint32_t timeout_ms) {
 
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerWarning)
-          .Field("operation", "thread_pool_shutdown")
+          .Operation(utils::kLogOpThreadPoolShutdown)
           .Type(utils::kLogTimeoutReached)
           .Field("discarded_tasks", static_cast<uint64_t>(queued))
           .Field("active_workers", static_cast<uint64_t>(state_->active_workers.load()))
@@ -139,7 +144,10 @@ void ThreadPool::Shutdown(uint32_t timeout_ms) {
       worker.join();
     }
   }
-  spdlog::info("Thread pool shut down");
+  // The destructor shuts down again after an explicit Shutdown(); the pool stops once.
+  if (first_shutdown) {
+    utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentThreadPool).Info();
+  }
 }
 
 void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
@@ -171,11 +179,15 @@ void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
     } catch (const std::exception& e) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
-          .Type(utils::kLogWorkerThreadException)
+          .Type(utils::kLogException)
           .Field("error", e.what())
           .Error();
     } catch (...) {
-      nvecd::utils::StructuredLog().Event(utils::kLogServerError).Type(utils::kLogWorkerThreadUnknownException).Error();
+      nvecd::utils::StructuredLog()
+          .Event(utils::kLogServerError)
+          .Type(utils::kLogException)
+          .Field("error", "unknown exception")
+          .Error();
     }
     SubtractFrom(state->gauges.busy, 1);
     state->active_workers--;  // Decrement after task completes

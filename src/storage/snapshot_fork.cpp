@@ -160,7 +160,7 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
     }
   }
 
-  utils::LogStorageInfo("snapshot_fork", "Acquiring store locks for pre-fork barrier");
+  utils::LogStorageInfo(utils::kLogOpSnapshotFork, "Acquiring store locks for pre-fork barrier");
 
   // Install the fork barrier that flushes spdlog before fork (see
   // EnsureAtForkRegistered). Idempotent across snapshots.
@@ -189,7 +189,7 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
   // Ensure SIGCHLD is not SIG_IGN (macOS auto-reaps children when ignored)
   signal(SIGCHLD, SIG_DFL);  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast)
 
-  utils::LogStorageInfo("snapshot_fork", "Forking child process for snapshot: " + filepath);
+  utils::LogStorageInfo(utils::kLogOpSnapshotFork, "Forking child process for snapshot: " + filepath);
 
   // Flush the logger immediately before fork so the child inherits no buffered
   // log records and never has to re-enter spdlog (which would risk deadlocking
@@ -207,7 +207,7 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
       current_result_.error_message = err;
       current_result_.end_time = static_cast<uint64_t>(std::time(nullptr));
     }
-    utils::LogStorageError("snapshot_fork", filepath, err);
+    utils::LogStorageError(utils::kLogOpSnapshotFork, filepath, err);
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotForkFailed, err));
   }
 
@@ -241,7 +241,7 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
     session_ = std::make_shared<SnapshotSession>(filepath, pid, captured_wal_sequence, wal_);
   }
 
-  utils::LogStorageInfo("snapshot_fork", "Fork snapshot started (child pid: " + std::to_string(pid) + ")");
+  utils::LogStorageInfo(utils::kLogOpSnapshotFork, "Fork snapshot started (child pid: " + std::to_string(pid) + ")");
 
   return {};
 }
@@ -347,9 +347,9 @@ void ForkSnapshotWriter::PublishOutcome(const std::shared_ptr<SnapshotSession>& 
   }
 
   if (outcome) {
-    utils::LogStorageInfo("snapshot_fork", "Fork snapshot completed: " + session->filepath());
+    utils::LogStorageInfo(utils::kLogOpSnapshotFork, "Fork snapshot completed: " + session->filepath());
   } else {
-    utils::LogStorageError("snapshot_fork", session->filepath(), outcome.error().message());
+    utils::LogStorageError(utils::kLogOpSnapshotFork, session->filepath(), outcome.error().message());
   }
 }
 

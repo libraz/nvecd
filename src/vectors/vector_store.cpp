@@ -21,7 +21,7 @@ namespace nvecd::vectors {
 namespace {
 
 /// Logs a rejected vector write and wraps the error for return.
-utils::Unexpected<utils::Error> FailVectorStore(const char* op, const std::string& vector_id, size_t size,
+utils::Unexpected<utils::Error> FailVectorStore(utils::LogOperation op, const std::string& vector_id, size_t size,
                                                 const utils::Error& error) {
   utils::LogVectorStoreError(op, vector_id, static_cast<int>(size), error.message());
   return utils::MakeUnexpected(error);
@@ -45,31 +45,31 @@ utils::Expected<float, utils::Error> VectorStore::ValidateVectorAndGetNorm(const
   // Ids are written unescaped into line-framed responses, so every surface that
   // stores one shares the event layer's identifier rules.
   if (auto id_check = events::ValidateIdentifier("ID", vector_id); !id_check) {
-    return FailVectorStore("set_vector", vector_id, vec.size(),
+    return FailVectorStore(utils::kLogOpSetVector, vector_id, vec.size(),
                            utils::MakeError(utils::ErrorCode::kInvalidArgument, id_check.error().message()));
   }
 
   if (vec.empty()) {
-    return FailVectorStore("set_vector", vector_id, vec.size(),
+    return FailVectorStore(utils::kLogOpSetVector, vector_id, vec.size(),
                            utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector cannot be empty"));
   }
   if (vec.size() > kMaxDimension) {
-    return FailVectorStore("set_vector", vector_id, vec.size(),
+    return FailVectorStore(utils::kLogOpSetVector, vector_id, vec.size(),
                            utils::MakeError(utils::ErrorCode::kVectorInvalidDimension,
                                             "Vector dimension exceeds maximum of " + std::to_string(kMaxDimension)));
   }
   if (!std::all_of(vec.begin(), vec.end(), [](float component) { return std::isfinite(component); })) {
-    return FailVectorStore("validate_vector", vector_id, vec.size(),
+    return FailVectorStore(utils::kLogOpValidateVector, vector_id, vec.size(),
                            utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector components must be finite"));
   }
   const float norm = simd::GetOptimalImpl().l2_norm(vec.data(), vec.size());
   if (!std::isfinite(norm)) {
-    return FailVectorStore("validate_vector", vector_id, vec.size(),
+    return FailVectorStore(utils::kLogOpValidateVector, vector_id, vec.size(),
                            utils::MakeError(utils::ErrorCode::kInvalidArgument, "Vector norm must be finite"));
   }
   const size_t current_dim = dimension_.load(std::memory_order_acquire);
   if (current_dim > 0 && vec.size() != current_dim) {
-    return FailVectorStore("validate_vector", vector_id, vec.size(),
+    return FailVectorStore(utils::kLogOpValidateVector, vector_id, vec.size(),
                            utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
                                             "Vector dimension mismatch: expected " + std::to_string(current_dim) +
                                                 ", got " + std::to_string(vec.size())));
@@ -90,7 +90,7 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
   float data_norm = input_norm;
   if (normalize) {
     if (input_norm < kNormEpsilon) {
-      return FailVectorStore("set_vector", vector_id, vec.size(),
+      return FailVectorStore(utils::kLogOpSetVector, vector_id, vec.size(),
                              utils::MakeError(utils::ErrorCode::kInvalidArgument, "Cannot normalize zero vector"));
     }
 
@@ -116,7 +116,7 @@ utils::Expected<void, utils::Error> VectorStore::SetVector(const std::string& ve
 
     // Validate dimension
     if (data.size() != current_dim) {
-      return FailVectorStore("set_vector", vector_id, data.size(),
+      return FailVectorStore(utils::kLogOpSetVector, vector_id, data.size(),
                              utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
                                               "Vector dimension mismatch: expected " + std::to_string(current_dim) +
                                                   ", got " + std::to_string(data.size())));
@@ -170,7 +170,7 @@ utils::Expected<void, utils::Error> VectorStore::RestoreDimension(size_t dimensi
   if (dimension == 0 || dimension > kMaxDimension) {
     auto error = utils::MakeError(utils::ErrorCode::kVectorInvalidDimension,
                                   "Restored dimension out of range: " + std::to_string(dimension));
-    utils::LogVectorStoreError("restore_dimension", "", static_cast<int>(dimension), error.message());
+    utils::LogVectorStoreError(utils::kLogOpRestoreDimension, "", static_cast<int>(dimension), error.message());
     return utils::MakeUnexpected(error);
   }
 
@@ -185,7 +185,7 @@ utils::Expected<void, utils::Error> VectorStore::RestoreDimension(size_t dimensi
     auto error = utils::MakeError(utils::ErrorCode::kVectorDimensionMismatch,
                                   "Cannot restore dimension " + std::to_string(dimension) + " onto a store holding " +
                                       std::to_string(current_dim) + "-dimensional vectors");
-    utils::LogVectorStoreError("restore_dimension", "", static_cast<int>(dimension), error.message());
+    utils::LogVectorStoreError(utils::kLogOpRestoreDimension, "", static_cast<int>(dimension), error.message());
     return utils::MakeUnexpected(error);
   }
 

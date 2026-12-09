@@ -5,12 +5,13 @@
 
 #include "utils/memory_utils.h"
 
-#include <spdlog/spdlog.h>
-
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <limits>
 #include <sstream>
+
+#include "utils/structured_log.h"
 
 #ifdef __APPLE__
 #include <mach/mach.h>
@@ -32,6 +33,13 @@ namespace {
 constexpr double kHealthyThreshold = 0.2;  // 20% available = healthy
 constexpr double kWarningThreshold = 0.1;  // 10% available = warning
 // Below 10% = critical
+
+/// Write memory_read_failed once per reader per process: the failure lasts, and INFO shows the rows missing.
+void ReportReadFailure(std::atomic<bool>& reported, const char* error) {
+  if (!reported.exchange(true)) {
+    StructuredLog().Event(kLogMemoryReadFailed).Field("error", error).Warn();
+  }
+}
 
 #ifdef __linux__
 std::optional<uint64_t> ReadCgroupCounter(const char* path) {
@@ -62,6 +70,7 @@ SystemMemoryInfo detail::ApplyCgroupLimit(SystemMemoryInfo host, uint64_t limit_
 }
 
 std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
+  static std::atomic<bool> reported{false};
   SystemMemoryInfo info{};
 
 #ifdef __APPLE__
@@ -73,7 +82,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
   // Array decay required by macOS sysctl() system call
   // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
   if (sysctl(mib, 2, &physical_memory, &length, nullptr, 0) != 0) {
-    spdlog::error("Failed to get total physical memory (sysctl)");
+    ReportReadFailure(reported, "Failed to get total physical memory (sysctl)");
     return std::nullopt;
   }
   info.total_physical_bytes = physical_memory;
@@ -82,6 +91,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
   mach_port_t host_port = mach_host_self();
   vm_size_t page_size = 0;
   if (host_page_size(host_port, &page_size) != KERN_SUCCESS) {
+    ReportReadFailure(reported, "Failed to get host page size");
     mach_port_deallocate(mach_task_self(), host_port);
     return std::nullopt;
   }
@@ -97,7 +107,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
   mach_port_deallocate(mach_task_self(), host_port);
 
   if (kern_ret != KERN_SUCCESS) {
-    spdlog::error("Failed to get VM statistics");
+    ReportReadFailure(reported, "Failed to get VM statistics");
     return std::nullopt;
   }
 
@@ -126,7 +136,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
   constexpr uint64_t kBytesPerKB = 1024ULL;
   std::ifstream meminfo("/proc/meminfo");
   if (!meminfo) {
-    spdlog::error("Failed to open /proc/meminfo");
+    ReportReadFailure(reported, "Failed to open /proc/meminfo");
     return std::nullopt;
   }
 
@@ -155,7 +165,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
 
   // Validate we got the essential information
   if (info.total_physical_bytes == 0) {
-    spdlog::error("Failed to parse total physical memory from /proc/meminfo");
+    ReportReadFailure(reported, "Failed to parse total physical memory from /proc/meminfo");
     return std::nullopt;
   }
 
@@ -170,7 +180,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
   }
 
 #else
-  spdlog::error("Unsupported platform for memory info");
+  ReportReadFailure(reported, "Unsupported platform for memory info");
   return std::nullopt;
 #endif
 
@@ -178,6 +188,7 @@ std::optional<SystemMemoryInfo> GetSystemMemoryInfo() {
 }
 
 std::optional<ProcessMemoryInfo> GetProcessMemoryInfo() {
+  static std::atomic<bool> reported{false};
   ProcessMemoryInfo info{};
 
 #ifdef __APPLE__
@@ -192,7 +203,7 @@ std::optional<ProcessMemoryInfo> GetProcessMemoryInfo() {
                 &count);
 
   if (kern_ret != KERN_SUCCESS) {
-    spdlog::error("Failed to get task info");
+    ReportReadFailure(reported, "Failed to get task info");
     return std::nullopt;
   }
 
@@ -213,7 +224,7 @@ std::optional<ProcessMemoryInfo> GetProcessMemoryInfo() {
   constexpr uint64_t kBytesPerKB = 1024ULL;
   std::ifstream status("/proc/self/status");
   if (!status) {
-    spdlog::error("Failed to open /proc/self/status");
+    ReportReadFailure(reported, "Failed to open /proc/self/status");
     return std::nullopt;
   }
 
@@ -240,12 +251,12 @@ std::optional<ProcessMemoryInfo> GetProcessMemoryInfo() {
 
   // Validate we got essential information
   if (info.rss_bytes == 0) {
-    spdlog::error("Failed to parse RSS from /proc/self/status");
+    ReportReadFailure(reported, "Failed to parse RSS from /proc/self/status");
     return std::nullopt;
   }
 
 #else
-  spdlog::error("Unsupported platform for process memory info");
+  ReportReadFailure(reported, "Unsupported platform for process memory info");
   return std::nullopt;
 #endif
 

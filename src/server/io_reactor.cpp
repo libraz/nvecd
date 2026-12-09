@@ -3,13 +3,13 @@
 #include "server/io_reactor.h"
 
 #include <fcntl.h>
-#include <spdlog/spdlog.h>
 
 #include <chrono>
 #include <utility>
 #include <vector>
 
 #include "server/reactor_connection.h"
+#include "utils/structured_log.h"
 
 namespace nvecd::server {
 
@@ -41,7 +41,11 @@ utils::Expected<void, utils::Error> IoReactor::Start() {
   multiplexer_ = std::move(multiplexer);
   running_.store(true, std::memory_order_release);
   event_loop_ = std::thread(&IoReactor::EventLoop, this);
-  spdlog::info("I/O reactor started ({})", multiplexer_->Name());
+  utils::StructuredLog()
+      .Event(utils::kLogComponentStarted)
+      .Component(utils::kLogComponentIoReactor)
+      .Field("multiplexer", multiplexer_->Name())
+      .Info();
   return {};
 }
 
@@ -66,7 +70,7 @@ void IoReactor::Stop() {
   }
   for (int fd : fds)
     Unregister(fd);
-  spdlog::info("I/O reactor stopped");
+  utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentIoReactor).Info();
 }
 
 utils::Expected<std::shared_ptr<ReactorConnection>, utils::Error> IoReactor::Register(int fd, ThreadPool* thread_pool,
@@ -137,7 +141,7 @@ void IoReactor::Unregister(int fd, const ReactorConnection* expected_owner) {
     close_callback(fd);
 }
 
-void IoReactor::SetInterest(int fd, uint8_t bit, bool enabled, const char* action) {
+void IoReactor::SetInterest(int fd, uint8_t bit, bool enabled, utils::LogOperation action) {
   std::lock_guard<std::mutex> lock(connections_mutex_);
   const auto found = connections_.find(fd);
   if (found == connections_.end() || !running_.load(std::memory_order_acquire))
@@ -150,19 +154,24 @@ void IoReactor::SetInterest(int fd, uint8_t bit, bool enabled, const char* actio
   if (result)
     found->second.interest = wanted;
   else
-    spdlog::warn("I/O reactor failed to {} for fd {}: {}", action, fd, result.error().message());
+    utils::StructuredLog()
+        .Event(utils::kLogServerWarning)
+        .Operation(action)
+        .Field("fd", static_cast<int64_t>(fd))
+        .Field("error", result.error().message())
+        .Warn();
 }
 
 void IoReactor::ArmWrite(int fd) {
-  SetInterest(fd, reactor::event::kWritable, true, "arm write");
+  SetInterest(fd, reactor::event::kWritable, true, utils::kLogOpIoReactorArmWrite);
 }
 
 void IoReactor::DisarmWrite(int fd) {
-  SetInterest(fd, reactor::event::kWritable, false, "disarm write");
+  SetInterest(fd, reactor::event::kWritable, false, utils::kLogOpIoReactorDisarmWrite);
 }
 
 void IoReactor::SetReadEnabled(int fd, bool enabled) {
-  SetInterest(fd, reactor::event::kReadable, enabled, "update read interest");
+  SetInterest(fd, reactor::event::kReadable, enabled, utils::kLogOpIoReactorUpdateReadInterest);
 }
 
 void IoReactor::SetCloseCallback(std::function<void(int)> callback) {
@@ -195,7 +204,11 @@ void IoReactor::EventLoop() {
   while (running_.load(std::memory_order_acquire)) {
     auto result = multiplexer_->Poll(config_.poll_timeout_ms, ready);
     if (!result) {
-      spdlog::warn("I/O reactor poll failed: {}", result.error().message());
+      utils::StructuredLog()
+          .Event(utils::kLogServerWarning)
+          .Operation(utils::kLogOpIoReactorPoll)
+          .Field("error", result.error().message())
+          .Warn();
       continue;
     }
     for (const auto& event : ready) {

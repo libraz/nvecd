@@ -42,14 +42,14 @@ void MergeScheduler::CheckAndMaintain() {
   if (store_->NeedsMerge()) {
     utils::StructuredLog()
         .Event(utils::kLogMergeTriggered)
-        .Field("component", "merge_scheduler")
+        .Component(utils::kLogComponentMergeScheduler)
         .Field("delta_size", static_cast<uint64_t>(store_->DeltaSize()))
         .Info();
     auto result = store_->MergeDeltaToMain();
     if (!result) {
       utils::StructuredLog()
           .Event(utils::kLogMergeFailed)
-          .Field("component", "merge_scheduler")
+          .Component(utils::kLogComponentMergeScheduler)
           .Field("error", result.error().message())
           .Error();
     }
@@ -59,14 +59,14 @@ void MergeScheduler::CheckAndMaintain() {
   if (store_->NeedsRebuild()) {
     utils::StructuredLog()
         .Event(utils::kLogRebuildTriggered)
-        .Field("component", "merge_scheduler")
+        .Component(utils::kLogComponentMergeScheduler)
         .Field("deleted_count", static_cast<uint64_t>(store_->DeletedCount()))
         .Info();
     auto result = store_->RebuildMain();
     if (!result) {
       utils::StructuredLog()
           .Event(utils::kLogRebuildFailed)
-          .Field("component", "merge_scheduler")
+          .Component(utils::kLogComponentMergeScheduler)
           .Field("error", result.error().message())
           .Error();
     }

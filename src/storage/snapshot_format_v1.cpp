@@ -959,7 +959,7 @@ Expected<void, Error> WriteSnapshotV1(const std::string& filepath, const config:
   // Skip spdlog when running on a post-fork child path, where the logger is
   // not safe to touch (see suppress_logging in WriteSnapshotV1's docs).
   if (!suppress_logging) {
-    LogStorageInfo("snapshot_write", "Snapshot written successfully to " + resolved_filepath);
+    LogStorageInfo(utils::kLogOpSnapshotWrite, "Snapshot written successfully to " + resolved_filepath);
   }
   return {};
 }
@@ -1232,7 +1232,7 @@ Expected<void, Error> ReadSnapshotSections(OpenedSnapshot& opened, const std::st
     // Edges and popularity values that fell below the retention bounds are dropped, whatever the version.
     co_index.Prune();
 
-    LogStorageInfo("snapshot_read", "Snapshot loaded successfully from " + filepath);
+    LogStorageInfo(utils::kLogOpSnapshotRead, "Snapshot loaded successfully from " + filepath);
     return {};
   }
 }
@@ -1280,7 +1280,7 @@ Expected<void, Error> VerifySnapshotIntegrity(const std::string& filepath,
     return file_integrity_result;
   }
 
-  LogStorageInfo("snapshot_verify", "Snapshot integrity verified: " + filepath);
+  LogStorageInfo(utils::kLogOpSnapshotVerify, "Snapshot integrity verified: " + filepath);
   return {};
 }
 

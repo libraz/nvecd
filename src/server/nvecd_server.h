@@ -230,10 +230,10 @@ class NvecdServer {
   std::unique_ptr<ThreadPool> thread_pool_;
   std::unique_ptr<IoReactor> reactor_;
   std::unique_ptr<ConnectionAcceptor> acceptor_;
-  std::unique_ptr<ConnectionAcceptor> unix_acceptor_;         ///< Unix domain socket acceptor (optional)
-  std::unique_ptr<HttpServer> http_server_;                   // HTTP API server (optional)
-  std::unique_ptr<RateLimiter> rate_limiter_;                 // Per-client rate limiter (optional)
-  RefusalLog refusal_log_;                                    ///< Requests the TCP rate limit refused
+  std::unique_ptr<ConnectionAcceptor> unix_acceptor_;  ///< Unix domain socket acceptor (optional)
+  std::unique_ptr<HttpServer> http_server_;            // HTTP API server (optional)
+  std::unique_ptr<RateLimiter> rate_limiter_;          // Per-client rate limiter (optional)
+  RefusalLog refusal_log_;                             ///< TCP requests refused by the rate limit or a buffer limit
   std::unique_ptr<storage::ForkSnapshotWriter> fork_writer_;  ///< Fork-based snapshot writer
   std::unique_ptr<SnapshotScheduler> snapshot_scheduler_;     ///< Background auto-snapshot scheduler
   std::unique_ptr<DecayScheduler> decay_scheduler_;           ///< Background co-occurrence decay scheduler

@@ -3,14 +3,15 @@
  * @brief The log line of each connection or request refused before a handler runs, one shape on every listener
  *
  * The TCP, Unix-socket and replication acceptors, the HTTP accept handler, the
- * HTTP pre-routing checks, the TCP rate limit and the replication handshake log
- * a refusal only through a RefusalLog, so one refusal carries the same event,
- * type and fields whichever listener took it. Each owner holds its own
- * RefusalLog, and each refusal type logs through its own DenialLogLimiter keyed
- * by the client address: a peer repeating a refusal, or many peers at once,
- * cannot flood the log. The lines held back are reported in
- * suppressed_since_last_log; the refusal counters are kept by the callers and
- * stay exact.
+ * HTTP pre-routing checks, the TCP rate limit, the request and response buffer
+ * limits and the replication handshake log a refusal only through a RefusalLog,
+ * so one refusal carries the same event, type and fields whichever listener
+ * took it. Each owner holds its own RefusalLog, and each refusal type logs
+ * through its own DenialLogLimiter keyed by the client address: a peer
+ * repeating a refusal, or many peers at once, cannot flood the log. The lines
+ * held back are reported in suppressed_since_last_log; the refusal counters are
+ * kept by the callers and stay exact, except that request and response
+ * buffer-limit refusals are not counted.
  */
 
 #pragma once
@@ -43,6 +44,7 @@ class RefusalLog {
     utils::StructuredLog()
         .Event(utils::kLogServerWarning)
         .Type(utils::kLogConnectionLimitReached)
+        .ClientIp(client_ip)
         .Field("connections", static_cast<uint64_t>(connections))
         .Field("limit", static_cast<uint64_t>(limit))
         .Field(kSuppressedField, decision.suppressed_count)
@@ -89,6 +91,16 @@ class RefusalLog {
         .Warn();
   }
 
+  /// A request from @p client_ip on connection @p fd outgrew the request buffer; the connection is closed.
+  void RequestBufferLimitReached(std::string_view client_ip, int fd) {
+    LogBufferLimit(request_buffer_limit_, utils::kLogRequestBufferLimitReached, client_ip, fd);
+  }
+
+  /// A reply to @p client_ip on connection @p fd did not fit the response buffer.
+  void ResponseBufferLimitReached(std::string_view client_ip, int fd) {
+    LogBufferLimit(response_buffer_limit_, utils::kLogResponseBufferLimitReached, client_ip, fd);
+  }
+
   /// Replication session @p session from @p client_ip was refused at the handshake with @p code.
   void ReplicationHandshakeRefused(std::string_view client_ip, uint64_t session, std::string_view code) {
     const auto decision = replication_handshake_refused_.Record(std::string(client_ip));
@@ -105,7 +117,21 @@ class RefusalLog {
   }
 
  private:
-  static void LogAclRejection(DenialLogLimiter& limiter, utils::LogWord type, std::string_view client_ip,
+  static void LogBufferLimit(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip, int fd) {
+    const auto decision = limiter.Record(std::string(client_ip));
+    if (!decision.should_log) {
+      return;
+    }
+    utils::StructuredLog()
+        .Event(utils::kLogServerWarning)
+        .Type(type)
+        .ClientIp(client_ip)
+        .Field("fd", static_cast<int64_t>(fd))
+        .Field(kSuppressedField, decision.suppressed_count)
+        .Warn();
+  }
+
+  static void LogAclRejection(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip,
                               const utils::Error& refusal, bool allow_list_empty) {
     const auto decision = limiter.Record(std::string(client_ip));
     if (!decision.should_log) {
@@ -125,6 +151,8 @@ class RefusalLog {
   DenialLogLimiter request_rejected_acl_;
   DenialLogLimiter request_rate_limited_;
   DenialLogLimiter replication_handshake_refused_;
+  DenialLogLimiter request_buffer_limit_;
+  DenialLogLimiter response_buffer_limit_;
 };
 
 }  // namespace nvecd::server

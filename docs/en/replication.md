@@ -42,11 +42,11 @@ replication:
 
 `replication.listen.bind` defaults to `127.0.0.1`, which no other node can reach. The listener admits only peers in `network.allow_cidrs`, and an empty list admits none, so the other nodes' addresses must be in it.
 
-`initial_role` is read only on the first start, while `<wal.dir>/replication.state` does not exist. From then on the state file decides the role, and a role changes only through the `REPLICATION` commands below. With `listen.enabled` true the configuration is refused at startup unless `initial_role` is written out and both WAL settings are true:
+`initial_role` is read only on the first start, while `<wal.dir>/replication.state` does not exist. From then on the state file decides the role, and a role changes only through the `REPLICATION` commands below. With `listen.enabled` true the configuration is refused at startup with a `config_load_failed` line unless `initial_role` is written out and both WAL settings are true:
 
 ```text
-Failed to load config: replication.initial_role must be set when replication.listen.enabled is true
-Failed to load config: replication.listen.enabled requires wal.enabled and wal.include_vectors to be true
+[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.initial_role must be set when replication.listen.enabled is true"}
+[<time>] [error] {"event":"config_load_failed","path":"/etc/nvecd/config.yaml","error":"replication.listen.enabled requires wal.enabled and wal.include_vectors to be true"}
 ```
 
 The node creates `wal.dir` itself. When it cannot, startup stops with `Error: wal.dir <dir>: <reason>` and exit status 1.

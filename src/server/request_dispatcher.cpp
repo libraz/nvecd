@@ -65,8 +65,9 @@ utils::Expected<void, utils::Error> ResolveLegacyMetaset(Command& cmd) {
 
 /// Counts and logs a record skipped as an intended replay gap, so the gap is
 /// visible in the log and in the INFO total.
-void ReportSkippedRecord(utils::LogWord event, std::atomic<uint64_t>& skipped_counter, const storage::WalRecord& record,
-                         std::optional<std::string_view> item_id, const utils::Error& error) {
+void ReportSkippedRecord(utils::LogEvent event, std::atomic<uint64_t>& skipped_counter,
+                         const storage::WalRecord& record, std::optional<std::string_view> item_id,
+                         const utils::Error& error) {
   const uint64_t skipped_total = skipped_counter.fetch_add(1) + 1;
   utils::StructuredLog log;
   log.Event(event)

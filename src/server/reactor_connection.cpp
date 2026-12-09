@@ -3,7 +3,6 @@
 #include "server/reactor_connection.h"
 
 #include <arpa/inet.h>
-#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -16,8 +15,10 @@
 #include "server/error_reply.h"
 #include "server/io_reactor.h"
 #include "server/protocol_framing.h"
+#include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/thread_pool.h"
+#include "utils/structured_log.h"
 
 namespace nvecd::server {
 namespace {
@@ -206,7 +207,9 @@ ReactorConnection::FrameStatus ReactorConnection::ExtractFramesLocked(bool& queu
 }
 
 void ReactorConnection::RejectRequest(FrameStatus status) {
-  spdlog::warn("Reactor request buffer limit reached on fd {}", Fd());
+  if (config_.refusal_log != nullptr) {
+    config_.refusal_log->RequestBufferLimitReached(context_.client_ip, Fd());
+  }
   (void)EnqueueResponse(FormatErrorReply(utils::MakeError(
       utils::ErrorCode::kCommandTooLong,
       status == FrameStatus::kNoNewline ? "Request too large (no newline detected)" : "Request too large")));
@@ -286,10 +289,22 @@ void ReactorConnection::DrainRequests() {
     try {
       response = processor_(request, context_);
     } catch (const std::exception& error) {
-      spdlog::error("Request processor failed on fd {}: {}", Fd(), error.what());
+      utils::StructuredLog()
+          .Event(utils::kLogServerError)
+          .Type(utils::kLogException)
+          .Field("fd", static_cast<int64_t>(Fd()))
+          .ClientIp(context_.client_ip)
+          .Field("error", error.what())
+          .Error();
       response = FormatErrorReply(refusal::Internal());
     } catch (...) {
-      spdlog::error("Request processor failed on fd {} with an unknown exception", Fd());
+      utils::StructuredLog()
+          .Event(utils::kLogServerError)
+          .Type(utils::kLogException)
+          .Field("fd", static_cast<int64_t>(Fd()))
+          .ClientIp(context_.client_ip)
+          .Field("error", "unknown exception")
+          .Error();
       response = FormatErrorReply(refusal::Internal());
     }
     const bool enqueued = EnqueueResponse(response);
@@ -319,7 +334,9 @@ bool ReactorConnection::EnqueueResponse(const std::string& response) {
   {
     std::lock_guard<std::mutex> lock(write_mutex_);
     if (response_bytes_ + framed.size() > kMaxWriteQueueBytes || !memory_budget_->TryAcquire(framed.size())) {
-      spdlog::warn("Reactor write buffer limit reached on fd {}", Fd());
+      if (config_.refusal_log != nullptr) {
+        config_.refusal_log->ResponseBufferLimitReached(context_.client_ip, Fd());
+      }
       return false;
     }
     response_bytes_ += framed.size();

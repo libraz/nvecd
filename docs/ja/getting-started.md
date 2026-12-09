@@ -22,7 +22,7 @@ sed 's|/var/lib/nvecd/snapshots|/tmp/nvecd-data|' examples/config.yaml > /tmp/nv
 ./build/bin/nvecd -c /tmp/nvecd.yaml
 ```
 
-ログの最後は `nvecd server started on 127.0.0.1:11017` になります。このまま起動しておき、以下は別の端末で実行してください。設定項目の説明は [設定](./configuration.md) にあります。
+サーバーが接続を受け付けるようになると、ログに `server_started` が出ます。その前に、開いたリスナーはそれぞれ `listener_started` の行を、開けなかったリスナーは `listener_start_failed` の行を書いています。このまま起動しておき、以下は別の端末で実行してください。設定項目の説明は [設定](./configuration.md) にあります。
 
 ## イベントを記録する
 
@@ -362,6 +362,6 @@ file_size: 1065
 END
 ```
 
-同じ設定でサーバーを起動し直すと、これが読み込まれます。ログに `Recovery loaded snapshot: /tmp/nvecd-data/nvecd.dmp` が出て、`SIM widget 10 mode=events` は再起動前と同じ答えを返します。自動スナップショット（`snapshot.interval_sec`）、先行書き込みログ、再起動時に何が再生されるかは [永続化](./persistence.md) で扱います。
+同じ設定でサーバーを起動し直すと、これが読み込まれます。ログに `path` が `/tmp/nvecd-data/nvecd.dmp` の `recovery_snapshot_loaded` の行が出て、`SIM widget 10 mode=events` は再起動前と同じ答えを返します。自動スナップショット（`snapshot.interval_sec`）、先行書き込みログ、再起動時に何が再生されるかは [永続化](./persistence.md) で扱います。
 
 同じコマンドは `api.http.enabled` を有効にすれば HTTP でも使えます（[HTTP API](./http-api.md)）。C と C++ からはクライアントライブラリを使います（[クライアントライブラリ](./client-library.md)）。

@@ -479,10 +479,11 @@ logging:
   file: "/var/log/nvecd/nvecd.log"
 ```
 
-再起動する前に検証します。`--config-test` はファイルを読んで検証するだけで `logging.file` は開かないため、稼働中のサーバーの横で設定を検査してもそのサーバーのログには触れません。成功すると `Configuration file is valid`、空行、`CONFIG SHOW` が表示するテキスト（秘密の値は `***`）を出力し、終了ステータス 0 で終了します。
+再起動する前に検証します。`--config-test` はファイルを読んで検証するだけで `logging.file` は開かないため、稼働中のサーバーの横で設定を検査してもそのサーバーのログには触れません。成功すると `config_loaded` のログ行、環境変数から読んだ秘密の値ごとに `config_secret_from_env` の行、続いて `Configuration file is valid`、空行、`CONFIG SHOW` が表示するテキスト（秘密の値は `***`）を出力し、終了ステータス 0 で終了します。
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
+[<time>] [info] {"event":"config_loaded","path":"/etc/nvecd/config.yaml"}
 Configuration file is valid
 
 api:

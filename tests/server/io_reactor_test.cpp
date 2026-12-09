@@ -19,8 +19,12 @@
 #include <thread>
 #include <vector>
 
+#include "log_capture.h"
 #include "server/reactor_connection.h"
+#include "server/refusal_log.h"
+#include "server/server_types.h"
 #include "server/thread_pool.h"
+#include "utils/log_words.h"
 
 namespace nvecd::server {
 namespace {
@@ -216,6 +220,40 @@ TEST(IoReactorTest, RequestOverTheConfiguredLimitIsRefusedWithoutReachingTheProc
   reactor.Stop();
   pool.Shutdown();
   ::close(sockets[1]);
+}
+
+TEST(IoReactorTest, RepeatedOverLimitRequestFromOneAddressIsLoggedOnce) {
+  test::DefaultLoggerSwap log;  // declared before the reactor, so it outlives its threads
+  RefusalLog refusal_log;
+  ThreadPool pool(1);
+  IoReactor reactor({10, 0});
+  ASSERT_TRUE(reactor.Start());
+
+  IOConfig config = TestIoConfig();
+  config.max_query_bytes = 8;
+  config.max_accumulated_bytes = 16;
+  config.refusal_log = &refusal_log;
+  std::vector<int> clients;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    int sockets[2];
+    ASSERT_EQ(MakeSocketPair(sockets), 0);
+    ASSERT_TRUE(reactor.Register(sockets[0], &pool, config,
+                                 [](const std::string&, ConnectionContext&) { return std::string("OK"); }));
+    ASSERT_EQ(::write(sockets[1], "123456789\n", 10), 10);
+    EXPECT_NE(ReadAvailable(sockets[1]).find("ERROR TOOLARGE Request too large"), std::string::npos);
+    clients.push_back(sockets[1]);
+  }
+  reactor.Stop();
+  pool.Shutdown();
+  for (const int client : clients) {
+    ::close(client);
+  }
+
+  const std::string type = R"("type":")" + std::string(utils::kLogRequestBufferLimitReached.text) + "\"";
+  const auto lines = log.LinesWith(type);
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("client_ip":")" + std::string(kUnixPeer) + "\""), std::string::npos) << lines[0];
+  EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
 }
 
 TEST(IoReactorTest, UnterminatedLineOverTheLimitIsRefusedWithTheNoNewlineReply) {

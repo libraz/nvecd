@@ -160,8 +160,11 @@ inline bool ReadString(std::istream& input_stream, std::string& str) {
     return false;
   }
   if (len > kMaxStringLength) {
-    LogStorageError("snapshot_read", "string_length_exceeded",
-                    "String length " + std::to_string(len) + " exceeds limit");
+    utils::StructuredLog()
+        .Event(utils::kLogStorageError)
+        .Operation(utils::kLogOpSnapshotRead)
+        .Field("error", "String length " + std::to_string(len) + " exceeds limit")
+        .Error();
     return false;
   }
   if (!HasRemainingBytes(input_stream, len)) {

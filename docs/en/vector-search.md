@@ -90,10 +90,10 @@ compiler accepted `-mavx2` for the one source file that holds the AVX2 kernels,
 NEON only if the build defined `__ARM_NEON`, and scalar is the fallback that is
 always present.
 
-The active implementation is written to the log at startup:
+The active implementation is written to the log at startup, in the `simd` field of the `server_starting` line:
 
 ```text
-Vector SIMD: NEON
+[<time>] [info] {"event":"server_starting","version":"<version>","simd":"NEON"}
 ```
 
 No command reports it. Building with `NVECD_PORTABLE_BUILD` targets the base

@@ -7,7 +7,6 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
-#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -111,7 +110,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     auto error = MakeError(ErrorCode::kNetworkAlreadyRunning, "ConnectionAcceptor already running");
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "connection_acceptor_start")
+        .Operation(utils::kLogOpConnectionAcceptorStart)
         .Field("error", error.to_string())
         .Error();
     return MakeUnexpected(error);
@@ -252,7 +251,6 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     server_fd_.store(sfd, std::memory_order_release);
     accept_thread_ = std::make_unique<std::thread>(&ConnectionAcceptor::AcceptLoop, this);
 
-    nvecd::utils::StructuredLog().Event(utils::kLogUnixSocketListening).Field("path", unix_socket_path_).Info();
     return {};  // Early return -- skip TCP code below
   }
 
@@ -263,7 +261,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
         MakeError(ErrorCode::kNetworkSocketCreationFailed, "Failed to create socket: " + std::string(strerror(errno)));
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "socket_create")
+        .Operation(utils::kLogOpSocketCreate)
         .Field("error", error.to_string())
         .Error();
     return MakeUnexpected(error);
@@ -275,7 +273,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     auto error = MakeError(ErrorCode::kNetworkSocketCreationFailed, "Failed to set socket options");
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "socket_set_options")
+        .Operation(utils::kLogOpSocketSetOptions)
         .Field("error", error.to_string())
         .Error();
     return MakeUnexpected(error);
@@ -296,8 +294,8 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
       auto error = MakeError(ErrorCode::kNetworkInvalidBindAddress, "Invalid bind address: " + config_.host);
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
-          .Field("operation", "socket_bind")
-          .Field("bind_address", config_.host)
+          .Operation(utils::kLogOpSocketBind)
+          .Field("bind", config_.host)
           .Field("error", error.to_string())
           .Error();
       return MakeUnexpected(error);
@@ -319,7 +317,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
                       (address_in_use ? " (another server is listening on this address)" : ""));
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "socket_bind")
+        .Operation(utils::kLogOpSocketBind)
         .Field("port", static_cast<uint64_t>(config_.port))
         .Field("error", error.to_string())
         .Error();
@@ -342,7 +340,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     auto error = MakeError(ErrorCode::kNetworkListenFailed, "Failed to listen: " + std::string(strerror(errno)));
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "socket_listen")
+        .Operation(utils::kLogOpSocketListen)
         .Field("error", error.to_string())
         .Error();
     return MakeUnexpected(error);
@@ -355,7 +353,6 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
   // Start accept thread
   accept_thread_ = std::make_unique<std::thread>(&ConnectionAcceptor::AcceptLoop, this);
 
-  spdlog::info("ConnectionAcceptor listening on {}:{}", config_.host, actual_port_);
   return {};
 }
 
@@ -364,7 +361,6 @@ void ConnectionAcceptor::Stop() {
     return;
   }
 
-  spdlog::info("Stopping ConnectionAcceptor...");
   should_stop_ = true;
   running_ = false;
 
@@ -404,8 +400,6 @@ void ConnectionAcceptor::Stop() {
     unix_socket_device_ = 0;
     unix_socket_inode_ = 0;
   }
-
-  spdlog::info("ConnectionAcceptor stopped");
 }
 
 void ConnectionAcceptor::SetReactorHandler(ReactorHandler handler) {
@@ -419,8 +413,6 @@ void ConnectionAcceptor::CountRefusal(std::atomic<uint64_t> ServerStats::*counte
 }
 
 void ConnectionAcceptor::AcceptLoop() {
-  spdlog::info("Accept loop started");
-
   while (!should_stop_) {
     // Re-read the listener each round: Stop() swaps it to -1 before closing it.
     const int listen_fd = server_fd_.load(std::memory_order_acquire);
@@ -453,7 +445,7 @@ void ConnectionAcceptor::AcceptLoop() {
         if (errno == EMFILE || errno == ENFILE) {
           nvecd::utils::StructuredLog()
               .Event(utils::kLogServerError)
-              .Field("operation", "accept_fd_exhaustion")
+              .Operation(utils::kLogOpAcceptFdExhaustion)
               .Field("error", strerror(errno))
               .Error();
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -461,11 +453,9 @@ void ConnectionAcceptor::AcceptLoop() {
         }
         nvecd::utils::StructuredLog()
             .Event(utils::kLogServerError)
-            .Field("operation", "accept")
+            .Operation(utils::kLogOpAccept)
             .Field("error", strerror(errno))
             .Error();
-      } else {
-        spdlog::debug("Accept interrupted (shutdown in progress)");
       }
       continue;
     }
@@ -527,8 +517,6 @@ void ConnectionAcceptor::AcceptLoop() {
       RemoveConnection(client_fd);
     }
   }
-
-  spdlog::info("Accept loop exited");
 }
 
 bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
@@ -538,7 +526,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
     std::string error_msg = "Failed to set SO_REUSEADDR: " + std::string(strerror(errno));
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "setsockopt")
+        .Operation(utils::kLogOpSetsockopt)
         .Field("option", "SO_REUSEADDR")
         .Field("error", error_msg)
         .Error();
@@ -550,7 +538,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
     std::string error_msg = "Failed to set SO_KEEPALIVE: " + std::string(strerror(errno));
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "setsockopt")
+        .Operation(utils::kLogOpSetsockopt)
         .Field("option", "SO_KEEPALIVE")
         .Field("error", error_msg)
         .Error();
@@ -562,7 +550,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   if (setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerWarning)
-        .Field("operation", "setsockopt")
+        .Operation(utils::kLogOpSetsockopt)
         .Field("option", "SO_RCVBUF")
         .Field("error", strerror(errno))
         .Warn();
@@ -574,7 +562,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   if (setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerWarning)
-        .Field("operation", "setsockopt")
+        .Operation(utils::kLogOpSetsockopt)
         .Field("option", "SO_SNDBUF")
         .Field("error", strerror(errno))
         .Warn();
@@ -587,11 +575,23 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
 void ConnectionAcceptor::SetClientSocketOptions(int socket_fd) const {
   if (config_.recv_buffer_bytes > 0 &&
       setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &config_.recv_buffer_bytes, sizeof(config_.recv_buffer_bytes)) < 0) {
-    spdlog::warn("Failed to set SO_RCVBUF on accepted socket: {}", strerror(errno));
+    nvecd::utils::StructuredLog()
+        .Event(utils::kLogServerWarning)
+        .Operation(utils::kLogOpSetsockopt)
+        .Field("option", "SO_RCVBUF")
+        .Field("fd", static_cast<int64_t>(socket_fd))
+        .Field("error", strerror(errno))
+        .Warn();
   }
   if (config_.send_buffer_bytes > 0 &&
       setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &config_.send_buffer_bytes, sizeof(config_.send_buffer_bytes)) < 0) {
-    spdlog::warn("Failed to set SO_SNDBUF on accepted socket: {}", strerror(errno));
+    nvecd::utils::StructuredLog()
+        .Event(utils::kLogServerWarning)
+        .Operation(utils::kLogOpSetsockopt)
+        .Field("option", "SO_SNDBUF")
+        .Field("fd", static_cast<int64_t>(socket_fd))
+        .Field("error", strerror(errno))
+        .Warn();
   }
 #ifdef __APPLE__
   const int enabled = 1;

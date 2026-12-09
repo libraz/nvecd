@@ -479,10 +479,11 @@ logging:
   file: "/var/log/nvecd/nvecd.log"
 ```
 
-Check it before restarting. `--config-test` reads and validates the file only; it does not open `logging.file`, so checking a configuration beside a running server leaves that server's log untouched. On success it prints `Configuration file is valid`, a blank line and the text `CONFIG SHOW` prints, with secrets shown as `***`, and exits with status 0:
+Check it before restarting. `--config-test` reads and validates the file only; it does not open `logging.file`, so checking a configuration beside a running server leaves that server's log untouched. On success it prints the `config_loaded` log line, a `config_secret_from_env` line for each secret read from the environment, then `Configuration file is valid`, a blank line and the text `CONFIG SHOW` prints, with secrets shown as `***`, and exits with status 0:
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
+[<time>] [info] {"event":"config_loaded","path":"/etc/nvecd/config.yaml"}
 Configuration file is valid
 
 api:

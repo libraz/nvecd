@@ -18,6 +18,7 @@
 #include "server/reactor/event_multiplexer.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/log_words.h"
 
 namespace nvecd::server {
 
@@ -101,7 +102,7 @@ class IoReactor {
 
   void EventLoop();
   void ReapIdleConnections();
-  void SetInterest(int fd, uint8_t bit, bool enabled, const char* action);
+  void SetInterest(int fd, uint8_t bit, bool enabled, utils::LogOperation action);
   std::shared_ptr<ReactorConnection> Find(reactor::RegistrationToken token, int fd) const;
 
   ReactorConfig config_;

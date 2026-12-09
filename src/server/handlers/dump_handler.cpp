@@ -183,14 +183,14 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
   // an argument-less DUMP SAVE uses the operator's configured filename.
   if (ctx.config == nullptr) {
     std::string error_msg = "Cannot save snapshot: server configuration is not available";
-    utils::LogStorageError("dump_save", filepath, error_msg);
+    utils::LogStorageError(utils::kLogOpDumpSave, filepath, error_msg);
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, error_msg));
   }
 
   // Check required stores
   if (ctx.event_store == nullptr || ctx.co_index == nullptr || ctx.vector_store == nullptr) {
     std::string error_msg = "Cannot save snapshot: required stores not initialized";
-    utils::LogStorageError("dump_save", filepath, error_msg);
+    utils::LogStorageError(utils::kLogOpDumpSave, filepath, error_msg);
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, error_msg));
   }
 
@@ -214,18 +214,18 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
   }
   const std::string resolved_path = *validated;
 
-  utils::LogStorageInfo("dump_save", "Attempting to save snapshot to: " + resolved_path);
+  utils::LogStorageInfo(utils::kLogOpDumpSave, "Attempting to save snapshot to: " + resolved_path);
 
   // Branch on snapshot mode
   if (ctx.config->snapshot.mode == "fork") {
     // Fork mode: non-blocking background save
     auto result = StartForkSnapshot(ctx, resolved_path);
     if (!result) {
-      utils::LogStorageError("dump_save", resolved_path, result.error().message());
+      utils::LogStorageError(utils::kLogOpDumpSave, resolved_path, result.error().message());
       return utils::MakeUnexpected(result.error());
     }
 
-    utils::LogStorageInfo("dump_save", "Background snapshot started: " + resolved_path);
+    utils::LogStorageInfo(utils::kLogOpDumpSave, "Background snapshot started: " + resolved_path);
     return utils::OkLine(utils::kReplyDumpSaveStarted, resolved_path);
 
   } else {
@@ -250,12 +250,12 @@ utils::Expected<std::string, utils::Error> HandleDumpSave(HandlerContext& ctx, c
     auto outcome = session.Finish(0);
     if (!outcome) {
       std::string error_msg = "Failed to save snapshot to " + resolved_path + ": " + outcome.error().message();
-      utils::LogStorageError("dump_save", resolved_path, outcome.error().message());
+      utils::LogStorageError(utils::kLogOpDumpSave, resolved_path, outcome.error().message());
       return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kSnapshotSaveFailed, error_msg));
     }
 
     RecordCompletedSnapshot(ctx, write_result);
-    utils::LogStorageInfo("dump_save", "Successfully saved snapshot to: " + resolved_path);
+    utils::LogStorageInfo(utils::kLogOpDumpSave, "Successfully saved snapshot to: " + resolved_path);
     return utils::OkLine(utils::kReplyDumpSaved, resolved_path);
   }
 }
@@ -272,12 +272,12 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
   }
   std::string resolved_path = *validated;
 
-  utils::LogStorageInfo("dump_load", "Attempting to load snapshot from: " + resolved_path);
+  utils::LogStorageInfo(utils::kLogOpDumpLoad, "Attempting to load snapshot from: " + resolved_path);
 
   // Check required stores
   if (ctx.config == nullptr || ctx.event_store == nullptr || ctx.co_index == nullptr || ctx.vector_store == nullptr) {
     std::string error_msg = "Cannot load snapshot: required stores not initialized";
-    utils::LogStorageError("dump_load", resolved_path, error_msg);
+    utils::LogStorageError(utils::kLogOpDumpLoad, resolved_path, error_msg);
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kInternalError, error_msg));
   }
 
@@ -302,7 +302,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
   auto result = staged.Read(resolved_path);
   if (!result) {
     std::string error_msg = "Failed to load snapshot from " + resolved_path + ": " + staged.Describe(result.error());
-    utils::LogStorageError("dump_load", resolved_path, error_msg);
+    utils::LogStorageError(utils::kLogOpDumpLoad, resolved_path, error_msg);
     return utils::MakeUnexpected(
         utils::MakeError(SnapshotFailureCode(result.error(), utils::ErrorCode::kSnapshotLoadFailed), error_msg));
   }
@@ -312,7 +312,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
   if (ctx.replication != nullptr) {
     auto replaced = ctx.replication->OnDatasetReplaced();
     if (!replaced) {
-      utils::LogStorageError("dump_load", resolved_path, replaced.error().message());
+      utils::LogStorageError(utils::kLogOpDumpLoad, resolved_path, replaced.error().message());
       return utils::MakeUnexpected(replaced.error());
     }
   }
@@ -331,7 +331,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
     // storage.
     ctx.LatchDurabilityFailure();
     load->KeepLoading();
-    utils::LogStorageError("dump_load_fail_stop", resolved_path, error.message());
+    utils::LogStorageError(utils::kLogOpDumpLoadFailStop, resolved_path, error.message());
     return utils::MakeUnexpected(error);
   };
 
@@ -350,7 +350,7 @@ utils::Expected<std::string, utils::Error> HandleDumpLoad(HandlerContext& ctx, c
       return fail_stop(outcome.error());
     }
   }
-  utils::LogStorageInfo("dump_load", "Successfully loaded snapshot from: " + resolved_path);
+  utils::LogStorageInfo(utils::kLogOpDumpLoad, "Successfully loaded snapshot from: " + resolved_path);
   return utils::OkLine(utils::kReplyDumpLoaded, resolved_path);
 }
 
@@ -377,7 +377,7 @@ utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
     return updated;
   };
   const auto fail = [&](const utils::Error& error) -> utils::Expected<void, utils::Error> {
-    utils::LogStorageError("replicated_load", temp_path, error.message());
+    utils::LogStorageError(utils::kLogOpReplicatedLoad, temp_path, error.message());
     return utils::MakeUnexpected(error);
   };
 
@@ -450,7 +450,7 @@ utils::Expected<void, utils::Error> LoadReplicatedSnapshot(
 
   load.reset();
   after(9);
-  utils::LogStorageInfo("replicated_load", "Installed replicated snapshot " + final_path);
+  utils::LogStorageInfo(utils::kLogOpReplicatedLoad, "Installed replicated snapshot " + final_path);
   return {};
 }
 
@@ -463,19 +463,19 @@ utils::Expected<std::string, utils::Error> HandleDumpVerify(const std::string& d
   }
   std::string resolved_path = *validated;
 
-  utils::LogStorageInfo("dump_verify", "Verifying snapshot: " + resolved_path);
+  utils::LogStorageInfo(utils::kLogOpDumpVerify, "Verifying snapshot: " + resolved_path);
 
   storage::snapshot_format::IntegrityError integrity_error;
   auto result = storage::snapshot_v1::VerifySnapshotIntegrity(resolved_path, integrity_error);
 
   if (result) {
-    utils::LogStorageInfo("dump_verify", "Snapshot verification succeeded: " + resolved_path);
+    utils::LogStorageInfo(utils::kLogOpDumpVerify, "Snapshot verification succeeded: " + resolved_path);
     return utils::OkLine(utils::kReplyDumpVerified, resolved_path);
   }
 
   std::string error_msg = "Snapshot verification failed for " + resolved_path + ": " + result.error().message();
   error_msg = WithIntegrity(std::move(error_msg), integrity_error.message);
-  utils::LogStorageError("dump_verify", resolved_path, error_msg);
+  utils::LogStorageError(utils::kLogOpDumpVerify, resolved_path, error_msg);
   return utils::MakeUnexpected(
       utils::MakeError(SnapshotFailureCode(result.error(), utils::ErrorCode::kSnapshotVerifyFailed), error_msg));
 }
@@ -489,7 +489,7 @@ utils::Expected<std::string, utils::Error> HandleDumpInfo(const std::string& dum
   }
   std::string resolved_path = *validated;
 
-  utils::LogStorageInfo("dump_info", "Reading snapshot info: " + resolved_path);
+  utils::LogStorageInfo(utils::kLogOpDumpInfo, "Reading snapshot info: " + resolved_path);
 
   storage::snapshot_v1::SnapshotInfo info;
   auto info_result = storage::snapshot_v1::GetSnapshotInfo(resolved_path, info);

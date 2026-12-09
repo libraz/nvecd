@@ -289,7 +289,7 @@ constexpr ConnectionAcceptor::RefusalCounters kReplicationCounters{
     &ServerStats::replication_connections_refused_limit, &ServerStats::replication_connections_refused_acl, nullptr};
 
 /// The JSON member a refusal line of @p type carries.
-std::string TypeMember(nvecd::utils::LogWord type) {
+std::string TypeMember(nvecd::utils::LogType type) {
   return R"("type":")" + std::string(type.text) + "\"";
 }
 
@@ -301,7 +301,7 @@ TEST_F(ConnectionAcceptorRefusal, RepeatedRefusalFromOneAddressIsCountedEachTime
     bool unix_socket;
     bool full_budget;
     bool replication;
-    nvecd::utils::LogWord type;
+    nvecd::utils::LogType type;
     std::atomic<uint64_t> ServerStats::*counter;
   };
   const std::vector<Case> cases = {
@@ -351,6 +351,8 @@ TEST_F(ConnectionAcceptorRefusal, RepeatedRefusalFromOneAddressIsCountedEachTime
     EXPECT_EQ((stats.*test_case.counter).load(), 2U);
     const auto lines = log.LinesWith(TypeMember(test_case.type));
     ASSERT_EQ(lines.size(), 1U) << log.Logged();
+    const std::string peer = test_case.unix_socket ? std::string(nvecd::server::kUnixPeer) : "127.0.0.1";
+    EXPECT_NE(lines[0].find(R"("client_ip":")" + peer + "\""), std::string::npos) << lines[0];
     EXPECT_NE(lines[0].find(R"("suppressed_since_last_log":0)"), std::string::npos) << lines[0];
   }
 }

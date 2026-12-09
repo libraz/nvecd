@@ -5,7 +5,6 @@
 
 #include "server/http_server.h"
 
-#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 
 #include <algorithm>
@@ -292,7 +291,7 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
     if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable)) < 0) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
-          .Field("operation", "setsockopt")
+          .Operation(utils::kLogOpSetsockopt)
           .Field("option", "SO_REUSEADDR")
           .Field("error", std::string(strerror(errno)))
           .Error();
@@ -438,13 +437,19 @@ std::optional<CommandType> HttpServer::RouteCommand(const httplib::Request& req)
   return found->second;
 }
 
-void HttpServer::InvokeHandler(RouteHandler handler, const char* guard_name, const httplib::Request& req,
-                               httplib::Response& res) {
+void HttpServer::InvokeHandler(RouteHandler handler, const httplib::Request& req, httplib::Response& res) {
   // Safety net at httplib library boundary - catches unexpected exceptions only
   try {
     (this->*handler)(req, res);
   } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in {}: {}", guard_name, e.what());
+    nvecd::utils::StructuredLog()
+        .Event(utils::kLogServerError)
+        .Type(utils::kLogException)
+        .Field("method", req.method)
+        .Field("route", req.path)
+        .ClientIp(req.remote_addr)
+        .Field("error", e.what())
+        .Error();
     SendFailure(res, refusal::Internal());
   }
 }
@@ -464,10 +469,9 @@ bool HttpServer::AdmitRouteRequest(RouteMethod method, CommandType command, cons
   return !RefuseRequestShape(method, req, res);
 }
 
-void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler,
-                               const char* guard_name) {
+void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, CommandType command, RouteHandler handler) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
-  auto invoke = [this, method, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
+  auto invoke = [this, method, command, handler](const httplib::Request& req, httplib::Response& res) {
     // Accounted on every exit path, including the rejections below.
     CommandStatsScope stats_scope(EffectiveStats(), command);
 
@@ -475,7 +479,7 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
       return;
     }
 
-    InvokeHandler(handler, guard_name, req, res);
+    InvokeHandler(handler, req, res);
 
     if (res.status >= kHttpOk && res.status < kHttpBadRequest) {
       stats_scope.MarkSucceeded();
@@ -485,14 +489,14 @@ void HttpServer::RegisterRoute(RouteMethod method, const std::string& path, Comm
 }
 
 void HttpServer::RegisterBatchRoute(RouteMethod method, const std::string& path, CommandType command,
-                                    RouteHandler handler, const char* guard_name) {
+                                    RouteHandler handler) {
   route_commands_.emplace(RouteKey(RouteMethodName(method), path), command);
-  auto invoke = [this, method, command, handler, guard_name](const httplib::Request& req, httplib::Response& res) {
+  auto invoke = [this, method, command, handler](const httplib::Request& req, httplib::Response& res) {
     if (!AdmitRouteRequest(method, command, req, res)) {
       CountWholeRequestFailure(command);
       return;
     }
-    InvokeHandler(handler, guard_name, req, res);
+    InvokeHandler(handler, req, res);
   };
   RegisterHandler(method, path, std::move(invoke));
 }
@@ -519,53 +523,45 @@ void HttpServer::SetupRoutes() {
   // cannot drift apart on either.
 
   // nvecd-specific operations
-  RegisterRoute(RouteMethod::kPost, "/event", CommandType::kEvent, &HttpServer::HandleEvent, "HandleEvent");
-  RegisterBatchRoute(RouteMethod::kPost, "/events", CommandType::kEvent, &HttpServer::HandleEvents, "HandleEvents");
-  RegisterRoute(RouteMethod::kPost, "/vecset", CommandType::kVecset, &HttpServer::HandleVecset, "HandleVecset");
-  RegisterRoute(RouteMethod::kPost, "/vecdel", CommandType::kVecdel, &HttpServer::HandleVecdel, "HandleVecdel");
-  RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset, "HandleMetaset");
-  RegisterRoute(RouteMethod::kPost, "/itemdel", CommandType::kItemdel, &HttpServer::HandleItemdel, "HandleItemdel");
-  RegisterRoute(RouteMethod::kPost, "/ctxdel", CommandType::kCtxdel, &HttpServer::HandleCtxdel, "HandleCtxdel");
-  RegisterRoute(RouteMethod::kGet, "/ctxget", CommandType::kCtxget, &HttpServer::HandleCtxget, "HandleCtxget");
-  RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim, "HandleSim");
-  RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv, "HandleSimv");
-  RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec, "HandleRec");
-  RegisterRoute(RouteMethod::kPost, "/top", CommandType::kTop, &HttpServer::HandleTop, "HandleTop");
+  RegisterRoute(RouteMethod::kPost, "/event", CommandType::kEvent, &HttpServer::HandleEvent);
+  RegisterBatchRoute(RouteMethod::kPost, "/events", CommandType::kEvent, &HttpServer::HandleEvents);
+  RegisterRoute(RouteMethod::kPost, "/vecset", CommandType::kVecset, &HttpServer::HandleVecset);
+  RegisterRoute(RouteMethod::kPost, "/vecdel", CommandType::kVecdel, &HttpServer::HandleVecdel);
+  RegisterRoute(RouteMethod::kPost, "/metaset", CommandType::kMetaset, &HttpServer::HandleMetaset);
+  RegisterRoute(RouteMethod::kPost, "/itemdel", CommandType::kItemdel, &HttpServer::HandleItemdel);
+  RegisterRoute(RouteMethod::kPost, "/ctxdel", CommandType::kCtxdel, &HttpServer::HandleCtxdel);
+  RegisterRoute(RouteMethod::kGet, "/ctxget", CommandType::kCtxget, &HttpServer::HandleCtxget);
+  RegisterRoute(RouteMethod::kPost, "/sim", CommandType::kSim, &HttpServer::HandleSim);
+  RegisterRoute(RouteMethod::kPost, "/simv", CommandType::kSimv, &HttpServer::HandleSimv);
+  RegisterRoute(RouteMethod::kPost, "/rec", CommandType::kRec, &HttpServer::HandleRec);
+  RegisterRoute(RouteMethod::kPost, "/top", CommandType::kTop, &HttpServer::HandleTop);
 
   // MygramDB-compatible operations
-  RegisterRoute(RouteMethod::kGet, "/info", CommandType::kInfo, &HttpServer::HandleInfo, "HandleInfo");
-  RegisterRoute(RouteMethod::kGet, "/config", CommandType::kConfigShow, &HttpServer::HandleConfig, "HandleConfig");
+  RegisterRoute(RouteMethod::kGet, "/info", CommandType::kInfo, &HttpServer::HandleInfo);
+  RegisterRoute(RouteMethod::kGet, "/config", CommandType::kConfigShow, &HttpServer::HandleConfig);
 
   // Cache management
-  RegisterRoute(RouteMethod::kGet, "/cache/stats", CommandType::kCacheStats, &HttpServer::HandleCacheStats,
-                "HandleCacheStats");
-  RegisterRoute(RouteMethod::kPost, "/cache/clear", CommandType::kCacheClear, &HttpServer::HandleCacheClear,
-                "HandleCacheClear");
-  RegisterRoute(RouteMethod::kPost, "/cache/enable", CommandType::kCacheEnable, &HttpServer::HandleCacheEnable,
-                "HandleCacheEnable");
-  RegisterRoute(RouteMethod::kPost, "/cache/disable", CommandType::kCacheDisable, &HttpServer::HandleCacheDisable,
-                "HandleCacheDisable");
+  RegisterRoute(RouteMethod::kGet, "/cache/stats", CommandType::kCacheStats, &HttpServer::HandleCacheStats);
+  RegisterRoute(RouteMethod::kPost, "/cache/clear", CommandType::kCacheClear, &HttpServer::HandleCacheClear);
+  RegisterRoute(RouteMethod::kPost, "/cache/enable", CommandType::kCacheEnable, &HttpServer::HandleCacheEnable);
+  RegisterRoute(RouteMethod::kPost, "/cache/disable", CommandType::kCacheDisable, &HttpServer::HandleCacheDisable);
 
   // Snapshot management
-  RegisterRoute(RouteMethod::kPost, "/dump/save", CommandType::kDumpSave, &HttpServer::HandleDumpSave,
-                "HandleDumpSave");
-  RegisterRoute(RouteMethod::kPost, "/dump/load", CommandType::kDumpLoad, &HttpServer::HandleDumpLoad,
-                "HandleDumpLoad");
-  RegisterRoute(RouteMethod::kGet, "/dump/verify", CommandType::kDumpVerify, &HttpServer::HandleDumpVerify,
-                "HandleDumpVerify");
-  RegisterRoute(RouteMethod::kGet, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo, "HandleDumpInfo");
-  RegisterRoute(RouteMethod::kGet, "/dump/status", CommandType::kDumpStatus, &HttpServer::HandleDumpStatus,
-                "HandleDumpStatus");
+  RegisterRoute(RouteMethod::kPost, "/dump/save", CommandType::kDumpSave, &HttpServer::HandleDumpSave);
+  RegisterRoute(RouteMethod::kPost, "/dump/load", CommandType::kDumpLoad, &HttpServer::HandleDumpLoad);
+  RegisterRoute(RouteMethod::kGet, "/dump/verify", CommandType::kDumpVerify, &HttpServer::HandleDumpVerify);
+  RegisterRoute(RouteMethod::kGet, "/dump/info", CommandType::kDumpInfo, &HttpServer::HandleDumpInfo);
+  RegisterRoute(RouteMethod::kGet, "/dump/status", CommandType::kDumpStatus, &HttpServer::HandleDumpStatus);
 
   // Replication
   RegisterRoute(RouteMethod::kGet, "/replication/status", CommandType::kReplicationStatus,
-                &HttpServer::HandleReplicationStatus, "a replication route");
+                &HttpServer::HandleReplicationStatus);
   RegisterRoute(RouteMethod::kPost, "/replication/follow", CommandType::kReplicationFollow,
-                &HttpServer::HandleReplicationFollow, "a replication route");
+                &HttpServer::HandleReplicationFollow);
   RegisterRoute(RouteMethod::kPost, "/replication/promote", CommandType::kReplicationPromote,
-                &HttpServer::HandleReplicationPromote, "a replication route");
+                &HttpServer::HandleReplicationPromote);
   RegisterRoute(RouteMethod::kPost, "/replication/handover", CommandType::kReplicationHandover,
-                &HttpServer::HandleReplicationHandover, "a replication route");
+                &HttpServer::HandleReplicationHandover);
 
   // Endpoints without a TCP counterpart: liveness/readiness probes and the
   // metrics scrape are transport concerns, not protocol commands, so they are
@@ -645,7 +641,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     auto error = MakeError(ErrorCode::kNetworkAlreadyRunning, "HTTP server already running");
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "http_server_start")
+        .Operation(utils::kLogOpHttpServerStart)
         .Field("error", error.to_string())
         .Error();
     return MakeUnexpected(error);
@@ -658,13 +654,12 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     auto error = MakeError(ErrorCode::kNetworkListenFailed, "HTTP server could not set up its connection event loop");
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "http_server_start")
+        .Operation(utils::kLogOpHttpServerStart)
         .Field("error", error.to_string())
         .Error();
     return MakeUnexpected(error);
   }
 
-  spdlog::info("Starting HTTP server on {}:{}", config_.bind, config_.port);
   // Port 0 means "let the OS choose"; bind_to_any_port reports back what the
   // listening socket actually got, so GetPort() can answer truthfully.
   errno = 0;
@@ -684,7 +679,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
                            "Failed to bind to " + target + detail);
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
-        .Field("operation", "http_server_bind")
+        .Operation(utils::kLogOpHttpServerBind)
         .Field("bind", config_.bind)
         .Field("port", static_cast<uint64_t>(config_.port))
         .Field("error", error.to_string())
@@ -700,7 +695,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     if (!listened) {
       nvecd::utils::StructuredLog()
           .Event(utils::kLogServerError)
-          .Field("operation", "http_server_listen")
+          .Operation(utils::kLogOpHttpServerListen)
           .Field("bind", config_.bind)
           .Field("port", static_cast<uint64_t>(bound_port_.load(std::memory_order_acquire)))
           .Error();
@@ -715,7 +710,6 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     return MakeUnexpected(error);
   }
 
-  spdlog::info("HTTP server started successfully on {}:{}", config_.bind, bound_port);
   return {};
 }
 
@@ -727,8 +721,6 @@ void HttpServer::Stop() {
     return;
   }
 
-  spdlog::info("Stopping HTTP server...");
-
   if (server_) {
     server_->stop();
   }
@@ -739,8 +731,6 @@ void HttpServer::Stop() {
 
   // Nothing is bound any more, so stop reporting the port that was.
   bound_port_.store(config_.port, std::memory_order_release);
-
-  spdlog::info("HTTP server stopped");
 }
 
 void HttpServer::SendJson(httplib::Response& res, int status_code, const nlohmann::json& body) {
@@ -923,7 +913,7 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
 // Metrics handler (Prometheus-compatible)
 //
 
-void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleMetrics(const httplib::Request& req, httplib::Response& res) {
   // Safety net at httplib library boundary - catches unexpected exceptions only
   try {
     // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
@@ -953,7 +943,14 @@ void HttpServer::HandleMetrics(const httplib::Request& /*req*/, httplib::Respons
     res.set_content(metrics.str(), "text/plain; version=0.0.4; charset=utf-8");
 
   } catch (const std::exception& e) {
-    spdlog::error("Unexpected exception in HandleMetrics: {}", e.what());
+    nvecd::utils::StructuredLog()
+        .Event(utils::kLogServerError)
+        .Type(utils::kLogException)
+        .Field("method", req.method)
+        .Field("route", req.path)
+        .ClientIp(req.remote_addr)
+        .Field("error", e.what())
+        .Error();
     SendFailure(res, refusal::Internal());
   }
 }

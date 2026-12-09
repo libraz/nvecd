@@ -147,7 +147,7 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::Finish(uint32_t 
     }
   }
   if (sent_sigterm) {
-    utils::LogStorageInfo("snapshot_session",
+    utils::LogStorageInfo(utils::kLogOpSnapshotSession,
                           "Sent SIGTERM to snapshot child (pid: " + std::to_string(child_pid_) + ")");
     {
       std::unique_lock<std::mutex> lock(mutex_);
@@ -162,7 +162,7 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::Finish(uint32_t 
       }
     }
     if (sent_sigkill) {
-      utils::LogStorageInfo("snapshot_session",
+      utils::LogStorageInfo(utils::kLogOpSnapshotSession,
                             "Sent SIGKILL to snapshot child (pid: " + std::to_string(child_pid_) + ")");
     }
   }
@@ -273,7 +273,7 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::RunDurabilityHan
     // Fully failed: reclaim what the writer left behind and leave the WAL
     // untouched, so the recovery base is exactly what it was before the attempt.
     ReclaimChildTemporaries();
-    utils::LogStorageError("snapshot_session", filepath_, write_result.error().message());
+    utils::LogStorageError(utils::kLogOpSnapshotSession, filepath_, write_result.error().message());
     return utils::MakeUnexpected(write_result.error());
   }
 
@@ -282,7 +282,7 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::RunDurabilityHan
   outcome.wal_sequence = wal_sequence_;
 
   if (wal_ == nullptr) {
-    utils::LogStorageInfo("snapshot_session", "Snapshot completed: " + filepath_);
+    utils::LogStorageInfo(utils::kLogOpSnapshotSession, "Snapshot completed: " + filepath_);
     return outcome;
   }
 
@@ -293,7 +293,7 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::RunDurabilityHan
   if (!checkpoint) {
     const auto error = utils::MakeError(utils::ErrorCode::kStorageWriteError,
                                         "Failed to write WAL checkpoint: " + checkpoint.error().message(), filepath_);
-    utils::LogStorageError("snapshot_session", filepath_, error.message());
+    utils::LogStorageError(utils::kLogOpSnapshotSession, filepath_, error.message());
     return utils::MakeUnexpected(error);
   }
 
@@ -301,11 +301,11 @@ utils::Expected<SnapshotOutcome, utils::Error> SnapshotSession::RunDurabilityHan
   if (!truncated) {
     const auto error = utils::MakeError(utils::ErrorCode::kWalTruncateFailed,
                                         "Failed to truncate WAL: " + truncated.error().message(), filepath_);
-    utils::LogStorageError("snapshot_session", filepath_, error.message());
+    utils::LogStorageError(utils::kLogOpSnapshotSession, filepath_, error.message());
     return utils::MakeUnexpected(error);
   }
 
-  utils::LogStorageInfo("snapshot_session", "Snapshot completed and WAL truncated: " + filepath_);
+  utils::LogStorageInfo(utils::kLogOpSnapshotSession, "Snapshot completed and WAL truncated: " + filepath_);
   return outcome;
 }
 
@@ -324,7 +324,7 @@ void SnapshotSession::ReleasePreservedBase(bool checkpoint_known_valid) const {
     std::filesystem::remove(preserved, error);
   }
   if (error) {
-    utils::LogStorageWarning("snapshot_session",
+    utils::LogStorageWarning(utils::kLogOpSnapshotSession,
                              "Failed to remove preserved snapshot '" + preserved.string() + "': " + error.message());
   }
 }
@@ -353,11 +353,12 @@ void SnapshotSession::ReclaimChildTemporaries() const {
     std::error_code remove_error;
     std::filesystem::remove(entry.path(), remove_error);
     if (remove_error) {
-      utils::LogStorageWarning("snapshot_session", "Failed to reclaim snapshot temporary file '" +
-                                                       entry.path().string() + "': " + remove_error.message());
+      utils::LogStorageWarning(
+          utils::kLogOpSnapshotSession,
+          "Failed to reclaim snapshot temporary file '" + entry.path().string() + "': " + remove_error.message());
       continue;
     }
-    utils::LogStorageInfo("snapshot_session", "Reclaimed snapshot temporary file: " + entry.path().string());
+    utils::LogStorageInfo(utils::kLogOpSnapshotSession, "Reclaimed snapshot temporary file: " + entry.path().string());
   }
 }
 
