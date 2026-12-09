@@ -349,7 +349,7 @@ Expected<void, Error> RuntimeVariableManager::SetVariable(const std::string& var
 
   // Log the change
   utils::StructuredLog()
-      .Event("variable_changed")
+      .Event(utils::kLogVariableChanged)
       .Field("variable", variable_name)
       .Field("value", canonical_value)
       .Info();

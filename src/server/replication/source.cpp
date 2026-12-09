@@ -190,8 +190,8 @@ bool Source::Accept(int fd, const std::string& peer_ip) {
     session->sender = std::thread(&Source::RunSession, this, session);
   } catch (const std::system_error& e) {
     utils::StructuredLog()
-        .Event("replication_session_refused")
-        .Field("peer", peer_ip)
+        .Event(utils::kLogReplicationSessionRefused)
+        .ClientIp(peer_ip)
         .Field("error", std::string(e.what()))
         .Warn();
     return false;
@@ -373,9 +373,9 @@ bool Source::SendFrame(const std::shared_ptr<Session>& session, const std::vecto
 
 void Source::LogEnd(const Session& session, const std::string& reason) {
   utils::StructuredLog()
-      .Event("replication_session_closed")
+      .Event(utils::kLogReplicationSessionClosed)
       .Field("session", session.id)
-      .Field("peer", session.peer_ip)
+      .ClientIp(session.peer_ip)
       .Field("reason", reason)
       .Warn();
 }
@@ -515,9 +515,9 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
     refuse.detail = decision.detail;
     (void)SendFrame(session, EncodeFrame(refuse));
     utils::StructuredLog()
-        .Event("replication_handshake_refused")
+        .Event(utils::kLogReplicationHandshakeRefused)
         .Field("session", session->id)
-        .Field("peer", session->peer_ip)
+        .ClientIp(session->peer_ip)
         .Field("code", std::string(RefuseCodeName(decision.refuse)))
         .Info();
     return {};
@@ -526,9 +526,9 @@ std::string Source::Serve(const std::shared_ptr<Session>& session) {
   const bool config_mismatch = hello->events_fingerprint != view.events_fingerprint;
   if (config_mismatch) {
     utils::StructuredLog()
-        .Event("replication_config_mismatch")
+        .Event(utils::kLogReplicationConfigMismatch)
         .Field("session", session->id)
-        .Field("peer", session->peer_ip)
+        .ClientIp(session->peer_ip)
         .Warn();
   }
 
@@ -683,7 +683,7 @@ std::string Source::SendFullSync(const std::shared_ptr<Session>& session, const 
   }
   full_syncs_served_.fetch_add(1, std::memory_order_relaxed);
   utils::StructuredLog()
-      .Event("replication_snapshot_sent")
+      .Event(utils::kLogReplicationSnapshotSent)
       .Field("session", session->id)
       .Field("path", base->path)
       .Field("checkpoint", checkpoint)

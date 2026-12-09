@@ -543,7 +543,7 @@ utils::Expected<void, utils::Error> ValidateConfigSchema(const nlohmann::json& c
                                                   "Failed to load embedded JSON schema: " + std::string(e.what())));
   }
   if (!handler.failed()) {
-    utils::StructuredLog().Event("config_validation").Field("status", "passed").Info();
+    utils::StructuredLog().Event(utils::kLogConfigValidation).Field("status", "passed").Info();
     return {};
   }
   // A worded failure reads exactly as SET reports the same value.
@@ -591,7 +591,7 @@ std::vector<EnvironmentSecret> ApplyEnvironmentSecrets(Config& config, const Env
 void LogEnvironmentSecrets(const std::vector<EnvironmentSecret>& secrets) {
   for (const auto& secret : secrets) {
     utils::StructuredLog()
-        .Event("config_secret_from_env")
+        .Event(utils::kLogConfigSecretFromEnv)
         .Field("key", secret.key)
         .Field("source", secret.source)
         .Info();

@@ -86,7 +86,7 @@ Expected<void, Error> CheckRecordLength(uint32_t body_length, const std::string&
     return {};
   }
   utils::StructuredLog()
-      .Event("wal_record_length_invalid")
+      .Event(utils::kLogWalRecordLengthInvalid)
       .Field("file", where)
       .Field("body_length", static_cast<int64_t>(body_length))
       .Warn();
@@ -102,7 +102,7 @@ Expected<void, Error> CheckRecordBody(uint32_t expected_crc, const std::string& 
   const uint32_t actual_crc = snapshot_v1::CalculateCRC32(record.body.data(), record.body.size());
   if (actual_crc != expected_crc) {
     utils::StructuredLog()
-        .Event("wal_crc_mismatch")
+        .Event(utils::kLogWalCrcMismatch)
         .Field("file", where)
         .Field("expected_crc", static_cast<int64_t>(expected_crc))
         .Field("actual_crc", static_cast<int64_t>(actual_crc))
@@ -374,7 +374,7 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
   }
 
   utils::StructuredLog()
-      .Event("wal_opened")
+      .Event(utils::kLogWalOpened)
       .Field("directory", config_.dir)
       .Field("files", static_cast<int64_t>(files_.size()))
       .Field("sequence", static_cast<int64_t>(current_sequence_))
@@ -401,12 +401,15 @@ void WriteAheadLog::Close() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (current_fd_ >= 0) {
     if (::fsync(current_fd_) != 0) {
-      utils::StructuredLog().Event("wal_close_fsync_failed").Field("error", std::string(std::strerror(errno))).Error();
+      utils::StructuredLog()
+          .Event(utils::kLogWalCloseFsyncFailed)
+          .Field("error", std::string(std::strerror(errno)))
+          .Error();
     } else {
       MarkDurableLocked();
     }
     if (::close(current_fd_) != 0) {
-      utils::StructuredLog().Event("wal_close_failed").Field("error", std::string(std::strerror(errno))).Error();
+      utils::StructuredLog().Event(utils::kLogWalCloseFailed).Field("error", std::string(std::strerror(errno))).Error();
     }
     current_fd_ = -1;
   }
@@ -510,7 +513,7 @@ Expected<void, Error> WriteAheadLog::AppendLocked(uint64_t seq, uint64_t timesta
     // record to that segment: recovery cuts only a torn tail on the newest
     // segment, so any record written after it would be lost or fail startup.
     PoisonLocked();
-    utils::StructuredLog().Event("wal_segment_poisoned").Field("error", message).Error();
+    utils::StructuredLog().Event(utils::kLogWalSegmentPoisoned).Field("error", message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError, message));
   };
 
@@ -701,7 +704,7 @@ Expected<void, Error> WriteAheadLog::Truncate(uint64_t up_to_sequence) {
 
   if (deleted_count > 0) {
     utils::StructuredLog()
-        .Event("wal_truncated")
+        .Event(utils::kLogWalTruncated)
         .Field("deleted_files", static_cast<int64_t>(deleted_count))
         .Field("up_to_sequence", static_cast<int64_t>(up_to_sequence))
         .Field("remaining_files", static_cast<int64_t>(files_.size()))
@@ -744,7 +747,7 @@ Expected<uint64_t, Error> WriteAheadLog::SyncNow() {
   if (::fsync(current_fd_) != 0) {
     const std::string message = "WAL fsync failed: " + std::string(std::strerror(errno));
     PoisonLocked();
-    utils::StructuredLog().Event("wal_sync_failed").Field("error", message).Error();
+    utils::StructuredLog().Event(utils::kLogWalSyncFailed).Field("error", message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalWriteError, message));
   }
   MarkDurableLocked();
@@ -765,7 +768,7 @@ Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
 
   auto fail = [this](const std::string& message) -> Expected<void, Error> {
     PoisonLocked();
-    utils::StructuredLog().Event("wal_reset_failed").Field("error", message).Error();
+    utils::StructuredLog().Event(utils::kLogWalResetFailed).Field("error", message).Error();
     return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kWalTruncateFailed, message));
   };
 
@@ -787,7 +790,7 @@ Expected<void, Error> WriteAheadLog::Reset(uint64_t floor) {
   }
   MarkDurableLocked();
 
-  utils::StructuredLog().Event("wal_reset").Field("floor", static_cast<int64_t>(floor)).Info();
+  utils::StructuredLog().Event(utils::kLogWalReset).Field("floor", static_cast<int64_t>(floor)).Info();
   return {};
 }
 
@@ -1089,7 +1092,7 @@ void WriteAheadLog::SyncLoop() {
         if (::fsync(current_fd_) != 0) {
           const std::string message = "Asynchronous WAL fsync failed: " + std::string(std::strerror(errno));
           PoisonLocked();
-          utils::StructuredLog().Event("wal_async_fsync_failed").Field("error", message).Error();
+          utils::StructuredLog().Event(utils::kLogWalAsyncFsyncFailed).Field("error", message).Error();
         } else {
           MarkDurableLocked();
         }

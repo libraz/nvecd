@@ -65,7 +65,7 @@ utils::Expected<void, utils::Error> ResolveLegacyMetaset(Command& cmd) {
 
 /// Counts and logs a record skipped as an intended replay gap, so the gap is
 /// visible in the log and in the INFO total.
-void ReportSkippedRecord(const char* event, std::atomic<uint64_t>& skipped_counter, const storage::WalRecord& record,
+void ReportSkippedRecord(utils::LogWord event, std::atomic<uint64_t>& skipped_counter, const storage::WalRecord& record,
                          std::optional<std::string_view> item_id, const utils::Error& error) {
   const uint64_t skipped_total = skipped_counter.fetch_add(1) + 1;
   utils::StructuredLog log;
@@ -455,7 +455,7 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
   auto decoded = DecodeWalRecord(record);
   if (!decoded) {
     utils::StructuredLog()
-        .Event("wal_replay_decode_failed")
+        .Event(utils::kLogWalReplayDecodeFailed)
         .Field("sequence", static_cast<int64_t>(record.sequence))
         .Field("error", decoded.error().message())
         .Warn();
@@ -484,12 +484,12 @@ utils::Expected<void, utils::Error> RequestDispatcher::ReplayRecord(const storag
       // would make the server permanently unstartable. Every skip is reported
       // so the gap is visible rather than silent, and the running total is
       // reported by INFO so the size of the gap survives log rotation.
-      ReportSkippedRecord("wal_replay_record_skipped", ctx_.stats.wal_replay_records_skipped, record, decoded->id,
+      ReportSkippedRecord(utils::kLogWalReplayRecordSkipped, ctx_.stats.wal_replay_records_skipped, record, decoded->id,
                           applied.error());
       return {};
     }
     utils::StructuredLog()
-        .Event("wal_replay_apply_failed")
+        .Event(utils::kLogWalReplayApplyFailed)
         .Field("sequence", static_cast<int64_t>(record.sequence))
         .Field("error", applied.error().message())
         .Warn();
@@ -503,7 +503,7 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   const auto fail_before_append = [&](utils::Error error) {
     ctx_.LatchDurabilityFailure();
     utils::StructuredLog()
-        .Event("replication_apply_rejected")
+        .Event(utils::kLogReplicationApplyRejected)
         .Field("sequence", static_cast<int64_t>(record.sequence))
         .Field("error", error.message())
         .Error();
@@ -570,13 +570,13 @@ utils::Expected<void, ReplicatedApplyError> RequestDispatcher::ApplyReplicated(c
   }
 
   if (IsIntendedReplayGap(record.op, applied.error().code())) {
-    ReportSkippedRecord("replication_record_skipped", ctx_.stats.replication_records_skipped, record, std::nullopt,
-                        applied.error());
+    ReportSkippedRecord(utils::kLogReplicationRecordSkipped, ctx_.stats.replication_records_skipped, record,
+                        std::nullopt, applied.error());
     return {};
   }
   ctx_.LatchDurabilityFailure();
   utils::StructuredLog()
-      .Event("replication_apply_failed")
+      .Event(utils::kLogReplicationApplyFailed)
       .Field("sequence", static_cast<int64_t>(record.sequence))
       .Field("error", applied.error().message())
       .Error();

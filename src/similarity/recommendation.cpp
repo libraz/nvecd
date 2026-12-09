@@ -235,7 +235,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByContext(c
         return utils::MakeUnexpected(rows.error());
       }
       utils::StructuredLog()
-          .Event("fusion_source_failed")
+          .Event(utils::kLogFusionSourceFailed)
           .Field("context_id", ctx)
           .Field("source", "vectors")
           .Field("error", rows.error().message())
@@ -297,7 +297,7 @@ void SimilarityEngine::ApplyExploration(SearchResults& results, const ContextQue
     auto candidates = SearchByQuery(*query_vector, fetch_k, explore_options);
     if (!candidates) {
       utils::StructuredLog()
-          .Event("explore_source_failed")
+          .Event(utils::kLogExploreSourceFailed)
           .Field("context_id", ctx)
           .Field("source", "vectors")
           .Field("error", candidates.error().message())

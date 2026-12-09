@@ -123,9 +123,9 @@ void ThreadPool::Shutdown(uint32_t timeout_ms) {
       state_->condition.notify_all();
 
       nvecd::utils::StructuredLog()
-          .Event("server_warning")
+          .Event(utils::kLogServerWarning)
           .Field("operation", "thread_pool_shutdown")
-          .Field("type", "timeout_reached")
+          .Type(utils::kLogTimeoutReached)
           .Field("discarded_tasks", static_cast<uint64_t>(queued))
           .Field("active_workers", static_cast<uint64_t>(state_->active_workers.load()))
           .Warn();
@@ -170,12 +170,12 @@ void ThreadPool::WorkerThread(std::shared_ptr<State> state) {
       task();
     } catch (const std::exception& e) {
       nvecd::utils::StructuredLog()
-          .Event("server_error")
-          .Field("type", "worker_thread_exception")
+          .Event(utils::kLogServerError)
+          .Type(utils::kLogWorkerThreadException)
           .Field("error", e.what())
           .Error();
     } catch (...) {
-      nvecd::utils::StructuredLog().Event("server_error").Field("type", "worker_thread_unknown_exception").Error();
+      nvecd::utils::StructuredLog().Event(utils::kLogServerError).Type(utils::kLogWorkerThreadUnknownException).Error();
     }
     SubtractFrom(state->gauges.busy, 1);
     state->active_workers--;  // Decrement after task completes

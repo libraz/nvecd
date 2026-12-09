@@ -81,7 +81,7 @@ void SimilarityEngine::RebuildAnnFromStore() {
 
 void SimilarityEngine::LogAnnRebuilt(uint32_t count, uint32_t dim) const {
   utils::StructuredLog()
-      .Event("ann_index_rebuilt_from_store")
+      .Event(utils::kLogAnnIndexRebuiltFromStore)
       .Field("index_type", config_.index_type)
       .Field("count", static_cast<uint64_t>(count))
       .Field("dimension", static_cast<uint64_t>(dim))
@@ -414,7 +414,7 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
   }
 
   utils::StructuredLog()
-      .Event("ivf_training_start_async")
+      .Event(utils::kLogIvfTrainingStartAsync)
       .Field("vector_count", static_cast<int64_t>(valid_count))
       .Field("sample_size", static_cast<int64_t>(sample_indices.size()))
       .Info();
@@ -437,7 +437,7 @@ void SimilarityEngine::MaybeTrainIvfIndex() {
         DrainIvfBuffer(/*only_when_over_threshold=*/false);
 
         utils::StructuredLog()
-            .Event("ivf_training_complete_async")
+            .Event(utils::kLogIvfTrainingCompleteAsync)
             .Field("trained", ivf_index->IsTrained())
             .Field("indexed_count", static_cast<int64_t>(ivf_index->GetIndexedCount()))
             .Field("buffer_size", static_cast<int64_t>(ivf_index->GetBufferSize()))
@@ -486,7 +486,7 @@ void SimilarityEngine::DrainIvfBuffer(bool only_when_over_threshold) {
     // reassigns them against the current centroids. Nothing else re-evaluates
     // this, so dropping the retry would strand them for good.
     utils::StructuredLog()
-        .Event("ivf_seal_deferred")
+        .Event(utils::kLogIvfSealDeferred)
         .Field("buffered", static_cast<int64_t>(ivf_index->GetBufferSize()))
         .Debug();
   }

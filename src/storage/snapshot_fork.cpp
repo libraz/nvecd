@@ -133,7 +133,7 @@ utils::Expected<void, utils::Error> ForkSnapshotWriter::StartBackgroundSave(
     std::lock_guard lock(status_mutex_);
     if (current_result_.status == SnapshotStatus::kInProgress) {
       utils::StructuredLog()
-          .Event("snapshot_refused")
+          .Event(utils::kLogSnapshotRefused)
           .Field("reason", "background snapshot in progress")
           .Field("child_pid", static_cast<int64_t>(current_result_.child_pid))
           .Warn();

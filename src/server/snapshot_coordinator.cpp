@@ -23,7 +23,7 @@ utils::Expected<void, utils::Error> SnapshotCoordinator::AdmitLocked(SessionKind
   // Every busy state answers with the one table text; which session holds the slot goes to the log.
   const auto busy = [kind](const char* holder) -> utils::Expected<void, utils::Error> {
     utils::StructuredLog()
-        .Event("snapshot_refused")
+        .Event(utils::kLogSnapshotRefused)
         .Field("requested", kind == SessionKind::kLoad ? "load" : "save")
         .Field("holder", holder)
         .Warn();

@@ -36,15 +36,15 @@ DecayScheduler::~DecayScheduler() {
 void DecayScheduler::Start() {
   if (running_) {
     utils::StructuredLog()
-        .Event("server_warning")
+        .Event(utils::kLogServerWarning)
         .Field("component", "decay_scheduler")
-        .Field("type", "already_running")
+        .Type(utils::kLogAlreadyRunning)
         .Warn();
     return;
   }
 
   if (co_index_ == nullptr) {
-    utils::StructuredLog().Event("decay_scheduler_disabled").Field("reason", "co_index is null").Info();
+    utils::StructuredLog().Event(utils::kLogDecaySchedulerDisabled).Field("reason", "co_index is null").Info();
     return;
   }
 
@@ -52,14 +52,14 @@ void DecayScheduler::Start() {
   sweep_worker_.Start(kSweepPeriod, [this]() { RunSweepTick(); });
 
   if (interval_sec_ <= 0) {
-    utils::StructuredLog().Event("decay_scheduler_disabled").Field("reason", "interval_sec <= 0").Info();
+    utils::StructuredLog().Event(utils::kLogDecaySchedulerDisabled).Field("reason", "interval_sec <= 0").Info();
     return;
   }
 
   RunDecayTick();
   first_delay_sec_ = NextDelaySec();
   utils::StructuredLog()
-      .Event("decay_scheduler_starting")
+      .Event(utils::kLogDecaySchedulerStarting)
       .Field("interval_sec", static_cast<uint64_t>(interval_sec_))
       .Field("alpha", alpha_)
       .Field("first_delay_sec", first_delay_sec_)
@@ -73,13 +73,13 @@ void DecayScheduler::Stop() {
     return;
   }
 
-  utils::StructuredLog().Event("decay_scheduler_stopping").Info();
+  utils::StructuredLog().Event(utils::kLogDecaySchedulerStopping).Info();
   running_ = false;
 
   decay_worker_.Stop();
   sweep_worker_.Stop();
 
-  utils::StructuredLog().Event("decay_scheduler_stopped").Info();
+  utils::StructuredLog().Event(utils::kLogDecaySchedulerStopped).Info();
 }
 
 uint64_t DecayScheduler::FirstDelaySecForTest() const {
@@ -106,7 +106,7 @@ void DecayScheduler::RunDecayTick() {
   if (last != 0) {
     if (now < last || now - last > kMaxDecayCatchUpSec) {
       // Retried on the next tick; last_decay_time is left as it is.
-      utils::StructuredLog().Event("decay_clock_untrusted").Field("now", now).Field("last", last).Error();
+      utils::StructuredLog().Event(utils::kLogDecayClockUntrusted).Field("now", now).Field("last", last).Error();
       return;
     }
     const auto interval = static_cast<uint64_t>(interval_sec_);
@@ -120,7 +120,10 @@ void DecayScheduler::RunDecayTick() {
 
   auto maintained = callback_(alpha, decay_time);
   if (!maintained) {
-    utils::StructuredLog().Event("decay_maintenance_failed").Field("error", maintained.error().message()).Error();
+    utils::StructuredLog()
+        .Event(utils::kLogDecayMaintenanceFailed)
+        .Field("error", maintained.error().message())
+        .Error();
   }
 }
 

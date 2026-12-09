@@ -313,7 +313,7 @@ struct ReplicaLink::Impl {
   /// Latch the fail-stop state and end the link.
   SessionEnd FailDurability(const std::string& reason) {
     ctx->LatchDurabilityFailure();
-    utils::StructuredLog().Event("replication_link_failed").Field("reason", reason).Error();
+    utils::StructuredLog().Event(utils::kLogReplicationLinkFailed).Field("reason", reason).Error();
     SetState(kLinkStateFailedDurability);
     return SessionEnd::kStop;
   }
@@ -418,7 +418,7 @@ struct ReplicaLink::Impl {
     const bool mismatch = primary_fingerprint != hello.events_fingerprint;
     config_mismatch.store(mismatch, std::memory_order_release);
     if (mismatch) {
-      utils::StructuredLog().Event("replication_config_mismatch").Field("side", "replica").Warn();
+      utils::StructuredLog().Event(utils::kLogReplicationConfigMismatch).Field("side", "replica").Warn();
     }
 
     // ACKs go out from here on, independent of whether records are being applied.
@@ -432,7 +432,7 @@ struct ReplicaLink::Impl {
   /// Report a refusal in the link state; the reconnect loop tries again after the backoff.
   SessionEnd Refused(const RefuseFrame& refused) {
     utils::StructuredLog()
-        .Event("replication_link_refused")
+        .Event(utils::kLogReplicationLinkRefused)
         .Field("code", RefuseCodeName(refused.code))
         .Field("detail", refused.detail)
         .Warn();
@@ -501,7 +501,7 @@ struct ReplicaLink::Impl {
     storage::snapshot_format::IntegrityError integrity;
     if (auto verified = storage::snapshot_v1::VerifySnapshotIntegrity(SyncTempPath(), integrity); !verified) {
       utils::StructuredLog()
-          .Event("replication_snapshot_rejected")
+          .Event(utils::kLogReplicationSnapshotRejected)
           .Field("error", verified.error().message())
           .Field("detail", integrity.message)
           .Warn();

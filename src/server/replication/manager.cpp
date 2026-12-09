@@ -306,7 +306,10 @@ utils::Expected<void, utils::Error> Manager::Persist(const std::function<void(Re
   auto updated = store_.Update(mutate);
   if (!updated) {
     ctx_->LatchDurabilityFailure();
-    utils::StructuredLog().Event("replication_state_write_failed").Field("error", updated.error().message()).Error();
+    utils::StructuredLog()
+        .Event(utils::kLogReplicationStateWriteFailed)
+        .Field("error", updated.error().message())
+        .Error();
   }
   return updated;
 }
@@ -684,7 +687,7 @@ PromoteReply Manager::OnPromote(uint64_t final_seq, const Id128& history_id,
   }
   BecomePrimaryLocked();
   utils::StructuredLog()
-      .Event("replication_promoted")
+      .Event(utils::kLogReplicationPromoted)
       .Field("history_id", IdToHex(entry.history_id))
       .Field("first_sequence", entry.first_seq)
       .Info();

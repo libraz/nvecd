@@ -60,6 +60,23 @@ REPLY_WORD_OWNER = Path("src/utils/response_words.h")
 REPLY_WORD_LITERAL = re.compile(r'(?<![\\\w])"' + "OK" + r' (?:[A-Z]|")')
 OK_LINE_LITERAL = re.compile(r"\bOk" + r'Line\(\s*"')
 
+LOG_WORD_OWNER = Path("src/utils/log_words.h")
+LOG_FIELD_OWNER = Path("src/utils/structured_log.h")
+# A LogWord is built only in its owner; Event and Type take no literal or braced word.
+LOG_WORD_OUTSIDE_OWNER = [
+    re.compile(r"\bLogWord\s*[{(]"),
+    re.compile(r"\bLogWord\s+\w+\s*[={;]"),
+    re.compile(r'\.(?:Event|Type)\(\s*[{"]'),
+]
+# The type field and the peer address field are written only by StructuredLog::Type and ::ClientIp.
+LOG_FIELD_OUTSIDE_OWNER = [
+    re.compile(r'Field\(\s*"type"'),
+    re.compile(r'"client_ip"'),
+    re.compile(r'"remote_addr"'),
+    # Any other field named for a peer address (peer, peer_ip, remote, addr, ...); a bound or local address is not one.
+    re.compile(r'Field\(\s*"(?!bind_|listen_|local_)(?:\w+_)?(?:ip|addr|address|peer|remote)(?:_\w+)?"'),
+]
+
 HTTP_SERVER = Path("src/server/http_server.cpp")
 ROUTE = re.compile(r'Register(Batch)?Route\(\s*RouteMethod::k(\w+),\s*"([^"]+)",\s*CommandType::k(\w+)')
 # CONFIG SHOW is the only form of CONFIG that HTTP carries, so it takes the bare name.
@@ -244,6 +261,21 @@ def check_reply_word_owner(root: Path) -> None:
                 fail(f"{relative}:{line}: reply word spelled outside {REPLY_WORD_OWNER}")
 
 
+def check_log_word_owner(root: Path) -> None:
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        patterns = []
+        if relative != LOG_WORD_OWNER:
+            patterns += LOG_WORD_OUTSIDE_OWNER
+        if relative != LOG_FIELD_OWNER:
+            patterns += LOG_FIELD_OUTSIDE_OWNER
+        for pattern in patterns:
+            for match in pattern.finditer(code):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: log word or field spelled outside its owner: {match.group(0)}")
+
+
 def check_http_route_names(root: Path) -> None:
     routes = ROUTE.findall(strip_comments((root / HTTP_SERVER).read_text(encoding="utf-8")))
     if not routes:
@@ -298,6 +330,7 @@ def main() -> int:
     check_error_line_owner(root)
     check_transport_reads_no_option(root)
     check_reply_word_owner(root)
+    check_log_word_owner(root)
     check_http_route_names(root)
     check_c_api_shape(root)
 

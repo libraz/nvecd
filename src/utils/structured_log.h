@@ -17,8 +17,10 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "utils/log_words.h"
 #include "utils/number_format.h"
 
 namespace nvecd::utils {
@@ -37,11 +39,10 @@ enum class LogFormat : std::uint8_t {
  * Example usage:
  * @code
  * StructuredLog()
- *   .Event("event_store_error")
- *   .Field("type", "ctx_overflow")
- *   .Field("ctx", ctx_id)
- *   .Field("retry_count", retry_count)
- *   .Error();
+ *   .Event(kLogServerWarning)
+ *   .Type(kLogTimeoutReached)
+ *   .Field("operation", operation)
+ *   .Warn();
  * @endcode
  *
  * Format can be changed globally via SetFormat():
@@ -77,12 +78,18 @@ class StructuredLog {
     return LogFormat::JSON;  // Default to JSON
   }
 
-  /**
-   * @brief Set event type
-   */
-  StructuredLog& Event(const std::string& event) {
-    event_ = event;
+  /// Set the event word; words are defined in utils/log_words.h.
+  StructuredLog& Event(LogWord event) {
+    event_ = std::string(event.text);
     return *this;
+  }
+
+  /// Add the type field, the detail under server_error and server_warning, where it is written.
+  StructuredLog& Type(LogWord type) { return Field("type", type.text); }
+
+  /// Add the client_ip field, the one name for a peer address; an empty address is written <unknown>.
+  StructuredLog& ClientIp(std::string_view address) {
+    return Field("client_ip", address.empty() ? std::string_view("<unknown>") : address);
   }
 
   /**
@@ -393,7 +400,7 @@ class StructuredLog {
  */
 inline void LogEventStoreError(const std::string& operation, const std::string& ctx, const std::string& error_msg) {
   StructuredLog()
-      .Event("event_store_error")
+      .Event(kLogEventStoreError)
       .Field("operation", operation)
       .Field("ctx", ctx)
       .Field("error", error_msg)
@@ -406,7 +413,7 @@ inline void LogEventStoreError(const std::string& operation, const std::string& 
 inline void LogVectorStoreError(const std::string& operation, const std::string& vector_id, int dimension,
                                 const std::string& error_msg) {
   StructuredLog()
-      .Event("vector_store_error")
+      .Event(kLogVectorStoreError)
       .Field("operation", operation)
       .Field("vector_id", vector_id)
       .Field("dimension", static_cast<int64_t>(dimension))
@@ -419,7 +426,7 @@ inline void LogVectorStoreError(const std::string& operation, const std::string&
  */
 inline void LogStorageError(const std::string& operation, const std::string& filepath, const std::string& error_msg) {
   StructuredLog()
-      .Event("storage_error")
+      .Event(kLogStorageError)
       .Field("operation", operation)
       .Field("filepath", filepath)
       .Field("error", error_msg)
@@ -430,14 +437,14 @@ inline void LogStorageError(const std::string& operation, const std::string& fil
  * @brief Log storage info in structured format
  */
 inline void LogStorageInfo(const std::string& operation, const std::string& message) {
-  StructuredLog().Event("storage_info").Field("operation", operation).Field("message", message).Info();
+  StructuredLog().Event(kLogStorageInfo).Field("operation", operation).Field("message", message).Info();
 }
 
 /**
  * @brief Log storage warning in structured format
  */
 inline void LogStorageWarning(const std::string& operation, const std::string& message) {
-  StructuredLog().Event("storage_warning").Field("operation", operation).Field("message", message).Warn();
+  StructuredLog().Event(kLogStorageWarning).Field("operation", operation).Field("message", message).Warn();
 }
 
 /**
@@ -464,7 +471,7 @@ inline void LogCommandParseError(const std::string& command, const std::string& 
   }
 
   StructuredLog()
-      .Event("command_parse_error")
+      .Event(kLogCommandParseError)
       .Field("command", verb)
       .Field("error", error_msg)
       .Field("position", static_cast<int64_t>(error_position))

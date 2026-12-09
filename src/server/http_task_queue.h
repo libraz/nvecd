@@ -36,12 +36,12 @@ class HttpTaskQueue final : public httplib::TaskQueue {
         job();
       } catch (const std::exception& e) {
         utils::StructuredLog()
-            .Event("server_error")
-            .Field("type", "worker_thread_exception")
+            .Event(utils::kLogServerError)
+            .Type(utils::kLogWorkerThreadException)
             .Field("error", e.what())
             .Error();
       } catch (...) {
-        utils::StructuredLog().Event("server_error").Field("type", "worker_thread_unknown_exception").Error();
+        utils::StructuredLog().Event(utils::kLogServerError).Type(utils::kLogWorkerThreadUnknownException).Error();
       }
       busy_.fetch_sub(1, std::memory_order_relaxed);
     });

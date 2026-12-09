@@ -85,7 +85,7 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
       break;  // brute-force search; no index object exists
     case vectors::AnnIndexType::kHnsw:
       utils::StructuredLog()
-          .Event("hnsw_index_created")
+          .Event(utils::kLogHnswIndexCreated)
           .Field("m", static_cast<int64_t>(config_.hnsw_m))
           .Field("ef_construction", static_cast<int64_t>(config_.hnsw_ef_construction))
           .Field("ef_search", static_cast<int64_t>(config_.hnsw_ef_search))
@@ -93,7 +93,7 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
       break;
     case vectors::AnnIndexType::kIvf:
       utils::StructuredLog()
-          .Event("ivf_index_created")
+          .Event(utils::kLogIvfIndexCreated)
           .Field("nlist", static_cast<int64_t>(config_.ivf_nlist))
           .Field("nprobe", static_cast<int64_t>(config_.ivf_nprobe))
           .Field("train_threshold", static_cast<int64_t>(config_.ivf_train_threshold))
@@ -361,7 +361,7 @@ utils::Expected<SearchResults, utils::Error> SimilarityEngine::SearchByIdFusion(
   // A vectorless item is an empty vector result, not a failure, so only genuine failures warn.
   if (!vector_results) {
     utils::StructuredLog()
-        .Event("fusion_source_failed")
+        .Event(utils::kLogFusionSourceFailed)
         .Field("item_id", item_id)
         .Field("source", "vectors")
         .Field("error", vector_results.error().message())

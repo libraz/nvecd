@@ -21,13 +21,13 @@
 #include <unordered_map>
 
 #include "config/config.h"
-#include "server/connection_refusal_log.h"
 #include "server/handlers/info_fields.h"
 #include "server/handlers/info_handler.h"
 #include "server/http_body_parser.h"
 #include "server/http_status.h"
 #include "server/http_surface.h"
 #include "server/http_task_queue.h"
+#include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/send_once.h"
 #include "server/write_admission.h"
@@ -288,7 +288,7 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
     const int enable = 1;
     if (setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable)) < 0) {
       nvecd::utils::StructuredLog()
-          .Event("server_error")
+          .Event(utils::kLogServerError)
           .Field("operation", "setsockopt")
           .Field("option", "SO_REUSEADDR")
           .Field("error", std::string(strerror(errno)))
@@ -577,7 +577,6 @@ void HttpServer::SetupRoutes() {
 
 void HttpServer::SetupAccessControl() {
   server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
-    const std::string remote = req.remote_addr.empty() ? std::string("<unknown>") : req.remote_addr;
     // A refused request to a command route is one failed command of that
     // route's group, as a refused TCP line is; other paths are not commands.
     auto refuse = [&](const utils::Error& error) {
@@ -591,21 +590,13 @@ void HttpServer::SetupAccessControl() {
         utils::IsIPAllowed(req.remote_addr, parsed_allow_cidrs_) ||
         (IsMonitoringRoute(req) && utils::IsIPAllowed(req.remote_addr, parsed_monitoring_allow_cidrs_));
     if (!allowed) {
-      nvecd::utils::StructuredLog rejection;
-      rejection.Event("server_warning").Field("type", "http_request_rejected_acl").Field("remote_addr", remote);
-      if (parsed_allow_cidrs_.empty()) {
-        rejection.Field("reason", utils::kAclEmptyReason);
-      }
-      rejection.Warn();
-      return refuse(refusal::AccessDenied());
+      const auto denied = refusal::AccessDenied();
+      refusal_log::RequestRejectedAcl(req.remote_addr, denied, parsed_allow_cidrs_.empty());
+      return refuse(denied);
     }
 
-    if (rate_limiter_ != nullptr && !rate_limiter_->Allow(remote)) {
-      nvecd::utils::StructuredLog()
-          .Event("server_warning")
-          .Field("type", "http_request_rate_limited")
-          .Field("remote_addr", remote)
-          .Warn();
+    if (rate_limiter_ != nullptr && !rate_limiter_->Allow(req.remote_addr)) {
+      refusal_log::RequestRateLimited(req.remote_addr);
       return refuse(refusal::RateLimited());
     }
     return httplib::Server::HandlerResponse::Unhandled;
@@ -649,7 +640,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
   if (running_ || (server_thread_ && server_thread_->joinable())) {
     auto error = MakeError(ErrorCode::kNetworkAlreadyRunning, "HTTP server already running");
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "http_server_start")
         .Field("error", error.to_string())
         .Error();
@@ -662,7 +653,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
   if (!static_cast<AdmissionControlledHttpServer&>(*server_).EnableKeepAliveParking()) {
     auto error = MakeError(ErrorCode::kNetworkListenFailed, "HTTP server could not set up its connection event loop");
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "http_server_start")
         .Field("error", error.to_string())
         .Error();
@@ -688,7 +679,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     auto error = MakeError(address_in_use ? ErrorCode::kNetworkAddressInUse : ErrorCode::kNetworkBindFailed,
                            "Failed to bind to " + target + detail);
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "http_server_bind")
         .Field("bind", config_.bind)
         .Field("port", static_cast<uint64_t>(config_.port))
@@ -704,7 +695,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     running_.store(false, std::memory_order_release);
     if (!listened) {
       nvecd::utils::StructuredLog()
-          .Event("server_error")
+          .Event(utils::kLogServerError)
           .Field("operation", "http_server_listen")
           .Field("bind", config_.bind)
           .Field("port", static_cast<uint64_t>(bound_port_.load(std::memory_order_acquire)))

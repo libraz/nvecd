@@ -20,8 +20,8 @@
 #include <filesystem>
 #include <thread>
 
-#include "server/connection_refusal_log.h"
 #include "server/error_reply.h"
+#include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/send_once.h"
 #include "server/server_types.h"
@@ -110,7 +110,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
   if (running_) {
     auto error = MakeError(ErrorCode::kNetworkAlreadyRunning, "ConnectionAcceptor already running");
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "connection_acceptor_start")
         .Field("error", error.to_string())
         .Error();
@@ -182,7 +182,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
         return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
                                         "Unix socket path changed while removing stale socket: " + unix_socket_path_));
       }
-      nvecd::utils::StructuredLog().Event("unix_socket_stale_removed").Field("path", unix_socket_path_).Info();
+      nvecd::utils::StructuredLog().Event(utils::kLogUnixSocketStaleRemoved).Field("path", unix_socket_path_).Info();
     } else if (errno != ENOENT) {
       const int saved_errno = errno;
       return MakeUnexpected(MakeError(ErrorCode::kNetworkUnixSocketStale,
@@ -222,7 +222,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     // NOLINTNEXTLINE(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers)
     if (chmod(unix_socket_path_.c_str(), 0770) < 0) {
       nvecd::utils::StructuredLog()
-          .Event("unix_socket_chmod_warning")
+          .Event(utils::kLogUnixSocketChmodWarning)
           .Field("path", unix_socket_path_)
           .Field("error", strerror(errno))
           .Warn();
@@ -252,7 +252,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     server_fd_.store(sfd, std::memory_order_release);
     accept_thread_ = std::make_unique<std::thread>(&ConnectionAcceptor::AcceptLoop, this);
 
-    nvecd::utils::StructuredLog().Event("unix_socket_listening").Field("path", unix_socket_path_).Info();
+    nvecd::utils::StructuredLog().Event(utils::kLogUnixSocketListening).Field("path", unix_socket_path_).Info();
     return {};  // Early return -- skip TCP code below
   }
 
@@ -262,7 +262,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     auto error =
         MakeError(ErrorCode::kNetworkSocketCreationFailed, "Failed to create socket: " + std::string(strerror(errno)));
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "socket_create")
         .Field("error", error.to_string())
         .Error();
@@ -274,7 +274,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     close(sfd);
     auto error = MakeError(ErrorCode::kNetworkSocketCreationFailed, "Failed to set socket options");
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "socket_set_options")
         .Field("error", error.to_string())
         .Error();
@@ -295,7 +295,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
       close(sfd);
       auto error = MakeError(ErrorCode::kNetworkInvalidBindAddress, "Invalid bind address: " + config_.host);
       nvecd::utils::StructuredLog()
-          .Event("server_error")
+          .Event(utils::kLogServerError)
           .Field("operation", "socket_bind")
           .Field("bind_address", config_.host)
           .Field("error", error.to_string())
@@ -318,7 +318,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
                   "Failed to bind to port " + std::to_string(config_.port) + ": " + std::string(strerror(bind_errno)) +
                       (address_in_use ? " (another server is listening on this address)" : ""));
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "socket_bind")
         .Field("port", static_cast<uint64_t>(config_.port))
         .Field("error", error.to_string())
@@ -341,7 +341,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     close(sfd);
     auto error = MakeError(ErrorCode::kNetworkListenFailed, "Failed to listen: " + std::string(strerror(errno)));
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "socket_listen")
         .Field("error", error.to_string())
         .Error();
@@ -388,9 +388,12 @@ void ConnectionAcceptor::Stop() {
     const bool same_socket = unix_socket_parent_fd_ >= 0 && SameSocket(unix_socket_parent_fd_, unix_socket_filename_,
                                                                        unix_socket_device_, unix_socket_inode_);
     if (same_socket && ::unlinkat(unix_socket_parent_fd_, unix_socket_filename_.c_str(), 0) == 0) {
-      nvecd::utils::StructuredLog().Event("unix_socket_removed").Field("path", unix_socket_path_).Debug();
+      nvecd::utils::StructuredLog().Event(utils::kLogUnixSocketRemoved).Field("path", unix_socket_path_).Debug();
     } else if (!same_socket) {
-      nvecd::utils::StructuredLog().Event("unix_socket_replacement_preserved").Field("path", unix_socket_path_).Warn();
+      nvecd::utils::StructuredLog()
+          .Event(utils::kLogUnixSocketReplacementPreserved)
+          .Field("path", unix_socket_path_)
+          .Warn();
     }
     if (unix_socket_parent_fd_ >= 0) {
       ::close(unix_socket_parent_fd_);
@@ -441,7 +444,7 @@ void ConnectionAcceptor::AcceptLoop() {
       // Convert client IP to string for ACL checks
       client_ip = nvecd::utils::IPv4ToString(ntohl(client_addr.sin_addr.s_addr));
       if (client_ip.empty()) {
-        nvecd::utils::StructuredLog().Event("server_warning").Field("type", "client_address_parse_failed").Warn();
+        nvecd::utils::StructuredLog().Event(utils::kLogServerWarning).Type(utils::kLogClientAddressParseFailed).Warn();
       }
     }
 
@@ -449,7 +452,7 @@ void ConnectionAcceptor::AcceptLoop() {
       if (!should_stop_) {
         if (errno == EMFILE || errno == ENFILE) {
           nvecd::utils::StructuredLog()
-              .Event("server_error")
+              .Event(utils::kLogServerError)
               .Field("operation", "accept_fd_exhaustion")
               .Field("error", strerror(errno))
               .Error();
@@ -457,7 +460,7 @@ void ConnectionAcceptor::AcceptLoop() {
           continue;
         }
         nvecd::utils::StructuredLog()
-            .Event("server_error")
+            .Event(utils::kLogServerError)
             .Field("operation", "accept")
             .Field("error", strerror(errno))
             .Error();
@@ -534,7 +537,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   if (setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
     std::string error_msg = "Failed to set SO_REUSEADDR: " + std::string(strerror(errno));
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "setsockopt")
         .Field("option", "SO_REUSEADDR")
         .Field("error", error_msg)
@@ -546,7 +549,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   if (setsockopt(socket_fd, SOL_SOCKET, SO_KEEPALIVE, &opt, sizeof(opt)) < 0) {
     std::string error_msg = "Failed to set SO_KEEPALIVE: " + std::string(strerror(errno));
     nvecd::utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "setsockopt")
         .Field("option", "SO_KEEPALIVE")
         .Field("error", error_msg)
@@ -558,7 +561,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   int rcvbuf = config_.recv_buffer_bytes;
   if (setsockopt(socket_fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf)) < 0) {
     nvecd::utils::StructuredLog()
-        .Event("server_warning")
+        .Event(utils::kLogServerWarning)
         .Field("operation", "setsockopt")
         .Field("option", "SO_RCVBUF")
         .Field("error", strerror(errno))
@@ -570,7 +573,7 @@ bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {
   int sndbuf = config_.send_buffer_bytes;
   if (setsockopt(socket_fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) < 0) {
     nvecd::utils::StructuredLog()
-        .Event("server_warning")
+        .Event(utils::kLogServerWarning)
         .Field("operation", "setsockopt")
         .Field("option", "SO_SNDBUF")
         .Field("error", strerror(errno))

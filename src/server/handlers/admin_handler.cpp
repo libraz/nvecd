@@ -58,7 +58,7 @@ utils::Expected<std::string, utils::Error> HandleConfigHelp(const std::string& p
 utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config* config, const std::string& path) {
   if (config == nullptr) {
     utils::StructuredLog()
-        .Event("server_warning")
+        .Event(utils::kLogServerWarning)
         .Field("operation", "config_show")
         .Field("reason", "config_not_available")
         .Warn();
@@ -68,7 +68,7 @@ utils::Expected<std::string, utils::Error> HandleConfigShow(const config::Config
   auto result = config::FormatConfigForDisplay(*config, path);
   if (!result) {
     utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "config_show")
         .Field("error", result.error().message())
         .Error();
@@ -148,7 +148,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
   auto resolved = ResolveConfigPath(filepath, ctx.config_dir.empty() ? ctx.dump_dir : ctx.config_dir);
   if (!resolved) {
     utils::StructuredLog()
-        .Event("server_warning")
+        .Event(utils::kLogServerWarning)
         .Field("operation", "config_verify")
         .Field("reason", "path_not_allowed")
         .Warn();
@@ -159,7 +159,7 @@ utils::Expected<std::string, utils::Error> HandleConfigVerify(const HandlerConte
   auto config_result = config::LoadConfig(*resolved);
   if (!config_result) {
     utils::StructuredLog()
-        .Event("server_error")
+        .Event(utils::kLogServerError)
         .Field("operation", "config_verify")
         .Field("filepath", *resolved)
         .Field("error", config_result.error().to_string())

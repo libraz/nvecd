@@ -262,7 +262,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
     if (layout_generation_ != start_generation) {
       // A reset or reconfiguration replaced the index while this run was
       // training; its centroids describe a layout that no longer exists.
-      utils::StructuredLog().Event("ivf_training_discarded").Info();
+      utils::StructuredLog().Event(utils::kLogIvfTrainingDiscarded).Info();
       return;
     }
 
@@ -302,7 +302,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
   }
 
   utils::StructuredLog()
-      .Event("ivf_index_trained")
+      .Event(utils::kLogIvfIndexTrained)
       .Field("nlist", static_cast<int64_t>(effective_nlist))
       .Field("nprobe", static_cast<int64_t>(nprobe))
       .Field("indexed_count", static_cast<int64_t>(total_indexed))
@@ -758,7 +758,7 @@ bool IvfIndex::SealBuffer() {
   }
 
   utils::StructuredLog()
-      .Event("ivf_buffer_sealed")
+      .Event(utils::kLogIvfBufferSealed)
       .Field("sealed_count", static_cast<int64_t>(seal_indices.size()))
       .Info();
   return true;
@@ -921,7 +921,7 @@ void IvfIndex::KMeansTrain(const float* matrix, const size_t* sample_indices, si
 
     if (max_delta < convergence_threshold) {
       utils::StructuredLog()
-          .Event("ivf_kmeans_converged")
+          .Event(utils::kLogIvfKmeansConverged)
           .Field("iterations", static_cast<int64_t>(iter + 1))
           .Field("max_delta", static_cast<double>(max_delta))
           .Debug();

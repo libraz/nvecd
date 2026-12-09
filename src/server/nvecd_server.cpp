@@ -24,6 +24,7 @@
 #include "server/connection_budget.h"
 #include "server/handlers/dump_handler.h"
 #include "server/http_server.h"
+#include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/replication/protocol.h"
 #include "server/request_dispatcher.h"
@@ -155,7 +156,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
   // The ACL covers the TCP and HTTP listeners; the Unix socket relies on filesystem permissions.
   if ((config_.api.tcp.enabled || config_.api.http.enabled) && config_.network.allow_cidrs.empty()) {
     utils::StructuredLog()
-        .Event("network_acl_empty")
+        .Event(utils::kLogNetworkAclEmpty)
         .Field("action", "all connections will be DENIED by default")
         .Field("hint", "Configure network.allow_cidrs to allow specific IP ranges")
         .Warn();
@@ -849,6 +850,7 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   // Rate limit check
   if (rate_limiter_ && IsIpPeer(conn_ctx.client_ip)) {
     if (!rate_limiter_->Allow(conn_ctx.client_ip)) {
+      refusal_log::RequestRateLimited(conn_ctx.client_ip);
       return dispatcher_->Refuse(request, refusal::RateLimited());
     }
   }

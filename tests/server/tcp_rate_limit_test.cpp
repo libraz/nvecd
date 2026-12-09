@@ -6,11 +6,15 @@
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
+#include <spdlog/sinks/ostream_sink.h>
+#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <chrono>
 #include <filesystem>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -54,10 +58,8 @@ struct ScratchDir {
   std::filesystem::path path;
 };
 
-}  // namespace
-
-TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
-  ScratchDir scratch("nvecd_tcp_rate_limit");
+/// A server on a loopback port that admits one request per second from an address.
+nvecd::config::Config RateLimitedConfig(const ScratchDir& scratch) {
   nvecd::config::Config config;
   config.snapshot.dir = (scratch.path / "snapshots").string();
   config.api.tcp.bind = "127.0.0.1";
@@ -70,8 +72,41 @@ TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
   config.api.rate_limiting.capacity = 1;
   config.api.rate_limiting.refill_rate = 1;
   config.api.rate_limiting.max_clients = 10;
+  return config;
+}
 
-  nvecd::server::NvecdServer server(config);
+/// Sends the default logger's lines to @c output until destroyed, then restores the previous logger.
+class DefaultLoggerSwap {
+ public:
+  DefaultLoggerSwap()
+      : previous_(spdlog::default_logger()),
+        logger_(std::make_shared<spdlog::logger>("tcp-rate-limit-test",
+                                                 std::make_shared<spdlog::sinks::ostream_sink_mt>(output))) {
+    logger_->set_pattern("%v");
+    spdlog::set_default_logger(logger_);
+  }
+  ~DefaultLoggerSwap() { spdlog::set_default_logger(previous_); }
+  DefaultLoggerSwap(const DefaultLoggerSwap&) = delete;
+  DefaultLoggerSwap& operator=(const DefaultLoggerSwap&) = delete;
+
+  /// Everything logged so far.
+  std::string Logged() {
+    logger_->flush();
+    return output.str();
+  }
+
+  std::ostringstream output;
+
+ private:
+  std::shared_ptr<spdlog::logger> previous_;
+  std::shared_ptr<spdlog::logger> logger_;
+};
+
+}  // namespace
+
+TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
+  ScratchDir scratch("nvecd_tcp_rate_limit");
+  nvecd::server::NvecdServer server(RateLimitedConfig(scratch));
   ASSERT_TRUE(server.Start());
   const uint16_t port = server.GetPort();
 
@@ -95,4 +130,30 @@ TEST(TcpRateLimit, RequestOverCapacityIsRefusedWithoutSideEffects) {
   EXPECT_EQ(std::stoul(info.substr(pos + 9)), 1U);
 
   server.Stop();
+}
+
+TEST(TcpRateLimit, RefusalIsLoggedWithTheHttpWordAndField) {
+  DefaultLoggerSwap log;  // declared before the server, so it outlives the server's threads
+  ScratchDir scratch("nvecd_tcp_rate_limit_log");
+  nvecd::server::NvecdServer server(RateLimitedConfig(scratch));
+  ASSERT_TRUE(server.Start());
+  const uint16_t port = server.GetPort();
+
+  EXPECT_EQ(SendTcpCommand(port, "VECSET admitted 1 0").rfind("OK", 0), 0U);
+  EXPECT_NE(SendTcpCommand(port, "VECSET refused 0 1").find("ERROR RATELIMIT"), std::string::npos);
+  server.Stop();
+
+  const std::string logged = log.Logged();
+  std::istringstream lines(logged);
+  std::string line;
+  int refusals = 0;
+  while (std::getline(lines, line)) {
+    if (line.find(R"("type":"request_rate_limited")") == std::string::npos) {
+      continue;
+    }
+    ++refusals;
+    EXPECT_NE(line.find(R"("event":"server_warning")"), std::string::npos) << line;
+    EXPECT_NE(line.find(R"("client_ip":"127.0.0.1")"), std::string::npos) << line;
+  }
+  EXPECT_EQ(refusals, 1) << logged;
 }
