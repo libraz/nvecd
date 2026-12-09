@@ -92,7 +92,7 @@ docker run -d --name nvecd \
 
 - **パスワード。** `-e NVECD_SECURITY_REQUIREPASS=<value>` と `-e NVECD_REPLICATION_PASSWORD=<value>` は、サーバー自身が読むため、コンテナの外と同じように使えます。
 - **データボリューム。** `/var/lib/nvecd` にマウントした名前付きボリュームは、イメージが設定した所有者を引き継ぎます。バインドマウントは uid 1000 の所有で、グループとその他に書き込み権限がない必要があり、満たさないとサーバーは起動時に終了します。
-- **ヘルスチェック。** イメージはループバックから、ポート `8080` の HTTP API を確認します。差し替えた設定で HTTP を無効にした場合、ポートを変えた場合、`network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにもループバックがない場合は、コンテナが unhealthy になります。その場合は `--health-cmd` に合う確認コマンドを渡すか、`--no-healthcheck` を指定してください。
+- **ヘルスチェック。** イメージはループバックから、ポート `8080` の HTTP API を確認します。差し替えた設定で HTTP を無効にした場合、ポートを変えた場合、`network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにもループバックがない場合は、コンテナが unhealthy になります。その場合は `--health-cmd` に合う確認コマンドを渡すか、`--no-healthcheck` を指定してください。確認の接続も、ほかの接続と同じく `performance.max_connections` に数えられます。上限に達しているあいだは確認に `503` が返り、接続が 1 本閉じるまでコンテナは unhealthy になります。
 - **CLI。** `docker exec -it nvecd nvecd-cli` を実行します。
 - **引数。** イメージ名の後ろの引数はサーバーに渡るため、`docker run ghcr.io/libraz/nvecd:0.8.1 --version` はサーバーのバージョンを表示します。
 

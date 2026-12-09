@@ -92,7 +92,7 @@ The image exposes `11017` and `8080`. The replication port is not exposed by def
 
 - **Passwords.** `-e NVECD_SECURITY_REQUIREPASS=<value>` and `-e NVECD_REPLICATION_PASSWORD=<value>` work as they do outside a container, because the server reads them itself.
 - **Data volume.** A named volume mounted at `/var/lib/nvecd` inherits the owner the image sets. A bind mount must be owned by uid 1000 and not writable by group or others, or the server exits at startup.
-- **Health check.** The image probes the HTTP API on port `8080` from loopback. If a replaced configuration disables HTTP, changes the port or leaves loopback in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, the container reports unhealthy; pass `--health-cmd` with a probe that fits, or `--no-healthcheck`.
+- **Health check.** The image probes the HTTP API on port `8080` from loopback. If a replaced configuration disables HTTP, changes the port or leaves loopback in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, the container reports unhealthy; pass `--health-cmd` with a probe that fits, or `--no-healthcheck`. The probe's connection counts against `performance.max_connections` like any other connection, so while the limit is reached the probe is answered `503` and the container reports unhealthy until a connection closes.
 - **CLI.** Run `docker exec -it nvecd nvecd-cli`.
 - **Arguments.** Arguments after the image name go to the server, so `docker run ghcr.io/libraz/nvecd:0.8.1 --version` prints the server's version.
 
