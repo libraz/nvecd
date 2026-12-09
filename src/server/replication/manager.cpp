@@ -497,7 +497,7 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
 
   if (!source_->WaitAcked(target->session_id, final_seq, deadline)) {
     EndRoleChange();
-    record("timed out");
+    record(std::string(kHandoverResultTimedOut));
     return Failure(ControlError::kTimeout);
   }
 
@@ -540,8 +540,9 @@ ControlResult Manager::Handover(const std::string& host, uint16_t port, uint32_t
       result.sequence = final_seq;
       result.follow_version_blocked =
           probe.kind == ProbeResult::kRefused && static_cast<RefuseCode>(probe.refuse_code) == RefuseCode::kVersion;
-      record("ok final_sequence=" + std::to_string(final_seq) + " " + std::string(kHandoverPrimaryKey) + "=" + peer +
-             " follow_blocked=" + (result.follow_version_blocked ? "true" : "false"));
+      record("ok " + std::string(kHandoverFinalSequenceKey) + "=" + std::to_string(final_seq) + " " +
+             std::string(kHandoverPrimaryKey) + "=" + peer + " " + std::string(kHandoverFollowBlockedKey) + "=" +
+             (result.follow_version_blocked ? "true" : "false"));
       return result;
     }
     case PromoteReply::kRejected: {

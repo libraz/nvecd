@@ -44,8 +44,12 @@ constexpr const char* kHandoverUnresolved = "unresolved";
 /// Every kHandover... constant above, the closed set a client reads; a new state is added here too.
 inline constexpr std::array<std::string_view, 3> kHandoverWords = {kHandoverNone, kHandoverInProgress,
                                                                    kHandoverUnresolved};
-/// Key of the new primary's endpoint in the HANDOVER reply and result: TCP `primary=<host:port>`, HTTP `"primary"`.
+/// Keys of the HANDOVER reply and of an `ok` handover result: TCP `<key>=<value>`, HTTP `"<key>"`.
+inline constexpr std::string_view kHandoverFinalSequenceKey = "final_sequence";
 inline constexpr std::string_view kHandoverPrimaryKey = "primary";
+inline constexpr std::string_view kHandoverFollowBlockedKey = "follow_blocked";
+/// replication_last_handover_result when the target did not reach the final sequence in time.
+inline constexpr std::string_view kHandoverResultTimedOut = "timed_out";
 
 /// "host:port" as status and log lines spell a peer.
 inline std::string Endpoint(const std::string& host, uint16_t port) {

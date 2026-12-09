@@ -5,9 +5,16 @@
 
 #pragma once
 
+#include <string_view>
+
 #include "utils/error_class.h"
 
 namespace nvecd::server {
+
+/// The `status` of every successful JSON body, the /health routes and component rows included.
+inline constexpr std::string_view kStatusOk = "ok";
+/// The `status` of a row that failed inside a batch reply.
+inline constexpr std::string_view kStatusError = "error";
 
 inline constexpr int kHttpOk = 200;
 inline constexpr int kHttpNoContent = 204;

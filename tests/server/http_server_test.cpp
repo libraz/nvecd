@@ -290,6 +290,7 @@ TEST_F(HttpServerTest, HealthReadyWhileLoading) {
 
   auto body = json::parse(res->body);
   EXPECT_EQ(body["status"], "not_ready");
+  EXPECT_EQ(body["reason"], "loading");
   EXPECT_EQ(body["loading"], true);
 
   loading_.store(false);

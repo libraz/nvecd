@@ -169,7 +169,7 @@ void HttpServer::HandleDumpSave(const httplib::Request& req, httplib::Response& 
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["filepath"] = reply->path;
   response["completed"] = reply->completed;
   SendJson(res, kHttpOk, response);
@@ -193,7 +193,7 @@ void HttpServer::HandleDumpLoad(const httplib::Request& req, httplib::Response& 
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["filepath"] = ExtractDumpPath(*result, *filepath);
   SendJson(res, kHttpOk, response);
 }
@@ -226,7 +226,7 @@ void HttpServer::HandleDumpVerify(const httplib::Request& req, httplib::Response
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["filepath"] = ExtractDumpPath(*result, *resolved);
   response["valid"] = true;
   SendJson(res, kHttpOk, response);
@@ -250,7 +250,7 @@ void HttpServer::HandleDumpInfo(const httplib::Request& req, httplib::Response& 
   const json info = DumpBlockToJson(*result);
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["filepath"] = ExtractDumpPath(*result, *filepath);
   response["info"] = info;
   SendJson(res, kHttpOk, response);
@@ -273,7 +273,7 @@ void HttpServer::HandleCacheStats(const httplib::Request& req, httplib::Response
   handlers::IntrospectionInputs inputs;
   handlers::GatherCacheInputs(*handler_context_, &inputs);
   json response = handlers::InfoRowsJson(handlers::InfoSection::kCache, handlers::kOnCacheStats, inputs);
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   SendJson(res, kHttpOk, response);
 }
 
@@ -300,7 +300,7 @@ void HttpServer::HandleCacheClear(const httplib::Request& req, httplib::Response
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["entries_removed"] = entries_before;
 
   SendJson(res, kHttpOk, response);
@@ -320,7 +320,7 @@ void HttpServer::HandleCacheEnable(const httplib::Request& req, httplib::Respons
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["enabled"] = true;
   SendJson(res, kHttpOk, response);
 }
@@ -339,7 +339,7 @@ void HttpServer::HandleCacheDisable(const httplib::Request& req, httplib::Respon
   }
 
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["enabled"] = false;
   SendJson(res, kHttpOk, response);
 }
@@ -357,7 +357,7 @@ void HttpServer::HandleDumpStatus(const httplib::Request& req, httplib::Response
 
   // Same fields as the TCP DUMP STATUS block, typed by DumpBlockToJson.
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["snapshot"] = DumpBlockToJson(*result);
   SendJson(res, kHttpOk, response);
 }

@@ -586,7 +586,7 @@ handlers::IntrospectionInputs DistinctInputs(bool second_set) {
   in.replication.replication_handshakes_refused = 81;
   in.replication.replication_handover_state =
       second_set ? replication::kHandoverUnresolved : replication::kHandoverInProgress;
-  in.replication.replication_last_handover_result = "timed out";
+  in.replication.replication_last_handover_result = std::string(replication::kHandoverResultTimedOut);
   return in;
 }
 

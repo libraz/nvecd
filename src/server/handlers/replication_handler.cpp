@@ -118,7 +118,7 @@ ReplicationHttpReply HttpBadRequest(const utils::Error& error) {
 
 json OkResponse() {
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   return response;
 }
 
@@ -352,9 +352,10 @@ utils::Expected<std::string, utils::Error> HandleReplicationHandover(HandlerCont
     return utils::MakeUnexpected(ControlFailure(result));
   }
   return utils::OkLine(utils::kReplyReplicationHandedOver,
-                       "final_sequence=" + std::to_string(result.sequence) + " " +
-                           std::string(replication::kHandoverPrimaryKey) + "=" + Endpoint(host, *parsed_port) +
-                           " follow_blocked=" + BoolWord(result.follow_version_blocked));
+                       std::string(replication::kHandoverFinalSequenceKey) + "=" + std::to_string(result.sequence) +
+                           " " + std::string(replication::kHandoverPrimaryKey) + "=" + Endpoint(host, *parsed_port) +
+                           " " + std::string(replication::kHandoverFollowBlockedKey) + "=" +
+                           BoolWord(result.follow_version_blocked));
 }
 
 ReplicationHttpReply HandleReplicationStatusHttp(const HandlerContext& ctx) {
@@ -441,9 +442,9 @@ ReplicationHttpReply HandleReplicationHandoverHttp(HandlerContext& ctx, const st
     return HttpControlError(result);
   }
   json response = OkResponse();
-  response["final_sequence"] = result.sequence;
+  response[std::string(replication::kHandoverFinalSequenceKey)] = result.sequence;
   response[std::string(replication::kHandoverPrimaryKey)] = EndpointJson(target->host, target->port);
-  response["follow_blocked"] = result.follow_version_blocked;
+  response[std::string(replication::kHandoverFollowBlockedKey)] = result.follow_version_blocked;
   return {kHttpOk, std::move(response)};
 }
 

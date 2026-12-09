@@ -851,7 +851,7 @@ curl 'http://127.0.0.1:8080/dump/info?filepath=nvecd.nvec' -H 'Authorization: Be
 読み込み中は `503` です。
 
 ```json
-{"loading":true,"reason":"Server is loading","status":"not_ready","timestamp":1788427653}
+{"loading":true,"reason":"loading","status":"not_ready","timestamp":1788427653}
 ```
 
 `GET /health/detail` — コンポーネントごとの状態で、常に `200` です。これは `/info` と同じ形ではありません。

@@ -20,6 +20,18 @@
 
 namespace nvecd::server {
 
+/// Words the /health routes return as `status`, `reason` or a component's `status`, besides kStatusOk;
+/// the primary status is replication::kRolePrimary and the replica reason replication::kRoleReplica.
+inline constexpr std::string_view kHealthAlive = "alive";
+inline constexpr std::string_view kHealthReady = "ready";
+inline constexpr std::string_view kHealthNotReady = "not_ready";
+inline constexpr std::string_view kHealthNotPrimary = "not_primary";
+inline constexpr std::string_view kHealthHealthy = "healthy";
+inline constexpr std::string_view kHealthDegraded = "degraded";
+inline constexpr std::string_view kHealthLoading = "loading";
+inline constexpr std::string_view kHealthRoleChangeInProgress = "role_change_in_progress";
+inline constexpr std::string_view kHealthDurabilityFailed = "durability_failed";
+
 /// The {"error", "code"} body every failure carries.
 inline nlohmann::json ErrorBodyJson(utils::ErrorClass error_class, std::string_view message) {
   return nlohmann::json{{"error", message}, {"code", utils::ErrorClassToken(error_class)}};

@@ -457,7 +457,7 @@ TEST_F(IntrospectionParity, ReplicationConfigMismatchIsAJsonBooleanAndInfoReplic
   status.replication_connections_refused_acl = 7;
   status.replication_handshakes_refused = 8;
   status.replication_handover_state = "unresolved";
-  status.replication_last_handover_result = "timeout";
+  status.replication_last_handover_result = "timed_out";
   status.replicas.push_back({"10.0.0.2:7001", "streaming", 40, 2, 9});
   ctx_.replication = &control_;
 

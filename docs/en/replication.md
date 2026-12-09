@@ -176,7 +176,7 @@ Every reply other than `OK` is one of these:
 
 When the new primary runs a newer version the old primary cannot follow, the reply carries `follow_blocked=true`; otherwise it carries `follow_blocked=false`. The handover itself succeeded; upgrade the old primary before it can follow.
 
-`REPLICATION STATUS` on the old primary reports the result as `replication_last_handover_result`, for example `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`, `timed out`, `rejected: position_mismatch` or `unresolved`.
+`REPLICATION STATUS` on the old primary reports the result as `replication_last_handover_result`, for example `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`, `timed_out`, `rejected: position_mismatch` or `unresolved`.
 
 ## Unplanned failover
 

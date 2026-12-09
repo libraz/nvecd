@@ -849,7 +849,7 @@ Five probes, none gated by credentials and none counted as commands. The probes 
 and `503` while it is:
 
 ```json
-{"loading":true,"reason":"Server is loading","status":"not_ready","timestamp":1788427653}
+{"loading":true,"reason":"loading","status":"not_ready","timestamp":1788427653}
 ```
 
 `GET /health/detail` — per-component status, always `200`. This is not the same shape as `/info`:

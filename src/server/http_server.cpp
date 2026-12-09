@@ -43,10 +43,6 @@ namespace {
 /// Challenge sent with every 401, so a client learns the scheme the server expects.
 constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
 
-/// /health/primary `reason` words besides the replica role word.
-constexpr const char* kHealthPrimaryRoleChange = "role_change_in_progress";
-constexpr const char* kHealthPrimaryDurabilityFailed = "durability_failed";
-
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
   /// @p admits_address decides the allow-list at accept; @p allow_list_empty tags its refusal log.
@@ -832,7 +828,7 @@ std::optional<utils::Error> HttpServer::Unauthorized(const httplib::Request& req
 
 void HttpServer::HandleHealth(const httplib::Request& /*req*/, httplib::Response& res) {
   json response;
-  response["status"] = "ok";
+  response["status"] = kStatusOk;
   response["timestamp"] = NowUnixSeconds();
 
   SendJson(res, kHttpOk, response);
@@ -842,7 +838,7 @@ void HttpServer::HandleHealthLive(const httplib::Request& /*req*/, httplib::Resp
   // Liveness probe: Always return 200 OK if the process is running
   // This is used by orchestrators (Kubernetes, Docker) to detect deadlocks
   json response;
-  response["status"] = "alive";
+  response["status"] = kHealthAlive;
   response["timestamp"] = NowUnixSeconds();
 
   SendJson(res, kHttpOk, response);
@@ -854,12 +850,12 @@ void HttpServer::HandleHealthReady(const httplib::Request& /*req*/, httplib::Res
 
   json response;
   if (is_ready) {
-    response["status"] = "ready";
+    response["status"] = kHealthReady;
     response["loading"] = false;
   } else {
-    response["status"] = "not_ready";
+    response["status"] = kHealthNotReady;
     response["loading"] = true;
-    response["reason"] = "Server is loading";
+    response["reason"] = kHealthLoading;
   }
   response["timestamp"] = NowUnixSeconds();
   SendJson(res, is_ready ? kHttpOk : kHttpServiceUnavailable, response);
@@ -874,11 +870,11 @@ void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::R
   } else if (handler_context_->replica_role.load(std::memory_order_acquire)) {
     reason = replication::kRoleReplica;
   } else if (handler_context_->role_change.load(std::memory_order_acquire)) {
-    reason = kHealthPrimaryRoleChange;
+    reason = kHealthRoleChangeInProgress;
   } else if (handler_context_->durability_failed.load(std::memory_order_acquire)) {
-    reason = kHealthPrimaryDurabilityFailed;
+    reason = kHealthDurabilityFailed;
   }
-  response["status"] = reason.empty() ? replication::kRolePrimary : "not_primary";
+  response["status"] = reason.empty() ? std::string_view(replication::kRolePrimary) : kHealthNotPrimary;
   if (!reason.empty()) {
     response["reason"] = reason;
   }
@@ -889,14 +885,14 @@ void HttpServer::HandleHealthPrimary(const httplib::Request& /*req*/, httplib::R
 void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Response& res) {
   json response;
   const bool is_loading = LoadInProgress(handler_context_);
-  response["status"] = is_loading ? "degraded" : "healthy";
+  response["status"] = is_loading ? kHealthDegraded : kHealthHealthy;
   response["timestamp"] = NowUnixSeconds();
 
   const auto inputs = handlers::GatherIntrospectionInputs(handler_context_, EffectiveStats());
   response["uptime_seconds"] = handlers::InfoFieldJson("uptime_seconds", inputs);
 
   json components;
-  components["server"] = {{"status", is_loading ? "loading" : "ready"}, {"loading", is_loading}};
+  components["server"] = {{"status", is_loading ? kHealthLoading : kHealthReady}, {"loading", is_loading}};
 
   // Each store's figures under the keys INFO gives them.
   const auto component = [&](const char* name, std::initializer_list<std::string_view> keys) {
@@ -904,7 +900,7 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
     for (const auto key : keys) {
       obj[std::string(key)] = handlers::InfoFieldJson(key, inputs);
     }
-    obj["status"] = "ok";
+    obj["status"] = kStatusOk;
     components[name] = obj;
   };
   if (handler_context_ != nullptr && handler_context_->event_store) {

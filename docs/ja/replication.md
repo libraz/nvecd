@@ -176,7 +176,7 @@ WAL が無効なノードや、`wal.include_vectors` が false のノードは�
 
 新しいプライマリが、元のプライマリではフォローできない新しいバージョンで動いているとき、応答に `follow_blocked=true` が付きます。そうでなければ `follow_blocked=false` です。ハンドオーバー自体は成功しています。フォローするには、元のプライマリを更新します。
 
-元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed out`、`rejected: position_mismatch`、`unresolved` です。
+元のプライマリの `REPLICATION STATUS` は、結果を `replication_last_handover_result` で報告します。たとえば `ok final_sequence=48230 primary=10.0.0.12:11019 follow_blocked=false`、`timed_out`、`rejected: position_mismatch`、`unresolved` です。
 
 ## 計画外のフェイルオーバー
 
