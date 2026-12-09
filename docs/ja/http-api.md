@@ -498,7 +498,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 {"count":1,"explored":[{"id":"cold1","score":0.61},{"id":"cold2","score":0.58}],"mode":"events","results":[{"id":"flange","score":4750.0}],"status":"ok"}
 ```
 
-`explored` はリクエストに `explore` があれば必ず付き、埋まった枠がなければ `[]` になります。`explore` がなければ付きません。`count` は `results` の要素数のままで、`min_score` は `explored` に適用されません。枠の数え方と埋め方は [protocol.md](./protocol.md) で説明しています。`explore` が取るキーは `ratio` と `max_popularity` だけで、両方とも必須です。オブジェクトでない値は `Field 'explore' must be an object`、キーの欠落は `Missing field: explore.ratio` または `Missing field: explore.max_popularity`、ほかのキーは `Unknown field: explore.<key>`、数値でない値は `Field 'explore.ratio' must be a finite number` または `Field 'explore.max_popularity' must be a finite number` です。double の範囲を超える数値はボディを読めなくするため、ほかの数値フィールドと同じく `Invalid JSON body` になります。範囲外の数値には、`explore ratio 1.5 is out of range (0 to 1)` のように、リクエストに書かれたとおりの数値を含む TCP のメッセージが返ります。
+`explored` はリクエストに `explore` があれば必ず付き、埋まった枠がなければ `[]` になります。`explore` がなければ付きません。枠はベクトルを持つアイテムから、シードのベクトルから作るコンテキストのクエリベクトルとの類似度で埋めるため、ベクトルを持たない配備や、ベクトルを持つシードがないコンテキストでは常に `[]` になります。`count` は `results` の要素数のままで、`min_score` は `explored` に適用されません。枠の数え方と埋め方は [protocol.md](./protocol.md) で説明しています。`explore` が取るキーは `ratio` と `max_popularity` だけで、両方とも必須です。オブジェクトでない値は `Field 'explore' must be an object`、キーの欠落は `Missing field: explore.ratio` または `Missing field: explore.max_popularity`、ほかのキーは `Unknown field: explore.<key>`、数値でない値は `Field 'explore.ratio' must be a finite number` または `Field 'explore.max_popularity' must be a finite number` です。double の範囲を超える数値はボディを読めなくするため、ほかの数値フィールドと同じく `Invalid JSON body` になります。範囲外の数値には、`explore ratio 1.5 is out of range (0 to 1)` のように、リクエストに書かれたとおりの数値を含む TCP のメッセージが返ります。
 
 ### `POST /top`
 
