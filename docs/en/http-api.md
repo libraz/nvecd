@@ -628,6 +628,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
   "stats": {
     "active_connections": 0,
     "busy_workers": 0,
+    "connections_closed_response_buffer_limit": 0,
     "connections_refused_acl": 0,
     "connections_refused_limit": 0,
     "connections_refused_per_ip": 0,
@@ -967,6 +968,9 @@ nvecd_connections_refused_acl_total 0
 # HELP nvecd_connections_refused_per_ip_total TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
 # TYPE nvecd_connections_refused_per_ip_total counter
 nvecd_connections_refused_per_ip_total 0
+# HELP nvecd_connections_closed_response_buffer_limit_total TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes
+# TYPE nvecd_connections_closed_response_buffer_limit_total counter
+nvecd_connections_closed_response_buffer_limit_total 0
 
 # HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
 # TYPE nvecd_busy_workers gauge
@@ -1160,6 +1164,7 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_connections_refused_limit_total` | counter | `connections_refused_limit` | TCP, Unix-socket and HTTP connections refused at accept because `performance.max_connections` was reached |
 | `nvecd_connections_refused_acl_total` | counter | `connections_refused_acl` | TCP and HTTP connections refused at accept because neither `network.allow_cidrs` nor, on HTTP, `network.monitoring_allow_cidrs` admits the address |
 | `nvecd_connections_refused_per_ip_total` | counter | `connections_refused_per_ip` | TCP and HTTP connections refused at accept because `performance.max_connections_per_ip` was reached |
+| `nvecd_connections_closed_response_buffer_limit_total` | counter | `connections_closed_response_buffer_limit` | TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes` |
 | `nvecd_busy_workers` | gauge | `busy_workers` | worker threads serving a TCP or Unix-socket connection |
 | `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |

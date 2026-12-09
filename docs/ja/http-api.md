@@ -630,6 +630,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
   "stats": {
     "active_connections": 0,
     "busy_workers": 0,
+    "connections_closed_response_buffer_limit": 0,
     "connections_refused_acl": 0,
     "connections_refused_limit": 0,
     "connections_refused_per_ip": 0,
@@ -969,6 +970,9 @@ nvecd_connections_refused_acl_total 0
 # HELP nvecd_connections_refused_per_ip_total TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
 # TYPE nvecd_connections_refused_per_ip_total counter
 nvecd_connections_refused_per_ip_total 0
+# HELP nvecd_connections_closed_response_buffer_limit_total TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes
+# TYPE nvecd_connections_closed_response_buffer_limit_total counter
+nvecd_connections_closed_response_buffer_limit_total 0
 
 # HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
 # TYPE nvecd_busy_workers gauge
@@ -1162,6 +1166,7 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_connections_refused_limit_total` | counter | `connections_refused_limit` | `performance.max_connections` に達していたために受け付けの時点で拒否した、TCP・Unix ソケット・HTTP の接続の数 |
 | `nvecd_connections_refused_acl_total` | counter | `connections_refused_acl` | `network.allow_cidrs` にも、HTTP では `network.monitoring_allow_cidrs` にもアドレスが入っていないために受け付けの時点で拒否した、TCP・HTTP の接続の数 |
 | `nvecd_connections_refused_per_ip_total` | counter | `connections_refused_per_ip` | `performance.max_connections_per_ip` に達していたために受け付けの時点で拒否した、TCP・HTTP の接続の数 |
+| `nvecd_connections_closed_response_buffer_limit_total` | counter | `connections_closed_response_buffer_limit` | 応答が接続あたり 16 MiB のレスポンスのバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかったために閉じた、TCP・Unix ソケットの接続の数 |
 | `nvecd_busy_workers` | gauge | `busy_workers` | TCP と Unix ソケットの接続を処理中のワーカースレッドの数 |
 | `nvecd_queued_connections` | gauge | `queued_connections` | リクエストがワーカースレッドを待っている TCP と Unix ソケットの接続の数 |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP のリクエストを処理中のワーカースレッドの数。`/metrics` を読んでいるリクエスト自身も含みます。HTTP のリクエストは待ち行列で待たないので、HTTP の飽和はこの数で見ます |

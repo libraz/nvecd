@@ -47,7 +47,7 @@ $ printf 'INFO\n' | nc -U /var/run/nvecd.sock
 
 オプション名、真偽値の綴り、列挙値（`mode=`、`fusion_method=`、`events_norm=`）は ASCII の大文字と小文字を区別しないため、`MODE=EVENTS` や `explain=On` も受け付けます。アイテム ID、コンテキスト ID、メタデータのキーと値、フィルタのフィールドと値は区別します。拒否した値は、クライアントが書いた綴りのままエラー文に出ます。`MODE=Vectorz` への応答は `Invalid mode value: Vectorz (must be events, vectors or fusion)` です。値を二重引用符で囲める 3 か所は [引用符](#引用符) を参照してください。
 
-`performance.max_query_bytes`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。いずれもコマンドが成立する前に起きるため、コマンド統計には計上されません。
+`performance.max_query_bytes`（既定値 1 MiB）を超えるリクエストには `ERROR TOOLARGE Request too large` を返します。改行で終わらない行は、その上限を超えた時点で改行を待たずに `ERROR TOOLARGE Request too large (no newline detected)` で応答します。同じ `ERROR TOOLARGE Request too large` は、リアクタのプロセス全体のバッファ予算 `performance.reactor_max_total_buffered_bytes` を使い切った接続にも返されます。ワーカープールがリクエストを受け付けられない場合の応答は `ERROR SERVER_BUSY Worker pool is saturated` です。どちらの条件でも、応答を送り出したあとに接続を閉じます。大きすぎるリクエストと、ワーカープールが満杯の応答で断ったリクエストは、それぞれの動詞が表すグループの `failed_commands` に数えます。接続あたり 16 MiB のレスポンスのバッファかリアクタの予算に収まらない応答は捨て、それまでの応答を送り出したあとに接続を閉じ、その接続を `connections_closed_response_buffer_limit` に 1 回だけ数えます。大きすぎるリクエストへの応答そのものも収まらなかった場合は、両方に数えます。
 
 応答の枠は 1 行目だけで決まります。1 行目が次の表にある応答は、ちょうど `END` だけの行が現れるまで続きます。`END` という名前のアイテムの結果行 `END 0.5` のように、`END` で始まるだけの行では終わりません。
 
@@ -652,6 +652,7 @@ http_active_connections: 0
 connections_refused_limit: 0
 connections_refused_acl: 0
 connections_refused_per_ip: 0
+connections_closed_response_buffer_limit: 0
 busy_workers: 1
 queued_connections: 0
 http_busy_workers: 0

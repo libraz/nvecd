@@ -101,6 +101,7 @@ inline constexpr ServerInfoField kServerInfoFields[] = {
     {"replication_handshakes_refused", &ServerInfo::replication_handshakes_refused},
     {"replication_handover_state", &ServerInfo::replication_handover_state},
     {"replication_last_handover_result", &ServerInfo::replication_last_handover_result},
+    {"connections_closed_response_buffer_limit", &ServerInfo::connections_closed_response_buffer_limit},
 };
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 

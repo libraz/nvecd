@@ -79,8 +79,8 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   bool UnderLowWatermarkLocked() const;
   void PauseReadsLocked();
   void ResumeReadsLocked();
-  /// Answer a rejected request and close once the reply is flushed.
-  void RejectRequest(FrameStatus status);
+  /// Answer a rejected request and close once the reply is flushed; @p type is the verb it began with.
+  void RejectRequest(FrameStatus status, CommandType type);
 
   static constexpr size_t kPendingFramesHighWatermark = 768;
   static constexpr size_t kPendingFramesLowWatermark = 512;
@@ -107,6 +107,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   size_t response_offset_ = 0;
   size_t response_bytes_ = 0;
   std::atomic<bool> close_after_flush_{false};
+  bool response_limit_reached_ = false;  // guarded by write_mutex_
   std::atomic<std::chrono::steady_clock::time_point> last_active_;
   std::atomic<std::chrono::steady_clock::time_point> created_at_;
   std::shared_ptr<ReactorMemoryBudget> memory_budget_;

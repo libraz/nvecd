@@ -159,6 +159,7 @@ utils::Expected<void, utils::Error> NvecdServer::Start() {
     io_config.max_query_bytes = static_cast<size_t>(config_.perf.max_query_bytes);
     io_config.max_accumulated_bytes = static_cast<size_t>(config_.perf.max_query_bytes) * 2;
     io_config.refusal_log = &refusal_log_;
+    io_config.stats = &stats_;
     // Increment before Register: the event loop may close a peer immediately
     // after registration and invoke the close callback on another thread.
     stats_.total_connections.fetch_add(1, std::memory_order_relaxed);

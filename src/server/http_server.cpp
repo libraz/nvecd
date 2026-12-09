@@ -326,6 +326,13 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
     if (!res.body.empty()) {
       return httplib::Server::HandlerResponse::Unhandled;
     }
+    if (res.status == kHttpPayloadTooLarge) {
+      // On a command route the body limit is the request buffer limit: logged and counted as TCP's.
+      if (const auto command = RouteCommand(req)) {
+        refusal_log_.RequestBufferLimitReached(req.remote_addr);
+        CountWholeRequestFailure(*command);
+      }
+    }
     if (res.status == kHttpNotFound || res.status == kHttpBadRequest) {
       if (auto allow = MethodNotAllowed(req)) {
         res.status = kHttpMethodNotAllowed;

@@ -362,6 +362,9 @@ struct ServerInfo {
   uint64_t replication_handshakes_refused = 0;  ///< Handshakes the replication listener answered with a refuse frame
   HandoverState replication_handover_state = HandoverState::kNone;  ///< replication_handover_state
   std::string replication_last_handover_result;  ///< Outcome of the last handover, empty until one ran
+  /// TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or
+  /// performance.reactor_max_total_buffered_bytes
+  uint64_t connections_closed_response_buffer_limit = 0;
 };
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers) - Default nvecd client

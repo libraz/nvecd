@@ -10,8 +10,7 @@
  * through its own DenialLogLimiter keyed by the client address: a peer
  * repeating a refusal, or many peers at once, cannot flood the log. The lines
  * held back are reported in suppressed_since_last_log; the refusal counters are
- * kept by the callers and stay exact, except that request and response
- * buffer-limit refusals are not counted.
+ * kept by the callers and stay exact.
  */
 
 #pragma once
@@ -91,14 +90,14 @@ class RefusalLog {
         .Warn();
   }
 
-  /// A request from @p client_ip on connection @p fd outgrew the request buffer; the connection is closed.
-  void RequestBufferLimitReached(std::string_view client_ip, int fd) {
-    LogBufferLimit(request_buffer_limit_, utils::kLogRequestBufferLimitReached, client_ip, fd);
+  /// A request from @p client_ip outgrew the request buffer or the HTTP body limit and was refused.
+  void RequestBufferLimitReached(std::string_view client_ip) {
+    LogBufferLimit(request_buffer_limit_, utils::kLogRequestBufferLimitReached, client_ip);
   }
 
-  /// A reply to @p client_ip on connection @p fd did not fit the response buffer.
-  void ResponseBufferLimitReached(std::string_view client_ip, int fd) {
-    LogBufferLimit(response_buffer_limit_, utils::kLogResponseBufferLimitReached, client_ip, fd);
+  /// A reply to @p client_ip did not fit the response buffer; the connection is closed.
+  void ResponseBufferLimitReached(std::string_view client_ip) {
+    LogBufferLimit(response_buffer_limit_, utils::kLogResponseBufferLimitReached, client_ip);
   }
 
   /// Replication session @p session from @p client_ip was refused at the handshake with @p code.
@@ -117,7 +116,7 @@ class RefusalLog {
   }
 
  private:
-  static void LogBufferLimit(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip, int fd) {
+  static void LogBufferLimit(DenialLogLimiter& limiter, utils::LogType type, std::string_view client_ip) {
     const auto decision = limiter.Record(std::string(client_ip));
     if (!decision.should_log) {
       return;
@@ -126,7 +125,6 @@ class RefusalLog {
         .Event(utils::kLogServerWarning)
         .Type(type)
         .ClientIp(client_ip)
-        .Field("fd", static_cast<int64_t>(fd))
         .Field(kSuppressedField, decision.suppressed_count)
         .Warn();
   }

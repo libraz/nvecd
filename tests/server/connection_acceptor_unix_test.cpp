@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,7 @@
 #include <vector>
 
 #include "config/config.h"
+#include "log_capture.h"
 #include "server/connection_acceptor.h"
 #include "server/connection_budget.h"
 #include "server/nvecd_server.h"
@@ -937,7 +939,8 @@ std::map<std::string, std::string> ExpectedRefusalRows(const std::string& expect
 class RefusalCountSurfaceTest : public SharedConnectionBudgetTest {
  protected:
   /// A server like StartServer() plus a WAL and the replication listener on loopback.
-  std::unique_ptr<nvecd::server::NvecdServer> StartReplicationServer(std::vector<std::string> allow_cidrs) {
+  std::unique_ptr<nvecd::server::NvecdServer> StartReplicationServer(
+      std::vector<std::string> allow_cidrs, const std::function<void(nvecd::config::Config&)>& adjust = nullptr) {
     nvecd::config::Config config;
     config.snapshot.dir = (test_directory_ / "snapshots").string();
     config.wal.enabled = true;
@@ -952,6 +955,9 @@ class RefusalCountSurfaceTest : public SharedConnectionBudgetTest {
     config.replication.listen.port = 0;
     config.perf.thread_pool_size = 2;
     config.vectors.index_presize_dimension = 3;
+    if (adjust) {
+      adjust(config);
+    }
     auto server = std::make_unique<nvecd::server::NvecdServer>(config);
     if (!server->Start().has_value()) {
       return nullptr;
@@ -1162,6 +1168,114 @@ TEST_F(RefusalCountSurfaceTest, ReplicationListenerRefusalsReadTheSameOnEverySur
     ExpectRefusalCountsOverTcpAndHttp(*server, "replication_handshakes_refused", true);
     server->Stop();
   }
+}
+
+TEST_F(RefusalCountSurfaceTest, BufferLimitRefusalsAreCountedOnEverySurfaceAndTransport) {
+  // Declared before the server so it outlives every thread that logs.
+  nvecd::test::DefaultLoggerSwap log;
+  auto server = StartReplicationServer({"127.0.0.1/32"}, [](nvecd::config::Config& config) {
+    config.perf.max_query_bytes = 1024;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    // The smallest budget config validation allows: 1 MiB.
+    config.perf.reactor_max_total_buffered_bytes = static_cast<int>(nvecd::config::defaults::kBytesPerMB);
+  });
+  ASSERT_NE(server, nullptr);
+  const auto& stats = server->GetStats();
+
+  // Two over-limit requests, each on its own connection from one address.
+  const uint64_t failed_before = stats.failed_commands.load();
+  auto sim_failures = [&stats] {
+    return stats.failed_by_group[nvecd::server::GroupIndex(nvecd::server::CommandGroup::kSim)].load();
+  };
+  const uint64_t sim_failed_before = sim_failures();
+  for (int i = 0; i < 2; ++i) {
+    const int sock = Connect(*server, Surface::kTcp);
+    ASSERT_GE(sock, 0);
+    // The second starts with blanks, which the verb is read past as on a parse error.
+    const std::string request = std::string(i == 0 ? "" : "  ") + "SIM " + std::string(2000, 'x') +  // NOLINT
+                                "\r\n";
+    ASSERT_EQ(send(sock, request.data(), request.size(), 0), static_cast<ssize_t>(request.size()));
+    EXPECT_NE(ReadUntilClosed(sock).find("Request too large"), std::string::npos);
+    close(sock);
+  }
+  EXPECT_EQ(stats.failed_commands.load(), failed_before + 2);
+  EXPECT_EQ(sim_failures(), sim_failed_before + 2) << "counted under the group SIM names";
+  // The log keeps one line per address and type; the counter does not.
+  EXPECT_EQ(log.LinesWith("request_buffer_limit_reached").size(), 1U);
+
+  // The same refusal over HTTP: a body over the limit on POST /sim is a 413, counted and logged as on TCP.
+  for (int i = 0; i < 2; ++i) {
+    const int sock = Connect(*server, Surface::kHttp);
+    ASSERT_GE(sock, 0);
+    const std::string body(2000, ' ');  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    const std::string request =
+        "POST /sim HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+        "Content-Length: " +
+        std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    ASSERT_EQ(send(sock, request.data(), request.size(), 0), static_cast<ssize_t>(request.size()));
+    const std::string reply = ReadUntilClosed(sock);
+    EXPECT_EQ(reply.rfind("HTTP/1.1 413", 0), 0U) << reply;
+    close(sock);
+  }
+  EXPECT_EQ(stats.failed_commands.load(), failed_before + 4);
+  EXPECT_EQ(sim_failures(), sim_failed_before + 4) << "counted under the group /sim names";
+  // Each listener keeps its own window, so HTTP adds one line for the address.
+  EXPECT_EQ(log.LinesWith("request_buffer_limit_reached").size(), 2U);
+  // A path no POST route serves is refused before its body is read: no command, so nothing is logged or counted.
+  {
+    const int sock = Connect(*server, Surface::kHttp);
+    ASSERT_GE(sock, 0);
+    const std::string body(2000, ' ');  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    const std::string request =
+        "POST /health/live HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+        "Content-Length: " +
+        std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    ASSERT_EQ(send(sock, request.data(), request.size(), 0), static_cast<ssize_t>(request.size()));
+    (void)ReadUntilClosed(sock);
+    close(sock);
+  }
+  EXPECT_EQ(stats.failed_commands.load(), failed_before + 4);
+  EXPECT_EQ(log.LinesWith("request_buffer_limit_reached").size(), 2U);
+
+  // Unread INFO replies pile up in the server until one passes the 1 MiB budget and its connection is closed;
+  // one request at a time keeps the request bytes from hitting the budget before a reply does.
+  const int slow_reader = Connect(*server, Surface::kTcp);
+  ASSERT_GE(slow_reader, 0);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  const std::string info_request = "INFO\r\n";
+  uint64_t sent = stats.total_commands.load();
+  while (stats.connections_closed_response_buffer_limit.load() == 0 && std::chrono::steady_clock::now() < deadline) {
+    if (send(slow_reader, info_request.data(), info_request.size(), MSG_DONTWAIT) < 0) {
+      break;
+    }
+    ++sent;
+    while (stats.total_commands.load() < sent && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+  }
+  EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 1U);
+  close(slow_reader);
+  EXPECT_EQ(log.LinesWith("response_buffer_limit_reached").size(), 1U);
+
+  ASSERT_TRUE(WaitIdle(*server));
+  const auto info = TextRows(Command(*server, Surface::kTcp, "INFO"));
+  ASSERT_TRUE(WaitIdle(*server));
+  const auto info_json = nlohmann::json::parse(HttpGet(*server, "/info"), nullptr, false);
+  ASSERT_TRUE(WaitIdle(*server));
+  const auto metrics = MetricSamples(HttpGet(*server, "/metrics"));
+  ASSERT_FALSE(info_json.is_discarded());
+  const auto& json_stats = info_json["stats"];
+  auto text = [&info](const std::string& key) { return info.count(key) != 0 ? info.at(key) : std::string("<absent>"); };
+  auto json = [&json_stats](const std::string& key) {
+    return json_stats.contains(key) ? json_stats[key].dump() : std::string("<absent>");
+  };
+  EXPECT_EQ(text("connections_closed_response_buffer_limit"), "1") << "INFO";
+  EXPECT_EQ(json("connections_closed_response_buffer_limit"), "1") << "GET /info";
+  const auto metric = metrics.find("nvecd_connections_closed_response_buffer_limit_total");
+  EXPECT_EQ(metric != metrics.end() ? metric->second : "<absent>", "1") << "/metrics";
+  // The four rejected requests are the only failures.
+  EXPECT_EQ(text("failed_commands"), std::to_string(failed_before + 4)) << "INFO";
+  EXPECT_EQ(json("failed_commands"), std::to_string(failed_before + 4)) << "GET /info";
+  server->Stop();
 }
 
 TEST_F(ConnectionAcceptorUnixTest, TcpDisabledServesOnlyTheUnixSocket) {

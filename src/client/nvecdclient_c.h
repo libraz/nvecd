@@ -300,6 +300,9 @@ typedef struct NvecdServerInfo_C {
   uint64_t replication_handshakes_refused;  ///< Handshakes the replication listener answered with a refuse frame
   NvecdHandoverState_C replication_handover_state;  ///< replication_handover_state
   char* replication_last_handover_result;           ///< Outcome of the last handover, "" until one ran
+  /// TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or
+  /// performance.reactor_max_total_buffered_bytes
+  uint64_t connections_closed_response_buffer_limit;
 } NvecdServerInfo_C;
 
 /**

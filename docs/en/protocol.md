@@ -47,7 +47,7 @@ A response is a sequence of CRLF-terminated lines with exactly one trailing CRLF
 
 Option names, boolean spellings and enum values (`mode=`, `fusion_method=`, `events_norm=`) are ASCII case-insensitive, so `MODE=EVENTS` and `explain=On` are accepted. Item IDs, context IDs, metadata keys and values, and filter fields and values are case-sensitive. An error text echoes a rejected value as the client spelled it: `MODE=Vectorz` is answered `Invalid mode value: Vectorz (must be events, vectors or fusion)`. See [Quoting](#quoting) for the three places a value may be double-quoted.
 
-A request longer than `performance.max_query_bytes` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. They are raised before a command exists, so neither is counted in the command statistics.
+A request longer than `performance.max_query_bytes` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. A too-large request, and each request refused with the saturated-pool reply, is counted in `failed_commands` under the group its verb names. A reply that does not fit the 16 MiB per-connection response buffer or the reactor budget is dropped, the connection is closed once its earlier replies are flushed, and the connection is counted once in `connections_closed_response_buffer_limit`; a too-large request whose own reply does not fit either is counted in both.
 
 A response is framed by its first line alone. A reply whose first line is listed below continues up to the first line that is exactly `END`; a line that only begins with `END`, such as the result row `END 0.5` for an item named `END`, does not end it.
 
@@ -652,6 +652,7 @@ http_active_connections: 0
 connections_refused_limit: 0
 connections_refused_acl: 0
 connections_refused_per_ip: 0
+connections_closed_response_buffer_limit: 0
 busy_workers: 1
 queued_connections: 0
 http_busy_workers: 0

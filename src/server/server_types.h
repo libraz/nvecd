@@ -266,6 +266,8 @@ struct ServerStats {
   std::atomic<uint64_t> connections_refused_limit{0};
   std::atomic<uint64_t> connections_refused_acl{0};
   std::atomic<uint64_t> connections_refused_per_ip{0};
+  /// TCP and Unix-socket connections closed because a reply did not fit the response buffer.
+  std::atomic<uint64_t> connections_closed_response_buffer_limit{0};
   /// TCP and Unix-socket connections being served on, and with requests waiting for, a worker thread.
   alignas(64) std::atomic<uint64_t> busy_workers{0};
   std::atomic<uint64_t> queued_connections{0};
@@ -338,8 +340,9 @@ struct ServerStats {
  * The guard is created after a request has been recognised as a command, so
  * both surfaces count the same population: the TCP dispatcher creates one per
  * Dispatch() or Refuse() call (a parse failure under the group its verb names),
- * and the HTTP server creates one per request to a route that mirrors a TCP
- * command, including one refused by the ACL or rate limiter before routing.
+ * the reactor counts a request it refuses for its size or a saturated pool the
+ * same way, and the HTTP server creates one per request to a route that mirrors
+ * a TCP command, including one refused by the ACL, rate limiter or body limit.
  */
 class CommandStatsScope {
  public:

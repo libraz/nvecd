@@ -69,6 +69,7 @@ struct IntrospectionInputs {
   uint64_t connections_refused_limit = 0;
   uint64_t connections_refused_acl = 0;
   uint64_t connections_refused_per_ip = 0;
+  uint64_t connections_closed_response_buffer_limit = 0;
   uint64_t busy_workers = 0;
   uint64_t queued_connections = 0;
   uint64_t http_busy_workers = 0;
@@ -175,6 +176,8 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_refused_acl); }},
     {InfoSection::kStats, "connections_refused_per_ip", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_refused_per_ip_total", MetricValue::kSame, "TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_refused_per_ip); }},
+    {InfoSection::kStats, "connections_closed_response_buffer_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_closed_response_buffer_limit_total", MetricValue::kSame, "TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_closed_response_buffer_limit); }},
     {InfoSection::kStats, "busy_workers", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_busy_workers", MetricValue::kSame, "Worker threads serving a TCP or Unix-socket connection",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.busy_workers); }},
     {InfoSection::kStats, "queued_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_queued_connections", MetricValue::kSame, "TCP and Unix-socket connections with requests waiting for a worker thread",

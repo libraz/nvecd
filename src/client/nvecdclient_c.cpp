@@ -748,6 +748,7 @@ int build_server_info(NvecdClient_C* client, const ServerInfo& src, NvecdServerI
   c_info->connections_refused_limit = src.connections_refused_limit;
   c_info->connections_refused_acl = src.connections_refused_acl;
   c_info->connections_refused_per_ip = src.connections_refused_per_ip;
+  c_info->connections_closed_response_buffer_limit = src.connections_closed_response_buffer_limit;
   c_info->busy_workers = src.busy_workers;
   c_info->queued_connections = src.queued_connections;
   c_info->http_busy_workers = src.http_busy_workers;

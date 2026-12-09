@@ -10,8 +10,11 @@
 #include <cerrno>
 #include <cstring>
 #include <exception>
+#include <string>
+#include <string_view>
 #include <utility>
 
+#include "server/command_parser.h"
 #include "server/error_reply.h"
 #include "server/io_reactor.h"
 #include "server/protocol_framing.h"
@@ -29,6 +32,15 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 #else
 constexpr int kSendFlags = 0;
 #endif
+
+/// Command type of the first token of @p buffered, split as ClassifyRequest splits; never copies more than that token.
+CommandType ClassifyFirstToken(std::string_view buffered) {
+  const size_t start = buffered.find_first_not_of(" \t\n\v\f\r");
+  if (start == std::string_view::npos)
+    return CommandType::kUnknown;
+  const size_t end = buffered.find_first_of(" \r\n", start);
+  return ClassifyRequest(std::string(buffered.substr(start, end == std::string_view::npos ? end : end - start)));
+}
 }  // namespace
 
 std::shared_ptr<ReactorConnection> ReactorConnection::Create(utils::FDGuard fd, IoReactor* reactor,
@@ -95,18 +107,25 @@ bool ReactorConnection::OnReadable() {
       read_bytes += static_cast<size_t>(read);
       FrameStatus status = FrameStatus::kDrained;
       bool paused = false;
+      CommandType rejected_type = CommandType::kUnknown;
       {
         std::lock_guard<std::mutex> lock(read_mutex_);
         if (!memory_budget_->TryAcquire(static_cast<size_t>(read))) {
           status = FrameStatus::kTooLarge;
+          // A request that begins in this chunk is classified from the chunk.
+          rejected_type =
+              ClassifyFirstToken(accumulated_.empty() ? std::string_view(chunk.data(), static_cast<size_t>(read))
+                                                      : std::string_view(accumulated_));
         } else {
           accumulated_.append(chunk.data(), static_cast<size_t>(read));
           status = FrameRequestsLocked(queued);
           paused = read_paused_;
+          if (status == FrameStatus::kTooLarge || status == FrameStatus::kNoNewline)
+            rejected_type = ClassifyFirstToken(accumulated_);
         }
       }
       if (status == FrameStatus::kTooLarge || status == FrameStatus::kNoNewline) {
-        RejectRequest(status);
+        RejectRequest(status, rejected_type);
         return true;
       }
       if (paused)
@@ -206,9 +225,12 @@ ReactorConnection::FrameStatus ReactorConnection::ExtractFramesLocked(bool& queu
   }
 }
 
-void ReactorConnection::RejectRequest(FrameStatus status) {
+void ReactorConnection::RejectRequest(FrameStatus status, CommandType type) {
+  if (config_.stats != nullptr) {
+    CommandStatsScope::CountFailure(*config_.stats, type);
+  }
   if (config_.refusal_log != nullptr) {
-    config_.refusal_log->RequestBufferLimitReached(context_.client_ip, Fd());
+    config_.refusal_log->RequestBufferLimitReached(context_.client_ip);
   }
   (void)EnqueueResponse(FormatErrorReply(utils::MakeError(
       utils::ErrorCode::kCommandTooLong,
@@ -253,6 +275,18 @@ bool ReactorConnection::ScheduleDrain() {
     return true;
   if (thread_pool_ == nullptr || !thread_pool_->Submit([self = shared_from_this()] { self->DrainRequests(); })) {
     drain_scheduled_.store(false, std::memory_order_release);
+    {
+      // Each framed request is refused with the connection, as one failed command of its group, and discarded.
+      std::lock_guard<std::mutex> lock(read_mutex_);
+      if (config_.stats != nullptr) {
+        for (const auto& request : requests_) {
+          CommandStatsScope::CountFailure(*config_.stats, ClassifyRequest(request));
+        }
+      }
+      memory_budget_->Release(request_bytes_);
+      request_bytes_ = 0;
+      requests_.clear();
+    }
     // Stay registered so the reply is flushed before the close, as on overflow.
     if (!EnqueueResponse(FormatErrorReply(utils::MakeError(utils::ErrorCode::kServerBusy, "Worker pool is saturated"))))
       return false;
@@ -276,7 +310,7 @@ void ReactorConnection::DrainRequests() {
         drain_scheduled_.store(false, std::memory_order_release);
         ResumeReadsLocked();
         if (status == FrameStatus::kTooLarge || status == FrameStatus::kNoNewline)
-          RejectRequest(status);
+          RejectRequest(status, ClassifyFirstToken(accumulated_));
         break;
       }
       request = std::move(requests_.front());
@@ -334,8 +368,15 @@ bool ReactorConnection::EnqueueResponse(const std::string& response) {
   {
     std::lock_guard<std::mutex> lock(write_mutex_);
     if (response_bytes_ + framed.size() > kMaxWriteQueueBytes || !memory_budget_->TryAcquire(framed.size())) {
-      if (config_.refusal_log != nullptr) {
-        config_.refusal_log->ResponseBufferLimitReached(context_.client_ip, Fd());
+      // Several replies can fail before the close; the connection is counted and logged once.
+      if (!response_limit_reached_) {
+        response_limit_reached_ = true;
+        if (config_.stats != nullptr) {
+          config_.stats->connections_closed_response_buffer_limit.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (config_.refusal_log != nullptr) {
+          config_.refusal_log->ResponseBufferLimitReached(context_.client_ip);
+        }
       }
       return false;
     }

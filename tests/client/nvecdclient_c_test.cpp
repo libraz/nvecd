@@ -816,6 +816,8 @@ const std::vector<CInfoMember>& CInfoMembers() {
       {"replication_handshakes_refused", offsetof(NvecdServerInfo_C, replication_handshakes_refused), std::nullopt},
       {"replication_handover_state", offsetof(NvecdServerInfo_C, replication_handover_state), std::nullopt},
       {"replication_last_handover_result", offsetof(NvecdServerInfo_C, replication_last_handover_result), std::nullopt},
+      {"connections_closed_response_buffer_limit",
+       offsetof(NvecdServerInfo_C, connections_closed_response_buffer_limit), std::nullopt},
   };
   return members;
 }

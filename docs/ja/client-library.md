@@ -330,6 +330,7 @@ struct ServerInfo {
   uint64_t replication_handshakes_refused;
   HandoverState replication_handover_state;
   std::string replication_last_handover_result;  // empty until a handover ran
+  uint64_t connections_closed_response_buffer_limit;  // TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes
 };
 ```
 
