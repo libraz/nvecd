@@ -14,6 +14,7 @@
 
 #include "client/failure.h"
 #include "client/protocol_transport.h"
+#include "client/server_info_fields.h"
 #include "utils/response_words.h"
 
 namespace nvecd::client::detail {
@@ -242,24 +243,6 @@ utils::Expected<std::vector<ContextState>, Error> ParseContextStates(std::string
 }
 
 ServerInfo ParseServerInfo(std::string_view response) {
-  struct CounterField {
-    std::string_view key;
-    uint64_t ServerInfo::*member;
-  };
-  static constexpr CounterField kCounters[] = {
-      {"uptime_seconds", &ServerInfo::uptime_seconds},
-      {"total_commands_processed", &ServerInfo::total_commands_processed},
-      {"failed_commands", &ServerInfo::failed_commands},
-      {"total_connections_received", &ServerInfo::total_connections_received},
-      {"active_connections", &ServerInfo::active_connections},
-      {"total_events", &ServerInfo::total_events},
-      {"vectors", &ServerInfo::vectors},
-      {"tracked_ids", &ServerInfo::tracked_ids},
-      {"contexts", &ServerInfo::contexts},
-      {"deleted_items", &ServerInfo::deleted_items},
-      {"deleted_item_events_dropped", &ServerInfo::deleted_item_events_dropped},
-  };
-
   ServerInfo info;
   std::string_view line;
   size_t next = 0;
@@ -280,7 +263,7 @@ ServerInfo ParseServerInfo(std::string_view response) {
       info.version = std::string(value);
       continue;
     }
-    for (const auto& field : kCounters) {
+    for (const auto& field : kServerInfoCounters) {
       if (field.key == key) {
         info.*field.member = transport::ParseNumber<uint64_t>(value).value_or(0);
         break;

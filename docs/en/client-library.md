@@ -18,7 +18,7 @@
 <prefix>/lib/pkgconfig/nvecdclient.pc
 ```
 
-The shared library's ABI version (`SOVERSION`) is 2: the linker records `libnvecdclient.so.2` (`libnvecdclient.2.dylib` on macOS) as the dependency. `SOVERSION` is raised whenever a public C struct or a C++ type in `nvecdclient.h` changes shape, or a declared function's signature changes, and a program built against an older header has to be recompiled.
+The shared library's ABI version (`SOVERSION`) is 3: the linker records `libnvecdclient.so.3` (`libnvecdclient.3.dylib` on macOS) as the dependency. `SOVERSION` is raised whenever a public C struct or a C++ type in `nvecdclient.h` changes shape, or a declared function's signature changes, and a program built against an older header has to be recompiled.
 
 The headers include each other relative to `<prefix>/include/nvecd`, so the only directory to add is `<prefix>/include`, and a program includes `<nvecd/nvecdclient.h>` or `<nvecd/nvecdclient_c.h>`.
 
@@ -263,8 +263,23 @@ struct ServerInfo {
   uint64_t contexts;       // distinct event contexts
   uint64_t deleted_items;                 // number of IDs on the deleted list
   uint64_t deleted_item_events_dropped;   // number of events dropped because their item was on the deleted list
+  uint64_t http_connections_received;     // HTTP connections accepted since start
+  uint64_t http_active_connections;       // HTTP connections open now
+  uint64_t connections_refused_limit;     // TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached
+  uint64_t connections_refused_acl;       // TCP and HTTP connections refused at accept by network.allow_cidrs (or, on HTTP, network.monitoring_allow_cidrs)
+  uint64_t connections_refused_per_ip;    // TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
+  uint64_t busy_workers;                  // worker threads serving a TCP or Unix-socket connection
+  uint64_t queued_connections;            // TCP and Unix-socket connections with requests waiting for a worker
+  uint64_t http_busy_workers;             // HTTP worker threads serving a request
+  uint64_t event_commands;                // EVENT commands since start
+  uint64_t sim_commands;                  // SIM and SIMV commands since start
+  uint64_t vecset_commands;               // VECSET commands since start
+  uint64_t wal_replay_records_skipped;    // WAL records startup replay skipped as an intended gap
+  uint64_t dimension;                     // dimension of the stored vectors
 };
 ```
+
+`NvecdServerInfo_C` has the same members in the same order after `struct_size`. The connections still free are `performance.max_connections` minus `active_connections` and `http_active_connections`; The limit is `performance.max_connections` in the text `GetConfig()` returns.
 
 `DumpStatus` and `CacheStats` return the reply text as received. `GetDumpStatus` returns a `DumpStatus` whose `status` is a `DumpState` (`kIdle`, `kInProgress`, `kCompleted` or `kFailed`) and whose other members (`filepath`, `pid`, `start_time`, `end_time`, `file_size`, `error`) are the reply's keys, left at their zero value when the state does not report them. `GetCacheStatistics` returns a `CacheStatistics` whose members are the `CACHE STATS` keys (`cache_enabled`, `cache_hits`, `cache_hit_rate`, ...), with the 0/1 values as `bool`.
 
@@ -645,7 +660,7 @@ The `Structure` definitions below repeat the C structs field for field, in the s
 ```python
 import ctypes
 
-lib = ctypes.CDLL("/usr/local/lib/libnvecdclient.so.2")  # libnvecdclient.2.dylib on macOS
+lib = ctypes.CDLL("/usr/local/lib/libnvecdclient.so.3")  # libnvecdclient.3.dylib on macOS
 
 NVECDCLIENT_MODE_VECTORS = 1
 

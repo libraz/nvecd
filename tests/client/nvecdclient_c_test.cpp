@@ -11,17 +11,23 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "canned_response_server.h"
+#include "client/nvecdclient.h"
+#include "client/server_info_fields.h"
 #include "config/config.h"
 #include "server/argument_validation.h"
 #include "server/command_parser.h"
@@ -709,6 +715,106 @@ TEST_F(NvecdClientCTest, InfoCommand) {
   EXPECT_EQ(info->deleted_item_events_dropped, 1U);
 
   nvecdclient_free_server_info(info);
+}
+
+TEST(NvecdClientCShapeTest, ServerInfoMembersMatchTheCppClient) {
+  struct CMember {
+    std::string_view key;
+    size_t offset;
+  };
+  const std::vector<CMember> c_members = {
+      {"uptime_seconds", offsetof(NvecdServerInfo_C, uptime_seconds)},
+      {"total_commands_processed", offsetof(NvecdServerInfo_C, total_commands_processed)},
+      {"failed_commands", offsetof(NvecdServerInfo_C, failed_commands)},
+      {"total_connections_received", offsetof(NvecdServerInfo_C, total_connections_received)},
+      {"active_connections", offsetof(NvecdServerInfo_C, active_connections)},
+      {"total_events", offsetof(NvecdServerInfo_C, total_events)},
+      {"vectors", offsetof(NvecdServerInfo_C, vectors)},
+      {"tracked_ids", offsetof(NvecdServerInfo_C, tracked_ids)},
+      {"contexts", offsetof(NvecdServerInfo_C, contexts)},
+      {"deleted_items", offsetof(NvecdServerInfo_C, deleted_items)},
+      {"deleted_item_events_dropped", offsetof(NvecdServerInfo_C, deleted_item_events_dropped)},
+      {"http_connections_received", offsetof(NvecdServerInfo_C, http_connections_received)},
+      {"http_active_connections", offsetof(NvecdServerInfo_C, http_active_connections)},
+      {"connections_refused_limit", offsetof(NvecdServerInfo_C, connections_refused_limit)},
+      {"connections_refused_acl", offsetof(NvecdServerInfo_C, connections_refused_acl)},
+      {"connections_refused_per_ip", offsetof(NvecdServerInfo_C, connections_refused_per_ip)},
+      {"busy_workers", offsetof(NvecdServerInfo_C, busy_workers)},
+      {"queued_connections", offsetof(NvecdServerInfo_C, queued_connections)},
+      {"http_busy_workers", offsetof(NvecdServerInfo_C, http_busy_workers)},
+      {"event_commands", offsetof(NvecdServerInfo_C, event_commands)},
+      {"sim_commands", offsetof(NvecdServerInfo_C, sim_commands)},
+      {"vecset_commands", offsetof(NvecdServerInfo_C, vecset_commands)},
+      {"wal_replay_records_skipped", offsetof(NvecdServerInfo_C, wal_replay_records_skipped)},
+      {"dimension", offsetof(NvecdServerInfo_C, dimension)},
+  };
+
+  // The C++ table is pinned to the server's INFO rows by NvecdClientShapeTest.ServerInfoMembersMatchInfoKeys.
+  std::set<std::string_view> cpp_keys;
+  for (const auto& counter : client::detail::kServerInfoCounters) {
+    cpp_keys.insert(counter.key);
+  }
+  std::set<std::string_view> c_keys;
+  for (const auto& member : c_members) {
+    c_keys.insert(member.key);
+  }
+  EXPECT_EQ(c_keys, cpp_keys);
+  EXPECT_EQ(c_keys.size(), c_members.size()) << "two C members hold the same INFO key";
+  // The C struct repeats the C++ members in the same order.
+  ASSERT_EQ(c_members.size(), std::size(client::detail::kServerInfoCounters));
+  for (size_t index = 0; index < c_members.size(); ++index) {
+    EXPECT_EQ(c_members[index].key, client::detail::kServerInfoCounters[index].key) << index;
+    if (index > 0) {
+      EXPECT_GT(c_members[index].offset, c_members[index - 1].offset) << c_members[index].key;
+    }
+  }
+
+  // Every row a distinct non-zero value, so a member reading another's key shows.
+  std::string reply = "OK INFO\r\n# Server\r\nversion: 9.8.7\r\n";
+  uint64_t next_value = 101;  // NOLINT(readability-magic-numbers)
+  for (const auto& counter : client::detail::kServerInfoCounters) {
+    reply += std::string(counter.key) + ": " + std::to_string(next_value++) + "\r\n";
+  }
+  reply += "END\r\n";
+
+  nvecd::testing::CannedResponseServer cpp_server({reply});
+  ASSERT_GT(cpp_server.Port(), 0);
+  client::ClientConfig cpp_config;
+  cpp_config.host = "127.0.0.1";
+  cpp_config.port = cpp_server.Port();
+  cpp_config.timeout_ms = 2000;  // NOLINT(readability-magic-numbers)
+  client::NvecdClient cpp_client(cpp_config);
+  ASSERT_TRUE(cpp_client.Connect());
+  const auto cpp_info = cpp_client.Info();
+  ASSERT_TRUE(cpp_info) << cpp_info.error().message();
+  cpp_client.Disconnect();
+
+  nvecd::testing::CannedResponseServer c_server({reply});
+  ASSERT_GT(c_server.Port(), 0);
+  ClientPtr c_client = CreateClient(c_server.Port());
+  ASSERT_NE(c_client, nullptr);
+  ASSERT_EQ(nvecdclient_connect(c_client.get()), 0) << nvecdclient_get_last_error(c_client.get());
+  NvecdServerInfo_C* c_info = nullptr;
+  ASSERT_EQ(nvecdclient_info(c_client.get(), &c_info), 0) << nvecdclient_get_last_error(c_client.get());
+  ASSERT_NE(c_info, nullptr);
+  EXPECT_EQ(c_info->struct_size, sizeof(NvecdServerInfo_C));
+  ASSERT_NE(c_info->version, nullptr);
+  EXPECT_STREQ(c_info->version, cpp_info->version.c_str());
+
+  for (const auto& member : c_members) {
+    SCOPED_TRACE(std::string(member.key));
+    uint64_t c_value = 0;
+    std::memcpy(&c_value, reinterpret_cast<const char*>(c_info) + member.offset, sizeof(c_value));  // NOLINT
+    uint64_t cpp_value = 0;
+    for (const auto& counter : client::detail::kServerInfoCounters) {
+      if (counter.key == member.key) {
+        cpp_value = (*cpp_info).*counter.member;
+      }
+    }
+    EXPECT_NE(c_value, 0U);
+    EXPECT_EQ(c_value, cpp_value);
+  }
+  nvecdclient_free_server_info(c_info);
 }
 
 //

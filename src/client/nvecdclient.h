@@ -265,6 +265,22 @@ struct ServerInfo {
   uint64_t contexts = 0;                     ///< Distinct event contexts
   uint64_t deleted_items = 0;                ///< IDs on the deleted list
   uint64_t deleted_item_events_dropped = 0;  ///< Events dropped for deleted items
+  uint64_t http_connections_received = 0;    ///< HTTP connections accepted since start
+  uint64_t http_active_connections = 0;      ///< HTTP connections open now
+  /// TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached
+  uint64_t connections_refused_limit = 0;
+  /// TCP and HTTP connections refused at accept by network.allow_cidrs (or, on HTTP, network.monitoring_allow_cidrs)
+  uint64_t connections_refused_acl = 0;
+  /// TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
+  uint64_t connections_refused_per_ip = 0;
+  uint64_t busy_workers = 0;                ///< Worker threads serving a TCP or Unix-socket connection
+  uint64_t queued_connections = 0;          ///< TCP and Unix-socket connections with requests waiting for a worker
+  uint64_t http_busy_workers = 0;           ///< HTTP worker threads serving a request
+  uint64_t event_commands = 0;              ///< EVENT commands since start
+  uint64_t sim_commands = 0;                ///< SIM and SIMV commands since start
+  uint64_t vecset_commands = 0;             ///< VECSET commands since start
+  uint64_t wal_replay_records_skipped = 0;  ///< WAL records startup replay skipped as an intended gap
+  uint64_t dimension = 0;                   ///< Dimension of the stored vectors
 };
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers) - Default nvecd client

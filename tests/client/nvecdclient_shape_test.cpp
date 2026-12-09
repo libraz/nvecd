@@ -27,6 +27,7 @@
 #include "canned_response_server.h"
 #include "client/metaset_wire.h"
 #include "client/nvecdclient.h"
+#include "client/server_info_fields.h"
 #include "config/config.h"
 #include "server/argument_validation.h"
 #include "server/command_parser.h"
@@ -488,6 +489,19 @@ handlers::IntrospectionInputs DistinctInputs() {
   in.contexts = 19;
   in.deleted_items = 20;
   in.deleted_item_events_dropped = 21;
+  in.http_total_connections = 22;
+  in.http_active_connections = 23;
+  in.connections_refused_limit = 24;
+  in.connections_refused_acl = 25;
+  in.connections_refused_per_ip = 26;
+  in.busy_workers = 27;
+  in.queued_connections = 28;
+  in.http_busy_workers = 29;
+  in.event_calls = 41;
+  in.sim_calls = 42;
+  in.vecset_calls = 43;
+  in.wal_replay_records_skipped = 44;
+  in.dimension = 45;
 
   in.cache_enabled = true;
   in.cache_compression_enabled = false;
@@ -528,22 +542,36 @@ handlers::InfoValue FieldValue(std::string_view key, const handlers::Introspecti
 }  // namespace
 
 TEST(NvecdClientShapeTest, ServerInfoMembersMatchInfoKeys) {
-  using Number = std::function<uint64_t(const ServerInfo&)>;
-  const std::vector<std::pair<std::string_view, Number>> members = {
-      {"uptime_seconds", [](const ServerInfo& info) { return info.uptime_seconds; }},
-      {"total_commands_processed", [](const ServerInfo& info) { return info.total_commands_processed; }},
-      {"failed_commands", [](const ServerInfo& info) { return info.failed_commands; }},
-      {"total_connections_received", [](const ServerInfo& info) { return info.total_connections_received; }},
-      {"active_connections", [](const ServerInfo& info) { return info.active_connections; }},
-      {"total_events", [](const ServerInfo& info) { return info.total_events; }},
-      {"vectors", [](const ServerInfo& info) { return info.vectors; }},
-      {"tracked_ids", [](const ServerInfo& info) { return info.tracked_ids; }},
-      {"contexts", [](const ServerInfo& info) { return info.contexts; }},
-      {"deleted_items", [](const ServerInfo& info) { return info.deleted_items; }},
-      {"deleted_item_events_dropped", [](const ServerInfo& info) { return info.deleted_item_events_dropped; }},
-  };
+  // Every INFO row of the sections ServerInfo mirrors; version is its one text member.
+  std::set<std::string_view> rendered_keys;
+  for (const auto& field : handlers::kInfoFields) {
+    const bool mirrored = field.section == handlers::InfoSection::kServer ||
+                          field.section == handlers::InfoSection::kStats ||
+                          field.section == handlers::InfoSection::kData;
+    if (mirrored && (field.surfaces & handlers::kOnInfo) != 0 && field.key != "version") {
+      rendered_keys.insert(field.key);
+    }
+  }
+  std::set<std::string_view> member_keys;
+  size_t member_count = 0;
+  for (const auto& counter : detail::kServerInfoCounters) {
+    member_keys.insert(counter.key);
+    ++member_count;
+  }
+  EXPECT_EQ(member_keys, rendered_keys);
+  EXPECT_EQ(member_count, member_keys.size()) << "two ServerInfo members hold the same INFO key";
 
   const auto inputs = DistinctInputs();
+  std::set<uint64_t> values;
+  for (const auto key : rendered_keys) {
+    SCOPED_TRACE(std::string(key));
+    const auto value = FieldValue(key, inputs);
+    ASSERT_TRUE(std::holds_alternative<uint64_t>(value)) << "a ServerInfo member is uint64_t";
+    EXPECT_NE(std::get<uint64_t>(value), 0U);
+    values.insert(std::get<uint64_t>(value));
+  }
+  ASSERT_EQ(values.size(), rendered_keys.size()) << "DistinctInputs gives two rows the same value";
+
   std::string reply = "OK INFO\r\n";
   for (const auto section :
        {handlers::InfoSection::kServer, handlers::InfoSection::kStats, handlers::InfoSection::kMemory,
@@ -563,12 +591,9 @@ TEST(NvecdClientShapeTest, ServerInfoMembersMatchInfoKeys) {
   const auto version = FieldValue("version", inputs);
   ASSERT_TRUE(std::holds_alternative<std::string>(version));
   EXPECT_EQ(info->version, std::get<std::string>(version));
-  for (const auto& [key, member] : members) {
-    SCOPED_TRACE(std::string(key));
-    const handlers::InfoField* field = handlers::FindInfoField(key);
-    ASSERT_NE(field, nullptr);
-    EXPECT_NE(field->surfaces & handlers::kOnInfo, 0);
-    EXPECT_DOUBLE_EQ(static_cast<double>(member(*info)), AsNumber(FieldValue(key, inputs)));
+  for (const auto& counter : detail::kServerInfoCounters) {
+    SCOPED_TRACE(std::string(counter.key));
+    EXPECT_EQ((*info).*counter.member, std::get<uint64_t>(FieldValue(counter.key, inputs)));
   }
   client.Disconnect();
 }

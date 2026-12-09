@@ -18,7 +18,7 @@
 <prefix>/lib/pkgconfig/nvecdclient.pc
 ```
 
-共有ライブラリの ABI の版（`SOVERSION`）は 2 で、リンカは依存先として `libnvecdclient.so.2`（macOS では `libnvecdclient.2.dylib`）を記録します。`SOVERSION` は、公開している C の構造体か `nvecdclient.h` の C++ の型の形が変わったとき、または宣言された関数のシグネチャが変わったときに上がり、古いヘッダでビルドしたプログラムは再コンパイルが必要です。
+共有ライブラリの ABI の版（`SOVERSION`）は 3 で、リンカは依存先として `libnvecdclient.so.3`（macOS では `libnvecdclient.3.dylib`）を記録します。`SOVERSION` は、公開している C の構造体か `nvecdclient.h` の C++ の型の形が変わったとき、または宣言された関数のシグネチャが変わったときに上がり、古いヘッダでビルドしたプログラムは再コンパイルが必要です。
 
 ヘッダ同士は `<prefix>/include/nvecd` からの相対で互いを取り込むため、追加すべきインクルードディレクトリは `<prefix>/include` だけで、プログラムは `<nvecd/nvecdclient.h>` または `<nvecd/nvecdclient_c.h>` をインクルードします。
 
@@ -263,8 +263,23 @@ struct ServerInfo {
   uint64_t contexts;       // distinct event contexts
   uint64_t deleted_items;                 // number of IDs on the deleted list
   uint64_t deleted_item_events_dropped;   // number of events dropped because their item was on the deleted list
+  uint64_t http_connections_received;     // HTTP connections accepted since start
+  uint64_t http_active_connections;       // HTTP connections open now
+  uint64_t connections_refused_limit;     // TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached
+  uint64_t connections_refused_acl;       // TCP and HTTP connections refused at accept by network.allow_cidrs (or, on HTTP, network.monitoring_allow_cidrs)
+  uint64_t connections_refused_per_ip;    // TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
+  uint64_t busy_workers;                  // worker threads serving a TCP or Unix-socket connection
+  uint64_t queued_connections;            // TCP and Unix-socket connections with requests waiting for a worker
+  uint64_t http_busy_workers;             // HTTP worker threads serving a request
+  uint64_t event_commands;                // EVENT commands since start
+  uint64_t sim_commands;                  // SIM and SIMV commands since start
+  uint64_t vecset_commands;               // VECSET commands since start
+  uint64_t wal_replay_records_skipped;    // WAL records startup replay skipped as an intended gap
+  uint64_t dimension;                     // dimension of the stored vectors
 };
 ```
+
+`NvecdServerInfo_C` は、`struct_size` の後に同じメンバーを同じ順で持ちます。空いている接続の数は、`performance.max_connections` から `active_connections` と `http_active_connections` を引いた数です。上限は、`GetConfig()` が返すテキストの `performance.max_connections` です。
 
 `DumpStatus` と `CacheStats` は、応答のテキストを受け取ったまま返します。`GetDumpStatus` が返す `DumpStatus` の `status` は `DumpState`（`kIdle`、`kInProgress`、`kCompleted`、`kFailed`）で、ほかのメンバー（`filepath`、`pid`、`start_time`、`end_time`、`file_size`、`error`）は応答のキーです。その状態が報告しないキーは 0 のままです。`GetCacheStatistics` が返す `CacheStatistics` のメンバーは `CACHE STATS` のキー（`cache_enabled`、`cache_hits`、`cache_hit_rate` など）で、0/1 の値は `bool` になります。
 
@@ -645,7 +660,7 @@ C API は `ctypes` から直接呼び出せます。使うすべての関数に 
 ```python
 import ctypes
 
-lib = ctypes.CDLL("/usr/local/lib/libnvecdclient.so.2")  # libnvecdclient.2.dylib on macOS
+lib = ctypes.CDLL("/usr/local/lib/libnvecdclient.so.3")  # libnvecdclient.3.dylib on macOS
 
 NVECDCLIENT_MODE_VECTORS = 1
 

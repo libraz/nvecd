@@ -203,6 +203,22 @@ typedef struct NvecdServerInfo_C {
   uint64_t contexts;                     ///< Distinct event contexts
   uint64_t deleted_items;                ///< IDs on the deleted list
   uint64_t deleted_item_events_dropped;  ///< Events dropped for deleted items
+  uint64_t http_connections_received;    ///< HTTP connections accepted since start
+  uint64_t http_active_connections;      ///< HTTP connections open now
+  /// TCP, Unix-socket and HTTP connections refused at accept because performance.max_connections was reached
+  uint64_t connections_refused_limit;
+  /// TCP and HTTP connections refused at accept by network.allow_cidrs (or, on HTTP, network.monitoring_allow_cidrs)
+  uint64_t connections_refused_acl;
+  /// TCP and HTTP connections refused at accept because performance.max_connections_per_ip was reached
+  uint64_t connections_refused_per_ip;
+  uint64_t busy_workers;                ///< Worker threads serving a TCP or Unix-socket connection
+  uint64_t queued_connections;          ///< TCP and Unix-socket connections with requests waiting for a worker
+  uint64_t http_busy_workers;           ///< HTTP worker threads serving a request
+  uint64_t event_commands;              ///< EVENT commands since start
+  uint64_t sim_commands;                ///< SIM and SIMV commands since start
+  uint64_t vecset_commands;             ///< VECSET commands since start
+  uint64_t wal_replay_records_skipped;  ///< WAL records startup replay skipped as an intended gap
+  uint64_t dimension;                   ///< Dimension of the stored vectors
 } NvecdServerInfo_C;
 
 /**

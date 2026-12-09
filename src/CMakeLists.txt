@@ -226,7 +226,7 @@ target_include_directories(nvecdclient PUBLIC
 set_target_properties(nvecdclient PROPERTIES
   EXPORT_NAME client
   VERSION ${PROJECT_VERSION}
-  SOVERSION 2
+  SOVERSION 3
   # Only declarations marked NVECDCLIENT_API are exported.
   C_VISIBILITY_PRESET hidden
   CXX_VISIBILITY_PRESET hidden
