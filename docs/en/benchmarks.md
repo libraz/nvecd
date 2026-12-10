@@ -6,11 +6,11 @@ This page documents the three benchmark binaries in the repository, what each of
 
 All three live in `tests/benchmark/`, are built with the rest of the tests, and register with CTest under the `benchmark` label. Their test cases are prefixed `DISABLED_`, so an ordinary test run skips them: they take minutes, and a shared machine under load produces a timing that means nothing.
 
-`similarity_benchmark` profiles the components of the search pipeline directly, with no server and no TCP in the path. It measures eight things: the rebuild time of the vector store's defragmentation pass, a brute-force cosine scan with pre-computed norms, the top-k selection that follows it, uniform random sampling, the two end-to-end engine entry points for search by item and search by vector, query cache lookup latency for a hit and for a miss, and query cache mutation cost under the exclusive lock.
+`similarity_benchmark` profiles the components of the search pipeline directly, with no server and no TCP in the path. It measures ten things: the rebuild time of the vector store's defragmentation pass, a brute-force cosine scan with pre-computed norms, the top-k selection that follows it, uniform random sampling, the two end-to-end engine entry points for search by item and search by vector, query cache lookup latency for a hit and for a miss, query cache mutation cost under the exclusive lock, a context recommendation over 200,000 vectors with and without exploration slots, and the same recommendation with exploration slots when no item is cold enough to fill them.
 
 `ann_recall_benchmark` measures the only figure that decides whether an approximate index is usable: the trade-off between recall and latency. Any ANN structure can be made arbitrarily fast by returning worse answers, so a latency for `hnsw` or `ivf` on its own says nothing. It sweeps the knob that controls the trade-off — `hnsw_ef_search` for HNSW, `ivf_nprobe` for IVF — and reports recall next to latency at every point on the curve. Ground truth is an exhaustive scan over the same vectors with the same distance function, so the result is reproducible anywhere the binary builds, with no dataset to fetch.
 
-`feed_benchmark` times three event-side operations directly on the stores, with no server in the path: removing one item from an event store holding one million contexts (the work behind `ITEMDEL`), selecting the top 100 of one million popularity scores (`TOP`), and summing the co-occurrence neighbours of fifty seeds with a thousand neighbours each (`REC`). No figures from it are published here.
+`feed_benchmark` times four event-side operations directly on the stores, with no server in the path: removing one item from an event store holding one million contexts (the work behind `ITEMDEL`), reading the top 100 from the popularity list the index maintains over one million items (`TOP`), summing the co-occurrence neighbours of fifty seeds with a thousand neighbours each (`REC`), and the same sum with popularity normalization (`events_norm=popularity`) against the raw one. No figures from it are published here.
 
 ## Running them
 
@@ -33,7 +33,7 @@ A single measurement:
   --gtest_filter="*HnswRecallVsEfSearch*"
 
 ./build/bin/feed_benchmark --gtest_also_run_disabled_tests \
-  --gtest_filter="*TopScanAtOneMillionItems*"
+  --gtest_filter="*TopReadAtOneMillionItems*"
 ```
 
 Build in `Release`. A plain `make` selects no build type and therefore no optimisation level, which makes every figure below several times worse and comparable to nothing.
@@ -80,14 +80,12 @@ The scan is the dominant cost of an exhaustive search. These are not a decomposi
 
 ## Defragmentation
 
-Deleting a vector leaves a tombstone. The store rebuilds itself when tombstones exceed a quarter of its slots, taking an exclusive lock for the swap. With 25% of vectors deleted, dimension 128:
+Deleting a vector leaves a tombstone. The store rebuilds itself when tombstones exceed a quarter of its slots, taking an exclusive lock for the swap. `DISABLED_DefragmentTime` times one defragmentation of a store with 25% of its rows deleted, dimension 128, at 1,000, 10,000, 50,000 and 100,000 vectors, building a fresh store before each timed call. No figures from it are published here.
 
-| Vectors | Rebuild |
-|---|---|
-| 1,000 | 0.03 ms |
-| 10,000 | 0.27 ms |
-| 50,000 | 1.49 ms |
-| 100,000 | 3.07 ms |
+```bash
+./build/bin/similarity_benchmark --gtest_also_run_disabled_tests \
+  --gtest_filter="*DefragmentTime*"
+```
 
 ## Query cache latency
 
