@@ -415,8 +415,7 @@ Expected<void, Error> RuntimeVariableManager::ApplyLoggingLevel(const std::strin
   const auto level = utils::ParseLogLevel(value);
   if (!level) {
     return MakeUnexpected(
-        MakeError(ErrorCode::kInvalidArgument,
-                  InvalidEnumText("logging.level", value, {"trace", "debug", "info", "warn", "error"})));
+        MakeError(ErrorCode::kInvalidArgument, InvalidEnumText("logging.level", value, utils::LogLevelNames())));
   }
 
   spdlog::set_level(*level);

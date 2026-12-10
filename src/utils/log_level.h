@@ -11,6 +11,7 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace nvecd::utils {
 
@@ -22,6 +23,16 @@ inline constexpr std::array<std::pair<std::string_view, spdlog::level::level_enu
     {"warn", spdlog::level::warn},
     {"error", spdlog::level::err},
 }};
+
+/// The logging.level words in order, as an error that lists them takes them.
+inline std::vector<std::string_view> LogLevelNames() {
+  std::vector<std::string_view> names;
+  names.reserve(kLogLevelWords.size());
+  for (const auto& entry : kLogLevelWords) {
+    names.push_back(entry.first);
+  }
+  return names;
+}
 
 /**
  * @brief Parse a logging.level name.

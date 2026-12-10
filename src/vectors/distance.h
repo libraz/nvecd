@@ -14,9 +14,12 @@
 #pragma once
 
 #include <cmath>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "config/config.h"
 #include "vectors/ann_index.h"
 #include "vectors/distance_simd.h"
 
@@ -67,18 +70,48 @@ inline float L2SimilarityRaw(const float* a, const float* b, uint32_t dim) {
 enum class DistanceMetric { kCosine, kDot, kL2 };
 
 /**
+ * @brief Canonical configuration name for a metric
+ * @param metric Distance metric
+ * @return The `vectors.distance_metric` spelling
+ */
+constexpr std::string_view DistanceMetricName(DistanceMetric metric) {
+  switch (metric) {
+    case DistanceMetric::kCosine:
+      return "cosine";
+    case DistanceMetric::kDot:
+      return "dot";
+    case DistanceMetric::kL2:
+      return "l2";
+  }
+  return "cosine";
+}
+static_assert(
+    DistanceMetricName(DistanceMetric::kCosine) == std::string_view(config::defaults::kVectorsDistanceMetricCosine) &&
+        DistanceMetricName(DistanceMetric::kDot) == std::string_view(config::defaults::kVectorsDistanceMetricDot) &&
+        DistanceMetricName(DistanceMetric::kL2) == std::string_view(config::defaults::kVectorsDistanceMetricL2),
+    "vectors.distance_metric takes the metric names");
+
+/**
+ * @brief Parse a configured metric name
+ * @param name Value of `vectors.distance_metric`
+ * @return The matching metric, or nullopt for an unrecognised name
+ */
+inline std::optional<DistanceMetric> DistanceMetricFromString(std::string_view name) {
+  for (const DistanceMetric metric : {DistanceMetric::kCosine, DistanceMetric::kDot, DistanceMetric::kL2}) {
+    if (name == DistanceMetricName(metric)) {
+      return metric;
+    }
+  }
+  return std::nullopt;
+}
+
+/**
  * @brief Map a metric name to a DistanceMetric
  * @param metric "cosine", "dot", or "l2"
  * @return The named metric; empty or unknown names mean cosine
  */
 inline DistanceMetric MetricFromString(const std::string& metric) {
-  if (metric == "dot") {
-    return DistanceMetric::kDot;
-  }
-  if (metric == "l2") {
-    return DistanceMetric::kL2;
-  }
-  return DistanceMetric::kCosine;
+  return DistanceMetricFromString(metric).value_or(DistanceMetric::kCosine);
 }
 
 /**

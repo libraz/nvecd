@@ -303,7 +303,7 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `server_started` | info | — | the server accepts requests on every listener that started |
 | `decay_clock_untrusted` | error | — | the clock reads earlier than the stored decay time or more than 366 days after it; decay is skipped and retried on the next tick |
 | `snapshot_limits_enforced` | info | — | a snapshot load trimmed contexts and states to the current limits |
-| `snapshot_refused` | warn | — | a snapshot save or load was refused because another snapshot session or a background save was running |
+| `snapshot_refused` | warn | — | a snapshot save, load or retention cleanup was refused because another snapshot session or a background save was running |
 | `wal_append_failed` | warn | — | a WAL append failed; writes are refused until restart |
 | `replication_config_mismatch` | warn | — | a connected replication peer's event settings differ from this node's |
 | `replication_link_refused` | warn | — | this replica's primary refused its handshake; `refuse_code` names the refusal, the link state names it too, and the link retries after a backoff |

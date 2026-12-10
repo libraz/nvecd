@@ -12,7 +12,9 @@
 
 #include <sys/types.h>
 
+#include <array>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -35,7 +37,12 @@ constexpr int kSnapshotChildExitSuccess = 0;
 constexpr int kSnapshotChildExitFailure = 1;
 
 /// What a refused snapshot request asked for, as `snapshot_refused` names it.
-enum class SnapshotRequest : uint8_t { kLoad, kSave };
+enum class SnapshotRequest : uint8_t { kLoad, kSave, kCleanup };
+
+/// The `requested` word of each SnapshotRequest, indexed by the enumerator.
+inline constexpr std::array<std::string_view, 3> kSnapshotRequestWords = {"load", "save", "cleanup"};
+static_assert(kSnapshotRequestWords.size() == static_cast<size_t>(SnapshotRequest::kCleanup) + 1,
+              "every SnapshotRequest has a requested word");
 
 /// The `requested` word of @p request.
 std::string_view SnapshotRequestWord(SnapshotRequest request);

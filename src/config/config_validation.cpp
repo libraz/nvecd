@@ -25,12 +25,24 @@
 #include "utils/number_format.h"
 #include "utils/wire_limits.h"
 #include "vectors/ann_index_factory.h"
+#include "vectors/distance.h"
 
 namespace nvecd::config {
 
 namespace {
 
 constexpr int kMaxPortNumber = 65535;  // Maximum TCP/UDP port number
+
+/// True when @p word is a logging.level word.
+constexpr bool IsLogLevelWord(std::string_view word) {
+  for (const auto& entry : utils::kLogLevelWords) {
+    if (entry.first == word) {
+      return true;
+    }
+  }
+  return false;
+}
+static_assert(IsLogLevelWord(defaults::kLoggingLevel), "logging.level defaults to one of its words");
 
 /// True when @p value lies below @p low or above @p high (NaN is not outside).
 template <typename T>
@@ -122,10 +134,10 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(
         RangeError("vectors.index_presize_dimension", config.vectors.index_presize_dimension, "1"));
   }
-  if (config.vectors.distance_metric != "cosine" && config.vectors.distance_metric != "dot" &&
-      config.vectors.distance_metric != "l2") {
-    return utils::MakeUnexpected(
-        EnumError("vectors.distance_metric", config.vectors.distance_metric, {"cosine", "dot", "l2"}));
+  if (!vectors::DistanceMetricFromString(config.vectors.distance_metric)) {
+    return utils::MakeUnexpected(EnumError("vectors.distance_metric", config.vectors.distance_metric,
+                                           {defaults::kVectorsDistanceMetricCosine, defaults::kVectorsDistanceMetricDot,
+                                            defaults::kVectorsDistanceMetricL2}));
   }
 
   // Validate similarity configuration
@@ -312,8 +324,7 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
 
   // Validate logging configuration
   if (!utils::ParseLogLevel(config.logging.level)) {
-    return utils::MakeUnexpected(
-        EnumError("logging.level", config.logging.level, {"trace", "debug", "info", "warn", "error"}));
+    return utils::MakeUnexpected(EnumError("logging.level", config.logging.level, utils::LogLevelNames()));
   }
 
   // Validate cache configuration

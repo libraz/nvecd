@@ -2,8 +2,8 @@
  * @file snapshot_coordinator.h
  * @brief Admission, exclusion and shutdown drain for every snapshot writer
  *
- * Lock-mode DUMP SAVE, DUMP LOAD and brief sessions (a fork capture until its
- * child exists, retention cleanup) are snapshot sessions. At most one is
+ * Lock-mode DUMP SAVE, DUMP LOAD, a fork capture until its child exists and a
+ * retention cleanup are snapshot sessions. At most one is
  * admitted at a time, a running fork child counts as one, and none is admitted
  * once shutdown has begun. A session exists only as a token this class issues,
  * so no writer can reach the save without passing admission.
@@ -155,13 +155,20 @@ class SnapshotCoordinator {
   utils::Expected<Load, utils::Error> BeginLoad(storage::ForkSnapshotWriter* fork_writer);
 
   /**
-   * @brief Admit a session that runs entirely while the token is held
+   * @brief Admit a fork capture, which runs entirely while the token is held
    *
-   * Used for a fork capture, whose child then counts as the running session,
-   * and for retention cleanup. The token holds admission itself, so it must
-   * stay short.
+   * The child it starts then counts as the running session. The token holds
+   * admission itself, so it must stay short.
    */
-  utils::Expected<BriefSession, utils::Error> BeginBriefSession();
+  utils::Expected<BriefSession, utils::Error> BeginForkCapture();
+
+  /**
+   * @brief Admit a retention cleanup, which runs entirely while the token is held
+   *
+   * A refusal is logged as a `cleanup` request. The token holds admission
+   * itself, so it must stay short.
+   */
+  utils::Expected<BriefSession, utils::Error> BeginCleanup();
 
   /**
    * @brief Wait until every store write admitted so far has finished
@@ -180,13 +187,16 @@ class SnapshotCoordinator {
   void BeginShutdown();
 
  private:
-  enum class SessionKind : uint8_t { kLockSave, kLoad, kBrief };
+  enum class SessionKind : uint8_t { kLockSave, kLoad, kForkCapture, kCleanup };
 
-  /// What a @p kind session asks for in `snapshot_refused`; a brief session is a save (retention).
+  /// What a @p kind session asks for in `snapshot_refused`.
   static storage::SnapshotRequest RequestOf(SessionKind kind);
 
   /// The refusal for a new @p kind session, or success; called with admission held.
   utils::Expected<void, utils::Error> AdmitLocked(SessionKind kind, storage::ForkSnapshotWriter* fork_writer) const;
+
+  /// Admit a @p kind session that holds admission for its whole run.
+  utils::Expected<BriefSession, utils::Error> BeginBrief(SessionKind kind);
 
   std::atomic<bool>& loading_;
   std::atomic<bool>& read_only_;

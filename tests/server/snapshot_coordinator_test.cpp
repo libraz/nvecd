@@ -56,9 +56,12 @@ TEST_F(SnapshotCoordinatorTest, ALoadRefusesEveryOtherSessionWithoutTouchingItsF
   EXPECT_EQ(save.error().code(), ErrorCode::kSnapshotAlreadyInProgress);
   EXPECT_FALSE(read_only_.load());
 
-  auto brief = coordinator_.BeginBriefSession();
-  ASSERT_FALSE(brief.has_value());
-  EXPECT_EQ(brief.error().code(), ErrorCode::kSnapshotAlreadyInProgress);
+  auto fork_capture = coordinator_.BeginForkCapture();
+  ASSERT_FALSE(fork_capture.has_value());
+  EXPECT_EQ(fork_capture.error().code(), ErrorCode::kSnapshotAlreadyInProgress);
+  auto cleanup = coordinator_.BeginCleanup();
+  ASSERT_FALSE(cleanup.has_value());
+  EXPECT_EQ(cleanup.error().code(), ErrorCode::kSnapshotAlreadyInProgress);
 
   auto second_load = coordinator_.BeginLoad(nullptr);
   ASSERT_FALSE(second_load.has_value());
@@ -76,12 +79,30 @@ TEST_F(SnapshotCoordinatorTest, ALockSaveRefusesEveryOtherSessionWithoutTouching
     ASSERT_FALSE(load.has_value());
     EXPECT_EQ(load.error().code(), ErrorCode::kSnapshotAlreadyInProgress);
     EXPECT_FALSE(loading_.load());
-    EXPECT_FALSE(coordinator_.BeginBriefSession().has_value());
+    EXPECT_FALSE(coordinator_.BeginForkCapture().has_value());
+    EXPECT_FALSE(coordinator_.BeginCleanup().has_value());
     EXPECT_FALSE(coordinator_.BeginLockSave(nullptr).has_value());
   }
   EXPECT_FALSE(read_only_.load());
   EXPECT_TRUE(coordinator_.BeginLoad(nullptr).has_value());
   EXPECT_FALSE(loading_.load());
+}
+
+TEST_F(SnapshotCoordinatorTest, ARefusedCleanupIsLoggedAsACleanupAndAForkCaptureAsASave) {
+  nvecd::test::DefaultLoggerSwap log;
+  auto load = coordinator_.BeginLoad(nullptr);
+  ASSERT_TRUE(load.has_value()) << load.error().message();
+  ASSERT_FALSE(coordinator_.BeginCleanup().has_value());
+  ASSERT_FALSE(coordinator_.BeginForkCapture().has_value());
+
+  const auto lines = log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogSnapshotRefused.text) + "\"");
+  ASSERT_EQ(lines.size(), 2U) << log.Logged();
+  const std::string reason = std::string(R"(","reason":")") + std::string(utils::kLogReasonLoadInProgress.text) + "\"";
+  const auto requested = [](storage::SnapshotRequest request) {
+    return std::string(R"("requested":")") + std::string(storage::SnapshotRequestWord(request));
+  };
+  EXPECT_NE(lines[0].find(requested(storage::SnapshotRequest::kCleanup) + reason), std::string::npos) << lines[0];
+  EXPECT_NE(lines[1].find(requested(storage::SnapshotRequest::kSave) + reason), std::string::npos) << lines[1];
 }
 
 TEST_F(SnapshotCoordinatorTest, ConcurrentSaveAndLoadNeverBothProceed) {
@@ -183,7 +204,7 @@ TEST_F(SnapshotCoordinatorTest, FailStopKeepsLoadingSetAfterTheLoadEnds) {
 TEST_F(SnapshotCoordinatorTest, ShutdownRefusesEverySession) {
   coordinator_.BeginShutdown();
   for (auto code : {coordinator_.BeginLockSave(nullptr).error().code(), coordinator_.BeginLoad(nullptr).error().code(),
-                    coordinator_.BeginBriefSession().error().code()}) {
+                    coordinator_.BeginForkCapture().error().code(), coordinator_.BeginCleanup().error().code()}) {
     EXPECT_EQ(code, ErrorCode::kServerShuttingDown);
   }
   EXPECT_FALSE(read_only_.load());
@@ -193,13 +214,13 @@ TEST_F(SnapshotCoordinatorTest, ShutdownRefusesEverySession) {
 TEST_F(SnapshotCoordinatorTest, ShutdownWaitsForABriefSessionInFlight) {
   std::future<void> shutdown;
   {
-    auto brief = coordinator_.BeginBriefSession();
+    auto brief = coordinator_.BeginCleanup();
     ASSERT_TRUE(brief.has_value());
     shutdown = std::async(std::launch::async, [this] { coordinator_.BeginShutdown(); });
     EXPECT_EQ(shutdown.wait_for(kBlocked), std::future_status::timeout);
   }
   EXPECT_EQ(shutdown.wait_for(kPrompt), std::future_status::ready);
-  EXPECT_EQ(coordinator_.BeginBriefSession().error().code(), ErrorCode::kServerShuttingDown);
+  EXPECT_EQ(coordinator_.BeginForkCapture().error().code(), ErrorCode::kServerShuttingDown);
 }
 
 /// A server context with real stores, a WAL and a fork writer.
@@ -307,9 +328,10 @@ TEST_F(SnapshotCoordinatorServerTest, BothRefusalsOfASaveBesideAForkChildWriteTh
   const std::vector<std::string> expected = {"time", "level", "event", "requested", "reason", "child_pid"};
   EXPECT_EQ(KeysOf(lines[0]), expected) << lines[0];
   EXPECT_EQ(KeysOf(lines[1]), expected) << lines[1];
-  const std::string tail = std::string(R"("requested":"save","reason":")") +
-                           std::string(utils::kLogReasonBackgroundSaveInProgress.text) + R"(","child_pid":)" +
-                           std::to_string(child) + "}";
+  const std::string tail = std::string(R"("requested":")") +
+                           std::string(storage::SnapshotRequestWord(storage::SnapshotRequest::kSave)) +
+                           R"(","reason":")" + std::string(utils::kLogReasonBackgroundSaveInProgress.text) +
+                           R"(","child_pid":)" + std::to_string(child) + "}";
   EXPECT_NE(lines[0].find(tail), std::string::npos) << lines[0];
   EXPECT_NE(lines[1].find(tail), std::string::npos) << lines[1];
 }

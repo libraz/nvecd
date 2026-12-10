@@ -303,7 +303,7 @@ network:
 | `server_started` | info | — | 開いたすべてのリスナーで要求を受け付けている |
 | `decay_clock_untrusted` | error | — | 時計が保存された減衰の時刻より前か、366 日より後を指している。減衰は行わず、次の周期でやり直します |
 | `snapshot_limits_enforced` | info | — | スナップショットの読み込みで、コンテキストと状態を今の上限まで切り詰めた |
-| `snapshot_refused` | warn | — | 別のスナップショットのセッションかバックグラウンドの保存が動いていたため、保存か読み込みを断った |
+| `snapshot_refused` | warn | — | 別のスナップショットのセッションかバックグラウンドの保存が動いていたため、保存、読み込み、保持数による削除のいずれかを断った |
 | `wal_append_failed` | warn | — | WAL への追記に失敗した。再起動まで書き込みを断ります |
 | `replication_config_mismatch` | warn | — | 接続している複製の相手と、イベントの設定が違う |
 | `replication_link_refused` | warn | — | このレプリカのハンドシェイクを一次側が断った。`refuse_code` が拒否の理由を示し、リンクの状態もその理由を示し、間隔をおいて再接続します |

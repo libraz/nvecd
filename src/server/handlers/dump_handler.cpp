@@ -168,7 +168,7 @@ utils::Expected<void, utils::Error> StartForkSnapshot(HandlerContext& ctx, const
   // between the WAL sequence capture and fork(); the child then counts as the
   // running session. The serialization gate keeps every write either wholly
   // before or wholly after the capture.
-  auto session = ctx.snapshot_coordinator.BeginBriefSession();
+  auto session = ctx.snapshot_coordinator.BeginForkCapture();
   if (!session) {
     return utils::MakeUnexpected(session.error());
   }

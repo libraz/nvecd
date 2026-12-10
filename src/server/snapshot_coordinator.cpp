@@ -28,8 +28,10 @@ storage::SnapshotRequest SnapshotCoordinator::RequestOf(SessionKind kind) {
     case SessionKind::kLoad:
       return storage::SnapshotRequest::kLoad;
     case SessionKind::kLockSave:
-    case SessionKind::kBrief:
+    case SessionKind::kForkCapture:
       return storage::SnapshotRequest::kSave;
+    case SessionKind::kCleanup:
+      return storage::SnapshotRequest::kCleanup;
   }
   return storage::SnapshotRequest::kSave;
 }
@@ -50,9 +52,9 @@ utils::Expected<void, utils::Error> SnapshotCoordinator::AdmitLocked(SessionKind
   if (read_only_.load(std::memory_order_acquire)) {
     return busy(utils::kLogReasonLockModeSaveInProgress);
   }
-  // A brief session starts no child of its own beside one already running: the
-  // fork writer refuses a second child, and retention runs only after a reap.
-  if (kind != SessionKind::kBrief && fork_writer != nullptr) {
+  // Brief sessions pass no fork writer: the fork writer refuses a second child
+  // itself, and retention runs only after a reap.
+  if (fork_writer != nullptr) {
     fork_writer->CheckChild();
     if (fork_writer->IsInProgress()) {
       const pid_t child_pid = fork_writer->GetStatus().child_pid;
@@ -89,9 +91,17 @@ utils::Expected<SnapshotCoordinator::Load, utils::Error> SnapshotCoordinator::Be
   return Load(*this);
 }
 
-utils::Expected<SnapshotCoordinator::BriefSession, utils::Error> SnapshotCoordinator::BeginBriefSession() {
+utils::Expected<SnapshotCoordinator::BriefSession, utils::Error> SnapshotCoordinator::BeginForkCapture() {
+  return BeginBrief(SessionKind::kForkCapture);
+}
+
+utils::Expected<SnapshotCoordinator::BriefSession, utils::Error> SnapshotCoordinator::BeginCleanup() {
+  return BeginBrief(SessionKind::kCleanup);
+}
+
+utils::Expected<SnapshotCoordinator::BriefSession, utils::Error> SnapshotCoordinator::BeginBrief(SessionKind kind) {
   std::unique_lock admission(admission_mutex_);
-  auto admitted = AdmitLocked(SessionKind::kBrief, nullptr);
+  auto admitted = AdmitLocked(kind, nullptr);
   if (!admitted) {
     return utils::MakeUnexpected(admitted.error());
   }

@@ -1015,6 +1015,58 @@ def check_schema_key_naming(source_root: Path) -> None:
         fail(f"schema key naming: {problem}")
 
 
+# Each enum-valued configuration key and where its words are declared: a constant prefix in config.h,
+# or None for the kLogLevelWords pairs of log_level.h.
+SCHEMA_ENUM_OWNERS = {
+    "vectors.distance_metric": ("src/config/config.h", r"kVectorsDistanceMetric\w+"),
+    "similarity.index_type": ("src/config/config.h", r"kSimilarityIndexType\w+"),
+    "snapshot.mode": ("src/config/config.h", r"kSnapshotMode\w+"),
+    "replication.initial_role": ("src/config/config.h", r"kReplicationRole\w+"),
+    "logging.level": ("src/utils/log_level.h", None),
+}
+CONFIG_ENUM_CALL = re.compile(r"\b(?:EnumError|InvalidEnumText)\((?:[^{};]*?),\s*\{([^}]*)\}")
+
+
+def schema_enums(node: dict, prefix: str = "") -> dict[str, set[str]]:
+    found: dict[str, set[str]] = {}
+    for key, child in node.get("properties", {}).items():
+        dotted = f"{prefix}{key}"
+        if "enum" in child:
+            found[dotted] = set(child["enum"])
+        found.update(schema_enums(child, f"{dotted}."))
+    return found
+
+
+def enum_owner_words(source_root: Path, owner: str, constant: str | None) -> set[str]:
+    code = source_code(source_root, owner)
+    if constant is None:
+        body = re.search(r"\bkLogLevelWords\b[^{]*\{\{(.*?)\}\};", code, re.S)
+        return set(re.findall(r'\{"([a-z]+)",', body.group(1))) if body else set()
+    return set(re.findall(rf'\b{constant}\s*=\s*"([^"]*)"', code))
+
+
+def check_schema_enum_owners(source_root: Path) -> None:
+    """Each schema enum equals its owner's words, and config code builds enum errors from them."""
+    schema = json.loads((source_root / "src" / "config" / "config-schema.json").read_text(encoding="utf-8"))
+    enums = schema_enums(schema)
+    for key in sorted(set(enums) - set(SCHEMA_ENUM_OWNERS)):
+        fail(f"config-schema.json enum {key} has no owner in SCHEMA_ENUM_OWNERS")
+    for key, (owner, constant) in sorted(SCHEMA_ENUM_OWNERS.items()):
+        if key not in enums:
+            fail(f"SCHEMA_ENUM_OWNERS lists {key}, which config-schema.json does not declare as an enum")
+            continue
+        words = enum_owner_words(source_root, owner, constant)
+        if words != enums[key]:
+            fail(f"{key}: schema allows {sorted(enums[key])}, {owner} declares {sorted(words)}")
+    for path in sorted((source_root / "src" / "config").glob("*.cpp")):
+        relative = str(path.relative_to(source_root))
+        code = source_code(source_root, relative)
+        for match in CONFIG_ENUM_CALL.finditer(code):
+            if '"' in match.group(1):
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: enum error lists literal words; build it from the owner")
+
+
 INFO_SURFACES = {"kOnInfo": (True, False), "kOnCacheStats": (False, True), "kOnInfo | kOnCacheStats": (True, True)}
 COMMAND_FAMILIES = ("nvecd_commands_total", "nvecd_commands_failed_total")
 METRIC_TABLE_HEADER = "| Metric | Type | INFO key | Meaning |"
@@ -1950,6 +2002,7 @@ def main() -> int:
     check_generated_docs(source_root)
     check_schema_wiring(source_root)
     check_schema_key_naming(source_root)
+    check_schema_enum_owners(source_root)
     check_source_scanner()
     check_wire_vocabulary(source_root)
     check_reply_words(source_root)

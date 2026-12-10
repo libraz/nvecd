@@ -31,7 +31,11 @@ constexpr double kSeedRecencyFloor = 1e-6;   // Lower bound of a seed's recency 
 
 // Vector store defaults
 constexpr uint32_t kIndexPresizeDimension = 768;
-constexpr const char* kDefaultDistanceMetric = "cosine";
+// vectors.distance_metric words; vectors::DistanceMetricName asserts it spells the same
+constexpr const char* kVectorsDistanceMetricCosine = "cosine";
+constexpr const char* kVectorsDistanceMetricDot = "dot";
+constexpr const char* kVectorsDistanceMetricL2 = "l2";
+constexpr const char* kVectorsDistanceMetric = kVectorsDistanceMetricCosine;
 
 // Similarity search defaults
 constexpr uint32_t kDefaultTopK = 100;
@@ -93,6 +97,9 @@ constexpr const char* kSimilarityIndexTypeHnsw = "hnsw";
 constexpr const char* kSimilarityIndexTypeIvf = "ivf";
 constexpr const char* kSimilarityIndexType = kSimilarityIndexTypeFlat;
 
+/// logging.level default; config_validation.cpp asserts it is one of utils::kLogLevelWords
+constexpr const char* kLoggingLevel = "info";
+
 // Memory guard defaults
 constexpr uint64_t kMemoryLimitMbMax = 16777216;
 
@@ -123,7 +130,7 @@ struct EventsConfig {
  */
 struct VectorsConfig {
   uint32_t index_presize_dimension = defaults::kIndexPresizeDimension;  ///< Default vector dimension
-  std::string distance_metric = defaults::kDefaultDistanceMetric;       ///< Distance metric: "cosine", "dot", "l2"
+  std::string distance_metric = defaults::kVectorsDistanceMetric;       ///< Distance metric: "cosine", "dot", "l2"
 };
 
 /**
@@ -235,9 +242,9 @@ struct NetworkConfig {
  * @brief Logging configuration
  */
 struct LoggingConfig {
-  std::string level = "info";  ///< Log level: trace, debug, info, warn, error
-  bool json = true;            ///< Use structured JSON logging
-  std::string file;            ///< Log file path (empty = stdout)
+  std::string level = defaults::kLoggingLevel;  ///< Log level: trace, debug, info, warn, error
+  bool json = true;                             ///< Use structured JSON logging
+  std::string file;                             ///< Log file path (empty = stdout)
 };
 
 /**

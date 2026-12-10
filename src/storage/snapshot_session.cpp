@@ -24,13 +24,7 @@
 namespace nvecd::storage {
 
 std::string_view SnapshotRequestWord(SnapshotRequest request) {
-  switch (request) {
-    case SnapshotRequest::kLoad:
-      return "load";
-    case SnapshotRequest::kSave:
-      return "save";
-  }
-  return "save";
+  return kSnapshotRequestWords.at(static_cast<size_t>(request));
 }
 
 void LogSnapshotRefused(SnapshotRequest request, utils::LogReason reason, std::optional<pid_t> child_pid) {

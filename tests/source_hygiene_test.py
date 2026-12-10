@@ -508,6 +508,23 @@ def check_refusal_types_logged_once(root: Path) -> None:
             fail(f"{relative}:{line}: refusal type {match.group(0)} used outside {REFUSAL_LOG}")
 
 
+# config.h declares the vectors.distance_metric words and distance.h mirrors them under a static_assert.
+DISTANCE_METRIC_WORD_OWNERS = (Path("src/config/config.h"), Path("src/vectors/distance.h"))
+DISTANCE_METRIC_LITERAL = re.compile(r'"(cosine|dot|l2)"')
+
+
+def check_distance_metric_literals(root: Path) -> None:
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative in DISTANCE_METRIC_WORD_OWNERS:
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for match in DISTANCE_METRIC_LITERAL.finditer(code):
+            line = code.count("\n", 0, match.start()) + 1
+            fail(f"{relative}:{line}: metric word \"{match.group(1)}\" spelled outside {DISTANCE_METRIC_WORD_OWNERS[0]}; "
+                 "use its constant or vectors::DistanceMetricName")
+
+
 def check_http_route_names(root: Path) -> None:
     routes = ROUTE.findall(strip_comments((root / HTTP_SERVER).read_text(encoding="utf-8")))
     if not routes:
@@ -568,6 +585,7 @@ def main() -> int:
     check_closed_set_word_owners(root)
     check_closed_value_spelling(root)
     check_refusal_types_logged_once(root)
+    check_distance_metric_literals(root)
     check_http_route_names(root)
     check_c_api_shape(root)
 

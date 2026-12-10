@@ -453,7 +453,7 @@ TEST(ConfigTest, DefaultValues) {
 
   // Vectors defaults
   EXPECT_EQ(config.vectors.index_presize_dimension, defaults::kIndexPresizeDimension);
-  EXPECT_EQ(config.vectors.distance_metric, defaults::kDefaultDistanceMetric);
+  EXPECT_EQ(config.vectors.distance_metric, defaults::kVectorsDistanceMetric);
 
   // Similarity defaults
   EXPECT_EQ(config.similarity.default_top_k, defaults::kDefaultTopK);

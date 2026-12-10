@@ -240,7 +240,7 @@ void ReclaimAbandonedTemporaries(const std::string& dir, bool own_pid_is_abandon
 bool SnapshotScheduler::CleanupOldSnapshots() {
   // Retention runs as a brief session, so no save or load can bind or touch
   // a file between the ranking below and its removal.
-  auto session = ctx_.snapshot_coordinator.BeginBriefSession();
+  auto session = ctx_.snapshot_coordinator.BeginCleanup();
   if (!session) {
     return false;
   }
