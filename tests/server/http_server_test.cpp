@@ -50,6 +50,7 @@
 #include "server/argument_validation.h"
 #include "server/connection_budget.h"
 #include "server/handlers/replication_handler.h"
+#include "server/http_status.h"
 #include "server/httplib_compat.h"
 #include "server/replication/control.h"
 #include "server/request_dispatcher.h"
@@ -182,7 +183,10 @@ class HttpServerTest : public ::testing::Test {
   }
 
   /// Everything a loopback connection to @p port receives, sending nothing, until the server closes it.
-  static std::string ReadWithoutSending(int port) {
+  static std::string ReadWithoutSending(int port) { return SendRawAndReadAll(port, ""); }
+
+  /// Everything a loopback connection to @p port receives after sending @p request, until the server closes it.
+  static std::string SendRawAndReadAll(int port, std::string_view request) {
     const int socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (socket_fd < 0) {
       return "<socket failed>";
@@ -195,6 +199,11 @@ class HttpServerTest : public ::testing::Test {
     if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
       ::close(socket_fd);
       return "<connect failed>";
+    }
+    if (!request.empty() &&
+        ::send(socket_fd, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
+      ::close(socket_fd);
+      return "<send failed>";
     }
     timeval timeout = {};
     timeout.tv_sec = 2;
@@ -4012,6 +4021,87 @@ TEST_F(HttpServerPayloadLimitTest, ResponsesGeneratedByTheHttpLayerCarryAJsonErr
     ASSERT_TRUE(body.is_object()) << (*res)->status << " " << (*res)->body;
     EXPECT_TRUE(body.contains("error")) << (*res)->body;
   }
+}
+
+TEST(HttpTransportErrorClassTest, StatusFollowsTheClassExceptForTheRefusalsTheHttpLayerNames) {
+  // Every status httplib answers itself and hands to the error handler.
+  const std::set<int> own_status = {server::kHttpMethodNotAllowed, server::kHttpUnsupportedMediaType,
+                                    server::kHttpRangeNotSatisfiable, server::kHttpNotImplemented};
+  for (const int status : {server::kHttpBadRequest, server::kHttpNotFound, server::kHttpMethodNotAllowed,
+                           server::kHttpUnsupportedMediaType, server::kHttpRangeNotSatisfiable,
+                           server::kHttpInternalServerError, server::kHttpNotImplemented}) {
+    SCOPED_TRACE(status);
+    const utils::ErrorClass error_class = server::TransportErrorClass(status);
+    if (own_status.count(status) != 0) {
+      EXPECT_EQ(error_class, utils::ErrorClass::kSyntax);
+    } else {
+      EXPECT_EQ(server::ErrorClassHttpStatus(error_class), status);
+    }
+  }
+}
+
+TEST_F(HttpServerTest, ARangeOrContentCodingOrTransferCodingIsASyntaxRefusalWithItsOwnStatus) {
+  const auto config_group = server::GroupIndex(server::CommandGroup::kConfig);
+  const uint64_t config_failed_before = stats_.failed_by_group[config_group].load();
+  // Unparsable, satisfiable and unsatisfiable ranges are all refused before the command runs.
+  for (const char* value : {"bytes=oops", "bytes=0-10", "bytes=999999-"}) {
+    auto range = client_->Get("/config", httplib::Headers{{"Range", value}});
+    ASSERT_TRUE(range) << value;
+    EXPECT_EQ(range->status, 416) << value;
+    EXPECT_EQ(json::parse(range->body), json({{"error", "Range Not Satisfiable"}, {"code", "SYNTAX"}})) << value;
+  }
+  EXPECT_EQ(stats_.failed_by_group[config_group].load(), config_failed_before + 3);
+
+  const uint64_t failed_before = stats_.failed_commands.load();
+  auto monitoring = client_->Get("/health/live", httplib::Headers{{"Range", "bytes=0-1"}});
+  ASSERT_TRUE(monitoring);
+  EXPECT_EQ(monitoring->status, 416);
+  EXPECT_EQ(stats_.failed_commands.load(), failed_before) << "a monitoring route is not a command";
+
+  // Any Content-Encoding, with or without a body, is refused; none is decoded.
+  for (const char* value : {"gzip", "x-gzip", "gzip, br"}) {
+    auto coded =
+        client_->Post("/sim", httplib::Headers{{"Content-Encoding", value}}, R"({"id":"a"})", "application/json");
+    ASSERT_TRUE(coded) << value;
+    EXPECT_EQ(coded->status, 415) << value;
+    EXPECT_EQ(json::parse(coded->body), json({{"error", "Unsupported Media Type"}, {"code", "SYNTAX"}})) << value;
+  }
+  auto bodiless = client_->Get("/config", httplib::Headers{{"Content-Encoding", "gzip"}});
+  ASSERT_TRUE(bodiless);
+  EXPECT_EQ(bodiless->status, 415);
+  EXPECT_EQ(stats_.failed_commands.load(), failed_before + 4);
+
+  const auto body_of = [](const std::string& reply) {
+    const size_t body_at = reply.find("\r\n\r\n");
+    return body_at == std::string::npos ? json() : json::parse(reply.substr(body_at + 4), nullptr, false);
+  };
+  const std::string coding = SendRawAndReadAll(
+      port_, "POST /sim HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n");
+  EXPECT_EQ(coding.rfind("HTTP/1.1 501", 0), 0U) << coding;
+  EXPECT_EQ(body_of(coding), json({{"error", "Not Implemented"}, {"code", "SYNTAX"}}));
+  const std::string framing =
+      SendRawAndReadAll(port_, "POST /sim HTTP/1.1\r\nHost: localhost\r\nContent-Length: x\r\n\r\n");
+  EXPECT_EQ(framing.rfind("HTTP/1.1 400", 0), 0U) << framing;
+  EXPECT_EQ(body_of(framing), json({{"error", "Bad Request"}, {"code", "SYNTAX"}}));
+  EXPECT_EQ(stats_.failed_commands.load(), failed_before + 6);
+}
+
+TEST_F(HttpServerTest, AMonitoringOnlyAddressIsRefusedACommandRouteWhicheverLayerReadsTheRequest) {
+  int port = 0;
+  auto monitoring_only = StartAclServer({"10.0.0.0/8"}, {"127.0.0.0/8"}, &port);
+  const uint64_t refused_before = stats_.requests_refused_acl.load();
+  const std::vector<std::string> requests = {
+      "GET /config HTTP/1.1\r\nHost: localhost\r\nRange: bytes=oops\r\nConnection: close\r\n\r\n",
+      "GET /config HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-1\r\nConnection: close\r\n\r\n",
+      "GET /config HTTP/1.1\r\nHost: localhost\r\nContent-Encoding: gzip\r\nConnection: close\r\n\r\n",
+      "POST /sim HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+      "POST /sim HTTP/1.1\r\nHost: localhost\r\nContent-Length: x\r\n\r\n",
+  };
+  for (const auto& request : requests) {
+    const std::string reply = SendRawAndReadAll(port, request);
+    EXPECT_EQ(reply.rfind("HTTP/1.1 403", 0), 0U) << request << "\n" << reply;
+  }
+  EXPECT_EQ(stats_.requests_refused_acl.load(), refused_before + requests.size());
 }
 
 TEST_F(HttpServerTest, ATooLongRequestTargetIsTheTooLargeRefusal) {

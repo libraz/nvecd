@@ -44,6 +44,9 @@ namespace {
 /// Challenge sent with every 401, so a client learns the scheme the server expects.
 constexpr char kWwwAuthenticate[] = "Bearer realm=\"nvecd\"";
 
+/// Response::user_data key set once a request has passed the address check and the rate limit.
+constexpr char kAdmittedBeforeRouting[] = "nvecd.admitted_before_routing";
+
 class AdmissionControlledHttpServer final : public httplib::Server {
  public:
   /// @p admits_address decides the allow-list at accept; @p allow_list_empty tags its refusal log.
@@ -204,20 +207,6 @@ std::optional<std::string> Base64Decode(const std::string& input) {
 static_assert(CPPHTTPLIB_REQUEST_URI_MAX_LENGTH == kMaxRequestTargetBytes,
               "httplib's target limit is the documented one");
 
-/// Class of an error httplib answers itself, before any route runs.
-utils::ErrorClass TransportErrorClass(int status) {
-  switch (status) {
-    case kHttpNotFound:
-      return utils::ErrorClass::kNotFound;
-    case kHttpBadRequest:
-    case kHttpMethodNotAllowed:
-    case kHttpUnsupportedMediaType:
-      return utils::ErrorClass::kSyntax;
-    default:
-      return utils::ErrorClass::kInternal;
-  }
-}
-
 int64_t NowUnixSeconds() {
   return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
@@ -319,13 +308,17 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
   // Setup routes
   SetupRoutes();
 
-  // httplib answers unknown routes, unsupported methods and oversized bodies and targets
-  // itself; give those the {"error": ...} body every other failure carries.
+  // httplib answers unknown routes, unsupported methods, oversized bodies and targets, content and
+  // transfer codings and ranges itself; give those the {"error": ...} body every other failure carries.
   // httplib has no 405: a known path it could not route under the request's
   // method comes back as 404 (or 400 for a method it keeps no table for).
   server_->set_error_handler([this](const httplib::Request& req, httplib::Response& res) {
     if (!res.body.empty()) {
       return httplib::Server::HandlerResponse::Unhandled;
+    }
+    // A request httplib refused before pre-routing still meets the address check and the rate limit first.
+    if (res.user_data.get<bool>(kAdmittedBeforeRouting) == nullptr && RefuseBeforeRouting(req, res)) {
+      return httplib::Server::HandlerResponse::Handled;
     }
     if (res.status == kHttpPayloadTooLarge || res.status == kHttpUriTooLong) {
       // A body past the limit or a too-long target is the request buffer limit: logged and counted as TCP's.
@@ -344,7 +337,10 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
         res.set_header("Allow", *allow);
       }
     }
-    SendError(res, res.status, TransportErrorClass(res.status), httplib::status_message(res.status));
+    if (res.status == kHttpBadRequest || res.status == kHttpRangeNotSatisfiable || res.status == kHttpNotImplemented) {
+      CountTransportFailure(req);
+    }
+    SendTransportError(res, res.status);
     return httplib::Server::HandlerResponse::Handled;
   });
 
@@ -447,6 +443,16 @@ std::optional<CommandType> HttpServer::RouteCommand(const httplib::Request& req)
     return std::nullopt;
   }
   return found->second;
+}
+
+void HttpServer::CountTransportFailure(const httplib::Request& req) {
+  if (const auto command = RouteCommand(req)) {
+    CommandStatsScope::CountFailure(EffectiveStats(), *command);
+  }
+}
+
+void HttpServer::SendTransportError(httplib::Response& res, int status_code) {
+  SendError(res, status_code, TransportErrorClass(status_code), httplib::status_message(status_code));
 }
 
 void HttpServer::InvokeHandler(RouteHandler handler, const httplib::Request& req, httplib::Response& res) {
@@ -590,33 +596,47 @@ void HttpServer::SetupRoutes() {
 
 void HttpServer::SetupAccessControl() {
   server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
-    // Every refused request counts in its refusal row; one to a command route is also
-    // one failed command of that route's group, as a refused TCP line is.
-    auto refuse = [&](std::atomic<uint64_t> ServerStats::*why, const utils::Error& error) {
-      if (const auto command = RouteCommand(req)) {
-        CommandStatsScope::CountRefusal(EffectiveStats(), why, *command);
-      } else {
-        EffectiveStats().CountRequestRefused(why);
-      }
-      SendFailure(res, error);
+    if (RefuseBeforeRouting(req, res)) {
       return httplib::Server::HandlerResponse::Handled;
-    };
-    const bool allowed =
-        utils::IsIPAllowed(req.remote_addr, parsed_allow_cidrs_) ||
-        (IsMonitoringRoute(req) && utils::IsIPAllowed(req.remote_addr, parsed_monitoring_allow_cidrs_));
-    if (!allowed) {
-      const auto denied = refusal::AccessDenied();
-      refusal_log_.RequestRejectedAcl(req.remote_addr, denied, parsed_allow_cidrs_.empty());
-      return refuse(&ServerStats::requests_refused_acl, denied);
     }
-
-    const auto rate_limit_key = RateLimitKey(req.remote_addr);
-    if (rate_limiter_ != nullptr && rate_limit_key && !rate_limiter_->Allow(std::string(*rate_limit_key))) {
-      refusal_log_.RequestRateLimited(req.remote_addr);
-      return refuse(&ServerStats::requests_refused_rate_limit, refusal::RateLimited());
+    // No route serves byte ranges or decodes a content coding; refusing either whatever its value keeps
+    // httplib from slicing a JSON reply or reading a coded body as plain.
+    if (req.has_header("Range") || req.has_header("Content-Encoding")) {
+      CountTransportFailure(req);
+      SendTransportError(res, req.has_header("Range") ? kHttpRangeNotSatisfiable : kHttpUnsupportedMediaType);
+      return httplib::Server::HandlerResponse::Handled;
     }
     return httplib::Server::HandlerResponse::Unhandled;
   });
+}
+
+bool HttpServer::RefuseBeforeRouting(const httplib::Request& req, httplib::Response& res) {
+  // Every refused request counts in its refusal row; one to a command route is also
+  // one failed command of that route's group, as a refused TCP line is.
+  auto refuse = [&](std::atomic<uint64_t> ServerStats::*why, const utils::Error& error) {
+    if (const auto command = RouteCommand(req)) {
+      CommandStatsScope::CountRefusal(EffectiveStats(), why, *command);
+    } else {
+      EffectiveStats().CountRequestRefused(why);
+    }
+    SendFailure(res, error);
+    return true;
+  };
+  const bool allowed = utils::IsIPAllowed(req.remote_addr, parsed_allow_cidrs_) ||
+                       (IsMonitoringRoute(req) && utils::IsIPAllowed(req.remote_addr, parsed_monitoring_allow_cidrs_));
+  if (!allowed) {
+    const auto denied = refusal::AccessDenied();
+    refusal_log_.RequestRejectedAcl(req.remote_addr, denied, parsed_allow_cidrs_.empty());
+    return refuse(&ServerStats::requests_refused_acl, denied);
+  }
+
+  const auto rate_limit_key = RateLimitKey(req.remote_addr);
+  if (rate_limiter_ != nullptr && rate_limit_key && !rate_limiter_->Allow(std::string(*rate_limit_key))) {
+    refusal_log_.RequestRateLimited(req.remote_addr);
+    return refuse(&ServerStats::requests_refused_rate_limit, refusal::RateLimited());
+  }
+  res.user_data.set(kAdmittedBeforeRouting, true);
+  return false;
 }
 
 void HttpServer::SetupCors() {

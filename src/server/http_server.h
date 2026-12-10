@@ -186,6 +186,16 @@ class HttpServer {
   /// Command the request's route mirrors, or nullopt for an uncounted or unknown path.
   std::optional<CommandType> RouteCommand(const httplib::Request& req) const;
 
+  /// Answer @p req with 403 or 429 when the address check or the rate limit refuses it, counted and logged;
+  /// otherwise mark @p res as admitted and return false.
+  bool RefuseBeforeRouting(const httplib::Request& req, httplib::Response& res);
+
+  /// Count a request the HTTP layer refused as one failed command of its route, when it names one.
+  void CountTransportFailure(const httplib::Request& req);
+
+  /// Send the error body of a status the HTTP layer answers itself, classed by TransportErrorClass.
+  static void SendTransportError(httplib::Response& res, int status_code);
+
   /**
    * @brief Setup routes
    */

@@ -131,6 +131,8 @@ A `POST` command route with a non-empty body requires a `Content-Type` whose med
 
 The check runs after authentication and before the handler, and a `415` counts as one failed command. An empty body needs no header: the body-optional routes (`/cache/clear`, `/cache/enable`, `/cache/disable`, `/dump/save`, `/replication/promote`) then run as with an empty object, and a route that requires a body is `400` with `Invalid JSON body`. `GET` routes ignore the body and the `Content-Type` entirely.
 
+A request with a `Content-Encoding` header is also `415`, whatever the value, with or without a body and on `GET` routes too: the server decodes no content coding. It is answered `{"code":"SYNTAX","error":"Unsupported Media Type"}` after the address check and the rate limit, before authentication, and on a command route counted as one failed command.
+
 ### Query strings
 
 Arguments of a `GET` command route travel in the query string; a `POST` route takes its arguments in the JSON body only.
@@ -149,7 +151,7 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 |---|---|
 | `200` | success |
 | `204` | CORS preflight (`OPTIONS`) |
-| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, an unknown, repeated or missing query parameter, a malformed query string, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects |
+| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, an unknown, repeated or missing query parameter, a malformed query string, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects; a message the HTTP layer cannot read (a malformed request line or header, an invalid `Content-Length`, a `Transfer-Encoding` alongside a non-zero `Content-Length` or whose last coding is not `chunked`, a missing, repeated or invalid `Host`, an unparsable `Accept`, a body that ends early or whose chunked framing does not parse), answered `{"code":"SYNTAX","error":"Bad Request"}` after the address check and the rate limit, before authentication, and on a command route counted as one failed command |
 | `401` | credentials missing (`NOAUTH`) or wrong (`WRONGPASS`) on a gated route, with `WWW-Authenticate: Bearer realm="nvecd"` |
 | `403` | source address outside `network.allow_cidrs` and `network.monitoring_allow_cidrs` (answered on connect), source address only in `network.monitoring_allow_cidrs` on a route other than `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, or a permission-denied error from a handler |
 | `404` | unknown route; a snapshot or configuration file not found. A search for an unknown item or context answers `200` with no results |
@@ -157,10 +159,12 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 | `410` | a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `405` | a known path reached with a method it does not take (see [Methods](#methods)) |
 | `413` | request body larger than `performance.max_query_bytes` or request target longer than 8192 bytes, answered `{"code":"TOOLARGE","error":"Request too large"}` |
-| `415` | a `POST` body without `Content-Type: application/json` (see [Content type](#content-type)) |
+| `415` | a `POST` body without `Content-Type: application/json` (see [Content type](#content-type)), or a request with a `Content-Encoding` header (see [Content type](#content-type)) |
+| `416` | a request with a `Range` header, whatever its value: no route serves byte ranges. Answered `{"code":"SYNTAX","error":"Range Not Satisfiable"}` after the address check and the rate limit, before authentication, and on a command route counted as one failed command |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded, with `Retry-After: 1` |
 | `500` | any other handler error |
+| `501` | a `Transfer-Encoding` that ends in `chunked` but lists another coding before it (`gzip, chunked`) or comes in more than one header line, answered `{"code":"SYNTAX","error":"Not Implemented"}` after the address check and the rate limit, before authentication, and on a command route counted as one failed command |
 | `502` | `/replication/follow` could not reach the primary (`cannot connect`) |
 | `503` | a refusal of class `LOADING`, `READONLY`, `PERSISTENCE`, `SERVER_BUSY` or `SHUTDOWN` (see [Refusals by server state](#refusals-by-server-state)); `Retry-After: 1` is set on `LOADING`, `READONLY` and `SERVER_BUSY` only |
 | `504` | `/replication/handover` timed out or ended unresolved |
@@ -195,7 +199,7 @@ The set of tokens is closed. The same tokens lead the `ERROR <TOKEN> <text>` lin
 | `code` | Status | Meaning |
 |---|---|---|
 | `ARG` | `400` | a value is invalid |
-| `SYNTAX` | `400` | the request's shape is invalid: an unknown command, option or field, a wrong argument count or a missing required part, a duplicate, an option with no effect, an empty list element or bad quoting |
+| `SYNTAX` | `400` | the request's shape is invalid: an unknown command, option or field, a wrong argument count or a missing required part, a duplicate, an option with no effect, an empty list element or bad quoting. On HTTP, a method (`405`), a media type or content coding (`415`), a byte range (`416`) or a transfer coding (`501`) the server does not take is also `SYNTAX`, answered with that status |
 | `NOTFOUND` | `404` | the named thing does not exist |
 | `GONE` | `410` | a write to a permanently deleted id |
 | `NOAUTH` | `401` | authentication required |

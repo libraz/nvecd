@@ -133,6 +133,8 @@ curl -X POST http://127.0.0.1:8080/vecset \
 
 検査は認証のあと、ハンドラの前に走り、`415` は失敗したコマンド 1 件として計上されます。ボディが空ならヘッダは不要です。ボディが省略できるルート（`/cache/clear`、`/cache/enable`、`/cache/disable`、`/dump/save`、`/replication/promote`）は空のオブジェクトを送ったときと同じように処理され、ボディが必須のルートは `Invalid JSON body` で `400` です。`GET` ルートはボディと `Content-Type` をまったく見ません。
 
+`Content-Encoding` ヘッダの付いたリクエストも、値やボディの有無にかかわらず、`GET` ルートでも `415` です。サーバーはコンテンツコーディングを復号しません。本文は `{"code":"SYNTAX","error":"Unsupported Media Type"}` で、アドレスの検査とレート制限のあと、認証の前に返され、コマンドルートでは失敗したコマンド 1 件として計上されます。
+
 ### クエリ文字列
 
 `GET` のコマンドルートの引数はクエリ文字列で渡します。`POST` ルートの引数は JSON ボディだけで渡します。
@@ -151,7 +153,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 |---|---|
 | `200` | 成功 |
 | `204` | CORS プリフライト（`OPTIONS`） |
-| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、未知・重複・欠落したクエリパラメータ、クエリ文字列の不正、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値 |
+| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、未知・重複・欠落したクエリパラメータ、クエリ文字列の不正、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値。HTTP 層が読めないメッセージ（不正なリクエスト行やヘッダ、不正な `Content-Length`、0 でない `Content-Length` と同時の、または最後のコーディングが `chunked` でない `Transfer-Encoding`、欠落・重複・不正な `Host`、解釈できない `Accept`、途中で終わるボディや chunked の区切りを解釈できないボディ）。後者の本文は `{"code":"SYNTAX","error":"Bad Request"}` で、アドレスの検査とレート制限のあと、認証の前に返され、コマンドルートでは失敗したコマンド 1 件として計上される |
 | `401` | 対象ルートで資格情報がない（`NOAUTH`）、または誤っている（`WRONGPASS`）。`WWW-Authenticate: Bearer realm="nvecd"` が付く |
 | `403` | 送信元アドレスが `network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにも入っていない場合（接続の時点で返す）、`network.monitoring_allow_cidrs` にだけ入っているアドレスから `GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` 以外のルートへのリクエスト、またはハンドラからの権限エラー |
 | `404` | 未知のルート、スナップショットや設定ファイルが見つからない。未知のアイテムやコンテキストの検索は `200` と空の結果を返します |
@@ -159,10 +161,12 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `410` | `ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `405` | 表にあるパスに、そのルートが受け付けないメソッドで到達した（[メソッド](#メソッド)を参照） |
 | `413` | リクエストボディが `performance.max_query_bytes` より大きいか、リクエストターゲットが 8192 バイトより長い。本文は `{"code":"TOOLARGE","error":"Request too large"}` |
-| `415` | `Content-Type: application/json` のない `POST` のボディ（[Content-Type](#content-type)を参照） |
+| `415` | `Content-Type: application/json` のない `POST` のボディ（[Content-Type](#content-type)を参照）、または `Content-Encoding` ヘッダの付いたリクエスト（[Content-Type](#content-type)を参照） |
+| `416` | 値を問わず `Range` ヘッダの付いたリクエスト。バイト範囲を返すルートはない。本文は `{"code":"SYNTAX","error":"Range Not Satisfiable"}` で、アドレスの検査とレート制限のあと、認証の前に返され、コマンドルートでは失敗したコマンド 1 件として計上される |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過。`Retry-After: 1` が付く |
 | `500` | その他のハンドラエラー |
+| `501` | `chunked` で終わるが、その前に別のコーディングを並べる（`gzip, chunked`）か、複数のヘッダ行に分かれた `Transfer-Encoding`。本文は `{"code":"SYNTAX","error":"Not Implemented"}` で、アドレスの検査とレート制限のあと、認証の前に返され、コマンドルートでは失敗したコマンド 1 件として計上される |
 | `502` | `/replication/follow` がプライマリに届かなかった（`cannot connect`） |
 | `503` | クラス `LOADING`、`READONLY`、`PERSISTENCE`、`SERVER_BUSY`、`SHUTDOWN` の拒否（[サーバーの状態ごとの拒否](#サーバーの状態ごとの拒否)を参照）。`Retry-After: 1` が付くのは `LOADING`、`READONLY`、`SERVER_BUSY` だけ |
 | `504` | `/replication/handover` がタイムアウトしたか、unresolved で終わった |
@@ -197,7 +201,7 @@ JSON として不正なボディは `Invalid JSON body`、JSON としては正�
 | `code` | ステータス | 意味 |
 |---|---|---|
 | `ARG` | `400` | 値が不正 |
-| `SYNTAX` | `400` | リクエストの形が不正。未知のコマンド・オプション・フィールド、引数の数の誤りや必須部分の欠落、重複、効果のないオプション、空のリスト要素、引用符の誤りなど |
+| `SYNTAX` | `400` | リクエストの形が不正。未知のコマンド・オプション・フィールド、引数の数の誤りや必須部分の欠落、重複、効果のないオプション、空のリスト要素、引用符の誤りなど。HTTP では、サーバーが受け付けないメソッド（`405`）、メディアタイプまたはコンテンツコーディング（`415`）、バイト範囲（`416`）、転送コーディング（`501`）も `SYNTAX` で、括弧内のステータスを返す |
 | `NOTFOUND` | `404` | 指定したものが存在しない |
 | `GONE` | `410` | 恒久的に削除された ID への書き込み |
 | `NOAUTH` | `401` | 認証が必要 |

@@ -28,9 +28,11 @@ inline constexpr int kHttpGone = 410;
 inline constexpr int kHttpPayloadTooLarge = 413;
 inline constexpr int kHttpUriTooLong = 414;
 inline constexpr int kHttpUnsupportedMediaType = 415;
+inline constexpr int kHttpRangeNotSatisfiable = 416;
 inline constexpr int kHttpUnprocessableEntity = 422;
 inline constexpr int kHttpTooManyRequests = 429;
 inline constexpr int kHttpInternalServerError = 500;
+inline constexpr int kHttpNotImplemented = 501;
 inline constexpr int kHttpBadGateway = 502;
 inline constexpr int kHttpServiceUnavailable = 503;
 inline constexpr int kHttpGatewayTimeout = 504;
@@ -78,6 +80,23 @@ constexpr int ErrorClassHttpStatus(utils::ErrorClass error_class) {
 constexpr bool ErrorClassRetryAfter(utils::ErrorClass error_class) {
   return error_class == utils::ErrorClass::kReadOnly || error_class == utils::ErrorClass::kLoading ||
          error_class == utils::ErrorClass::kServerBusy || error_class == utils::ErrorClass::kRateLimit;
+}
+
+/// Class of an error the HTTP layer answers itself, before any handler runs. Its status is the class's, except that a
+/// method, media type, range or transfer coding the HTTP layer refuses keeps 405, 415, 416 or 501 as SYNTAX.
+constexpr utils::ErrorClass TransportErrorClass(int status) {
+  switch (status) {
+    case kHttpNotFound:
+      return utils::ErrorClass::kNotFound;
+    case kHttpBadRequest:
+    case kHttpMethodNotAllowed:
+    case kHttpUnsupportedMediaType:
+    case kHttpRangeNotSatisfiable:
+    case kHttpNotImplemented:
+      return utils::ErrorClass::kSyntax;
+    default:
+      return utils::ErrorClass::kInternal;
+  }
 }
 
 }  // namespace nvecd::server
