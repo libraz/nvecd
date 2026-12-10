@@ -21,11 +21,13 @@
 #include "config/runtime_variable_manager.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "log_capture.h"
 #include "server/request_dispatcher.h"
 #include "server/server_types.h"
 #include "server/wal_codec.h"
 #include "similarity/similarity_engine.h"
 #include "storage/wal.h"
+#include "utils/log_words.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 
@@ -244,6 +246,18 @@ TEST_F(ApplyReplicatedTest, IntendedGapIsSkippedAndCounted) {
   EXPECT_EQ(stats_.replication_records_skipped.load(), 1U);
   EXPECT_EQ(stats_.wal_replay_records_skipped.load(), 0U);
   EXPECT_FALSE(ctx_->durability_failed.load());
+}
+
+TEST_F(ApplyReplicatedTest, SkipLineCarriesTheReplicationTotal) {
+  nvecd::test::DefaultLoggerSwap log;
+  ASSERT_TRUE(dispatcher_->ApplyReplicated(Next(Vecset("a\r\nb", {1.0F, 0.0F}))).has_value());
+  ASSERT_TRUE(dispatcher_->ApplyReplicated(Next(Vecset("c\r\nd", {1.0F, 0.0F}))).has_value());
+
+  const auto lines =
+      log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogReplicationRecordSkipped.text) + "\"");
+  ASSERT_EQ(lines.size(), 2U) << log.Logged();
+  EXPECT_NE(lines[1].find(R"("item_id":"c\r\nd","replication_records_skipped":2,)"), std::string::npos) << lines[1];
+  EXPECT_EQ(lines[1].find(R"("context_id")"), std::string::npos) << lines[1];
 }
 
 TEST_F(ApplyReplicatedTest, OtherApplyFailureAfterAppendLatchesAndReportsTheStage) {

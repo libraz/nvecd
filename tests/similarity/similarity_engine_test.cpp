@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <random>
+#include <regex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -21,9 +22,11 @@
 #include <utility>
 #include <vector>
 
+#include "../server/log_capture.h"
 #include "../utils/item_store_probes.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "utils/log_words.h"
 #include "utils/random_sampling.h"
 #include "vectors/metadata_filter.h"
 #include "vectors/metadata_store.h"
@@ -668,6 +671,20 @@ TEST(SimilarityEngineSamplingTest, TombstonesDoNotTriggerSampling) {
   EXPECT_EQ(results->results.size(), 20U);  // 20 live rows == 2 * sample_size: exact scan
 }
 
+TEST_F(SimilarityEngineAnnSyncTest, RebuildFromStoreLineCountsTheVectors) {
+  test::DefaultLoggerSwap log;
+  BuildEngine("hnsw");
+  for (size_t i = 0; i < 20; ++i) {
+    Put("v" + std::to_string(i), Row(i));
+  }
+  engine_->RebuildAnnFromStore();
+
+  const auto lines =
+      log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogAnnIndexRebuiltFromStore.text) + "\"");
+  ASSERT_FALSE(lines.empty()) << log.Logged();
+  EXPECT_NE(lines.back().find(R"("vectors":20,"dimension":3})"), std::string::npos) << lines.back();
+}
+
 // An IVF index trains only through the background trainer, and only once the
 // corpus reaches ivf_train_threshold; below it every query stays exact.
 TEST_F(SimilarityEngineAnnSyncTest, IvfRebuildBelowTrainThresholdStaysUntrained) {
@@ -923,6 +940,27 @@ TEST(SimilarityEngineIvfDrainTest, WriteBufferDrainsAfterWritesStop) {
 
   EXPECT_EQ(harness.engine().GetIvfUnsealedCount(), 0U);
   EXPECT_EQ(harness.engine().GetIvfIndexedCount(), kVectors);
+}
+
+TEST(SimilarityEngineIvfDrainTest, TrainingLinesCountTheRowsTheyCover) {
+  test::DefaultLoggerSwap log;  // declared before the engine, so it outlives the training thread
+  IvfIngestHarness harness(/*train_threshold=*/200, /*seal_threshold=*/100000);
+  harness.Ingest(0, 200);
+
+  const std::string complete =
+      std::string(R"("event":")") + std::string(utils::kLogIvfTrainingCompleteAsync.text) + "\"";
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (log.LinesWith(complete).empty() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+
+  const auto started =
+      log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogIvfTrainingStartAsync.text) + "\"");
+  ASSERT_FALSE(started.empty()) << log.Logged();
+  EXPECT_TRUE(std::regex_search(started[0], std::regex(R"("vectors":[0-9]+,"samples":[0-9]+\})"))) << started[0];
+  const auto completed = log.LinesWith(complete);
+  ASSERT_FALSE(completed.empty()) << log.Logged();
+  EXPECT_TRUE(std::regex_search(completed[0], std::regex(R"("indexed":[0-9]+,"buffered":[0-9]+\})"))) << completed[0];
 }
 
 // Both threshold settings have to end with the corpus published, whether the

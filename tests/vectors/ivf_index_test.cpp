@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include "../server/log_capture.h"
+#include "utils/log_words.h"
 #include "vectors/distance.h"
 #include "vectors/distance_simd.h"
 
@@ -496,6 +498,29 @@ TEST_F(IvfIndexTest, SealBufferMovesToIvf) {
 
   EXPECT_EQ(index.GetBufferSize(), 0);
   EXPECT_EQ(index.GetIndexedCount(), 450);
+}
+
+TEST_F(IvfIndexTest, TrainAndSealLinesCountTheirRows) {
+  test::DefaultLoggerSwap log;
+  IvfIndex::Config config;
+  config.nlist = 8;
+  config.nprobe = 8;
+  IvfIndex index(kDim, config);
+
+  std::vector<size_t> initial_indices(400);
+  std::iota(initial_indices.begin(), initial_indices.end(), size_t{0});
+  index.Train(matrix_.data(), initial_indices.data(), 400, kDim);
+  for (size_t i = 400; i < 450; ++i) {
+    index.AppendToBuffer(i, vectors_[i].data());
+  }
+  ASSERT_TRUE(index.SealBuffer());
+
+  const auto trained = log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogIvfIndexTrained.text) + "\"");
+  ASSERT_EQ(trained.size(), 1U) << log.Logged();
+  EXPECT_NE(trained[0].find(R"("indexed":400,)"), std::string::npos) << trained[0];
+  const auto sealed = log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogIvfBufferSealed.text) + "\"");
+  ASSERT_EQ(sealed.size(), 1U) << log.Logged();
+  EXPECT_NE(sealed[0].find(R"("sealed":50})"), std::string::npos) << sealed[0];
 }
 
 TEST_F(IvfIndexTest, SealingTierRemainsSearchableUntilCommit) {

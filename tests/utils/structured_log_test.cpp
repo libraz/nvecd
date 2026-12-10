@@ -5,11 +5,43 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <memory>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <string>
+
+namespace {
+
+/// Allocations made through operator new on this thread, for the level-gate test.
+thread_local size_t allocations_on_this_thread = 0;
+
+}  // namespace
+
+void* operator new(size_t size) {
+  ++allocations_on_this_thread;
+  if (void* block = std::malloc(size == 0 ? 1 : size)) {
+    return block;
+  }
+  throw std::bad_alloc();
+}
+void* operator new[](size_t size) {
+  return ::operator new(size);
+}
+void operator delete(void* block) noexcept {
+  std::free(block);
+}
+void operator delete[](void* block) noexcept {
+  std::free(block);
+}
+void operator delete(void* block, size_t /*size*/) noexcept {
+  std::free(block);
+}
+void operator delete[](void* block, size_t /*size*/) noexcept {
+  std::free(block);
+}
 
 namespace nvecd::utils {
 namespace {
@@ -173,6 +205,27 @@ TEST_F(StructuredLogTest, EachExitWritesItsLoggingLevelWord) {
         << word << "\n"
         << logged;
   }
+}
+
+TEST_F(StructuredLogTest, ALineBelowTheLevelBuildsNoString) {
+  logger_->set_level(spdlog::level::info);
+  const std::string long_value(128, 'v');
+  StructuredLog dropped;
+  dropped.Event(LogEvent("e")).Message(long_value).Field(LogField("f"), long_value);
+  StructuredLog written;
+  written.Event(LogEvent("e")).Message(long_value).Field(LogField("f"), long_value);
+
+  const size_t before_dropped = allocations_on_this_thread;
+  dropped.Debug();
+  const size_t dropped_allocations = allocations_on_this_thread - before_dropped;
+  const size_t before_written = allocations_on_this_thread;
+  written.Info();
+  const size_t written_allocations = allocations_on_this_thread - before_written;
+
+  EXPECT_EQ(dropped_allocations, 0U);
+  EXPECT_GT(written_allocations, 0U) << "the count must see the string a written line builds";
+  logger_->flush();
+  EXPECT_EQ(output_.str().find(R"("level":"debug")"), std::string::npos) << output_.str();
 }
 
 TEST_F(StructuredLogTest, TextLineCarriesNoTimeOrLevelOfItsOwn) {

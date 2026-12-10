@@ -277,7 +277,8 @@ class IntrospectionParity : public ::testing::Test {
   std::atomic<bool> loading_{false};
   std::atomic<bool> read_only_{false};
   std::mutex write_serialization_gate_;
-  server::HandlerContext ctx_{.stats = stats_, .loading = loading_, .read_only = read_only_};
+  server::HandlerContext ctx_{nullptr, nullptr, nullptr,  nullptr,    nullptr, nullptr, nullptr,
+                              stats_,  nullptr, loading_, read_only_, "",      "",      ""};
   StatusControl control_;
   std::unique_ptr<server::HttpServer> http_server_;
   std::unique_ptr<httplib::Client> client_;

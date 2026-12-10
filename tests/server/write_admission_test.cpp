@@ -320,7 +320,8 @@ TEST(WriteAdmissionTest, ReadAdmissionStateReadsEveryFlag) {
   ServerStats stats;
   std::atomic<bool> loading{false};
   std::atomic<bool> read_only{false};
-  HandlerContext ctx{.stats = stats, .loading = loading, .read_only = read_only};
+  HandlerContext ctx{nullptr, nullptr, nullptr, nullptr,   nullptr, nullptr, nullptr,
+                     stats,   nullptr, loading, read_only, "",      "",      ""};
 
   const auto cleared = ReadAdmissionState(ctx);
   EXPECT_FALSE(cleared.durability_failed);

@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <regex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,11 +22,13 @@
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
+#include "log_capture.h"
 #include "server/handlers/dump_handler.h"
 #include "server/server_types.h"
 #include "storage/snapshot_fork.h"
 #include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
+#include "utils/log_words.h"
 #include "vectors/vector_store.h"
 
 namespace nvecd::server {
@@ -236,7 +239,7 @@ class SnapshotCoordinatorServerTest : public ::testing::Test {
   storage::WriteAheadLog wal_;
   storage::ForkSnapshotWriter fork_writer_;
   HandlerContext ctx_{&event_store_, &co_index_, &vector_store_, nullptr,    nullptr, nullptr, nullptr,
-                      stats_,        &config_,   loading_,       read_only_, "",      ""};
+                      stats_,        &config_,   loading_,       read_only_, "",      "",      ""};
 };
 
 TEST_F(SnapshotCoordinatorServerTest, LockModeSaveIsRefusedWhileAForkChildIsWriting) {
@@ -265,6 +268,50 @@ TEST_F(SnapshotCoordinatorServerTest, LockModeSaveIsRefusedWhileAForkChildIsWrit
   EXPECT_FALSE(std::filesystem::exists(dir_ / "lock.nvec"));
   EXPECT_FALSE(std::filesystem::exists(storage::WalCheckpointPath((dir_ / "lock.nvec").string())));
   EXPECT_EQ(wal_.CurrentSequence(), sequence_before);
+}
+
+/// The keys of a one-object JSON line, in the order they are written.
+std::vector<std::string> KeysOf(const std::string& line) {
+  static const std::regex kKey(R"re([{,]"([a-z_]+)":)re");
+  std::vector<std::string> keys;
+  for (auto match = std::sregex_iterator(line.begin(), line.end(), kKey); match != std::sregex_iterator(); ++match) {
+    keys.push_back((*match)[1]);
+  }
+  return keys;
+}
+
+TEST_F(SnapshotCoordinatorServerTest, BothRefusalsOfASaveBesideAForkChildWriteTheSameFields) {
+  nvecd::test::DefaultLoggerSwap log;
+  for (int index = 0; index < 50000; ++index) {
+    ASSERT_TRUE(vector_store_.SetVector("item" + std::to_string(index), std::vector<float>(32, 1.0F)));
+  }
+  config_.snapshot.mode = "fork";
+  ASSERT_TRUE(handlers::StartForkSnapshot(ctx_, (dir_ / "auto_fork.nvec").string()));
+  const pid_t child = fork_writer_.GetStatus().child_pid;
+  ASSERT_GT(child, 0);
+  ASSERT_EQ(::kill(child, SIGSTOP), 0);
+  fork_writer_.CheckChild();
+  ASSERT_TRUE(fork_writer_.IsInProgress()) << "child finished before it could be stopped";
+
+  // The coordinator refuses a lock-mode save; the fork writer refuses a second child.
+  config_.snapshot.mode = "lock";
+  const auto by_coordinator = handlers::HandleDumpSave(ctx_, "lock.nvec");
+  const auto by_fork_writer = fork_writer_.StartBackgroundSave((dir_ / "second.nvec").string(), config_, event_store_,
+                                                               co_index_, vector_store_, nullptr);
+  ASSERT_EQ(::kill(child, SIGCONT), 0);
+  ASSERT_FALSE(by_coordinator.has_value());
+  ASSERT_FALSE(by_fork_writer.has_value());
+
+  const auto lines = log.LinesWith(std::string(R"("event":")") + std::string(utils::kLogSnapshotRefused.text) + "\"");
+  ASSERT_EQ(lines.size(), 2U) << log.Logged();
+  const std::vector<std::string> expected = {"time", "level", "event", "requested", "reason", "child_pid"};
+  EXPECT_EQ(KeysOf(lines[0]), expected) << lines[0];
+  EXPECT_EQ(KeysOf(lines[1]), expected) << lines[1];
+  const std::string tail = std::string(R"("requested":"save","reason":")") +
+                           std::string(utils::kLogReasonBackgroundSaveInProgress.text) + R"(","child_pid":)" +
+                           std::to_string(child) + "}";
+  EXPECT_NE(lines[0].find(tail), std::string::npos) << lines[0];
+  EXPECT_NE(lines[1].find(tail), std::string::npos) << lines[1];
 }
 
 TEST_F(SnapshotCoordinatorServerTest, EveryDumpSaveFormIsRefusedOnceShutdownBegins) {

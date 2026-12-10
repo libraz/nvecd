@@ -289,7 +289,8 @@ class HttpInfoParityTest : public ::testing::Test {
   std::atomic<bool> loading_{false};
   std::atomic<bool> read_only_{false};
   std::mutex write_serialization_gate_;
-  server::HandlerContext handler_ctx_{.stats = stats_, .loading = loading_, .read_only = read_only_};
+  server::HandlerContext handler_ctx_{nullptr, nullptr, nullptr,  nullptr,    nullptr, nullptr, nullptr,
+                                      stats_,  nullptr, loading_, read_only_, "",      "",      ""};
   storage::ForkSnapshotWriter fork_writer_;
   json last_snapshot_;
   std::filesystem::path snapshot_dir_;

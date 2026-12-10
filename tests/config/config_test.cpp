@@ -19,7 +19,9 @@
 #include <string>
 #include <vector>
 
+#include "../server/log_capture.h"
 #include "config/config_help.h"
+#include "utils/log_words.h"
 
 using namespace nvecd::config;
 
@@ -979,6 +981,19 @@ TEST(ConfigTest, SecretsFromEnvironmentOverrideTheFile) {
   EXPECT_EQ(config.replication.password, "direct");
   EXPECT_TRUE(config.security.requirepass.empty());
   EXPECT_EQ(applied, (std::vector<EnvironmentSecret>{{"replication.password", "NVECD_REPLICATION_PASSWORD"}}));
+}
+
+TEST(ConfigTest, SecretFromEnvironmentLineNamesTheKeyAndTheVariableNotTheValue) {
+  nvecd::test::DefaultLoggerSwap log;
+  Config config;
+  LogEnvironmentSecrets(ApplyEnvironmentSecrets(config, MapLookup({{"NVECD_SECURITY_REQUIREPASS", "s3cret"}})));
+
+  const auto lines =
+      log.LinesWith(std::string(R"("event":")") + std::string(nvecd::utils::kLogConfigSecretFromEnv.text) + "\"");
+  ASSERT_EQ(lines.size(), 1U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("key":"security.requirepass","env_var":"NVECD_SECURITY_REQUIREPASS"})"), std::string::npos)
+      << lines[0];
+  EXPECT_EQ(log.Logged().find("s3cret"), std::string::npos) << log.Logged();
 }
 
 TEST(ConfigTest, SecretsFromEnvironmentUnsetOrEmptyKeepTheFile) {

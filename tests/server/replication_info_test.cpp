@@ -163,7 +163,8 @@ class ReplicationInfoTest : public ::testing::Test {
   ServerStats stats_;
   std::atomic<bool> loading_{false};
   std::atomic<bool> read_only_{false};
-  HandlerContext ctx_{.stats = stats_, .loading = loading_, .read_only = read_only_};
+  HandlerContext ctx_{nullptr, nullptr, nullptr,  nullptr,    nullptr, nullptr, nullptr,
+                      stats_,  nullptr, loading_, read_only_, "",      "",      ""};
 };
 
 TEST_F(ReplicationInfoTest, UnconfiguredNodeReportsAPrimaryWithNoHistory) {

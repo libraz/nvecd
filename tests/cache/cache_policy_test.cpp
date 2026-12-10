@@ -183,10 +183,10 @@ TEST_F(CachePolicyTest, PerTypeStatsTracked) {
   cache_->Insert(key1, results, 5.0, SearchType::kItemSearch);
 
   // Lookup item search (hit)
-  cache_->Lookup(key1, SearchType::kItemSearch);
+  EXPECT_TRUE(cache_->Lookup(key1, SearchType::kItemSearch).has_value());
 
   // Lookup item search (miss)
-  cache_->Lookup(MakeKey("nonexistent"), SearchType::kItemSearch);
+  EXPECT_FALSE(cache_->Lookup(MakeKey("nonexistent"), SearchType::kItemSearch).has_value());
 
   // Insert filtered search
   cache_->Insert(key2, results, 5.0, SearchType::kFilteredSearch);

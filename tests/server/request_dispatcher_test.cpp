@@ -1449,6 +1449,29 @@ TEST_F(RequestDispatcherTest, ReplaySkipsAndCountsALoggedVecsetWithAnInvalidId) 
   EXPECT_TRUE(vector_store_->HasVector("good"));
 }
 
+TEST_F(RequestDispatcherTest, ReplaySkipLineCarriesTheRunningTotalAndOnlyTheIdsTheRecordHas) {
+  nvecd::test::DefaultLoggerSwap log;
+  Command bad_vecset;
+  bad_vecset.type = CommandType::kVecset;
+  bad_vecset.id = "a\r\nb";
+  bad_vecset.vector = {1.0F, 0.0F};
+  Command anonymous_metaset;
+  anonymous_metaset.type = CommandType::kMetaset;
+  anonymous_metaset.filter_expr = "price>99";
+
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(bad_vecset)).has_value());
+  ASSERT_TRUE(dispatcher_->ReplayRecord(CommandRecord(anonymous_metaset)).has_value());
+  ASSERT_EQ(stats_.wal_replay_records_skipped.load(), 2U);
+
+  const auto lines =
+      log.LinesWith(std::string(R"("event":")") + std::string(nvecd::utils::kLogWalReplayRecordSkipped.text) + "\"");
+  ASSERT_EQ(lines.size(), 2U) << log.Logged();
+  EXPECT_NE(lines[0].find(R"("item_id":"a\r\nb","wal_replay_records_skipped":1,)"), std::string::npos) << lines[0];
+  EXPECT_EQ(lines[0].find(R"("context_id")"), std::string::npos) << lines[0];
+  EXPECT_NE(lines[1].find(R"("command":"METASET","wal_replay_records_skipped":2,)"), std::string::npos) << lines[1];
+  EXPECT_EQ(lines[1].find(R"("item_id")"), std::string::npos) << lines[1];
+}
+
 TEST_F(RequestDispatcherTest, ReplayTypesLegacyMetasetTextWithTheMetasetGrammar) {
   ASSERT_TRUE(vector_store_->SetVector("item", {1.0F, 0.0F}).has_value());
   Command legacy;

@@ -63,7 +63,8 @@ TEST(CommandStatsTest, InfoReportsEveryGroupAndWalReplayGap) {
   ServerStats stats;
   std::atomic<bool> loading{false};
   std::atomic<bool> read_only{false};
-  HandlerContext ctx{.stats = stats, .loading = loading, .read_only = read_only};
+  HandlerContext ctx{nullptr, nullptr, nullptr, nullptr,   nullptr, nullptr, nullptr,
+                     stats,   nullptr, loading, read_only, "",      "",      ""};
   { CommandStatsScope failed(stats, CommandType::kMetaset); }
   {
     CommandStatsScope ok(stats, CommandType::kItemdel);
@@ -99,7 +100,8 @@ TEST(CommandStatsTest, VectorMatrixBytesCountsTheVectorMatrixOnly) {
   vectors::VectorStore store(vectors_config);
   ASSERT_TRUE(store.SetVector("a", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
   ASSERT_TRUE(store.SetVector("b", {0.0F, 1.0F, 0.0F, 0.0F}).has_value());
-  HandlerContext ctx{.vector_store = &store, .stats = stats, .loading = loading, .read_only = read_only};
+  HandlerContext ctx{nullptr, nullptr, &store,  nullptr,   nullptr, nullptr, nullptr,
+                     stats,   nullptr, loading, read_only, "",      "",      ""};
 
   const auto figures = handlers::GatherMemoryFigures(ctx);
   EXPECT_EQ(figures.vector_matrix_bytes, 2U * 4U * sizeof(float));
