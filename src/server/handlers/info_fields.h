@@ -143,6 +143,7 @@ InfoReading HumanBytes(uint64_t bytes);
 }  // namespace info_value
 
 /// One introspection field. The first eight members are literals the docs contract test reads.
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) kInfoFields rows initialise these positionally
 struct InfoField {
   InfoSection section;
   std::string_view key;

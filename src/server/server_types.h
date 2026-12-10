@@ -254,6 +254,7 @@ struct CommandGroupStat {
  *
  * Uses std::atomic for thread-safe counter updates without locks.
  */
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) the padding keeps each hot counter on its own cache line
 struct ServerStats {
   // Read-mostly (set once at startup). Monotonic, so a wall-clock step never moves uptime.
   std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now();

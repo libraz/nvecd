@@ -215,6 +215,7 @@ typedef struct NvecdContextStates_C {
  * other text member is never NULL, and "" when empty or missing. A number that
  * can be missing is followed by has_<name>, 0 when it was missing.
  */
+// NOLINTNEXTLINE(clang-analyzer-optin.performance.Padding) ABI: members are appended, never reordered
 typedef struct NvecdServerInfo_C {
   size_t struct_size;                    ///< Size of this struct as the library built it
   char* version;                         ///< Server version

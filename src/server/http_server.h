@@ -130,6 +130,10 @@ class HttpServer {
   int GetPort() const { return bound_port_.load(std::memory_order_acquire); }
 
  private:
+  /// Statistics of a standalone server; unused when wired to a HandlerContext. First, as its cache-line
+  /// alignment would otherwise pad the members before it.
+  ServerStats stats_;
+
   HttpServerConfig config_;
   HandlerContext* handler_context_;
 
@@ -137,9 +141,6 @@ class HttpServer {
 
   /// Port reported by the listening socket; equals config_.port while unbound.
   std::atomic<int> bound_port_;
-
-  /// Statistics of a standalone server; unused when wired to a HandlerContext.
-  ServerStats stats_;
 
   /// Refusals at accept and before routing; declared before server_, whose accept handler logs through it.
   RefusalLog refusal_log_;

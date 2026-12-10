@@ -564,6 +564,7 @@ inline bool SendAll(int socket_fd, std::string_view bytes, int* error_out = null
 
 inline ssize_t ReceiveRetryingEintr(int socket_fd, void* buffer, size_t length, int* error_out = nullptr) {
   while (true) {
+    // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) round_trip_mutex_ serialises one exchange per socket
     const ssize_t received = ::recv(socket_fd, buffer, length, 0);
     if (received < 0 && errno == EINTR) {
       continue;

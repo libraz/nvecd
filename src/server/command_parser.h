@@ -35,31 +35,35 @@ namespace nvecd::server {
 struct Command {
   CommandType type = CommandType::kUnknown;
 
-  // EVENT fields
-  std::string ctx;                                        // Context ID (EVENT, REC, CTXDEL, CTXGET)
-  std::string id;                                         // Item ID (EVENT, SIM, VECSET, VECDEL, ITEMDEL)
+  // Scalar fields, declared together so they pack without padding
+  events::EventType event_type = events::EventType::ADD;  // EVENT: ADD/SET/DEL
+  bool explain = false;                                   // explain=on (SIM, REC)
+  bool exclude_seen = true;                               // exclude_seen=on|off (REC)
+  bool replication_discard = false;                       // FOLLOW ... DISCARD
+  bool replication_force = false;                         // PROMOTE FORCE
+  std::optional<bool> adaptive;                           // adaptive=on|off (SIM)
   int score = 0;                                          // Event score (EVENT)
-  events::EventType event_type = events::EventType::ADD;  // Event type (ADD/SET/DEL)
+  int top_k = 100;  // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers) Number of results
+  std::optional<float> min_score;  // min_score=: rows below it are dropped; no cut when absent
+  std::optional<int> max_seeds;    // max_seeds=<n> (REC)
+
+  // EVENT fields
+  std::string ctx;  // Context ID (EVENT, REC, CTXDEL, CTXGET)
+  std::string id;   // Item ID (EVENT, SIM, VECSET, VECDEL, ITEMDEL)
 
   // SIM/SIMV fields
-  int top_k = 100;  // NOLINT(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers) Number of results
   std::string mode{similarity::kSearchModeFusion};  // Similarity mode: events, vectors, fusion
   std::optional<uint64_t> timestamp;                // Optional timestamp for EVENT (epoch seconds)
-  std::optional<bool> adaptive;                     // Optional adaptive flag for SIM
   std::string filter_expr;                          // SIM/SIMV filter text as sent; part of the cache key
   vectors::MetadataFilter filter;                   // filter_expr parsed by the surface that received it
   // METASET pairs (and HTTP VECSET metadata), already typed by the surface
   // that received them. A legacy METASET WAL record decodes to filter_expr
   // instead and is converted during replay.
   std::optional<vectors::Metadata> metadata;
-  std::optional<float> min_score;  // min_score=: rows below it are dropped; no cut when absent
 
   // SIM/SIMV/REC/TOP search options
   std::vector<std::string> exclude_ids;        // exclude= IDs, deduplicated in first-occurrence order
   std::optional<vectors::FieldCap> diversify;  // diversify=<field>:<n>
-  bool explain = false;                        // explain=on (SIM, REC)
-  std::optional<int> max_seeds;                // max_seeds=<n> (REC)
-  bool exclude_seen = true;                    // exclude_seen=on|off (REC)
   std::string events_norm{kEventsNormNone};    // events_norm=none|popularity (SIM, REC)
   std::string fusion_method{kFusionLinear};    // fusion_method=linear|rrf (SIM, REC)
   std::optional<ExploreOption> explore;        // explore=<ratio>:<max_popularity> (REC)
@@ -79,8 +83,6 @@ struct Command {
   std::string replication_host;        // FOLLOW, HANDOVER
   std::string replication_port;        // FOLLOW, HANDOVER
   std::string replication_timeout_ms;  // HANDOVER
-  bool replication_discard = false;    // FOLLOW ... DISCARD
-  bool replication_force = false;      // PROMOTE FORCE
 };
 
 /**
