@@ -16,7 +16,7 @@ class Version {
  public:
   /**
    * @brief Get version string
-   * @return Version string (e.g., "0.9.0")
+   * @return Version string (e.g., "0.9.1")
    */
   static std::string String() { return "@PROJECT_VERSION@"; }
 

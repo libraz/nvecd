@@ -20,16 +20,16 @@ Each release page on [GitHub](https://github.com/libraz/nvecd/releases) carries 
 `<arch>` is `x86_64` or `aarch64` in an RPM name and `amd64` or `arm64` in a DEB name. Each file is published at `https://github.com/libraz/nvecd/releases/download/v<version>/<file name>`, and `dnf` installs an RPM straight from that address:
 
 ```bash
-sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd-0.9.0-1.el9.x86_64.rpm
+sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.1/nvecd-0.9.1-1.el9.x86_64.rpm
 ```
 
 `apt` does not install from a URL, so download the DEB, check it against `SHA256SUMS` and install it:
 
 ```bash
-curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd_0.9.0-1.noble_amd64.deb
-curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/SHA256SUMS
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.1/nvecd_0.9.1-1.noble_amd64.deb
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
+sudo apt install ./nvecd_0.9.1-1.noble_amd64.deb
 ```
 
 To check an RPM against `SHA256SUMS` before installing it, download it the same way and install the local file with `sudo dnf install ./<file name>`. A package installs these files:
@@ -92,7 +92,7 @@ docker run -d --name nvecd \
   -p 11017:11017 -p 8080:8080 \
   -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" \
   -v nvecd-data:/var/lib/nvecd \
-  ghcr.io/libraz/nvecd:0.9.0
+  ghcr.io/libraz/nvecd:0.9.1
 ```
 
 The image exposes `11017` and `8080`. The replication port is not exposed by default.
@@ -101,7 +101,7 @@ The image exposes `11017` and `8080`. The replication port is not exposed by def
 - **Data volume.** A named volume mounted at `/var/lib/nvecd` inherits the owner the image sets. A bind mount must be owned by uid 1000 and not writable by group or others, or the server exits at startup.
 - **Health check.** The image probes the HTTP API on port `8080` from loopback. If a replaced configuration disables HTTP, changes the port or leaves loopback in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, the container reports unhealthy; pass `--health-cmd` with a probe that fits, or `--no-healthcheck`. The HTTP listener opens only after startup recovery has loaded the snapshot and replayed the WAL, so the image gives the probe a five-minute start period; the first passing probe ends it early. A recovery that takes longer reports unhealthy until it finishes; raise the period with `--health-start-period`. The probe's connection counts against `performance.max_connections` like any other connection, so while the limit is reached the probe is answered `503` and the container reports unhealthy until a connection closes.
 - **CLI.** Run `docker exec -it nvecd nvecd-cli`.
-- **Arguments.** Arguments after the image name go to the server, so `docker run ghcr.io/libraz/nvecd:0.9.0 --version` prints the server's version.
+- **Arguments.** Arguments after the image name go to the server, so `docker run ghcr.io/libraz/nvecd:0.9.1 --version` prints the server's version.
 
 ## Compiler and CMake requirements
 

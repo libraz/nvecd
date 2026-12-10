@@ -20,16 +20,16 @@ nvecd は Linux と macOS の x86_64 および 64 ビット ARM でビルドし�
 `<arch>` は、RPM の名前では `x86_64` か `aarch64`、DEB の名前では `amd64` か `arm64` です。各ファイルは `https://github.com/libraz/nvecd/releases/download/v<version>/<ファイル名>` で公開しており、`dnf` は RPM をこのアドレスから直接インストールできます。
 
 ```bash
-sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd-0.9.0-1.el9.x86_64.rpm
+sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.1/nvecd-0.9.1-1.el9.x86_64.rpm
 ```
 
 `apt` は URL を指定してインストールできないため、DEB はダウンロードして `SHA256SUMS` と照合してからインストールします。
 
 ```bash
-curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd_0.9.0-1.noble_amd64.deb
-curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/SHA256SUMS
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.1/nvecd_0.9.1-1.noble_amd64.deb
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
+sudo apt install ./nvecd_0.9.1-1.noble_amd64.deb
 ```
 
 RPM をインストールする前に `SHA256SUMS` と照合するには、同じようにダウンロードしてから `sudo dnf install ./<ファイル名>` でローカルのファイルをインストールします。パッケージは次のファイルをインストールします。
@@ -92,7 +92,7 @@ docker run -d --name nvecd \
   -p 11017:11017 -p 8080:8080 \
   -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" \
   -v nvecd-data:/var/lib/nvecd \
-  ghcr.io/libraz/nvecd:0.9.0
+  ghcr.io/libraz/nvecd:0.9.1
 ```
 
 イメージが公開するポートは `11017` と `8080` です。レプリケーション用のポートは既定では公開しません。
@@ -101,7 +101,7 @@ docker run -d --name nvecd \
 - **データボリューム。** `/var/lib/nvecd` にマウントした名前付きボリュームは、イメージが設定した所有者を引き継ぎます。バインドマウントは uid 1000 の所有で、グループとその他に書き込み権限がない必要があり、満たさないとサーバーは起動時に終了します。
 - **ヘルスチェック。** イメージはループバックから、ポート `8080` の HTTP API を確認します。差し替えた設定で HTTP を無効にした場合、ポートを変えた場合、`network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにもループバックがない場合は、コンテナが unhealthy になります。その場合は `--health-cmd` に合う確認コマンドを渡すか、`--no-healthcheck` を指定してください。HTTP のリスナーが開くのは、起動時の復旧でスナップショットを読み込み WAL を再生し終えたあとです。そのためイメージは確認に 5 分の開始猶予を設けており、確認が一度通った時点で猶予は終わります。復旧がそれより長くかかると、終わるまでコンテナは unhealthy になります。猶予は `--health-start-period` で延ばせます。確認の接続も、ほかの接続と同じく `performance.max_connections` に数えられます。上限に達しているあいだは確認に `503` が返り、接続が 1 本閉じるまでコンテナは unhealthy になります。
 - **CLI。** `docker exec -it nvecd nvecd-cli` を実行します。
-- **引数。** イメージ名の後ろの引数はサーバーに渡るため、`docker run ghcr.io/libraz/nvecd:0.9.0 --version` はサーバーのバージョンを表示します。
+- **引数。** イメージ名の後ろの引数はサーバーに渡るため、`docker run ghcr.io/libraz/nvecd:0.9.1 --version` はサーバーのバージョンを表示します。
 
 ## コンパイラと CMake の要件
 

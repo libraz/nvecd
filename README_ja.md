@@ -29,14 +29,14 @@
 
 ## インストール
 
-各[リリース](https://github.com/libraz/nvecd/releases)には、`x86_64` と `aarch64` 向けの RPM パッケージ（Enterprise Linux 9 と 10）と DEB パッケージ（Ubuntu 22.04 と 24.04）を添付しています。別のディストリビューションのリリースでは、ファイル名の `el9` か `noble` を置き換えます。ARM では、RPM の名前の `x86_64` を `aarch64` に、DEB の名前の `amd64` を `arm64` に置き換えます。nvecd の別のバージョンでは、URL の `v0.9.0` とファイル名の `0.9.0` を置き換えます。パッケージを `SHA256SUMS` と照合する手順は[インストール](docs/ja/installation.md#パッケージからインストールする)にあります。
+各[リリース](https://github.com/libraz/nvecd/releases)には、`x86_64` と `aarch64` 向けの RPM パッケージ（Enterprise Linux 9 と 10）と DEB パッケージ（Ubuntu 22.04 と 24.04）を添付しています。別のディストリビューションのリリースでは、ファイル名の `el9` か `noble` を置き換えます。ARM では、RPM の名前の `x86_64` を `aarch64` に、DEB の名前の `amd64` を `arm64` に置き換えます。nvecd の別のバージョンでは、URL の `v0.9.1` とファイル名の `0.9.1` を置き換えます。パッケージを `SHA256SUMS` と照合する手順は[インストール](docs/ja/installation.md#パッケージからインストールする)にあります。
 
 ```bash
 # Enterprise Linux 9、x86_64
-sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd-0.9.0-1.el9.x86_64.rpm
+sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.1/nvecd-0.9.1-1.el9.x86_64.rpm
 # Ubuntu 24.04、amd64
-curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd_0.9.0-1.noble_amd64.deb
-sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.1/nvecd_0.9.1-1.noble_amd64.deb
+sudo apt install ./nvecd_0.9.1-1.noble_amd64.deb
 
 sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
 sudo systemctl enable --now nvecd
@@ -45,7 +45,7 @@ sudo systemctl enable --now nvecd
 コンテナイメージは `linux/amd64` と `linux/arm64` 向けの `ghcr.io/libraz/nvecd` です。`0.0.0.0` で待ち受けますが、`network.allow_cidrs` を設定した構成をマウントするまで、受け付けるのはループバックのクライアントだけです。
 
 ```bash
-docker run -d -p 11017:11017 -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" -v nvecd-data:/var/lib/nvecd ghcr.io/libraz/nvecd:0.9.0
+docker run -d -p 11017:11017 -v "$PWD/config.yaml:/etc/nvecd/config.yaml:ro" -v nvecd-data:/var/lib/nvecd ghcr.io/libraz/nvecd:0.9.1
 ```
 
 ソースからビルドするには、C++17 コンパイラ（GCC 9 以降または Clang 10 以降）、CMake 3.15 以降、zlib の開発用ファイルが必要です。テストをビルドする場合（既定）は Python 3 のインタプリタも必要です。それ以外の依存ライブラリは configure 時に取得します。
