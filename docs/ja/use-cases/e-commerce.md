@@ -26,7 +26,7 @@ nvecd は埋め込みを作りません。カタログがすでに使ってい�
 nvecd-cli -p 11017 VECSET lamp 0.82 0.31 0.11 0.05
 ```
 
-ストアは最初に受理したベクトルで次元を確定し、それ以降の `VECSET` はその幅に一致していなければなりません。`vectors.index_presize_dimension` は幅を強制するのではなく ANN 索引を事前に確保するための値なので、最初のベクトルが 768 次元ならキーの値にかかわらず 768 次元の検索を扱います。このガイドの例は 1 行に収まるように 4 次元にしてあります。
+ストアは最初に受理したベクトルで次元を確定し、それ以降の `VECSET` はその幅に一致していなければなりません。`vectors.index_presize_dimension` は幅を強制するのではなく ANN インデックスを事前に確保するための値なので、最初のベクトルが 768 次元ならキーの値にかかわらず 768 次元の検索を扱います。このガイドの例は 1 行に収まるように 4 次元にしてあります。
 
 `vectors.distance_metric` は近さの測り方を選びます。`cosine`（既定値）、`dot`、`l2` があります。エンコーダが学習した前提に合わせてください。
 
@@ -66,7 +66,7 @@ vector_weight = adaptive_max_vector_weight - ratio × (adaptive_max_vector_weigh
 event_weight  = 1 - vector_weight
 ```
 
-新しいアイテムは `adaptive_max_vector_weight` の近くに位置して主にベクトルで順位づけられ、十分に観測されたアイテムは `adaptive_min_vector_weight` に近づいて主に行動で順位づけられます。隣接数は切り詰められた結果リストではなく共起索引から直接読むので、`top_k` が小さいせいで成熟したアイテムが新しく見えることはありません。
+新しいアイテムは `adaptive_max_vector_weight` の近くに位置して主にベクトルで順位づけられ、十分に観測されたアイテムは `adaptive_min_vector_weight` に近づいて主に行動で順位づけられます。隣接数は切り詰められた結果リストではなく共起インデックスから直接読むので、`top_k` が小さいせいで成熟したアイテムが新しく見えることはありません。
 
 検索ごとに `adaptive=on` と `adaptive=off` で設定値を上書きできます。
 

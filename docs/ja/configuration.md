@@ -92,11 +92,11 @@ nvecd -t -c /etc/nvecd/config.yaml
 | `distance_metric` | string | "cosine" | 類似検索に用いる距離尺度 (`cosine` `dot` `l2`) |
 <!-- END GENERATED: options vectors -->
 
-`index_presize_dimension` は 0 より大きい必要があります。この値は ANN 索引の事前サイズを決めるだけです。ストアが受け付ける次元は最初に保存されたベクトルが確定させ、以降に長さの異なるベクトルを渡した `VECSET` は次元不一致で拒否されます。データが存在する状態でこの値を変えても、ストアが受け付ける次元は変わりません。スナップショットはベクトルを保存時の長さのまま復元し、その長さがストアの次元であり続けます。[vector-search.md](./vector-search.md) を参照してください。
+`index_presize_dimension` は 0 より大きい必要があります。この値は ANN インデックスの事前サイズを決めるだけです。ストアが受け付ける次元は最初に保存されたベクトルが確定させ、以降に長さの異なるベクトルを渡した `VECSET` は次元不一致で拒否されます。データが存在する状態でこの値を変えても、ストアが受け付ける次元は変わりません。スナップショットはベクトルを保存時の長さのまま復元し、その長さがストアの次元であり続けます。[vector-search.md](./vector-search.md) を参照してください。
 
 ## `similarity`
 
-検索の挙動、統合の配分、ANN 索引の設定です。[vector-search.md](./vector-search.md) と [fusion.md](./fusion.md) を参照してください。
+検索の挙動、統合の配分、ANN インデックスの設定です。[vector-search.md](./vector-search.md) と [fusion.md](./fusion.md) を参照してください。
 
 <!-- BEGIN GENERATED: options similarity -->
 | オプション | 型 | 既定値 | 説明 |
@@ -125,13 +125,13 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 - `default_top_k` は 0 より大きく、`max_top_k` は `default_top_k` 以上である必要があります。
 - `adaptive_min_vector_weight` は `adaptive_max_vector_weight` 以下、`adaptive_maturity_threshold` は 0 より大きい必要があります。この 3 つは `adaptive_fusion` が true のとき、またはリクエストが `adaptive=on` を渡したときにだけ効きます。
-- IVF 系のキーは索引が IVF のとき、つまり `index_type: ivf` のときにだけ検証されます。`ivf_nprobe` と `ivf_train_threshold` は 0 より大きく、`ivf_nlist` が `0` でない限り `ivf_nprobe` は `ivf_nlist` 以下である必要があります。
+- IVF 系のキーはインデックスが IVF のとき、つまり `index_type: ivf` のときにだけ検証されます。`ivf_nprobe` と `ivf_train_threshold` は 0 より大きく、`ivf_nlist` が `0` でない限り `ivf_nprobe` は `ivf_nlist` 以下である必要があります。
 - HNSW 系のキーは `index_type: hnsw` のときにだけ検証されます。`hnsw_m` は 2 以上、2 つの `ef` はどちらも 0 より大きい必要があります。
 - `fusion_vector_weight` と `fusion_event_weight` は独立した 2 つの数値であり、ひとつの配分を分け合う関係ではありません。合計が 1 になる必要はありません。両方を 0 にすることはできません。統合検索に順位付けの根拠がなくなるため、検証で拒否されます。
 
-`sample_size` の既定値は 0 なので、flat の走査はコーパスの大きさによらず厳密で、サンプリングは任意に有効にするものです。正の値を設定したときにサンプリングを始めるのはフィルタのない走査だけで、しかも生存しているベクトル（削除済みの行は数えません）がその値の 2 倍を超えた場合に限ります。flat の経路では `filter=` 付きのクエリは全行を走査します。準備のできた ANN 索引があれば、索引から答えます。[vector-search.md](./vector-search.md) を参照してください。
+`sample_size` の既定値は 0 なので、flat の走査はコーパスの大きさによらず厳密で、サンプリングは任意に有効にするものです。正の値を設定したときにサンプリングを始めるのはフィルタのない走査だけで、しかも生存しているベクトル（削除済みの行は数えません）がその値の 2 倍を超えた場合に限ります。flat の経路では `filter=` 付きのクエリは全行を走査します。準備のできた ANN インデックスがあれば、インデックスから答えます。[vector-search.md](./vector-search.md) を参照してください。
 
-`hnsw_max_elements` は起動時に確保されます。上限の 10,000,000 は単純な容量の上限です。索引はスナップショットから読むのではなく、読み込み時にベクトルストアから再構築されるため、ローダーによる制約はありません。
+`hnsw_max_elements` は起動時に確保されます。上限の 10,000,000 は単純な容量の上限です。インデックスはスナップショットから読むのではなく、読み込み時にベクトルストアから再構築されるため、ローダーによる制約はありません。
 
 ## `snapshot`
 

@@ -160,7 +160,7 @@ OK EVENT
 VECSET <id> <f1> <f2> ... <fN>
 ```
 
-`<id>` のベクトルを登録または置換します。次元は浮動小数点トークンの個数から決まり、ストアがすでに使っている次元と一致しなければなりません。その次元は最初に保存されたベクトルが確定させ、`vectors.index_presize_dimension` は ANN 索引の事前サイズを決めるだけです。
+`<id>` のベクトルを登録または置換します。次元は浮動小数点トークンの個数から決まり、ストアがすでに使っている次元と一致しなければなりません。その次元は最初に保存されたベクトルが確定させ、`vectors.index_presize_dimension` は ANN インデックスの事前サイズを決めるだけです。
 
 `<id>` は `EVENT` のアイテム ID と同じ識別子の規則に従います。空白区切りのコマンドでは違反を送れないため、拒否に届くのは JSON 面からで、そこでは 400 になり、何も保存もログ記録もされません。
 
@@ -762,17 +762,17 @@ replication_last_handover_result:
 END
 ```
 
-`used_memory_bytes` は、イベント、ベクトル、共起索引、メタデータの各ストアが保持するメモリで、`events_bytes`、`vectors_bytes`、`cooccurrence_bytes`、`metadata_bytes` の合計です。`used_memory_human` は同じ値を単位付きのバイト数表記（`1.63KB`、`0B`）で示します。`vector_matrix_bytes` はベクトル行列だけの大きさです（`vectors × dimension × 4`）。`process_rss_*` の行はプロセスの常駐メモリとそのピーク、`*_system_memory_*` の行と `system_memory_usage_ratio` はマシン全体の値で、どちらのグループもプラットフォームへの問い合わせが失敗したときは行ごと省かれ、0 として出力されることはありません。フラグは `0` または `1` で出力します。`# Cache` セクションの行は常にそろっていて、キャッシュが付いていなければすべて 0 です。同名の行は `CACHE STATS` にもあるので、2 つの場合は `cache_enabled` で見分けます。HTTP の `/info` も同じキー名を使います。`ann_index_bytes` は ANN 索引自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、索引が無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`total_events` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複除去の時間窓で捨てたイベントは含みません。`metadata_items` は、メタデータのマップを保存しているアイテムの数です。ペアなしの `METASET` でマップを空にしたアイテムも、`ITEMDEL` で消すまでは数えます。
+`used_memory_bytes` は、イベント、ベクトル、共起インデックス、メタデータの各ストアが保持するメモリで、`events_bytes`、`vectors_bytes`、`cooccurrence_bytes`、`metadata_bytes` の合計です。`used_memory_human` は同じ値を単位付きのバイト数表記（`1.63KB`、`0B`）で示します。`vector_matrix_bytes` はベクトル行列だけの大きさです（`vectors × dimension × 4`）。`process_rss_*` の行はプロセスの常駐メモリとそのピーク、`*_system_memory_*` の行と `system_memory_usage_ratio` はマシン全体の値で、どちらのグループもプラットフォームへの問い合わせが失敗したときは行ごと省かれ、0 として出力されることはありません。フラグは `0` または `1` で出力します。`# Cache` セクションの行は常にそろっていて、キャッシュが付いていなければすべて 0 です。同名の行は `CACHE STATS` にもあるので、2 つの場合は `cache_enabled` で見分けます。HTTP の `/info` も同じキー名を使います。`ann_index_bytes` は ANN インデックス自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、インデックスが無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`total_events` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複除去の時間窓で捨てたイベントは含みません。`metadata_items` は、メタデータのマップを保存しているアイテムの数です。ペアなしの `METASET` でマップを空にしたアイテムも、`ITEMDEL` で消すまでは数えます。
 
-`# Maintenance` セクションは、共起索引とスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。INFO のキーとメトリクスの対応は [http-api.md](./http-api.md#メトリクス) の表にあります。
+`# Maintenance` セクションは、共起インデックスとスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。INFO のキーとメトリクスの対応は [http-api.md](./http-api.md#メトリクス) の表にあります。
 
 | 行 | 意味 |
 |---|---|
 | `decay_runs` | 起動以降に適用した、係数が 1 未満の減衰の回数。停止後の追い付きは 1 回と数え、WAL から再生した減衰も数えます |
-| `decay_last_duration_ms` | 直近の減衰が索引を排他的に握っていた時間。読み手が待たされた最長の時間にあたります |
+| `decay_last_duration_ms` | 直近の減衰がインデックスを排他的に握っていた時間。読み手が待たされた最長の時間にあたります |
 | `decay_last_timestamp` | 直近の減衰の Unix 時刻。一度も減衰していなければ 0 |
 | `cooccurrence_pairs` | 保存されている有向の辺の数。掃除がまだ消していない閾値未満の辺も含むので、ペア 1 組は 2 と数えます |
-| `cooccurrence_sweep_passes` | バックグラウンドの掃除が索引を 1 周し終えた回数 |
+| `cooccurrence_sweep_passes` | バックグラウンドの掃除がインデックスを 1 周し終えた回数 |
 | `cooccurrence_sweep_removed` | 掃除が消した辺の数 |
 | `contexts_evicted` | `events.max_contexts` で追い出したコンテキストの数 |
 | `context_states_evicted` | `events.context_buffer_size` で捨てた状態の数 |
@@ -874,7 +874,7 @@ END
 
 `fork` モードの `DUMP SAVE` はファイルができる前に応答を返します。バックグラウンドの保存が終わったことを知るには、`status` が `completed` になり、`filepath` が要求したファイルを指すまで `DUMP STATUS` をポーリングし、そのあとで `file_size` を読みます。`failed` なら `error` に理由があります。スナップショットが 1 度でも成功していれば、`INFO` の `snapshot_last_size_bytes` も同じ大きさを報告します。
 
-`DUMP LOAD` は稼働中のストアをスナップショットの内容で置き換え、ANN 索引を再構築し、キャッシュを消去します。WAL を設定している場合は、そのスナップショットを復旧の基点にし、読み込み前の WAL の末尾を破棄します。WAL がない場合、再起動時の復旧は通常どおり更新時刻が最も新しいスナップショットを選びます。`DUMP VERIFY` は読み込まずに整合性を検査します。`DUMP INFO` はヘッダを読みます。`version` はサーバーのバージョンではなくスナップショットファイル形式のバージョンで、`timestamp` はスナップショットを書いた時刻を Unix 秒で表します。空のサーバから始めた例です。
+`DUMP LOAD` は稼働中のストアをスナップショットの内容で置き換え、ANN インデックスを再構築し、キャッシュを消去します。WAL を設定している場合は、そのスナップショットを復旧の基点にし、読み込み前の WAL の末尾を破棄します。WAL がない場合、再起動時の復旧は通常どおり更新時刻が最も新しいスナップショットを選びます。`DUMP VERIFY` は読み込まずに整合性を検査します。`DUMP INFO` はヘッダを読みます。`version` はサーバーのバージョンではなくスナップショットファイル形式のバージョンで、`timestamp` はスナップショットを書いた時刻を Unix 秒で表します。空のサーバから始めた例です。
 
 ```text
 > VECSET item1 0.1 0.2 0.3 0.4
