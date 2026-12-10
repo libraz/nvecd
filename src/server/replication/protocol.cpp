@@ -10,10 +10,10 @@ namespace nvecd::server::replication {
 
 namespace {
 
-/// Longest node_version, password and REFUSE detail the length prefixes can carry.
-constexpr size_t kMaxNodeVersionBytes = 0xFF;
-constexpr size_t kMaxPasswordFieldBytes = 0xFFFF;
-constexpr size_t kMaxDetailBytes = 0xFFFF;
+/// Longest node_version, password and REFUSE detail the length prefixes can carry; read only by asserts.
+[[maybe_unused]] constexpr size_t kMaxNodeVersionBytes = 0xFF;
+[[maybe_unused]] constexpr size_t kMaxPasswordFieldBytes = 0xFFFF;
+[[maybe_unused]] constexpr size_t kMaxDetailBytes = 0xFFFF;
 
 void PutContinueFields(std::vector<uint8_t>& out, const ContinueFrame& f) {
   PutU16(out, f.proto);
