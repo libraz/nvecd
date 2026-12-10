@@ -2311,6 +2311,69 @@ def check_systemd_unit(source_root: Path) -> None:
             )
 
 
+def release_asset_names(source_root: Path, version: str) -> set[str] | None:
+    """The package names release.yml publishes for @p version, from its build matrices."""
+    workflow = (source_root / ".github" / "workflows" / "release.yml").read_text(
+        encoding="utf-8"
+    )
+    matrices = {}
+    for job in ("build-rpm", "build-deb"):
+        body = re.search(rf"^  {job}:\n(.*?)(?=^  \S|\Z)", workflow, re.M | re.S)
+        if body is None:
+            return None
+        matrices[job] = {
+            key: re.findall(r"[\w.]+", values.replace("'", ""))
+            for key, values in re.findall(
+                r"^        (\w+): \[([^\]]*)\]", body.group(1), re.M
+            )
+        }
+    rpm, deb = matrices["build-rpm"], matrices["build-deb"]
+    if not all(rpm.get(k) for k in ("el", "arch")) or not all(
+        deb.get(k) for k in ("codename", "arch")
+    ):
+        return None
+    # The publish step renames the DEB's '~' to '.', as a release asset name cannot hold '~'.
+    return {
+        f"nvecd-{version}-1.el{el}.{arch}.rpm" for el in rpm["el"] for arch in rpm["arch"]
+    } | {
+        f"nvecd_{version}-1.{codename}_{arch}.deb"
+        for codename in deb["codename"]
+        for arch in deb["arch"]
+    }
+
+
+def check_install_sample_version(source_root: Path) -> None:
+    """Install samples name the tree's version and only assets the release workflow publishes."""
+    export = (source_root / "src" / "client" / "export.h").read_text(encoding="utf-8")
+    declared = re.search(r'#define NVECDCLIENT_VERSION_STRING "([^"]+)"', export)
+    if declared is None:
+        fail("src/client/export.h declares no NVECDCLIENT_VERSION_STRING")
+        return
+    version = declared.group(1)
+    assets = release_asset_names(source_root, version)
+    if assets is None:
+        fail(".github/workflows/release.yml: build-rpm/build-deb matrices not found")
+        return
+    url = re.compile(
+        r"https://github\.com/libraz/nvecd/releases/download/([^/\s`)]+)/([^\s`)]+)"
+    )
+    package = re.compile(r"nvecd[-_]\d[^\s/`)<>]*\.(?:rpm|deb)\b")
+    for name in ("README.md", "README_ja.md", "docs/en/installation.md", "docs/ja/installation.md"):
+        text = (source_root / name).read_text(encoding="utf-8")
+        for tag, asset in url.findall(text):
+            if "<" in tag:
+                continue
+            if tag != f"v{version}":
+                fail(f"{name}: release URL names {tag}, the tree declares v{version}")
+            if "<" not in asset and asset not in assets | {"SHA256SUMS"}:
+                fail(f"{name}: release URL names {asset}, which release.yml does not publish")
+        for found in sorted(set(package.findall(text))):
+            if found not in assets:
+                fail(
+                    f"{name}: package name {found} is not one release.yml publishes for {version}"
+                )
+
+
 def check_cli_help(cli_path: Path) -> None:
     """The CLI advertises the options the installation guide tells people to use."""
     result = subprocess.run(
@@ -2370,6 +2433,7 @@ def main() -> int:
     check_language_parity(source_root)
     check_error_code_reachability(source_root)
     check_systemd_unit(source_root)
+    check_install_sample_version(source_root)
     check_cli_help(cli_path)
 
     if failures:
