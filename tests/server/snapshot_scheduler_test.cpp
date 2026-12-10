@@ -243,9 +243,11 @@ TEST_F(SnapshotSchedulerTest, StartupSweepReclaimsTemporariesCarryingTheOwnPid) 
 }
 
 TEST_F(SnapshotSchedulerTest, RefusedScheduledSnapshotIsRetriedOnTheNextTick) {
+  // The writer's temporary counts: it shows the retry started, however long the write takes on a busy host.
   const auto has_auto_snapshot = [this] {
     for (const auto& entry : std::filesystem::directory_iterator(temp_dir_)) {
-      if (entry.path().filename().string().rfind("auto_", 0) == 0) {
+      const std::string name = entry.path().filename().string();
+      if (name.rfind("auto_", 0) == 0 || name.rfind(".auto_", 0) == 0) {
         return true;
       }
     }

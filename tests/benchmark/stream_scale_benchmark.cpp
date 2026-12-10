@@ -10,6 +10,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,6 +29,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -274,7 +276,11 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
   std::cout << "rss_bytes=" << (memory ? memory->rss_bytes : 0) << '\n';
 
   // ---- Snapshot
-  const std::filesystem::path snapshot_path = std::filesystem::temp_directory_path() / "nvecd_stream_scale.snapshot";
+  // The snapshot writer refuses a directory others can write, which a shared temp directory is.
+  const std::filesystem::path snapshot_dir =
+      std::filesystem::temp_directory_path() / ("nvecd_stream_scale_" + std::to_string(::getpid()));
+  nvecd::test::CreatePrivateDirectories(snapshot_dir);
+  const std::filesystem::path snapshot_path = snapshot_dir / "nvecd_stream_scale.snapshot";
   config::Config full_config;
   full_config.events = events_config;
   {
@@ -298,7 +304,7 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
     ASSERT_TRUE(static_cast<bool>(loaded)) << loaded.error().message();
     std::cout << "snapshot_load_ms=" << load_ms << '\n';
   }
-  std::filesystem::remove(snapshot_path);
+  std::filesystem::remove_all(snapshot_dir);
 
   // ---- Recommendation reads against decay, sweep and context deletion
   const size_t first_resident = ctx_count - std::min(ctx_count, store.GetContextCount());
