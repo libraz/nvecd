@@ -290,6 +290,68 @@ DOCUMENTED_LIMITS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...]
             ("docs/ja/client-library.md", "応答が {n} MiB の上限"),
         ),
     ),
+    # The range error texts compute their upper bound from these constants, so
+    # the documented error text and value range are checked against them here.
+    (
+        "kMaxRecSeeds",
+        "src/utils/wire_limits.h",
+        "",
+        (
+            ("docs/en/protocol.md", "`max_seeds=` | integer from 1 to {n} |"),
+            ("docs/en/protocol.md", "(must be between 1 and {n})"),
+            ("docs/en/protocol.md", "that is not an integer from 1 to {n}"),
+            ("docs/en/http-api.md", "every seed; 1 to {n}"),
+            ("docs/ja/protocol.md", "`max_seeds=` | 1〜{n} の整数"),
+            ("docs/ja/protocol.md", "(must be between 1 and {n})"),
+            ("docs/ja/protocol.md", "`max_seeds=` が 1 から {n} の整数でない"),
+            ("docs/ja/http-api.md", "すべてのシード（1〜{n}）"),
+        ),
+    ),
+    (
+        "kMaxHostBytes",
+        "src/server/replication/state_file.h",
+        "",
+        (
+            ("docs/en/protocol.md", "`<host>` is 1 to {n} printable ASCII bytes"),
+            ("docs/en/protocol.md", "Invalid host: <v> (must be 1 to {n} printable ASCII bytes)"),
+            ("docs/en/protocol.md", "longer than {n} bytes, or holds a byte outside printable ASCII"),
+            ("docs/en/replication.md", "Invalid host: <v> (must be 1 to {n} printable ASCII bytes)"),
+            ("docs/ja/protocol.md", "`<host>` は空白を含まない 1 から {n} バイト"),
+            ("docs/ja/protocol.md", "Invalid host: <v> (must be 1 to {n} printable ASCII bytes)"),
+            ("docs/ja/protocol.md", "空、{n} バイト超"),
+            ("docs/ja/replication.md", "Invalid host: <v> (must be 1 to {n} printable ASCII bytes)"),
+        ),
+    ),
+    (
+        "kMaxPort",
+        "src/server/handlers/replication_handler.cpp",
+        "",
+        (
+            ("docs/en/protocol.md", "`<port>` a decimal from 1 to {n}"),
+            ("docs/en/protocol.md", "Invalid port: <v> (must be 1 to {n})"),
+            ("docs/en/protocol.md", "port that is not a decimal from 1 to {n}"),
+            ("docs/en/replication.md", "Invalid port: <v> (must be 1 to {n})"),
+            ("docs/ja/protocol.md", "`<port>` は 1 から {n} の 10 進数"),
+            ("docs/ja/protocol.md", "Invalid port: <v> (must be 1 to {n})"),
+            ("docs/ja/protocol.md", "1 から {n} の 10 進数でないポート"),
+            ("docs/ja/replication.md", "Invalid port: <v> (must be 1 to {n})"),
+        ),
+    ),
+    (
+        "kMaxHandoverTimeoutMs",
+        "src/server/handlers/replication_handler.h",
+        "",
+        (
+            ("docs/en/protocol.md", "`<timeout_ms>` a decimal from 1 to {n}"),
+            ("docs/en/protocol.md", "Invalid timeout_ms: <v> (must be 1 to {n})"),
+            ("docs/en/protocol.md", "timeout that is not a decimal from 1 to {n}"),
+            ("docs/en/replication.md", "Invalid timeout_ms: <v> (must be 1 to {n})"),
+            ("docs/ja/protocol.md", "`<timeout_ms>` は 1 から {n} の 10 進数"),
+            ("docs/ja/protocol.md", "Invalid timeout_ms: <v> (must be 1 to {n})"),
+            ("docs/ja/protocol.md", "1 から {n} の 10 進数でない `REPLICATION HANDOVER`"),
+            ("docs/ja/replication.md", "Invalid timeout_ms: <v> (must be 1 to {n})"),
+        ),
+    ),
 )
 
 # JSON samples that are requests although no `### \`POST` heading directly
@@ -1488,6 +1550,8 @@ def constant_value(source: str, name: str) -> int | None:
     if match is None:
         return None
     expression = re.sub(r"(?<=\d)(?:[uU][lL]{0,2}|[lL]{1,2}[uU]?)\b", "", match.group(1))
+    for bits in ("8", "16", "32"):
+        expression = expression.replace(f"std::numeric_limits<uint{bits}_t>::max()", str(2 ** int(bits) - 1))
     for other in set(re.findall(r"\bk\w+", expression)):
         value = constant_value(source, other)
         if value is None:
@@ -1693,6 +1757,38 @@ def check_client_api_signatures(source_root: Path) -> None:
                     f"{language} client guide documents a C function that "
                     f"nvecdclient_c.h does not declare: {token}"
                 )
+
+
+def heading_slugs(text: str) -> set[str]:
+    """The fragment ids a page offers: its heading slugs as the renderer derives them, and `<a id>` targets."""
+    slugs: set[str] = set()
+    seen: dict[str, int] = {}
+    fence = False
+    for line in text.split("\n"):
+        if line.startswith("```"):
+            fence = not fence
+            continue
+        if fence or not line.startswith("#"):
+            continue
+        slug = re.sub(r"[^\w\- ]", "", line.lstrip("#").strip().replace("`", "").lower()).replace(" ", "-")
+        count = seen.get(slug, 0)
+        seen[slug] = count + 1
+        slugs.add(slug if count == 0 else f"{slug}-{count}")
+    return slugs | set(re.findall(r'<a id="([^"]+)"', text))
+
+
+def check_link_fragments(source_root: Path, docs: list[Path]) -> None:
+    """Every `#fragment` in a relative link names a heading or anchor on the page it points to."""
+    for page in docs:
+        name = page.relative_to(source_root).as_posix()
+        text = page.read_text(encoding="utf-8")
+        for match in re.finditer(r"\]\((\./[^)#]*)?#([^)]+)\)", text):
+            target = (page.parent / match.group(1)).resolve() if match.group(1) else page
+            line = text.count("\n", 0, match.start()) + 1
+            if not target.exists():
+                fail(f"{name}:{line}: link to missing page {match.group(1)}")
+            elif match.group(2) not in heading_slugs(target.read_text(encoding="utf-8")):
+                fail(f"{name}:{line}: #{match.group(2)} names no heading in {target.name}")
 
 
 def check_inline_code_pairing(docs: list[Path]) -> None:
@@ -2246,6 +2342,7 @@ def main() -> int:
     all_docs = "\n".join(path.read_text(encoding="utf-8") for path in docs)
 
     check_inline_code_pairing(docs)
+    check_link_fragments(source_root, docs)
     check_stale_text(all_docs)
     check_error_spelling(source_root, docs)
     check_required_text(source_root)
