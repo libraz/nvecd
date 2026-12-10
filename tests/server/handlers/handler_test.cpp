@@ -251,7 +251,7 @@ TEST_P(HandlerAnnTest, VecsetOverwriteAndVecdelKeepAnnInSync) {
 // An id that would break line framing is refused before any state change: the
 // store stays empty and the server does not fall into fail-stop.
 TEST_P(HandlerAnnTest, VecsetWithFramingBreakingIdIsRejectedWithoutSideEffects) {
-  for (const std::string bad : {std::string("a b"), std::string("a\r\nb"), std::string("a\x7f")}) {
+  for (const std::string& bad : {std::string("a b"), std::string("a\r\nb"), std::string("a\x7f")}) {
     auto outcome = ApplyWrite(*ctx_, VecsetCommand(bad, Row(1)));
     ASSERT_FALSE(outcome.has_value());
     EXPECT_EQ(outcome.error().code(), nvecd::utils::ErrorCode::kInvalidArgument);

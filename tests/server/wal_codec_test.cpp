@@ -399,7 +399,7 @@ TEST(WalCodecTest, NoMissingVectorSubjectCountsAsAnIntendedReplayGap) {
 }
 
 TEST(WalCodecTest, DamageIsNeverAnIntendedReplayGap) {
-  // A gap is defined by a missing vector and nothing else. Anything that says
+  // A gap is only a validation rejection of a METASET or VECSET record. Anything that says
   // the log does not describe what the server wrote must still stop recovery.
   for (const auto code : {utils::ErrorCode::kStorageCorrupted, utils::ErrorCode::kWalCorrupted,
                           utils::ErrorCode::kWalCRCMismatch, utils::ErrorCode::kStorageInvalidFormat,

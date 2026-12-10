@@ -263,7 +263,7 @@ TEST(VectorStoreTest, RejectsIdsThatBreakLineFraming) {
   VectorStore store(MakeConfig());
   const std::vector<float> vec = {0.1f, 0.2f, 0.3f};
 
-  for (const std::string bad :
+  for (const std::string& bad :
        {std::string("a b"), std::string("a\r\nb"), std::string("a\tb"), std::string("a\x7f"), std::string("a\0b", 3)}) {
     auto result = store.SetVector(bad, vec);
     ASSERT_FALSE(result.has_value()) << "accepted id of " << bad.size() << " bytes";

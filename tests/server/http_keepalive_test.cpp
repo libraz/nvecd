@@ -302,19 +302,8 @@ class HttpKeepAliveTest : public ::testing::Test {
   std::atomic<bool> loading_{false};
   std::atomic<bool> read_only_{false};
   std::mutex write_gate_;
-  server::HandlerContext handler_ctx_{
-      .event_store = nullptr,
-      .co_index = nullptr,
-      .vector_store = nullptr,
-      .metadata_store = nullptr,
-      .similarity_engine = nullptr,
-      .cache = nullptr,
-      .stats = stats_,
-      .config = nullptr,
-      .loading = loading_,
-      .read_only = read_only_,
-      .dump_dir = "",
-  };
+  server::HandlerContext handler_ctx_{nullptr, nullptr, nullptr,  nullptr,    nullptr, nullptr, nullptr,
+                                      stats_,  nullptr, loading_, read_only_, "",      "",      ""};
 
   std::unique_ptr<server::HttpServer> server_;
   int port_ = 0;
