@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "storage/wal.h"
 #include "storage/wal_reader.h"
 
@@ -46,7 +47,7 @@ class WalReplicationTest : public ::testing::Test {
   void SetUp() override {
     test_dir_ = "/tmp/nvecd_wal_replication_test_" + std::to_string(::getpid());
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
   }
 
   void TearDown() override { fs::remove_all(test_dir_); }
@@ -424,7 +425,7 @@ TEST_F(WalReplicationTest, RetentionAndPinsBoundTruncation) {
     const Row& row = rows[index];
     SCOPED_TRACE("row " + std::to_string(index));
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
 
     WriteAheadLog wal;
     OpenFiveSegments(wal);

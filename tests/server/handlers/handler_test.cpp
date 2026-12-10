@@ -28,6 +28,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "cache/cache_key.h"
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
@@ -69,7 +70,7 @@ class HandlerTest : public ::testing::Test {
   void SetUp() override {
     dump_dir_ = std::filesystem::temp_directory_path() / ("nvecd_handler_test_" + std::to_string(::getpid()));
     std::filesystem::remove_all(dump_dir_);
-    std::filesystem::create_directories(dump_dir_);
+    nvecd::test::CreatePrivateDirectories(dump_dir_);
     std::filesystem::permissions(dump_dir_, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
 
     // Create real objects for all handler dependencies
@@ -592,7 +593,7 @@ TEST_F(HandlerTest, ConfigVerify_FileInsideAllowedRootIsAccepted) {
 }
 
 TEST_F(HandlerTest, ConfigVerify_UnopenablePathsInsideTheRootGiveTheSharedMessage) {
-  std::filesystem::create_directories(dump_dir_ / "subdir");
+  nvecd::test::CreatePrivateDirectories(dump_dir_ / "subdir");
   const std::filesystem::path unreadable = dump_dir_ / "unreadable.yaml";
   {
     std::ofstream out(unreadable);
@@ -992,7 +993,7 @@ TEST_F(HandlerTest, DumpLoadWithWalMakesLoadedSnapshotTheRecoveryBase) {
   const std::string root = ::testing::TempDir() + "/nvecd_dump_load_wal";
   const std::string dump_path = root + "/rollback.dmp";
   std::filesystem::remove_all(root);
-  std::filesystem::create_directories(root);
+  nvecd::test::CreatePrivateDirectories(root);
 
   nvecd::storage::WriteAheadLog wal;
   nvecd::storage::WriteAheadLog::Config wal_config;
@@ -1042,7 +1043,7 @@ TEST_F(HandlerTest, DumpLoadDurabilityFailureEntersFailStop) {
   // regular file through rename(2), even for root.
   const auto checkpoint_path = std::filesystem::path(dump_path + nvecd::storage::kWalCheckpointSuffix);
   std::filesystem::remove(checkpoint_path);
-  std::filesystem::create_directory(checkpoint_path);
+  nvecd::test::CreatePrivateDirectories(checkpoint_path);
   auto result = HandleDumpLoad(*ctx_, dump_path);
 
   ASSERT_FALSE(result.has_value());

@@ -13,6 +13,7 @@
 #include <string>
 #include <thread>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
 #include "test_tcp_client.h"
@@ -29,7 +30,7 @@ class NvecdTestFixture : public ::testing::Test {
  protected:
   void SetUpServer(int dimension = 3) {
     test_dir_ = fs::temp_directory_path() / ("nvecd_test_" + std::to_string(getpid()));
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
 
     config_.api.tcp.bind = "127.0.0.1";
     config_.api.tcp.port = 0;  // Random port

@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "storage/snapshot_format_v1.h"
 
 namespace nvecd::server::replication {
@@ -191,7 +192,7 @@ class ReplicationStateFileTest : public ::testing::Test {
            ("nvecd_repl_state_" + std::to_string(::getpid()) + "_" + std::to_string(counter.fetch_add(1)));
     std::error_code ec;
     fs::remove_all(dir_, ec);
-    fs::create_directories(dir_);
+    nvecd::test::CreatePrivateDirectories(dir_);
   }
 
   void TearDown() override {

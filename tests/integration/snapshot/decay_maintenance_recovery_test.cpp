@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
 #include "server/wal_codec.h"
@@ -56,8 +57,8 @@ nvecd::config::Config MakeConfig(const fs::path& root, bool wal_enabled) {
 fs::path MakeRoot(const std::string& name) {
   const auto root = fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()));
   fs::remove_all(root);
-  fs::create_directories(root / "snapshots");
-  fs::create_directories(root / "wal");
+  nvecd::test::CreatePrivateDirectories(root / "snapshots");
+  nvecd::test::CreatePrivateDirectories(root / "wal");
   return root;
 }
 

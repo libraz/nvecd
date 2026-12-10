@@ -17,6 +17,7 @@
 #include <string>
 #include <variant>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "recovery_instance.h"
 #include "storage/snapshot_format_v1.h"
@@ -45,7 +46,7 @@ std::string MakeTempDir(const std::string& tag) {
 TEST(WalRecoveryIntegration, RecoversStateFromWalReplay) {
   const std::string root = MakeTempDir("replay");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   // --- Original instance: ingest with the WAL wired for live writes. ---
   {
@@ -93,7 +94,7 @@ TEST(WalRecoveryIntegration, RecoversStateFromWalReplay) {
 TEST(WalRecoveryIntegration, VecdelReplayKeepsMetadata) {
   const std::string root = MakeTempDir("vecdel");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     RecoveryInstance a(root);
@@ -122,7 +123,7 @@ TEST(WalRecoveryIntegration, VecdelReplayKeepsMetadata) {
 TEST(WalRecoveryIntegration, ReplayAppliesMetadataWhoseVectorTheConfigOmitted) {
   const std::string root = MakeTempDir("omitted_vectors");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     RecoveryInstance a(root);
@@ -157,7 +158,7 @@ TEST(WalRecoveryIntegration, ReplayAppliesMetadataWhoseVectorTheConfigOmitted) {
 TEST(WalRecoveryIntegration, InlineVecsetMetadataSurvivesReplayWithoutVectorPayloads) {
   const std::string root = MakeTempDir("inline_metadata");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     RecoveryInstance a(root);
@@ -195,7 +196,7 @@ TEST(WalRecoveryIntegration, InlineVecsetMetadataSurvivesReplayWithoutVectorPayl
 TEST(WalRecoveryIntegration, ReplayStillStopsOnACorruptRecord) {
   const std::string root = MakeTempDir("corrupt_record");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     RecoveryInstance a(root);
@@ -230,7 +231,7 @@ TEST(WalRecoveryIntegration, ReplayStillStopsOnACorruptRecord) {
 TEST(WalRecoveryIntegration, ReplayStopsAtTheFirstFailingCallback) {
   const std::string root = MakeTempDir("callback_failure");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     RecoveryInstance a(root);
@@ -263,7 +264,7 @@ TEST(WalRecoveryIntegration, ReplayStopsAtTheFirstFailingCallback) {
 TEST(WalRecoveryIntegration, SnapshotBoundaryNoDoubleCount) {
   const std::string root = MakeTempDir("boundary");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
 
   float pre_snapshot_score = 0.0F;

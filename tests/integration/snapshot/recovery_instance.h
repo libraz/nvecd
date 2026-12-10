@@ -15,6 +15,7 @@
 #include <string>
 #include <utility>
 
+#include "../../utils/private_directory.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
@@ -140,7 +141,7 @@ inline std::string MakeTempDir(const std::string& prefix, const std::string& tag
   if (clear_existing) {
     fs::remove_all(base);
   }
-  fs::create_directories(base);
+  nvecd::test::CreatePrivateDirectories(base);
   return base.string();
 }
 

@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -128,7 +129,7 @@ class SnapshotSessionTest : public ::testing::Test {
 
     root_dir_ = std::filesystem::temp_directory_path() / ("nvecd_session_test_" + std::to_string(::getpid()));
     std::filesystem::remove_all(root_dir_);
-    std::filesystem::create_directories(root_dir_);
+    nvecd::test::CreatePrivateDirectories(root_dir_);
     std::filesystem::permissions(root_dir_, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
   }
 
@@ -137,7 +138,7 @@ class SnapshotSessionTest : public ::testing::Test {
   /// A private directory for one mode's snapshot and WAL.
   std::filesystem::path MakeModeDir(const std::string& name) {
     const auto dir = root_dir_ / name;
-    std::filesystem::create_directories(dir / "wal");
+    nvecd::test::CreatePrivateDirectories(dir / "wal");
     std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
     std::filesystem::permissions(dir / "wal", std::filesystem::perms::owner_all,
                                  std::filesystem::perm_options::replace);
@@ -199,7 +200,7 @@ class SnapshotSessionTest : public ::testing::Test {
     storage::WriteAheadLog wal;
     OpenAndFillWal(wal, dir / "wal");
     if (block_sidecar) {
-      std::filesystem::create_directories(snapshot_path + storage::kWalCheckpointSuffix);
+      nvecd::test::CreatePrivateDirectories(snapshot_path + storage::kWalCheckpointSuffix);
     }
 
     uint64_t captured = 0;
@@ -226,7 +227,7 @@ class SnapshotSessionTest : public ::testing::Test {
     storage::WriteAheadLog wal;
     OpenAndFillWal(wal, dir / "wal");
     if (block_sidecar) {
-      std::filesystem::create_directories(snapshot_path + storage::kWalCheckpointSuffix);
+      nvecd::test::CreatePrivateDirectories(snapshot_path + storage::kWalCheckpointSuffix);
     }
 
     bool succeeded = false;
@@ -391,7 +392,7 @@ TEST_F(SnapshotSessionTest, StoppedChildIsNotTreatedAsReaped) {
 
 TEST_F(SnapshotSessionTest, CheckpointReadersRejectFifosWithoutBlocking) {
   const auto dir = root_dir_ / "fifo_checkpoint";
-  std::filesystem::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
 
   const auto fifo_snapshot = dir / "snapshot.nvec";
   ASSERT_EQ(::mkfifo(fifo_snapshot.c_str(), 0600), 0);
@@ -411,7 +412,7 @@ TEST_F(SnapshotSessionTest, CheckpointReadersRejectFifosWithoutBlocking) {
 
 TEST_F(SnapshotSessionTest, FinishDoesNotSignalAfterChildOwnershipIsLost) {
   const auto dir = root_dir_ / "lost_child";
-  std::filesystem::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   const auto snapshot = dir / "ownership.nvec";
   const int snapshot_fd = ::open(snapshot.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
   ASSERT_GE(snapshot_fd, 0);

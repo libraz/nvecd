@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "../log_capture.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
@@ -340,8 +341,8 @@ class ReplicaLinkTest : public ::testing::Test {
     root_ = fs::temp_directory_path() /
             ("nvecd_replica_link_" + std::to_string(::getpid()) + "_" + std::to_string(counter.fetch_add(1)));
     fs::remove_all(root_);
-    fs::create_directories(root_ / "wal");
-    fs::create_directories(root_ / "snapshots");
+    nvecd::test::CreatePrivateDirectories(root_ / "wal");
+    nvecd::test::CreatePrivateDirectories(root_ / "snapshots");
 
     config_ = std::make_unique<config::Config>();
     config_->snapshot.dir = (root_ / "snapshots").string();
@@ -396,6 +397,20 @@ class ReplicaLinkTest : public ::testing::Test {
     return WaitFor([&] { return link_->Status().state == state; }, wait);
   }
 
+  /// The states the replication_link_state_changed lines in @p log name, in order.
+  static std::vector<std::string> LoggedLinkStates(test::DefaultLoggerSwap& log) {
+    const std::string state_field = "\"" + std::string(utils::kLogFieldReplicationLinkState.text) + "\":\"";
+    std::vector<std::string> states;
+    for (const auto& line : log.LinesWith(R"("event":")" + std::string(utils::kLogReplicationLinkStateChanged.text))) {
+      const size_t at = line.find(state_field);
+      if (at != std::string::npos) {
+        const size_t begin = at + state_field.size();
+        states.push_back(line.substr(begin, line.find('"', begin) - begin));
+      }
+    }
+    return states;
+  }
+
   /// A snapshot of a dataset holding vectors a and b, written by the real writer.
   Bytes BuildSnapshot() {
     config::Config cfg;
@@ -413,6 +428,15 @@ class ReplicaLinkTest : public ::testing::Test {
   }
 
   fs::path TempPath() const { return root_ / "snapshots" / ".replica-sync.tmp"; }
+
+  /// Write @p snapshot to TempPath() at 0600, as the link's receiver creates it, whatever the umask.
+  void WriteTempSnapshot(const Bytes& snapshot) const {
+    {
+      std::ofstream out(TempPath(), std::ios::binary);
+      out.write(reinterpret_cast<const char*>(snapshot.data()), static_cast<std::streamsize>(snapshot.size()));
+    }
+    fs::permissions(TempPath(), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+  }
 
   fs::path root_;
   ServerStats stats_;
@@ -632,18 +656,6 @@ TEST_F(ReplicaLinkTest, SilenceDropsTheConnectionAndTheLinkReconnects) {
 
 TEST_F(ReplicaLinkTest, AnOutageIsLoggedOnceHoweverManyRetriesItTakes) {
   test::DefaultLoggerSwap log;  // declared before the link, so it outlives the link's thread
-  const std::string state_field = "\"" + std::string(utils::kLogFieldReplicationLinkState.text) + "\":\"";
-  auto logged_states = [&log, &state_field] {
-    std::vector<std::string> states;
-    for (const auto& line : log.LinesWith(R"("event":")" + std::string(utils::kLogReplicationLinkStateChanged.text))) {
-      const size_t at = line.find(state_field);
-      if (at != std::string::npos) {
-        const size_t begin = at + state_field.size();
-        states.push_back(line.substr(begin, line.find('"', begin) - begin));
-      }
-    }
-    return states;
-  };
   // Backoff is 1 s and then 2 s, so each reconnect is awaited past it.
   constexpr milliseconds kReconnectWait{4000};
 
@@ -668,7 +680,7 @@ TEST_F(ReplicaLinkTest, AnOutageIsLoggedOnceHoweverManyRetriesItTakes) {
   recovered->SendContinue(1, 2, kPrimaryLineage);
   ASSERT_TRUE(AwaitState(kLinkStateStreaming));
 
-  EXPECT_EQ(logged_states(),
+  EXPECT_EQ(LoggedLinkStates(log),
             (std::vector<std::string>{kLinkStateStreaming, kLinkStateDisconnected, kLinkStateStreaming}))
       << log.Logged();
 
@@ -685,6 +697,40 @@ TEST_F(ReplicaLinkTest, AnOutageIsLoggedOnceHoweverManyRetriesItTakes) {
   EXPECT_EQ(component_lines(utils::kLogComponentStopped), 0U) << log.Logged();
   link_.reset();
   EXPECT_EQ(component_lines(utils::kLogComponentStopped), 1U) << log.Logged();
+}
+
+TEST_F(ReplicaLinkTest, EachInterruptedFullSyncLogsSyncingAndDisconnectedOnce) {
+  test::DefaultLoggerSwap log;  // declared before the link, so it outlives the link's thread
+  // Backoff is 1 s and then 2 s, so each reconnect is awaited past it.
+  constexpr milliseconds kReconnectWait{4000};
+  constexpr size_t kAttempts = 3;
+
+  StartLink();
+  for (size_t attempt = 0; attempt < kAttempts; ++attempt) {
+    SCOPED_TRACE(attempt);
+    auto peer = primary_.Accept(kReconnectWait);
+    ASSERT_NE(peer, nullptr);
+    peer->ReadHello();
+    // A FULLSYNC whose snapshot never arrives: the session drops mid-transfer.
+    FullSyncFrame frame;
+    frame.header.run_id = MakeId(0x20);
+    frame.header.start_seq = 4;
+    frame.header.durable_seq = 3;
+    frame.header.lineage = kPrimaryLineage;
+    frame.checkpoint_seq = 3;
+    frame.snapshot_size = 64;
+    ASSERT_TRUE(peer->Send(EncodeFrame(frame)));
+    peer.reset();
+    ASSERT_TRUE(AwaitState(kLinkStateDisconnected));
+  }
+
+  // The two states alternate, so every attempt logs both; only a repeat of the last logged state is suppressed.
+  std::vector<std::string> expected;
+  for (size_t attempt = 0; attempt < kAttempts; ++attempt) {
+    expected.emplace_back(kLinkStateSyncing);
+    expected.emplace_back(kLinkStateDisconnected);
+  }
+  EXPECT_EQ(LoggedLinkStates(log), expected) << log.Logged();
 }
 
 TEST_F(ReplicaLinkTest, FingerprintMismatchIsReportedPerSessionWithoutRefusingTheStream) {
@@ -1076,10 +1122,7 @@ TEST_F(ReplicaLinkTest, GoldenStreamApplies) {
 
 TEST_F(ReplicaLinkTest, LoadStepsRunInOrderAndEndTheLoadSession) {
   const Bytes snapshot = BuildSnapshot();
-  {
-    std::ofstream out(TempPath(), std::ios::binary);
-    out.write(reinterpret_cast<const char*>(snapshot.data()), static_cast<std::streamsize>(snapshot.size()));
-  }
+  WriteTempSnapshot(snapshot);
   manager_.persisted.discard_pending = true;
   std::vector<int> steps;
   std::vector<bool> sync_pending_after;
@@ -1104,10 +1147,7 @@ TEST_F(ReplicaLinkTest, LoadStepsRunInOrderAndEndTheLoadSession) {
 
 TEST_F(ReplicaLinkTest, LoadUsesASessionAlreadyInTheSlot) {
   const Bytes snapshot = BuildSnapshot();
-  {
-    std::ofstream out(TempPath(), std::ios::binary);
-    out.write(reinterpret_cast<const char*>(snapshot.data()), static_cast<std::streamsize>(snapshot.size()));
-  }
+  WriteTempSnapshot(snapshot);
   auto taken = ctx_->snapshot_coordinator.BeginLoad(nullptr);
   ASSERT_TRUE(taken.has_value());
   manager_.slot.emplace(std::move(*taken));
@@ -1141,10 +1181,7 @@ TEST_F(ReplicaLinkTest, LoadFailureAtStepSixKeepsTheSessionAndSyncPending) {
 
 TEST_F(ReplicaLinkTest, LoadStateWriteFailureLatchesDurability) {
   const Bytes snapshot = BuildSnapshot();
-  {
-    std::ofstream out(TempPath(), std::ios::binary);
-    out.write(reinterpret_cast<const char*>(snapshot.data()), static_cast<std::streamsize>(snapshot.size()));
-  }
+  WriteTempSnapshot(snapshot);
   manager_.fail_updates = true;
   std::vector<int> steps;
   handlers::ReplicatedLoadHooks hooks;
@@ -1161,10 +1198,7 @@ TEST_F(ReplicaLinkTest, LoadStateWriteFailureLatchesDurability) {
 
 TEST_F(ReplicaLinkTest, LoadWaitsForARunningSnapshotSession) {
   const Bytes snapshot = BuildSnapshot();
-  {
-    std::ofstream out(TempPath(), std::ios::binary);
-    out.write(reinterpret_cast<const char*>(snapshot.data()), static_cast<std::streamsize>(snapshot.size()));
-  }
+  WriteTempSnapshot(snapshot);
   auto save = ctx_->snapshot_coordinator.BeginLockSave(nullptr);
   ASSERT_TRUE(save.has_value());
   std::optional<SnapshotCoordinator::LockSave> held(std::move(*save));

@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
 #include "storage/wal.h"
@@ -93,7 +94,7 @@ class Release070RecoveryTest : public ::testing::Test {
   void SetUp() override {
     root_ = fs::temp_directory_path() / ("nvecd_release_0_7_0_" + std::to_string(::getpid()));
     fs::remove_all(root_);
-    fs::create_directories(root_);
+    nvecd::test::CreatePrivateDirectories(root_);
   }
 
   void TearDown() override {
@@ -109,11 +110,13 @@ class Release070RecoveryTest : public ::testing::Test {
   fs::path CopyFixture(const std::string& fixture, const std::string& copy) {
     const fs::path source = kFixtureRoot / fixture;
     const fs::path target = root_ / copy;
-    fs::create_directories(target / "snapshots");
+    nvecd::test::CreatePrivateDirectories(target / "snapshots");
     fs::copy(source / "wal", target / "wal", fs::copy_options::recursive);
     if (fs::exists(source / "snapshots")) {
       fs::copy(source / "snapshots", target / "snapshots", fs::copy_options::recursive);
     }
+    // fs::copy carries the checkout's modes, which the storage path checks refuse under a umask of 0002.
+    nvecd::test::MakeTreePrivate(target);
     return target;
   }
 

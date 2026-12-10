@@ -85,6 +85,9 @@ class ErrorClassE2E : public NvecdTestFixture {
     ASSERT_EQ(setup.SendCommand("EVENT c ADD gone 1"), "OK EVENT\r\n");
     ASSERT_EQ(setup.SendCommand("ITEMDEL gone"), "OK ITEMDEL\r\n");
     std::ofstream(test_dir_ / "broken.nvec") << "not a snapshot";
+    // Private, so DUMP LOAD refuses the content rather than the mode whatever the umask.
+    fs::permissions(test_dir_ / "broken.nvec", fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace);
   }
 
   void TearDown() override { TearDownServer(); }

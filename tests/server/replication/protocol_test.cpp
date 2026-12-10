@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -1267,7 +1268,7 @@ class TempDir {
     path_ = std::filesystem::temp_directory_path() /
             ("nvecd_repl_proto_" + std::to_string(::getpid()) + "_" + std::to_string(counter.fetch_add(1)));
     std::filesystem::remove_all(path_);
-    std::filesystem::create_directories(path_);
+    nvecd::test::CreatePrivateDirectories(path_);
   }
   ~TempDir() {
     std::error_code ec;
@@ -1365,7 +1366,7 @@ void BuildRecordsRaw(const std::filesystem::path& dir, Bytes* raw) {
   ctxdel.ctx = "ctx1";
   ASSERT_NO_FATAL_FAILURE(add_command(ctxdel, storage::WalOpType::kCtxDel));
 
-  std::filesystem::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   storage::WriteAheadLog wal;
   storage::WriteAheadLog::Config wal_cfg;
   wal_cfg.dir = dir.string();
@@ -1486,7 +1487,7 @@ TEST(ReplicationProtocolTest, WriteStreamFixture) {
   stream.insert(stream.end(), hb_frame.begin(), hb_frame.end());
 
   const std::filesystem::path target_path(target);
-  std::filesystem::create_directories(target_path.parent_path());
+  nvecd::test::CreatePrivateDirectories(target_path.parent_path());
   std::ofstream out(target_path, std::ios::binary | std::ios::trunc);
   ASSERT_TRUE(out.is_open());
   out.write(reinterpret_cast<const char*>(stream.data()), static_cast<std::streamsize>(stream.size()));

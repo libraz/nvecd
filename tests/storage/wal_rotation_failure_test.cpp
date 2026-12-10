@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <string>
 
+#include "../utils/private_directory.h"
 #include "storage/wal.h"
 
 namespace nvecd::storage {
@@ -45,7 +46,7 @@ class WalRotationFailureTest : public ::testing::Test {
   void SetUp() override {
     test_dir_ = "/tmp/nvecd_wal_rotation_failure_test_" + std::to_string(::getpid());
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
   }
 
   void TearDown() override { fs::remove_all(test_dir_); }

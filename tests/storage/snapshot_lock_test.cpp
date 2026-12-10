@@ -10,6 +10,7 @@
 
 #include <filesystem>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -37,7 +38,7 @@ class SnapshotLockTest : public ::testing::Test {
 
     test_dir_ = std::filesystem::temp_directory_path() / ("nvecd_lock_test_" + std::to_string(::getpid()));
     std::filesystem::remove_all(test_dir_);
-    std::filesystem::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
     std::filesystem::permissions(test_dir_, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
     snapshot_path_ = (test_dir_ / "snapshot.dmp").string();
   }

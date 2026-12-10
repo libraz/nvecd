@@ -20,6 +20,7 @@
 #include <sstream>
 #include <string>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -77,7 +78,7 @@ class HttpInfoParityTest : public ::testing::Test {
   void AttachForkWriter() {
     snapshot_dir_ = std::filesystem::temp_directory_path() / ("nvecd_http_parity_" + std::to_string(::getpid()));
     std::filesystem::remove_all(snapshot_dir_);
-    std::filesystem::create_directories(snapshot_dir_);
+    nvecd::test::CreatePrivateDirectories(snapshot_dir_);
     handler_ctx_.fork_snapshot_writer = &fork_writer_;
   }
 

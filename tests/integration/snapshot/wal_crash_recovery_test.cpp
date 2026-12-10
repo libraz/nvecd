@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
 #include "test_tcp_client.h"
@@ -76,8 +77,8 @@ TEST(WalCrashRecoveryTest, AcknowledgedWritesSurviveSigkillAtAllWalBoundaries) {
     const auto root = std::filesystem::temp_directory_path() /
                       ("nvecd-crash-recovery-" + std::to_string(::getpid()) + "-" + std::to_string(index));
     std::filesystem::remove_all(root);
-    std::filesystem::create_directories(root / "snapshots");
-    std::filesystem::create_directories(root / "wal");
+    nvecd::test::CreatePrivateDirectories(root / "snapshots");
+    nvecd::test::CreatePrivateDirectories(root / "wal");
     const auto config = MakeConfig(root, boundaries[index]);
 
     int ready_pipe[2] = {-1, -1};

@@ -77,7 +77,8 @@ TEST_F(SnapshotFormatV1Test, LoadsASnapshotWrittenByAnEarlierBuild) {
   vectors::VectorStore loaded_vectors(vectors_cfg);
   config::Config loaded_config;
 
-  auto read_result = ReadSnapshotV1(NVECD_SNAPSHOT_V1_FIXTURE, loaded_config, loaded_events, loaded_co, loaded_vectors);
+  auto read_result = ReadSnapshotV1(PrivateFixtureCopy(NVECD_SNAPSHOT_V1_FIXTURE), loaded_config, loaded_events,
+                                    loaded_co, loaded_vectors);
   ASSERT_TRUE(read_result.has_value()) << "stored snapshot no longer opens: " << read_result.error().message();
 
   // Contents, not just "it parsed". A layout change that shifted a field could
@@ -103,7 +104,7 @@ TEST_F(SnapshotFormatV1Test, LoadsASnapshotWrittenByAnEarlierBuild) {
   // The whole-file CRC is part of the stored bytes, so verification must also
   // still accept the fixture.
   snapshot_format::IntegrityError integrity_error;
-  auto verified = VerifySnapshotIntegrity(NVECD_SNAPSHOT_V1_FIXTURE, integrity_error);
+  auto verified = VerifySnapshotIntegrity(PrivateFixtureCopy(NVECD_SNAPSHOT_V1_FIXTURE), integrity_error);
   EXPECT_TRUE(verified.has_value()) << integrity_error.message;
 }
 
@@ -1143,7 +1144,7 @@ TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
   ASSERT_TRUE(fs::exists(NVECD_SNAPSHOT_V2_FIXTURE)) << "version 2 compatibility fixture is missing";
 
   LoadedStores loaded;
-  auto read_result = loaded.LoadWithMetadata(NVECD_SNAPSHOT_V2_FIXTURE);
+  auto read_result = loaded.LoadWithMetadata(PrivateFixtureCopy(NVECD_SNAPSHOT_V2_FIXTURE));
   ASSERT_TRUE(read_result.has_value()) << "stored snapshot no longer opens: " << read_result.error().message();
 
   const auto ctx_a = loaded.loaded_events.GetStates("ctx_a");
@@ -1183,12 +1184,12 @@ TEST_F(SnapshotFormatV1Test, LoadsAVersion2Fixture) {
             (std::vector<std::pair<std::string, double>>{{"alpha", 150.0}, {"beta", 80.5}}));
 
   SnapshotInfo info;
-  ASSERT_TRUE(GetSnapshotInfo(NVECD_SNAPSHOT_V2_FIXTURE, info).has_value());
+  ASSERT_TRUE(GetSnapshotInfo(PrivateFixtureCopy(NVECD_SNAPSHOT_V2_FIXTURE), info).has_value());
   EXPECT_EQ(info.version, 2U);
   EXPECT_EQ(info.store_count, 6U);
 
   snapshot_format::IntegrityError integrity_error;
-  auto verified = VerifySnapshotIntegrity(NVECD_SNAPSHOT_V2_FIXTURE, integrity_error);
+  auto verified = VerifySnapshotIntegrity(PrivateFixtureCopy(NVECD_SNAPSHOT_V2_FIXTURE), integrity_error);
   EXPECT_TRUE(verified.has_value()) << integrity_error.message;
 }
 
@@ -1274,7 +1275,7 @@ TEST_F(SnapshotFormatV3Test, SectionLengthBeyondFourGibRoundTrips) {
 
 TEST_F(SnapshotFormatV3Test, LoadsVersionTwoAndFoldsEventsIntoStates) {
   LoadedStores loaded;
-  auto read_result = loaded.LoadWithMetadata(NVECD_SNAPSHOT_V2_FIXTURE);
+  auto read_result = loaded.LoadWithMetadata(PrivateFixtureCopy(NVECD_SNAPSHOT_V2_FIXTURE));
   ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
 
   // Carried-over edges and popularity sit at position 1; carried-over states at the floor 0.
@@ -1324,7 +1325,7 @@ TEST_F(SnapshotFormatV3Test, LoadsVersionTwoAndFoldsEventsIntoStates) {
 
 TEST_F(SnapshotFormatV3Test, LegacyStatesRetractNothing) {
   LoadedStores loaded;
-  auto read_result = loaded.Load(NVECD_SNAPSHOT_V2_FIXTURE);
+  auto read_result = loaded.Load(PrivateFixtureCopy(NVECD_SNAPSHOT_V2_FIXTURE));
   ASSERT_TRUE(read_result.has_value()) << read_result.error().message();
   auto& store = loaded.loaded_events;
   auto& index = loaded.loaded_co;

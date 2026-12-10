@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "../utils/item_store_probes.h"
+#include "../utils/private_directory.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
@@ -1568,7 +1569,7 @@ TEST_F(RequestDispatcherTest, ReplayAppliesEveryLoggedEventWhateverTheDedupCache
 
 TEST_F(RequestDispatcherTest, SchemaInvalidConfigVerifyIsOneErrorLineAndInfoStaysAligned) {
   const auto dir = std::filesystem::temp_directory_path() / ("nvecd_dispatch_verify_" + std::to_string(::getpid()));
-  std::filesystem::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   {
     std::ofstream out(dir / "bad.yaml");
     out << "vectors:\n  index_presize_dimension: 999999\n";

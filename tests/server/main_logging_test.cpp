@@ -36,6 +36,7 @@
 #include <utility>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "config/config_help.h"
 
@@ -100,7 +101,7 @@ class MainLoggingTest : public ::testing::Test {
   void SetUp() override {
     root_ = fs::temp_directory_path() / ("nvecd_main_logging_" + std::to_string(::getpid()));
     fs::remove_all(root_);
-    fs::create_directories(root_ / "snapshots");
+    nvecd::test::CreatePrivateDirectories(root_ / "snapshots");
     fs::permissions(root_ / "snapshots", fs::perms::owner_all, fs::perm_options::replace);
   }
   void TearDown() override { fs::remove_all(root_); }
@@ -312,7 +313,7 @@ TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmptyAndOnlyTheReplicationListe
   const auto log = root_ / "replication_acl.log";
   // The socket path must fit sun_path and sit in a directory the user owns.
   const fs::path socket_dir = fs::path("/tmp") / ("nvecd_ml_" + std::to_string(::getpid()));
-  fs::create_directories(socket_dir);
+  nvecd::test::CreatePrivateDirectories(socket_dir);
   fs::permissions(socket_dir, fs::perms::owner_all, fs::perm_options::replace);
   const fs::path socket = socket_dir / "nvecd.sock";
   const fs::path config = root_ / "config.yaml";
@@ -586,7 +587,7 @@ TEST_F(MainLoggingTest, SecretsFromEnvironmentReachTheServer) {
 
 TEST_F(MainLoggingTest, ConfigVerifyIsRootedAtTheConfigurationFilesDirectory) {
   const fs::path conf_dir = root_ / "conf";
-  fs::create_directories(conf_dir);
+  nvecd::test::CreatePrivateDirectories(conf_dir);
   const fs::path config_path = conf_dir / "a.yaml";
   fs::rename(WriteConfig(root_ / "nvecd.log"), config_path);
   constexpr const char* kCandidate = "api:\n  tcp:\n    port: 6820\n";

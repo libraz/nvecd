@@ -15,6 +15,8 @@
 #include <fstream>
 #include <string>
 
+#include "private_directory.h"
+
 using namespace nvecd::utils;
 
 class PathUtilsTest : public ::testing::Test {
@@ -29,7 +31,7 @@ class PathUtilsTest : public ::testing::Test {
     // A previous run killed mid-test can leave the directory behind with the
     // relaxed permissions one of the cases sets; start from a known state.
     std::filesystem::remove_all(test_dir_);
-    std::filesystem::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
   }
 
   void TearDown() override { std::filesystem::remove_all(test_dir_); }
@@ -93,7 +95,7 @@ TEST_F(PathUtilsTest, EmptyFilepathRejectedFromWorkingDirectoryInsideDumpDir) {
 
 TEST_F(PathUtilsTest, NestedRelativePath) {
   // Create a subdirectory so weakly_canonical can resolve through it
-  std::filesystem::create_directories(test_dir_ / "subdir");
+  nvecd::test::CreatePrivateDirectories(test_dir_ / "subdir");
   auto result = ValidateDumpPath("subdir/file.dmp", test_dir_.string());
   ASSERT_TRUE(result.has_value());
   EXPECT_TRUE(result->find("subdir") != std::string::npos);
@@ -110,7 +112,7 @@ TEST_F(PathUtilsTest, DoubleDotsInsideAFilenameAreAccepted) {
 }
 
 TEST_F(PathUtilsTest, DotDotComponentRejectedEvenWhenItStaysInside) {
-  std::filesystem::create_directories(test_dir_ / "subdir");
+  nvecd::test::CreatePrivateDirectories(test_dir_ / "subdir");
   auto result = ValidateDumpPath("subdir/../inside.dmp", test_dir_.string());
   ASSERT_FALSE(result.has_value());
   EXPECT_NE(result.error().message().find("path traversal"), std::string::npos) << result.error().message();
@@ -128,7 +130,7 @@ TEST_F(PathUtilsTest, PathNamingTheDumpDirectoryItselfRejected) {
 
 TEST_F(PathUtilsTest, SymlinkEscapingTheDumpDirectoryRejected) {
   const auto outside = test_dir_.parent_path() / ("nvecd_path_outside_" + std::to_string(::getpid()));
-  std::filesystem::create_directories(outside);
+  nvecd::test::CreatePrivateDirectories(outside);
   std::error_code error;
   std::filesystem::create_directory_symlink(outside, test_dir_ / "escape", error);
   ASSERT_FALSE(error) << error.message();
@@ -153,7 +155,7 @@ TEST_F(PathUtilsTest, GroupWritableDumpDirectoryRejected) {
 
 TEST_F(PathUtilsTest, GroupWritableNestedDirectoryRejected) {
   const auto nested = test_dir_ / "nested";
-  ASSERT_TRUE(std::filesystem::create_directory(nested));
+  ASSERT_TRUE(nvecd::test::CreatePrivateDirectories(nested));
   ASSERT_EQ(::chmod(nested.c_str(), 0770), 0);
 
   auto result = ValidateDumpPath("nested/snapshot.dmp", test_dir_.string());
@@ -176,7 +178,7 @@ TEST_F(PathUtilsTest, ResolvesStoragePathThroughPrivateSymlink) {
 TEST_F(PathUtilsTest, DirectoryDescriptorPreventsAncestorRenameRedirection) {
   const auto original = test_dir_ / "private";
   const auto moved = test_dir_ / "private-moved";
-  ASSERT_TRUE(std::filesystem::create_directory(original));
+  ASSERT_TRUE(nvecd::test::CreatePrivateDirectories(original));
   ASSERT_EQ(::chmod(original.c_str(), 0700), 0);
 
   auto target_result = PrivateStorageTarget::Open(original / "snapshot.dmp");
@@ -184,7 +186,7 @@ TEST_F(PathUtilsTest, DirectoryDescriptorPreventsAncestorRenameRedirection) {
   auto target = std::move(target_result.value());
 
   std::filesystem::rename(original, moved);
-  ASSERT_TRUE(std::filesystem::create_directory(original));
+  ASSERT_TRUE(nvecd::test::CreatePrivateDirectories(original));
   ASSERT_EQ(::chmod(original.c_str(), 0700), 0);
 
   auto temporary_result = target.CreateTemporaryFile();
@@ -223,7 +225,7 @@ TEST_F(PathUtilsTest, EnsurePrivateDirectoryCreatesParentsPrivate) {
 
 TEST_F(PathUtilsTest, EnsurePrivateDirectoryLeavesExistingModesAlone) {
   const auto existing = test_dir_ / "shared";
-  ASSERT_TRUE(std::filesystem::create_directory(existing));
+  ASSERT_TRUE(nvecd::test::CreatePrivateDirectories(existing));
   ASSERT_EQ(::chmod(existing.c_str(), 0755), 0);
 
   auto result = EnsurePrivateDirectory("wal.dir", existing / "inner");
@@ -256,7 +258,7 @@ TEST_F(PathUtilsTest, EnsurePrivateDirectoryReportsUnwritableDirectory) {
     GTEST_SKIP() << "root bypasses directory permissions";
   }
   const auto locked = test_dir_ / "locked";
-  ASSERT_TRUE(std::filesystem::create_directory(locked));
+  ASSERT_TRUE(nvecd::test::CreatePrivateDirectories(locked));
   ASSERT_EQ(::chmod(locked.c_str(), 0500), 0);
 
   // Existing but read-only: the probe file fails.

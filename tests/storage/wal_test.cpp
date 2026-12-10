@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "../server/log_capture.h"
+#include "../utils/private_directory.h"
 #include "utils/log_words.h"
 
 namespace nvecd::storage {
@@ -78,7 +79,7 @@ class WalTest : public ::testing::Test {
   void SetUp() override {
     test_dir_ = "/tmp/nvecd_wal_test_" + std::to_string(::getpid());
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
   }
 
   void TearDown() override { fs::remove_all(test_dir_); }
@@ -897,7 +898,7 @@ TEST_F(WalTest, TornHeaderInNonLatestSegmentIsRejected) {
 
 TEST_F(WalTest, RecoveryRejectsSegmentSymlinkWithoutModifyingItsTarget) {
   const std::filesystem::path target_dir = fs::path(test_dir_) / "target";
-  fs::create_directories(target_dir);
+  nvecd::test::CreatePrivateDirectories(target_dir);
   auto target_config = MakeConfig();
   target_config.dir = target_dir.string();
   {

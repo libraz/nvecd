@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "../../utils/private_directory.h"
 #include "../test_tcp_client.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
@@ -38,7 +39,7 @@ class EndToEndTest : public ::testing::Test {
   void SetUp() override {
     // Create temporary test directory for snapshots
     test_dir_ = fs::temp_directory_path() / "nvecd_e2e_test";
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
 
     // Create configuration with small dimensions for fast tests
     config_.api.tcp.bind = "127.0.0.1";

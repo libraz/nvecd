@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "../search_reference.h"
 #include "../test_server_fixture.h"
 #include "../test_tcp_client.h"
@@ -406,8 +407,8 @@ void ExpectAnnCoversRecoveredVectors(const std::string& index_type) {
   const auto root = fs::temp_directory_path() /
                     ("nvecd_ann_restart_" + index_type + "_" + std::to_string(static_cast<unsigned>(::getpid())));
   fs::remove_all(root);
-  fs::create_directories(root / "snapshots");
-  fs::create_directories(root / "wal");
+  nvecd::test::CreatePrivateDirectories(root / "snapshots");
+  nvecd::test::CreatePrivateDirectories(root / "wal");
 
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";

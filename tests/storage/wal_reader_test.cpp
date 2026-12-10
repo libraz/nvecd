@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "storage/wal.h"
 
 namespace nvecd::storage {
@@ -73,7 +74,7 @@ class WalReaderTest : public ::testing::Test {
   void SetUp() override {
     test_dir_ = "/tmp/nvecd_wal_reader_test_" + std::to_string(::getpid());
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
   }
 
   void TearDown() override { fs::remove_all(test_dir_); }

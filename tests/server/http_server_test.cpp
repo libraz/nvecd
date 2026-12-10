@@ -42,6 +42,7 @@
 #include <variant>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "cache/similarity_cache.h"
 #include "cache/similarity_cache_controller.h"
 #include "client/protocol_transport.h"
@@ -85,6 +86,39 @@ std::string PercentEncodeAll(const std::string& text) {
     encoded += kDigits[value & 0x0FU];
   }
   return encoded;
+}
+
+/// Everything a loopback connection to @p port receives after sending @p request, until the server closes it.
+std::string SendRawAndReadAll(int port, std::string_view request) {
+  const int socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (socket_fd < 0) {
+    return "<socket failed>";
+  }
+  sockaddr_in address = {};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<uint16_t>(port));
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+  if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    ::close(socket_fd);
+    return "<connect failed>";
+  }
+  if (!request.empty() &&
+      ::send(socket_fd, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
+    ::close(socket_fd);
+    return "<send failed>";
+  }
+  timeval timeout = {};
+  timeout.tv_sec = 2;
+  ::setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  std::string received;
+  char chunk[512];  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+  ssize_t count = 0;
+  while ((count = ::recv(socket_fd, chunk, sizeof(chunk), 0)) > 0) {
+    received.append(chunk, static_cast<size_t>(count));
+  }
+  ::close(socket_fd);
+  return count == 0 ? received : received + "<not closed>";
 }
 
 // Test fixture with HTTP server and components
@@ -188,39 +222,6 @@ class HttpServerTest : public ::testing::Test {
 
   /// Everything a loopback connection to @p port receives, sending nothing, until the server closes it.
   static std::string ReadWithoutSending(int port) { return SendRawAndReadAll(port, ""); }
-
-  /// Everything a loopback connection to @p port receives after sending @p request, until the server closes it.
-  static std::string SendRawAndReadAll(int port, std::string_view request) {
-    const int socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    if (socket_fd < 0) {
-      return "<socket failed>";
-    }
-    sockaddr_in address = {};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(static_cast<uint16_t>(port));
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    if (::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-      ::close(socket_fd);
-      return "<connect failed>";
-    }
-    if (!request.empty() &&
-        ::send(socket_fd, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
-      ::close(socket_fd);
-      return "<send failed>";
-    }
-    timeval timeout = {};
-    timeout.tv_sec = 2;
-    ::setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    std::string received;
-    char chunk[512];  // NOLINT(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
-    ssize_t count = 0;
-    while ((count = ::recv(socket_fd, chunk, sizeof(chunk), 0)) > 0) {
-      received.append(chunk, static_cast<size_t>(count));
-    }
-    ::close(socket_fd);
-    return count == 0 ? received : received + "<not closed>";
-  }
 
   /// Base URL of the server on the port the OS assigned.
   std::string BaseUrl() const { return "http://127.0.0.1:" + std::to_string(port_); }
@@ -1688,7 +1689,7 @@ TEST_F(HttpServerTest, DumpResponsesReportPathsContainingWhitespaceWhole) {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / ("nvecd http dump " + std::to_string(::getpid()));
   fs::remove_all(dir);
-  fs::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace);
   handler_ctx_.dump_dir = dir.string();
   config_->snapshot.mode = "lock";
@@ -1715,7 +1716,7 @@ TEST_F(HttpServerTest, DumpPathsThatCannotBeOneProtocolTokenAreRejected) {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / ("nvecd_http_token_" + std::to_string(::getpid()));
   fs::remove_all(dir);
-  fs::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace);
   handler_ctx_.dump_dir = dir.string();
   config_->snapshot.mode = "lock";
@@ -1745,7 +1746,7 @@ TEST_F(HttpServerTest, ClientMistakesReturn4xxNot5xx) {
   namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / ("nvecd_http_missing_" + std::to_string(::getpid()));
   fs::remove_all(dir);
-  fs::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace);
   handler_ctx_.dump_dir = dir.string();
 
@@ -2572,32 +2573,10 @@ namespace {
 
 /// Status code and body of one request written to the socket byte for byte, so the target reaches the server as is.
 std::pair<int, std::string> RawExchange(int port, const std::string& request) {
-  const int socket_fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (socket_fd < 0) {
-    return {-1, ""};
-  }
-  sockaddr_in address = {};
-  address.sin_family = AF_INET;
-  address.sin_port = htons(static_cast<uint16_t>(port));
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  timeval timeout = {};
-  timeout.tv_sec = 5;
-  if (::setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
-      ::connect(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-      ::send(socket_fd, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
-    ::close(socket_fd);
-    return {-1, ""};
-  }
-  std::string response;
-  std::array<char, 4096> buffer{};
-  ssize_t received = 0;
-  while ((received = ::recv(socket_fd, buffer.data(), buffer.size(), 0)) > 0) {
-    response.append(buffer.data(), static_cast<size_t>(received));
-  }
-  ::close(socket_fd);
+  const std::string response = SendRawAndReadAll(port, request);
   const size_t status_start = response.find(' ');
   const size_t body_start = response.find("\r\n\r\n");
-  if (status_start == std::string::npos || body_start == std::string::npos) {
+  if (response.rfind("HTTP/", 0) != 0 || status_start == std::string::npos || body_start == std::string::npos) {
     return {-1, response};
   }
   return {std::stoi(response.substr(status_start + 1, 3)), response.substr(body_start + 4)};
@@ -3928,25 +3907,14 @@ TEST_F(HttpServerAdmissionTest, AnswersSecondSlowConnectionFromSameIpWithAFixed5
   const int first = connect_socket();
   ASSERT_GE(first, 0);
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  const int second = connect_socket();
-  ASSERT_GE(second, 0);
 
-  timeval timeout = {};
-  timeout.tv_sec = 1;
-  ASSERT_EQ(::setsockopt(second, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
-  std::string received;
-  char chunk[512];
-  ssize_t count = 0;
-  while ((count = ::recv(second, chunk, sizeof(chunk), 0)) > 0) {
-    received.append(chunk, static_cast<size_t>(count));
-  }
+  // A connection the server leaves open reads back with a "<not closed>" suffix, so equality also proves the close.
   const std::string body =
       R"json({"code":"SERVER_BUSY","error":"Too many connections from this address (performance.max_connections_per_ip)"})json";
-  EXPECT_EQ(received, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: " +
-                          std::to_string(body.size()) + "\r\nRetry-After: 1\r\nConnection: close\r\n\r\n" + body);
-  EXPECT_EQ(count, 0) << "connection was not closed after the refusal";
+  EXPECT_EQ(ReadWithoutSending(port_),
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\nRetry-After: 1\r\nConnection: close\r\n\r\n" + body);
 
-  ::close(second);
   ::close(first);
 }
 
@@ -4497,7 +4465,7 @@ fs::path MakeHttpDumpDir(const char* tag) {
   const fs::path dir =
       fs::temp_directory_path() / (std::string("nvecd_http_") + tag + "_" + std::to_string(::getpid()));
   fs::remove_all(dir);
-  fs::create_directories(dir);
+  nvecd::test::CreatePrivateDirectories(dir);
   fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace);
   return dir;
 }
@@ -4509,6 +4477,8 @@ TEST_F(HttpServerTest, UnusableSnapshotFileReturns422) {
     std::ofstream bad(dir / "bad.nvec", std::ios::binary);
     bad << "this is not a snapshot";
   }
+  // Private, so the load refuses the content rather than the mode whatever the umask.
+  fs::permissions(dir / "bad.nvec", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
 
   json body = {{"filepath", "bad.nvec"}};
   auto load = client_->Post("/dump/load", body.dump(), "application/json");
@@ -5197,6 +5167,8 @@ TEST_F(HttpEnvelope, CorruptSnapshotVerifyCarriesTheResolvedPath) {
     std::ofstream bad(dump_dir_ / "bad.nvec", std::ios::binary);
     bad << "this is not a snapshot";
   }
+  // Private, so the verify refuses the content rather than the mode whatever the umask.
+  fs::permissions(dump_dir_ / "bad.nvec", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
 
   auto good = client_->Get("/dump/verify?filepath=good.nvec");
   ASSERT_TRUE(good);

@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -229,7 +230,7 @@ class SnapshotCoordinatorServerTest : public ::testing::Test {
   void SetUp() override {
     dir_ = std::filesystem::temp_directory_path() / ("nvecd_coordinator_test_" + std::to_string(::getpid()));
     std::filesystem::remove_all(dir_);
-    std::filesystem::create_directories(dir_ / "wal");
+    nvecd::test::CreatePrivateDirectories(dir_ / "wal");
     std::filesystem::permissions(dir_, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
 
     config_.snapshot.dir = dir_.string();

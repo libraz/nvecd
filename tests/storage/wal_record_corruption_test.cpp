@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "storage/wal.h"
 
 namespace nvecd::storage {
@@ -63,7 +64,7 @@ class WalRecordCorruptionTest : public ::testing::Test {
   void SetUp() override {
     test_dir_ = "/tmp/nvecd_wal_record_corruption_test_" + std::to_string(::getpid());
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
   }
 
   void TearDown() override { fs::remove_all(test_dir_); }
@@ -180,15 +181,18 @@ utils::ErrorCode DecodeError(const std::vector<uint8_t>& bytes, size_t size) {
 
 class WalDecodeRecordAtTest : public WalRecordCorruptionTest {
  protected:
-  /// Appends one record to an empty log and returns its framed bytes.
-  std::vector<uint8_t> OneRecord() {
+  /// Appends one record to an empty log and stores its framed bytes in @p bytes; callers wrap it in
+  /// ASSERT_NO_FATAL_FAILURE so a refused log stops the test before the bytes are indexed.
+  void OneRecord(std::vector<uint8_t>& bytes) {
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
     WriteAheadLog wal;
-    EXPECT_TRUE(wal.Open(MakeConfig()));
+    auto opened = wal.Open(MakeConfig());
+    ASSERT_TRUE(opened) << opened.error().message();
     AppendRecords(wal, 1);
     wal.Close();
-    return RecordBytes(Segment(1));
+    bytes = RecordBytes(Segment(1));
+    ASSERT_GT(bytes.size(), kRecordFrameBytes + kWalRecordHeaderSize);
   }
 };
 
@@ -234,39 +238,43 @@ TEST_F(WalDecodeRecordAtTest, MatchesReadNextRecordAndConsumesInSequence) {
 }
 
 TEST_F(WalDecodeRecordAtTest, TruncatedHeaderIsCorruption) {
-  const std::vector<uint8_t> bytes = OneRecord();
-  ASSERT_GT(bytes.size(), kRecordFrameBytes);
+  std::vector<uint8_t> bytes;
+  ASSERT_NO_FATAL_FAILURE(OneRecord(bytes));
   EXPECT_EQ(DecodeError(bytes, 0), utils::ErrorCode::kWalCorrupted);
   EXPECT_EQ(DecodeError(bytes, kRecordFrameBytes - 1), utils::ErrorCode::kWalCorrupted);
 }
 
 TEST_F(WalDecodeRecordAtTest, TruncatedBodyIsCorruption) {
-  const std::vector<uint8_t> bytes = OneRecord();
-  ASSERT_GT(bytes.size(), kRecordFrameBytes);
+  std::vector<uint8_t> bytes;
+  ASSERT_NO_FATAL_FAILURE(OneRecord(bytes));
   EXPECT_EQ(DecodeError(bytes, kRecordFrameBytes), utils::ErrorCode::kWalCorrupted);
   EXPECT_EQ(DecodeError(bytes, bytes.size() - 1), utils::ErrorCode::kWalCorrupted);
 }
 
 TEST_F(WalDecodeRecordAtTest, LengthOutsideBoundsIsCorruption) {
   for (const uint32_t length : {uint32_t{0}, kWalRecordHeaderSize - 1, kMaxWalRecordBodySize + 1}) {
-    std::vector<uint8_t> bytes = OneRecord();
+    std::vector<uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(OneRecord(bytes));
     std::memcpy(bytes.data(), &length, sizeof(length));
     EXPECT_EQ(DecodeError(bytes, bytes.size()), utils::ErrorCode::kWalCorrupted) << "length " << length;
   }
 }
 
 TEST_F(WalDecodeRecordAtTest, ChecksumMismatchIsReported) {
-  std::vector<uint8_t> body_flipped = OneRecord();
+  std::vector<uint8_t> body_flipped;
+  ASSERT_NO_FATAL_FAILURE(OneRecord(body_flipped));
   body_flipped[kRecordFrameBytes + kWalRecordHeaderSize] ^= 0xFFU;
   EXPECT_EQ(DecodeError(body_flipped, body_flipped.size()), utils::ErrorCode::kWalCRCMismatch);
 
-  std::vector<uint8_t> crc_flipped = OneRecord();
+  std::vector<uint8_t> crc_flipped;
+  ASSERT_NO_FATAL_FAILURE(OneRecord(crc_flipped));
   crc_flipped[sizeof(uint32_t)] ^= 0x01U;
   EXPECT_EQ(DecodeError(crc_flipped, crc_flipped.size()), utils::ErrorCode::kWalCRCMismatch);
 }
 
 TEST_F(WalDecodeRecordAtTest, SequenceZeroIsCorruption) {
-  std::vector<uint8_t> bytes = OneRecord();
+  std::vector<uint8_t> bytes;
+  ASSERT_NO_FATAL_FAILURE(OneRecord(bytes));
   const uint64_t zero = 0;
   std::memcpy(bytes.data() + kRecordFrameBytes, &zero, sizeof(zero));
   uint32_t body_length = 0;

@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "../log_capture.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
@@ -206,8 +207,8 @@ class ReplicationSourceTest : public ::testing::Test {
     const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
     dir_ = fs::temp_directory_path() / ("nvecd_source_test_" + std::to_string(::getpid()) + "_" + info->name());
     fs::remove_all(dir_);
-    fs::create_directories(dir_ / "wal");
-    fs::create_directories(dir_ / "snap");
+    nvecd::test::CreatePrivateDirectories(dir_ / "wal");
+    nvecd::test::CreatePrivateDirectories(dir_ / "snap");
 
     config_.snapshot.dir = (dir_ / "snap").string();
     config_.snapshot.mode = "fork";

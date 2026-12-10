@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -57,7 +58,7 @@ class SnapshotFormatV1Test : public ::testing::Test {
     test_dir_ = fs::temp_directory_path() /
                 ("nvecd_snapshot_v1_test_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + "_" +
                  std::to_string(::getpid()));
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
 
     // Create stores with default configs
     config::EventsConfig events_cfg;
@@ -75,6 +76,15 @@ class SnapshotFormatV1Test : public ::testing::Test {
   }
 
   std::string TestFilePath(const std::string& name) { return (test_dir_ / name).string(); }
+
+  /// A copy of the committed fixture @p source at mode 0600 in the test directory, since the snapshot reader
+  /// refuses a file others can write and a checkout's mode follows the umask it was made under.
+  std::string PrivateFixtureCopy(const char* source) {
+    const fs::path copy = test_dir_ / fs::path(source).filename();
+    fs::copy_file(source, copy, fs::copy_options::overwrite_existing);
+    fs::permissions(copy, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
+    return copy.string();
+  }
 
   /// @brief Apply one event to the event store and its transition to the index, as the server does
   void ApplyEvent(const std::string& ctx, const std::string& item_id, int score,

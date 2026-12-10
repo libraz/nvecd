@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "log_capture.h"
 #include "server/connection_acceptor.h"
@@ -51,7 +52,7 @@ class ConnectionAcceptorUnixTest : public ::testing::Test {
   void SetUp() override {
     test_directory_ = fs::temp_directory_path() /
                       ("nvecd_uds_test_" + std::to_string(getpid()) + "_" + std::to_string(test_counter_++));
-    fs::create_directories(test_directory_);
+    nvecd::test::CreatePrivateDirectories(test_directory_);
     fs::permissions(test_directory_, fs::perms::owner_all, fs::perm_options::replace);
     socket_path_ = (test_directory_ / "server.sock").string();
   }

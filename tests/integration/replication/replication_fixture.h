@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "../test_tcp_client.h"
 #include "config/config.h"
 #include "server/httplib_compat.h"
@@ -137,7 +138,7 @@ class ReplicationFixture : public ::testing::Test {
     root_ = std::filesystem::temp_directory_path() /
             ("nvecd_repl_" + std::to_string(getpid()) + "_" + std::to_string(sequence.fetch_add(1)));
     std::filesystem::remove_all(root_);
-    std::filesystem::create_directories(root_);
+    nvecd::test::CreatePrivateDirectories(root_);
   }
 
   void TearDown() override {
@@ -159,8 +160,8 @@ class ReplicationFixture : public ::testing::Test {
     node.root = root_ / node.name;
     node.snapshot_dir = node.root / "snapshots";
     node.wal_dir = node.root / "wal";
-    std::filesystem::create_directories(node.snapshot_dir);
-    std::filesystem::create_directories(node.wal_dir);
+    nvecd::test::CreatePrivateDirectories(node.snapshot_dir);
+    nvecd::test::CreatePrivateDirectories(node.wal_dir);
     node.config = BaseConfig(node, role, dimension);
     nodes_.push_back(std::move(node));
     return nodes_.size() - 1;

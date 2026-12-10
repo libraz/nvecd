@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -145,8 +146,8 @@ TEST(WalServerRestartRecovery, SnapshotPlusWalTailRecoveredOnRestart) {
   fs::remove_all(root);
   const std::string snapshot_dir = (root / "snapshots").string();
   const std::string wal_dir = (root / "wal").string();
-  fs::create_directories(snapshot_dir);
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(snapshot_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   float pre_snapshot_score = -1.0F;
   float post_snapshot_score = -1.0F;
@@ -271,8 +272,8 @@ std::vector<std::string> RunLifetime(const config::Config& config, const std::ve
 fs::path MakeRoot(const std::string& name) {
   const auto root = fs::temp_directory_path() / (name + "_" + std::to_string(static_cast<unsigned>(::getpid())));
   fs::remove_all(root);
-  fs::create_directories(root / "snapshots");
-  fs::create_directories(root / "wal");
+  nvecd::test::CreatePrivateDirectories(root / "snapshots");
+  nvecd::test::CreatePrivateDirectories(root / "wal");
   return root;
 }
 
@@ -402,8 +403,8 @@ TEST(WalServerRestartRecovery, IgnoresTempAndFallsBackFromNewestCorruptSnapshot)
   fs::remove_all(root);
   const std::string snapshot_dir = (root / "snapshots").string();
   const std::string wal_dir = (root / "wal").string();
-  fs::create_directories(snapshot_dir);
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(snapshot_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   config::Config snapshot_config;
   config::EventsConfig events_config;

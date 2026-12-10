@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "server/command_parser.h"
 #include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
@@ -253,7 +254,7 @@ TEST(WalCheckpointTest, SidecarRoundTrip) {
   const fs::path test_dir =
       fs::temp_directory_path() / ("nvecd_wal_checkpoint_roundtrip_" + std::to_string(::getpid()));
   fs::remove_all(test_dir);
-  fs::create_directories(test_dir);
+  nvecd::test::CreatePrivateDirectories(test_dir);
   fs::permissions(test_dir, fs::perms::owner_all, fs::perm_options::replace);
   const std::string snapshot_path = (test_dir / "snapshot.bin").string();
   {
@@ -283,7 +284,7 @@ TEST(WalCheckpointTest, DoesNotFollowLegacyTemporaryFileSymlink) {
   namespace fs = std::filesystem;
   const fs::path test_dir = fs::temp_directory_path() / ("nvecd_wal_checkpoint_test_" + std::to_string(::getpid()));
   fs::remove_all(test_dir);
-  fs::create_directories(test_dir);
+  nvecd::test::CreatePrivateDirectories(test_dir);
   fs::permissions(test_dir, fs::perms::owner_all, fs::perm_options::replace);
 
   const std::string snapshot_path = (test_dir / "snapshot.dmp").string();
@@ -317,7 +318,7 @@ TEST(WalCheckpointTest, RejectsMalformedUnboundAndUnsafeFrames) {
   namespace fs = std::filesystem;
   const fs::path test_dir = fs::temp_directory_path() / ("nvecd_wal_checkpoint_invalid_" + std::to_string(::getpid()));
   fs::remove_all(test_dir);
-  fs::create_directories(test_dir);
+  nvecd::test::CreatePrivateDirectories(test_dir);
   fs::permissions(test_dir, fs::perms::owner_all, fs::perm_options::replace);
   const fs::path snapshot = test_dir / "snapshot.nvec";
   {

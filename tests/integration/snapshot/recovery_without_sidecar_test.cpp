@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
 #include "storage/wal.h"
@@ -148,8 +149,8 @@ class RecoveryWithoutSidecar : public ::testing::TestWithParam<Case> {
     root_ = fs::temp_directory_path() /
             ("nvecd_recovery_no_sidecar_" + std::to_string(static_cast<unsigned>(::getpid())) + "_" + GetParam().name);
     fs::remove_all(root_);
-    fs::create_directories(root_ / "snapshots");
-    fs::create_directories(root_ / "wal");
+    nvecd::test::CreatePrivateDirectories(root_ / "snapshots");
+    nvecd::test::CreatePrivateDirectories(root_ / "wal");
   }
 
   void TearDown() override { fs::remove_all(root_); }

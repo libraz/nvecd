@@ -12,6 +12,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -33,7 +34,7 @@ class SnapshotFileChecksumTest : public ::testing::Test {
   void SetUp() override {
     test_dir_ = fs::temp_directory_path() / ("nvecd_snapshot_file_checksum_test_" + std::to_string(::getpid()));
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
 
     event_store_ = std::make_unique<events::EventStore>(config::EventsConfig{});
     co_index_ = std::make_unique<events::CoOccurrenceIndex>();

@@ -27,6 +27,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../utils/private_directory.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
@@ -105,8 +106,8 @@ class Node {
  public:
   explicit Node(const fs::path& root) : root_(root) {
     fs::remove_all(root_);
-    fs::create_directories(root_ / "wal");
-    fs::create_directories(root_ / "snapshots");
+    nvecd::test::CreatePrivateDirectories(root_ / "wal");
+    nvecd::test::CreatePrivateDirectories(root_ / "snapshots");
     config_.wal.enabled = true;
     config_.wal.dir = (root_ / "wal").string();
     config_.snapshot.dir = (root_ / "snapshots").string();

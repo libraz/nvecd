@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "cache/similarity_cache_controller.h"
 #include "client/protocol_transport.h"
 #include "config/config.h"
@@ -177,7 +178,7 @@ class ReplyFramingTest : public ::testing::Test {
  protected:
   void SetUp() override {
     dump_dir_ = std::filesystem::temp_directory_path() / ("nvecd_reply_framing_" + std::to_string(::getpid()));
-    std::filesystem::create_directories(dump_dir_);
+    nvecd::test::CreatePrivateDirectories(dump_dir_);
 
     config_ = std::make_unique<nvecd::config::Config>();
     event_store_ = std::make_unique<nvecd::events::EventStore>(config_->events);

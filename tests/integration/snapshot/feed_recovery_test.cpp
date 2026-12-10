@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "../../utils/item_store_probes.h"
+#include "../../utils/private_directory.h"
 #include "../../utils/state_oracle.h"
 #include "config/config.h"
 #include "events/index_ingest.h"
@@ -245,7 +246,7 @@ TEST(FeedRecovery, ItemdelSurvivesSnapshotRoundTrip) {
 TEST(FeedRecovery, ItemdelReplaysFromWal) {
   const std::string root = MakeTempDir("wal");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     FeedRecoveryInstance a(root);
@@ -273,7 +274,7 @@ TEST(FeedRecovery, ItemdelReplaysFromWal) {
 TEST(FeedRecovery, ItemdelAfterCheckpointReplaysOverSnapshot) {
   const std::string root = MakeTempDir("checkpoint");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
 
   {
@@ -313,7 +314,7 @@ TEST(FeedRecovery, ItemdelAfterCheckpointReplaysOverSnapshot) {
 TEST(FeedRecovery, DroppedEventsAreNotInTheWal) {
   const std::string root = MakeTempDir("dropped");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     FeedRecoveryInstance a(root);
@@ -352,7 +353,7 @@ TEST(FeedRecovery, DroppedEventsAreNotInTheWal) {
 TEST(FeedRecovery, ItemScoresMatchAfterReplayAndDecay) {
   const std::string root = MakeTempDir("scores_wal");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
 
   {
     FeedRecoveryInstance a(root);
@@ -402,7 +403,7 @@ TEST(FeedRecovery, ItemScoresSurviveSnapshotRoundTrip) {
 TEST(FeedRecovery, RecoveredStateEqualsLiveStateAfterSweeps) {
   const std::string root = MakeTempDir("sweeps");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
 
   {
@@ -468,7 +469,7 @@ TEST(FeedRecovery, RecoveredStateEqualsLiveStateAfterSweeps) {
 TEST(FeedRecovery, CtxdelSurvivesRestart) {
   const std::string root = MakeTempDir("ctxdel");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
 
   {
@@ -516,7 +517,7 @@ TEST(FeedRecovery, CtxdelSurvivesRestart) {
 TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
   const std::string root = MakeTempDir("evictions");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
 
   config::EventsConfig events_cfg;
@@ -590,7 +591,7 @@ TEST(FeedRecovery, EvictionRetractionSurvivesRestart) {
 TEST(FeedRecovery, RankingOptionsAnswerTheSameAfterRestart) {
   const std::string root = MakeTempDir("ranking");
   const std::string wal_dir = root + "/wal";
-  fs::create_directories(wal_dir);
+  nvecd::test::CreatePrivateDirectories(wal_dir);
   const std::string snapshot_path = root + "/snap.nvec";
   const std::vector<std::string> requests = {
       "SIM s 5 mode=events events_norm=popularity",

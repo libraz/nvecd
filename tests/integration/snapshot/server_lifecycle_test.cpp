@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 
+#include "../../utils/private_directory.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
 #include "test_tcp_client.h"
@@ -58,8 +59,8 @@ class OccupiedPort {
 TEST(StartFailureCleanup, FailedStartStopsTheSchedulersAndClosesTheWal) {
   const auto root = fs::temp_directory_path() / ("nvecd_start_failure_" + std::to_string(::getpid()));
   fs::remove_all(root);
-  fs::create_directories(root / "snapshots");
-  fs::create_directories(root / "wal");
+  nvecd::test::CreatePrivateDirectories(root / "snapshots");
+  nvecd::test::CreatePrivateDirectories(root / "wal");
 
   OccupiedPort occupied;
   ASSERT_NE(occupied.port(), 0);
@@ -100,8 +101,8 @@ TEST(StartFailureCleanup, FailedStartStopsTheSchedulersAndClosesTheWal) {
 TEST(GracefulShutdown, EveryExecutedRequestIsAnsweredBeforeConnectionsClose) {
   const auto root = fs::temp_directory_path() / ("nvecd_shutdown_drain_" + std::to_string(::getpid()));
   fs::remove_all(root);
-  fs::create_directories(root / "snapshots");
-  fs::create_directories(root / "wal");
+  nvecd::test::CreatePrivateDirectories(root / "snapshots");
+  nvecd::test::CreatePrivateDirectories(root / "wal");
 
   nvecd::config::Config config;
   config.api.tcp.bind = "127.0.0.1";

@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
 #include "server/handlers/dump_handler.h"
@@ -68,7 +69,7 @@ class SnapshotSchedulerTest : public ::testing::Test {
 
   void SetUp() override {
     temp_dir_ = std::filesystem::temp_directory_path() / ("nvecd_sched_test_" + std::to_string(GetCurrentTimestamp()));
-    std::filesystem::create_directories(temp_dir_);
+    nvecd::test::CreatePrivateDirectories(temp_dir_);
     ctx_.fork_snapshot_writer = &fork_writer_;
   }
 };
@@ -274,7 +275,7 @@ TEST_F(SnapshotSchedulerTest, RetentionWithWalCountsOnlySnapshotsWhoseSidecarVal
   storage::WriteAheadLog wal;
   storage::WriteAheadLog::Config wal_config;
   wal_config.dir = (temp_dir_ / "wal").string();
-  fs::create_directories(wal_config.dir);
+  nvecd::test::CreatePrivateDirectories(wal_config.dir);
   ASSERT_TRUE(wal.Open(wal_config));
   ASSERT_TRUE(wal.Append(storage::WalOpType::kVecSet, nullptr, 0));
   ctx_.wal = &wal;

@@ -22,6 +22,7 @@
 #include <thread>
 #include <vector>
 
+#include "../utils/private_directory.h"
 #include "log_capture.h"
 #include "server/connection_acceptor.h"
 #include "server/connection_budget.h"
@@ -121,7 +122,7 @@ class ConnectionAcceptorRefusal : public ::testing::Test {
     static std::atomic<int> counter{0};
     directory_ = fs::temp_directory_path() /
                  ("nvecd_refusal_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter.fetch_add(1)));
-    fs::create_directories(directory_);
+    nvecd::test::CreatePrivateDirectories(directory_);
     socket_path_ = (directory_ / "server.sock").string();
   }
 

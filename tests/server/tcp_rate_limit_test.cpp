@@ -19,6 +19,7 @@
 #include <system_error>
 #include <thread>
 
+#include "../utils/private_directory.h"
 #include "config/config.h"
 #include "log_capture.h"
 #include "server/nvecd_server.h"
@@ -51,7 +52,7 @@ struct ScratchDir {
   explicit ScratchDir(const std::string& tag)
       : path(std::filesystem::temp_directory_path() / (tag + "_" + std::to_string(::getpid()))) {
     std::filesystem::remove_all(path);
-    std::filesystem::create_directories(path);
+    nvecd::test::CreatePrivateDirectories(path);
   }
   ~ScratchDir() {
     std::error_code ignored;

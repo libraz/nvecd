@@ -20,6 +20,7 @@
 #include <fstream>
 #include <thread>
 
+#include "../../utils/private_directory.h"
 #include "../test_tcp_client.h"
 #include "config/config.h"
 #include "server/nvecd_server.h"
@@ -58,7 +59,7 @@ class SnapshotIntegrationTest : public ::testing::Test {
     const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
     test_dir_ = fs::temp_directory_path() / ("nvecd_test_snapshots_" + std::to_string(::getpid()) + "_" + info->name());
     fs::remove_all(test_dir_);
-    fs::create_directories(test_dir_);
+    nvecd::test::CreatePrivateDirectories(test_dir_);
 
     // Create configuration
     config_.api.tcp.bind = "127.0.0.1";
