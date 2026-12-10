@@ -2,7 +2,7 @@
 # Convenience wrapper for CMake build system
 # Reference: ../mygram-db/Makefile
 
-.PHONY: help build test test-full test-sequential test-verbose clean rebuild install uninstall format format-check lint lint-diff lint-diff-main configure run e2e-test e2e-test-smoke e2e-test-commands pkg-rpm-el9 pkg-rpm-el10 pkg-rpm-all pkg-deb-jammy pkg-deb-noble pkg-deb-all pkg-all pkg-verify-rpm-el9 pkg-verify-rpm-el10 pkg-verify-deb-jammy pkg-verify-deb-noble pkg-verify-all docker-build
+.PHONY: help build test test-full test-sequential test-verbose bench bench-full bench-build clean rebuild install uninstall format format-check lint lint-diff lint-diff-main configure run e2e-test e2e-test-smoke e2e-test-commands pkg-rpm-el9 pkg-rpm-el10 pkg-rpm-all pkg-deb-jammy pkg-deb-noble pkg-deb-all pkg-all pkg-verify-rpm-el9 pkg-verify-rpm-el10 pkg-verify-deb-jammy pkg-verify-deb-noble pkg-verify-all docker-build
 
 # Build directory
 BUILD_DIR := build
@@ -20,6 +20,11 @@ CLANG_FORMAT ?= clang-format
 TEST_JOBS ?= 4          # Parallel jobs for tests (make test TEST_JOBS=2)
 TEST_VERBOSE ?= 0       # Verbose output (make test TEST_VERBOSE=1)
 TEST_DEBUG ?= 0         # Debug output (make test TEST_DEBUG=1)
+
+# Benchmarks build and run in a Release tree of their own (make BENCH_JOBS=2 bench)
+BENCH_BUILD_DIR := build-release
+BENCH_JOBS ?= 4
+BENCH_TARGETS := similarity_benchmark ann_recall_benchmark feed_benchmark stream_scale_benchmark
 
 # Detect OS for CPU count
 UNAME_S := $(shell uname -s)
@@ -41,6 +46,8 @@ help:
 	@echo "  make test-full      - Run tests with full parallelism (j=\$$(nproc))"
 	@echo "  make test-sequential - Run tests sequentially (j=1)"
 	@echo "  make test-verbose   - Run tests with verbose output"
+	@echo "  make bench          - Build and run the benchmarks at the quick profile (a few minutes)"
+	@echo "  make bench-full     - Run the benchmarks at the sizes the docs publish (most of an hour)"
 	@echo "  make clean          - Clean build directory"
 	@echo "  make rebuild        - Clean and rebuild"
 	@echo "  make install        - Install binaries and files"
@@ -120,6 +127,18 @@ test-sequential:
 
 test-verbose:
 	@$(MAKE) test TEST_VERBOSE=1
+
+# Build the benchmark binaries in the Release tree, configuring it on first use
+bench-build:
+	@test -f $(BENCH_BUILD_DIR)/CMakeCache.txt || cmake -S . -B $(BENCH_BUILD_DIR) -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=ON
+	cmake --build $(BENCH_BUILD_DIR) --parallel $(BENCH_JOBS) --target $(BENCH_TARGETS)
+
+# Run the benchmarks; results and a summary go to $(BENCH_BUILD_DIR)/benchmark-results/
+bench: bench-build
+	@python3 support/dev/run-benchmarks.py --profile quick --build-dir $(BENCH_BUILD_DIR)
+
+bench-full: bench-build
+	@python3 support/dev/run-benchmarks.py --profile full --build-dir $(BENCH_BUILD_DIR)
 
 # Clean build directory
 clean:

@@ -14,14 +14,14 @@
  * exact answer rather than against an external label set. That makes the
  * numbers reproducible anywhere the binary builds, with no dataset to fetch.
  *
- * All tests are DISABLED by default; run with
- * --gtest_also_run_disabled_tests to execute.
+ * All tests are DISABLED by default; `make bench` runs them at the quick
+ * profile and `make bench-full` at the sizes the docs publish (bench_profile.h).
  *
- * This sweep is a measurement tool, not a gate. It builds a 50k-vector index
- * per dimension and corpus and computes exhaustive ground truth for every
- * query, which is far too slow to attach to a push and would be timed on a
- * shared runner even if it were. Run it by hand before changing the recall
- * curve published in the docs; the assertions below then check the run
+ * This sweep is a measurement tool, not a gate. At the full profile it builds a
+ * 50k-vector index per dimension and corpus and computes exhaustive ground
+ * truth for every query, which is far too slow to attach to a push and would be
+ * timed on a shared runner even if it were. Run it by hand before changing the
+ * recall curve published in the docs; the assertions below then check the run
  * against what is currently published rather than only printing a table.
  *
  * The cheap guard that does run on every push is
@@ -47,6 +47,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "bench_profile.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -72,8 +73,15 @@ constexpr uint32_t kQueryCount = 200;
 /// Dimensions to sweep: one typical of embeddings-lite, one of transformer output.
 constexpr uint32_t kDimensions[] = {128, 768};
 
-/// Corpus size per measurement.
-constexpr uint32_t kVectorCount = 50000;
+/// HNSW build cost grows with dimension, so the quick profile builds the 128-dimension graphs only.
+constexpr uint32_t kQuickHnswDimensions[] = {128};
+
+/// Corpus size per measurement at each profile.
+constexpr uint32_t kQuickVectorCount = 10000;
+constexpr uint32_t kFullVectorCount = 50000;
+
+/// The engine path trains at the shipped ivf_train_threshold, so its quick corpus must exceed it.
+constexpr uint32_t kQuickEngineVectorCount = 20000;
 
 /// ef_search values for the HNSW curve.
 constexpr uint32_t kEfSearchSweep[] = {10, 16, 32, 64, 128, 256, 512};
@@ -91,6 +99,7 @@ struct RecallFloor {
   uint32_t knob;
   double min_recall;
 };
+/// At the quick profile clustered HNSW recall is 1.0 at every ef, so there these floors catch only a gross regression.
 constexpr RecallFloor kHnswFloors[] = {{10, 0.97}, {32, 0.99}, {64, 0.99}};
 constexpr RecallFloor kIvfFloors[] = {{1, 0.90}, {4, 0.98}, {8, 0.98}};
 
@@ -336,6 +345,18 @@ uint32_t RowIndex(const std::string& id) {
   return static_cast<uint32_t>(std::stoul(id.substr(1)));
 }
 
+/// Records one curve point. The uniform curve goes to the summary, since clustered
+/// recall reaches 1.0 at small corpora; the clustered points stay in the JSON.
+void RecordCurvePoint(Corpus corpus, const std::string& label, double recall, double p50_us) {
+  if (corpus == Corpus::kUniform) {
+    RecordFigure("recall_" + label, recall);
+    RecordFigure("p50_us_" + label, p50_us);
+  } else {
+    RecordDetail(label + ".recall", recall);
+    RecordDetail(label + ".p50_us", p50_us);
+  }
+}
+
 void PrintCurveRow(uint32_t knob, double recall, double p50, double p99, double exact_p50) {
   std::cout << "  " << std::left << std::setw(10) << knob << std::right << std::setw(11) << std::fixed
             << std::setprecision(4) << recall << " " << std::setw(13) << std::setprecision(1) << p50 << std::setw(14)
@@ -350,38 +371,51 @@ void PrintCurveRow(uint32_t knob, double recall, double p50, double p99, double 
 // ---------------------------------------------------------------------------
 
 TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  const uint32_t vector_count = BySize(profile, kQuickVectorCount, kFullVectorCount);
+  const std::vector<uint32_t> dimensions =
+      profile == Profile::kFull
+          ? std::vector<uint32_t>(std::begin(kDimensions), std::end(kDimensions))
+          : std::vector<uint32_t>(std::begin(kQuickHnswDimensions), std::end(kQuickHnswDimensions));
+  RecordSize("vectors", vector_count);
+  RecordSize("queries", kQueryCount);
+  RecordSize("dimensions", dimensions.size());
+  double build_ms_total = 0.0;
   for (Corpus corpus : {Corpus::kUniform, Corpus::kClustered}) {
-    for (uint32_t dim : kDimensions) {
+    for (uint32_t dim : dimensions) {
       std::mt19937 rng(kSeed);
-      const std::vector<float> matrix = BuildCorpus(kVectorCount, dim, rng, corpus);
+      const std::vector<float> matrix = BuildCorpus(vector_count, dim, rng, corpus);
 
       std::vector<std::vector<float>> queries;
       queries.reserve(kQueryCount);
       for (uint32_t q = 0; q < kQueryCount; ++q) {
-        queries.push_back(BuildQuery(dim, rng, corpus, matrix, kVectorCount));
+        queries.push_back(BuildQuery(dim, rng, corpus, matrix, vector_count));
       }
 
       // Exact answers, and the cost of producing them.
-      const std::vector<float> norms = ComputeNorms(matrix, kVectorCount, dim);
-      const ExactBaseline exact = MeasureExactBaseline(queries, matrix, norms, kVectorCount, dim);
+      const std::vector<float> norms = ComputeNorms(matrix, vector_count, dim);
+      const ExactBaseline exact = MeasureExactBaseline(queries, matrix, norms, vector_count, dim);
       const std::vector<std::vector<uint32_t>>& truth = exact.truth;
       const double exact_p50 = exact.p50;
 
       vectors::HnswIndex::Config config;
       config.m = 16;
       config.ef_construction = 200;
-      config.max_elements = kVectorCount;
+      config.max_elements = vector_count;
       vectors::HnswIndex index(dim, vectors::CosineDistanceRaw, config);
 
-      const vectors::RowView rows{matrix.data(), norms.data(), dim, kVectorCount};
+      const vectors::RowView rows{matrix.data(), norms.data(), dim, vector_count};
       const auto build_start = std::chrono::steady_clock::now();
-      for (uint32_t i = 0; i < kVectorCount; ++i) {
+      for (uint32_t i = 0; i < vector_count; ++i) {
         index.Add(i, rows);
       }
       const auto build_end = std::chrono::steady_clock::now();
       const double build_ms = std::chrono::duration<double, std::milli>(build_end - build_start).count();
+      build_ms_total += build_ms;
+      const std::string label = std::string(CorpusName(corpus)) + "_d" + std::to_string(dim);
 
-      std::cout << "\n=== HNSW  corpus=" << CorpusName(corpus) << "  dim=" << dim << "  vectors=" << kVectorCount
+      std::cout << "\n=== HNSW  corpus=" << CorpusName(corpus) << "  dim=" << dim << "  vectors=" << vector_count
                 << "  M=" << config.m << "  ef_construction=" << config.ef_construction << "  top_k=" << kTopK
                 << "  queries=" << kQueryCount << "\n    build: " << std::fixed << std::setprecision(1) << build_ms
                 << " ms"
@@ -409,6 +443,7 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
         }
         const double recall = recall_sum / kQueryCount;
         PrintCurveRow(ef, recall, Percentile(times, 0.50), Percentile(times, 0.99), exact_p50);
+        RecordCurvePoint(corpus, label + "_ef" + std::to_string(ef), recall, Percentile(times, 0.50));
 
         if (corpus == Corpus::kClustered) {
           const double floor = FloorFor(kHnswFloors, std::size(kHnswFloors), ef);
@@ -420,6 +455,8 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
       }
     }
   }
+  std::cout << "\nbuild_ms=" << std::fixed << std::setprecision(1) << build_ms_total << '\n';
+  RecordFigure("build_ms", build_ms_total);
 }
 
 // ---------------------------------------------------------------------------
@@ -427,20 +464,26 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
 // ---------------------------------------------------------------------------
 
 TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  const uint32_t vector_count = BySize(profile, kQuickVectorCount, kFullVectorCount);
+  RecordSize("vectors", vector_count);
+  RecordSize("queries", kQueryCount);
+  double build_ms_total = 0.0;
   for (Corpus corpus : {Corpus::kUniform, Corpus::kClustered}) {
     for (uint32_t dim : kDimensions) {
       std::mt19937 rng(kSeed);
-      const std::vector<float> matrix = BuildCorpus(kVectorCount, dim, rng, corpus);
+      const std::vector<float> matrix = BuildCorpus(vector_count, dim, rng, corpus);
 
-      const std::vector<float> norms = ComputeNorms(matrix, kVectorCount, dim);
+      const std::vector<float> norms = ComputeNorms(matrix, vector_count, dim);
 
       std::vector<std::vector<float>> queries;
       queries.reserve(kQueryCount);
       for (uint32_t q = 0; q < kQueryCount; ++q) {
-        queries.push_back(BuildQuery(dim, rng, corpus, matrix, kVectorCount));
+        queries.push_back(BuildQuery(dim, rng, corpus, matrix, vector_count));
       }
 
-      const ExactBaseline exact = MeasureExactBaseline(queries, matrix, norms, kVectorCount, dim);
+      const ExactBaseline exact = MeasureExactBaseline(queries, matrix, norms, vector_count, dim);
       const std::vector<std::vector<uint32_t>>& truth = exact.truth;
       const double exact_p50 = exact.p50;
 
@@ -449,15 +492,17 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
       config.train_threshold = 1000;
       vectors::IvfIndex index(dim, config);
 
-      std::vector<size_t> valid(kVectorCount);
+      std::vector<size_t> valid(vector_count);
       std::iota(valid.begin(), valid.end(), 0U);
 
       const auto build_start = std::chrono::steady_clock::now();
       index.Train(matrix.data(), valid.data(), valid.size(), dim, true);
       const auto build_end = std::chrono::steady_clock::now();
       const double build_ms = std::chrono::duration<double, std::milli>(build_end - build_start).count();
+      build_ms_total += build_ms;
+      const std::string label = std::string(CorpusName(corpus)) + "_d" + std::to_string(dim);
 
-      std::cout << "\n=== IVF  corpus=" << CorpusName(corpus) << "  dim=" << dim << "  vectors=" << kVectorCount
+      std::cout << "\n=== IVF  corpus=" << CorpusName(corpus) << "  dim=" << dim << "  vectors=" << vector_count
                 << "  nlist=" << config.nlist << "  top_k=" << kTopK << "  queries=" << kQueryCount
                 << "\n    train: " << std::fixed << std::setprecision(1) << build_ms << " ms"
                 << "   clusters: " << index.GetClusterCount() << "   indexed: " << index.GetIndexedCount()
@@ -475,7 +520,7 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
         for (uint32_t q = 0; q < kQueryCount; ++q) {
           const auto start = std::chrono::steady_clock::now();
           const auto results =
-              index.Search(queries[q].data(), 1.0F, matrix.data(), norms.data(), kVectorCount, dim, kTopK);
+              index.Search(queries[q].data(), 1.0F, matrix.data(), norms.data(), vector_count, dim, kTopK);
           const auto end = std::chrono::steady_clock::now();
           times.push_back(std::chrono::duration<double, std::micro>(end - start).count());
 
@@ -488,6 +533,7 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
         }
         const double recall = recall_sum / kQueryCount;
         PrintCurveRow(nprobe, recall, Percentile(times, 0.50), Percentile(times, 0.99), exact_p50);
+        RecordCurvePoint(corpus, label + "_nprobe" + std::to_string(nprobe), recall, Percentile(times, 0.50));
 
         if (corpus == Corpus::kClustered) {
           const double floor = FloorFor(kIvfFloors, std::size(kIvfFloors), nprobe);
@@ -499,6 +545,8 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
       }
     }
   }
+  std::cout << "\nbuild_ms=" << std::fixed << std::setprecision(1) << build_ms_total << '\n';
+  RecordFigure("build_ms", build_ms_total);
 }
 
 // ---------------------------------------------------------------------------
@@ -561,18 +609,25 @@ double MeasureEnginePathP50(similarity::SimilarityEngine& engine, const std::vec
 // curve are reported against the engine baseline for that reason — a ratio
 // against a scan no shipped code path runs is not one anybody can observe.
 TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  const uint32_t vector_count = BySize(profile, kQuickEngineVectorCount, kFullVectorCount);
+  RecordSize("vectors", vector_count);
+  RecordSize("queries", kQueryCount);
+  double ingest_ms_total = 0.0;
+  double build_ms_total = 0.0;
   for (uint32_t dim : kDimensions) {
     std::mt19937 rng(kSeed);
-    const std::vector<float> matrix = BuildCorpus(kVectorCount, dim, rng, Corpus::kClustered);
+    const std::vector<float> matrix = BuildCorpus(vector_count, dim, rng, Corpus::kClustered);
 
     std::vector<std::vector<float>> queries;
     queries.reserve(kQueryCount);
     for (uint32_t q = 0; q < kQueryCount; ++q) {
-      queries.push_back(BuildQuery(dim, rng, Corpus::kClustered, matrix, kVectorCount));
+      queries.push_back(BuildQuery(dim, rng, Corpus::kClustered, matrix, vector_count));
     }
 
-    const std::vector<float> norms = ComputeNorms(matrix, kVectorCount, dim);
-    const ExactBaseline exact = MeasureExactBaseline(queries, matrix, norms, kVectorCount, dim);
+    const std::vector<float> norms = ComputeNorms(matrix, vector_count, dim);
+    const ExactBaseline exact = MeasureExactBaseline(queries, matrix, norms, vector_count, dim);
     const std::vector<std::vector<uint32_t>>& truth = exact.truth;
 
     config::VectorsConfig vectors_config;
@@ -593,12 +648,15 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
       events::CoOccurrenceIndex co_index;
       vectors::VectorStore store(vectors_config);
       similarity::SimilarityEngine engine(&event_store, &co_index, &store, flat_config, vectors_config);
-      IngestCorpus(store, engine, matrix, kVectorCount, dim);
+      const auto ingest_start = std::chrono::steady_clock::now();
+      IngestCorpus(store, engine, matrix, vector_count, dim);
+      ingest_ms_total +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ingest_start).count();
       flat_p50 = MeasureEnginePathP50(engine, queries);
     }
 
     std::cout << "\n=== IVF via SimilarityEngine  corpus=" << CorpusName(Corpus::kClustered) << "  dim=" << dim
-              << "  vectors=" << kVectorCount << "  nlist=" << base_config.ivf_nlist << "  top_k=" << kTopK
+              << "  vectors=" << vector_count << "  nlist=" << base_config.ivf_nlist << "  top_k=" << kTopK
               << "  queries=" << kQueryCount << "\n    ivf_train_threshold=" << base_config.ivf_train_threshold
               << "  ivf_seal_threshold=" << base_config.ivf_seal_threshold
               << "\n    component exact scan p50: " << std::fixed << std::setprecision(1) << exact.p50
@@ -614,7 +672,10 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
       vectors::VectorStore store(vectors_config);
       similarity::SimilarityEngine engine(&event_store, &co_index, &store, similarity_config, vectors_config);
 
-      IngestCorpus(store, engine, matrix, kVectorCount, dim);
+      const auto ingest_start = std::chrono::steady_clock::now();
+      IngestCorpus(store, engine, matrix, vector_count, dim);
+      const auto ingest_end = std::chrono::steady_clock::now();
+      ingest_ms_total += std::chrono::duration<double, std::milli>(ingest_end - ingest_start).count();
 
       // Training runs on a background thread, and the vectors buffered while it
       // ran are published by the maintenance pass that follows. Querying before
@@ -628,7 +689,9 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
       ASSERT_TRUE(engine.IsAnnIndexReady());
       ASSERT_EQ(engine.GetIvfUnsealedCount(), 0U)
           << "vectors left unsealed at dim " << dim << "; every query would rescan them";
-      ASSERT_EQ(engine.GetIvfIndexedCount(), kVectorCount);
+      ASSERT_EQ(engine.GetIvfIndexedCount(), vector_count);
+      build_ms_total +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ingest_end).count();
 
       double recall_sum = 0.0;
       std::vector<double> times;
@@ -649,6 +712,9 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
       }
       const double recall = recall_sum / kQueryCount;
       PrintCurveRow(nprobe, recall, Percentile(times, 0.50), Percentile(times, 0.99), flat_p50);
+      const std::string label = "d" + std::to_string(dim) + "_nprobe" + std::to_string(nprobe);
+      RecordFigure("recall_" + label, recall);
+      RecordFigure("p50_us_" + label, Percentile(times, 0.50));
 
       const double floor = FloorFor(kIvfFloors, std::size(kIvfFloors), nprobe);
       if (floor >= 0.0) {
@@ -657,6 +723,11 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallThroughEnginePath) {
       }
     }
   }
+  // build_ms is the wait for background training and sealing after the last vector arrived.
+  std::cout << "\ningest_ms=" << std::fixed << std::setprecision(1) << ingest_ms_total
+            << "\nbuild_ms=" << build_ms_total << '\n';
+  RecordFigure("ingest_ms", ingest_ms_total);
+  RecordFigure("build_ms", build_ms_total);
 }
 
 }  // namespace nvecd::benchmark

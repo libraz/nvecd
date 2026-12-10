@@ -3,8 +3,8 @@
  * @brief Benchmark for similarity search pipeline components
  *
  * Profiles each stage of the similarity search pipeline directly
- * (no TCP overhead). All tests are DISABLED by default; run with
- * --gtest_also_run_disabled_tests to execute.
+ * (no TCP overhead). All tests are DISABLED by default; `make bench` runs
+ * them at the quick profile and `make bench-full` at the published sizes.
  *
  * Measures:
  * 1. VectorStore::Defragment() rebuild time
@@ -31,6 +31,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "bench_profile.h"
 #include "cache/cache_key.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
@@ -59,6 +60,15 @@ constexpr int kTopK = 10;
 
 /// Number of iterations per measurement.
 constexpr int kIterations = 15;
+
+/// Defragment rebuilds the store before every timed call, so its iterations set the case's length.
+constexpr int kQuickDefragIterations = 5;
+
+/// Calls timed together where one call is too short for the clock; figures are the per-call mean of a batch.
+constexpr int kLookupBatch = 1000;
+
+/// Candidates sorted per timed batch of MergeAndSelectTopK, so small scales sort several copies per batch.
+constexpr size_t kTopKBatchElements = 100'000;
 
 /// Scales to measure.
 constexpr size_t kScales[] = {1000, 10000, 50000, 100000};
@@ -96,6 +106,22 @@ void PrintHeader(const std::string& title) {
             << std::string(78, '-') << "\n";
 }
 
+/// Elapsed milliseconds since @p start.
+double ElapsedMs(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+/// Records the median at one scale under @p prefix.
+void RecordScale(const std::string& prefix, size_t scale, double median_us) {
+  RecordFigure(prefix + "_us_n" + std::to_string(scale), median_us);
+}
+
+/// Prints and records the time a case spent populating stores before its timed calls.
+void RecordIngest(double ingest_ms) {
+  std::cout << "ingest_ms=" << std::fixed << std::setprecision(1) << ingest_ms << "\n";
+  RecordFigure("ingest_ms", ingest_ms);
+}
+
 /// Print a table row.
 void PrintRow(size_t scale, double median_us) {
   double median_ms = median_us / 1000.0;
@@ -131,7 +157,12 @@ class SimilarityBenchmark : public ::testing::Test {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_DefragmentTime) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  const int iterations = BySize(profile, kQuickDefragIterations, kIterations);
+  RecordSize("iterations", iterations);
   PrintHeader("VectorStore::Defragment() rebuild time");
+  double ingest_ms = 0.0;
 
   for (size_t si = 0; si < kNumScales; ++si) {
     size_t scale = kScales[si];
@@ -139,17 +170,19 @@ TEST_F(SimilarityBenchmark, DISABLED_DefragmentTime) {
     vcfg.index_presize_dimension = kDim;
 
     std::vector<double> samples;
-    samples.reserve(kIterations);
+    samples.reserve(iterations);
 
     // A defragmented store has no tombstones left, so every timed call gets a freshly built one.
-    for (int iter = 0; iter < kIterations; ++iter) {
+    for (int iter = 0; iter < iterations; ++iter) {
       vectors::VectorStore store(vcfg);
       std::mt19937 rng(kSeed);
+      const auto ingest_start = std::chrono::steady_clock::now();
       PopulateStore(store, scale, kDim, rng);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       for (size_t i = 0; i < scale / 4; ++i) {
         ASSERT_TRUE(store.DeleteVector("item_" + std::to_string(i * 4)));
       }
+      ingest_ms += ElapsedMs(ingest_start);
       ASSERT_EQ(store.GetCompactCount(), scale) << "a delete compacted the store before the timed call";
 
       auto start = std::chrono::high_resolution_clock::now();
@@ -160,10 +193,13 @@ TEST_F(SimilarityBenchmark, DISABLED_DefragmentTime) {
       samples.push_back(std::chrono::duration<double, std::micro>(end - start).count());
     }
 
-    PrintRow(scale, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintRow(scale, median);
+    RecordScale("defrag", scale, median);
   }
 
   std::cout << std::string(78, '-') << "\n";
+  RecordIngest(ingest_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +207,10 @@ TEST_F(SimilarityBenchmark, DISABLED_DefragmentTime) {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_BruteForceScan) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
+  double ingest_ms = 0.0;
   PrintHeader("Brute-force CosineSimilarityPreNorm scan (top_k=" + std::to_string(kTopK) + ")");
 
   for (size_t si = 0; si < kNumScales; ++si) {
@@ -180,7 +220,9 @@ TEST_F(SimilarityBenchmark, DISABLED_BruteForceScan) {
     vectors::VectorStore store(vcfg);
 
     std::mt19937 rng(kSeed);
+    const auto ingest_start = std::chrono::steady_clock::now();
     PopulateStore(store, scale, kDim, rng);
+    ingest_ms += ElapsedMs(ingest_start);
 
     // Generate a query vector and pre-compute its norm.
     auto query = RandomVector(rng, kDim);
@@ -217,10 +259,13 @@ TEST_F(SimilarityBenchmark, DISABLED_BruteForceScan) {
       ASSERT_GE(scores.size(), k);
     }
 
-    PrintRow(scale, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintRow(scale, median);
+    RecordScale("scan", scale, median);
   }
 
   std::cout << std::string(78, '-') << "\n";
+  RecordIngest(ingest_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -228,7 +273,11 @@ TEST_F(SimilarityBenchmark, DISABLED_BruteForceScan) {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_MergeAndSelectTopK) {
-  PrintHeader("MergeAndSelectTopK partial_sort overhead (top_k=" + std::to_string(kTopK) + ")");
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
+  PrintHeader("MergeAndSelectTopK partial_sort overhead (top_k=" + std::to_string(kTopK) +
+              "), per-call mean of each batch");
 
   for (size_t si = 0; si < kNumScales; ++si) {
     size_t scale = kScales[si];
@@ -242,27 +291,29 @@ TEST_F(SimilarityBenchmark, DISABLED_MergeAndSelectTopK) {
       results.emplace_back("item_" + std::to_string(i), score_dist(rng));
     }
 
+    const size_t batch = std::max<size_t>(1, kTopKBatchElements / scale);
     std::vector<double> samples;
     samples.reserve(kIterations);
 
     for (int iter = 0; iter < kIterations; ++iter) {
-      // Copy because partial_sort is destructive.
-      auto copy = results;
+      // Copies because partial_sort is destructive.
+      std::vector<std::vector<similarity::SimilarityResult>> copies(batch, results);
+      const size_t k = std::min(static_cast<size_t>(kTopK), results.size());
 
       auto start = std::chrono::high_resolution_clock::now();
-
-      size_t k = std::min(static_cast<size_t>(kTopK), copy.size());
-      std::partial_sort(copy.begin(), copy.begin() + static_cast<ptrdiff_t>(k), copy.end());
-      copy.resize(k);
-
+      for (auto& copy : copies) {
+        std::partial_sort(copy.begin(), copy.begin() + static_cast<ptrdiff_t>(k), copy.end());
+        copy.resize(k);
+      }
       auto end = std::chrono::high_resolution_clock::now();
-      double us = std::chrono::duration<double, std::micro>(end - start).count();
-      samples.push_back(us);
+      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count() / static_cast<double>(batch));
 
-      ASSERT_EQ(copy.size(), k);
+      ASSERT_EQ(copies.back().size(), k);
     }
 
-    PrintRow(scale, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintRow(scale, median);
+    RecordScale("topk", scale, median);
   }
 
   std::cout << std::string(78, '-') << "\n";
@@ -273,6 +324,9 @@ TEST_F(SimilarityBenchmark, DISABLED_MergeAndSelectTopK) {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_UniformIndexSampling) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
   PrintHeader("Uniform index sampling (sample_size=5000)");
 
   constexpr size_t kSampleSize = 5000;
@@ -301,7 +355,9 @@ TEST_F(SimilarityBenchmark, DISABLED_UniformIndexSampling) {
       ASSERT_EQ(indices.size(), kSampleSize);
     }
 
-    PrintRow(scale, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintRow(scale, median);
+    RecordScale("sample", scale, median);
   }
 
   std::cout << std::string(78, '-') << "\n";
@@ -312,6 +368,10 @@ TEST_F(SimilarityBenchmark, DISABLED_UniformIndexSampling) {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_SearchByIdVectors) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
+  double ingest_ms = 0.0;
   PrintHeader("End-to-end SearchByIdVectors (top_k=" + std::to_string(kTopK) + ")");
 
   for (size_t si = 0; si < kNumScales; ++si) {
@@ -322,7 +382,9 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByIdVectors) {
     vectors::VectorStore store(vcfg);
 
     std::mt19937 rng(kSeed);
+    const auto ingest_start = std::chrono::steady_clock::now();
     PopulateStore(store, scale, kDim, rng);
+    ingest_ms += ElapsedMs(ingest_start);
 
     config::EventsConfig ecfg;
     events::EventStore event_store(ecfg);
@@ -349,10 +411,13 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByIdVectors) {
       samples.push_back(us);
     }
 
-    PrintRow(scale, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintRow(scale, median);
+    RecordScale("by_id", scale, median);
   }
 
   std::cout << std::string(78, '-') << "\n";
+  RecordIngest(ingest_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -360,6 +425,10 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByIdVectors) {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_SearchByVector) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
+  double ingest_ms = 0.0;
   PrintHeader("End-to-end SearchByVector / SIMV (top_k=" + std::to_string(kTopK) + ")");
 
   for (size_t si = 0; si < kNumScales; ++si) {
@@ -370,7 +439,9 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByVector) {
     vectors::VectorStore store(vcfg);
 
     std::mt19937 rng(kSeed);
+    const auto ingest_start = std::chrono::steady_clock::now();
     PopulateStore(store, scale, kDim, rng);
+    ingest_ms += ElapsedMs(ingest_start);
 
     config::EventsConfig ecfg;
     events::EventStore event_store(ecfg);
@@ -397,10 +468,13 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByVector) {
       samples.push_back(us);
     }
 
-    PrintRow(scale, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintRow(scale, median);
+    RecordScale("by_vector", scale, median);
   }
 
   std::cout << std::string(78, '-') << "\n";
+  RecordIngest(ingest_ms);
 }
 
 // ---------------------------------------------------------------------------
@@ -408,7 +482,11 @@ TEST_F(SimilarityBenchmark, DISABLED_SearchByVector) {
 // ---------------------------------------------------------------------------
 
 TEST_F(SimilarityBenchmark, DISABLED_CacheHitVsMiss) {
-  PrintHeader("SimilarityCache lookup latency (hit vs miss)");
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
+  RecordSize("batch", kLookupBatch);
+  PrintHeader("SimilarityCache lookup latency (hit vs miss), per-call mean of each batch");
 
   constexpr size_t kCacheMemory = 64 * 1024 * 1024;  // 64 MB
   constexpr double kMinQueryCost = 0.0;              // Cache everything
@@ -446,20 +524,24 @@ TEST_F(SimilarityBenchmark, DISABLED_CacheHitVsMiss) {
     samples.reserve(kIterations);
 
     for (int iter = 0; iter < kIterations; ++iter) {
+      size_t found = 0;
       auto start = std::chrono::high_resolution_clock::now();
-      auto result = cache.Lookup(miss_key);
+      for (int call = 0; call < kLookupBatch; ++call) {
+        found += static_cast<size_t>(cache.Lookup(miss_key).has_value());
+      }
       auto end = std::chrono::high_resolution_clock::now();
 
-      ASSERT_FALSE(result.has_value());
-      double us = std::chrono::duration<double, std::micro>(end - start).count();
-      samples.push_back(us);
+      ASSERT_EQ(found, 0U);
+      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count() / kLookupBatch);
     }
 
     double median = MedianUs(samples);
     double median_ns = median * 1000.0;
     double ops_sec = (median > 0.0) ? 1'000'000.0 / median : 0.0;
     std::cout << std::left << std::setw(12) << entry_count << std::fixed << std::setprecision(3) << std::setw(18)
-              << median << std::setprecision(0) << std::setw(18) << median_ns << std::setw(18) << ops_sec << "\n";
+              << median << std::setprecision(1) << std::setw(18) << median_ns << std::setprecision(0) << std::setw(18)
+              << ops_sec << "\n";
+    RecordFigure("miss_ns_e" + std::to_string(entry_count), median_ns);
   }
 
   std::cout << "\n--- Cache Hit (Lookup of existing key) ---\n";
@@ -484,20 +566,24 @@ TEST_F(SimilarityBenchmark, DISABLED_CacheHitVsMiss) {
     samples.reserve(kIterations);
 
     for (int iter = 0; iter < kIterations; ++iter) {
+      size_t found = 0;
       auto start = std::chrono::high_resolution_clock::now();
-      auto result = cache.Lookup(hit_key);
+      for (int call = 0; call < kLookupBatch; ++call) {
+        found += static_cast<size_t>(cache.Lookup(hit_key).has_value());
+      }
       auto end = std::chrono::high_resolution_clock::now();
 
-      ASSERT_TRUE(result.has_value());
-      double us = std::chrono::duration<double, std::micro>(end - start).count();
-      samples.push_back(us);
+      ASSERT_EQ(found, static_cast<size_t>(kLookupBatch));
+      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count() / kLookupBatch);
     }
 
     double median = MedianUs(samples);
     double median_ns = median * 1000.0;
     double ops_sec = (median > 0.0) ? 1'000'000.0 / median : 0.0;
     std::cout << std::left << std::setw(12) << entry_count << std::fixed << std::setprecision(3) << std::setw(18)
-              << median << std::setprecision(0) << std::setw(18) << median_ns << std::setw(18) << ops_sec << "\n";
+              << median << std::setprecision(1) << std::setw(18) << median_ns << std::setprecision(0) << std::setw(18)
+              << ops_sec << "\n";
+    RecordFigure("hit_ns_e" + std::to_string(entry_count), median_ns);
   }
 
   std::cout << std::string(66, '-') << "\n";
@@ -513,6 +599,9 @@ constexpr size_t kCacheGroupSize = 5;
 
 /// Resident entry counts used by the mutation benchmark.
 constexpr size_t kMutationEntryCounts[] = {1000, 5000, 20000};
+
+/// Mutations per timed batch; small against the resident count, which each batch restores afterwards.
+constexpr size_t kMutationBatch = 20;
 
 /// Cache budget large enough that the mutation benchmark never evicts.
 constexpr size_t kMutationCacheMemory = 512UL * 1024 * 1024;
@@ -551,7 +640,11 @@ void PrintMutationRow(size_t resident, double median_us) {
 }
 
 TEST_F(SimilarityBenchmark, DISABLED_CacheMutationCost) {
-  PrintHeader("SimilarityCache mutation cost under the exclusive lock");
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("iterations", kIterations);
+  RecordSize("batch", kMutationBatch);
+  PrintHeader("SimilarityCache mutation cost under the exclusive lock, per-call mean of each batch");
 
   std::vector<similarity::SimilarityResult> dummy_results;
   dummy_results.reserve(kTopK);
@@ -565,21 +658,35 @@ TEST_F(SimilarityBenchmark, DISABLED_CacheMutationCost) {
     PopulateCache(cache, entry_count, dummy_results);
     ASSERT_EQ(cache.GetStatistics().current_entries, entry_count) << "cache evicted during population";
 
+    std::vector<cache::CacheKey> keys;
+    std::vector<std::vector<std::string>> item_ids;
+    for (size_t i = 0; i < kMutationBatch; ++i) {
+      keys.push_back(CacheKeyFor(entry_count + i));
+      item_ids.push_back(CacheItemIdsFor(entry_count + i));
+    }
+
     std::vector<double> samples;
     samples.reserve(kIterations);
     for (int iter = 0; iter < kIterations; ++iter) {
-      size_t index = entry_count + static_cast<size_t>(iter);
-      auto key = CacheKeyFor(index);
-      auto item_ids = CacheItemIdsFor(index);
-
+      size_t inserted = 0;
       auto start = std::chrono::high_resolution_clock::now();
-      bool inserted = cache.InsertAndRegister(key, dummy_results, item_ids, 50.0, cache::SearchType::kItemSearch);
+      for (size_t i = 0; i < kMutationBatch; ++i) {
+        inserted += static_cast<size_t>(
+            cache.InsertAndRegister(keys[i], dummy_results, item_ids[i], 50.0, cache::SearchType::kItemSearch));
+      }
       auto end = std::chrono::high_resolution_clock::now();
 
-      ASSERT_TRUE(inserted);
-      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+      ASSERT_EQ(inserted, kMutationBatch);
+      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count() / kMutationBatch);
+      // Remove the batch so every batch inserts into the same resident count.
+      for (size_t i = 0; i < kMutationBatch; ++i) {
+        ASSERT_EQ(cache.InvalidateByItemId(item_ids[i].front()), 1U);
+      }
+      ASSERT_EQ(cache.GetStatistics().current_entries, entry_count);
     }
-    PrintMutationRow(entry_count, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintMutationRow(entry_count, median);
+    RecordFigure("insert_us_e" + std::to_string(entry_count), median);
   }
 
   PrintMutationHeader("InvalidateByItemId (erases " + std::to_string(kCacheGroupSize) + " entries per call)");
@@ -588,19 +695,30 @@ TEST_F(SimilarityBenchmark, DISABLED_CacheMutationCost) {
     PopulateCache(cache, entry_count, dummy_results);
     ASSERT_EQ(cache.GetStatistics().current_entries, entry_count) << "cache evicted during population";
 
+    std::vector<std::string> group_ids;
+    for (size_t g = 0; g < kMutationBatch; ++g) {
+      group_ids.push_back("group_" + std::to_string(g));
+    }
+
     std::vector<double> samples;
     samples.reserve(kIterations);
     for (int iter = 0; iter < kIterations; ++iter) {
-      auto group_id = "group_" + std::to_string(iter);
-
+      size_t invalidated = 0;
       auto start = std::chrono::high_resolution_clock::now();
-      size_t invalidated = cache.InvalidateByItemId(group_id);
+      for (const auto& group_id : group_ids) {
+        invalidated += cache.InvalidateByItemId(group_id);
+      }
       auto end = std::chrono::high_resolution_clock::now();
 
-      ASSERT_EQ(invalidated, kCacheGroupSize);
-      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count());
+      ASSERT_EQ(invalidated, kMutationBatch * kCacheGroupSize);
+      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count() / kMutationBatch);
+      // Put the erased groups back so every batch runs against the same resident count.
+      PopulateCache(cache, kMutationBatch * kCacheGroupSize, dummy_results);
+      ASSERT_EQ(cache.GetStatistics().current_entries, entry_count);
     }
-    PrintMutationRow(entry_count, MedianUs(samples));
+    const double median = MedianUs(samples);
+    PrintMutationRow(entry_count, median);
+    RecordFigure("invalidate_us_e" + std::to_string(entry_count), median);
   }
 
   std::cout << std::string(52, '-') << "\n";
@@ -610,7 +728,8 @@ TEST_F(SimilarityBenchmark, DISABLED_CacheMutationCost) {
 // 9. Context recommendation with exploration slots
 // ---------------------------------------------------------------------------
 
-constexpr size_t kRecCorpusSize = 200'000;
+constexpr size_t kQuickRecCorpusSize = 50'000;
+constexpr size_t kFullRecCorpusSize = 200'000;
 constexpr uint32_t kRecMaxTopK = 1000;
 constexpr int kRecTopK = 200;
 constexpr size_t kRecSeedCount = 10;
@@ -639,7 +758,7 @@ double MaxMs(const Run& run) {
 }
 
 /**
- * @brief A flat, exactly scanned corpus of 200,000 random vectors and one context of ten seeds
+ * @brief A flat, exactly scanned corpus of random vectors (200,000 at the full profile) and one context of ten seeds
  *
  * Seeds item_0 to item_9 sit in context "reader", each with 100 co-occurrence
  * neighbours. Every item except each @c cold_stride-th one (none when 0) has
@@ -647,7 +766,7 @@ double MaxMs(const Run& run) {
  */
 class RecCorpus {
  public:
-  RecCorpus() {
+  explicit RecCorpus(size_t corpus_size) : corpus_size_(corpus_size) {
     vcfg_.index_presize_dimension = kDim;
     vcfg_.distance_metric = "cosine";
     scfg_.max_top_k = kRecMaxTopK;
@@ -664,8 +783,8 @@ class RecCorpus {
 
   void Populate(size_t cold_stride) {
     std::mt19937 rng(kSeed);
-    PopulateStore(*vector_store_, kRecCorpusSize, kDim, rng);
-    for (size_t i = 0; i < kRecCorpusSize; ++i) {
+    PopulateStore(*vector_store_, corpus_size_, kDim, rng);
+    for (size_t i = 0; i < corpus_size_; ++i) {
       if (cold_stride == 0 || i % cold_stride != 0) {
         co_index_.RestoreItemScore("item_" + std::to_string(i), 1.0);
       }
@@ -676,7 +795,7 @@ class RecCorpus {
           event_store_->ApplyEvent("reader", seed_id, 10, events::EventType::ADD, 1000 + seed, co_index_.GetDecayLog());
       ASSERT_TRUE(added.has_value()) << added.error().message();
       for (size_t j = 0; j < kRecNeighboursPerSeed; ++j) {
-        const size_t neighbour = kRecCorpusSize / 2 + seed * kRecNeighboursPerSeed + j;
+        const size_t neighbour = corpus_size_ / 2 + seed * kRecNeighboursPerSeed + j;
         const auto edge =
             co_index_.SetScore(seed_id, "item_" + std::to_string(neighbour), 1.0 + static_cast<double>(j));
         ASSERT_TRUE(edge.has_value()) << edge.error().message();
@@ -694,6 +813,7 @@ class RecCorpus {
   }
 
  private:
+  size_t corpus_size_;
   config::VectorsConfig vcfg_;
   config::SimilarityConfig scfg_;
   config::EventsConfig ecfg_;
@@ -712,12 +832,28 @@ void RecommendOnce(RecCorpus& corpus, bool explore, size_t expected_explored) {
   ASSERT_EQ(result->results.size() + result->explored.size(), static_cast<size_t>(kRecTopK));
 }
 
-TEST_F(SimilarityBenchmark, DISABLED_RecWithExploreAtTwoHundredThousandVectors) {
+/// Reads the profile and prints and records the corpus size the recommendation cases run at.
+size_t RecCorpusSize() {
+  Profile profile{};
+  if (!ReadProfile(profile)) {
+    return 0;
+  }
+  const size_t corpus_size = BySize(profile, kQuickRecCorpusSize, kFullRecCorpusSize);
+  RecordSize("vectors", corpus_size);
+  RecordSize("timed_runs", kRecTimedRuns);
+  return corpus_size;
+}
+
+TEST_F(SimilarityBenchmark, DISABLED_RecWithExplore) {
   // One item in ten has no popularity, so the slots fill from the nearest neighbours.
   constexpr size_t kColdStride = 10;
-  RecCorpus corpus;
+  const size_t corpus_size = RecCorpusSize();
+  ASSERT_GT(corpus_size, 0U);
+  RecCorpus corpus(corpus_size);
+  const auto ingest_start = std::chrono::steady_clock::now();
   corpus.Populate(kColdStride);
   ASSERT_FALSE(HasFatalFailure());
+  RecordIngest(ElapsedMs(ingest_start));
 
   const double explore_ms = MaxMs([&] { RecommendOnce(corpus, true, kRecExploreSlots); });
   ASSERT_FALSE(HasFatalFailure());
@@ -726,18 +862,25 @@ TEST_F(SimilarityBenchmark, DISABLED_RecWithExploreAtTwoHundredThousandVectors) 
 
   std::cout << std::fixed << std::setprecision(3) << "rec_explore_max_ms=" << explore_ms << "\n"
             << "rec_no_explore_max_ms=" << no_explore_ms << "\n";
+  RecordFigure("rec_explore_max_ms", explore_ms);
+  RecordFigure("rec_no_explore_max_ms", no_explore_ms);
 }
 
 TEST_F(SimilarityBenchmark, DISABLED_RecWithExploreAndNoColdItem) {
   // Every item is popular, so each request widens the exploration fetch up to max_top_k and finds nothing.
-  RecCorpus corpus;
+  const size_t corpus_size = RecCorpusSize();
+  ASSERT_GT(corpus_size, 0U);
+  RecCorpus corpus(corpus_size);
+  const auto ingest_start = std::chrono::steady_clock::now();
   corpus.Populate(/*cold_stride=*/0);
   ASSERT_FALSE(HasFatalFailure());
+  RecordIngest(ElapsedMs(ingest_start));
 
   const double explore_ms = MaxMs([&] { RecommendOnce(corpus, true, 0); });
   ASSERT_FALSE(HasFatalFailure());
 
   std::cout << std::fixed << std::setprecision(3) << "rec_explore_no_cold_max_ms=" << explore_ms << "\n";
+  RecordFigure("rec_explore_no_cold_max_ms", explore_ms);
 }
 
 }  // namespace

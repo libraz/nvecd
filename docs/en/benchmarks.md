@@ -6,39 +6,40 @@ This page documents the three benchmark binaries in the repository, what each of
 
 All three live in `tests/benchmark/`, are built with the rest of the tests, and register with CTest under the `benchmark` label. Their test cases are prefixed `DISABLED_`, so an ordinary test run skips them: they take minutes, and a shared machine under load produces a timing that means nothing.
 
-`similarity_benchmark` profiles the components of the search pipeline directly, with no server and no TCP in the path. It measures ten things: the rebuild time of the vector store's defragmentation pass, a brute-force cosine scan with pre-computed norms, the top-k selection that follows it, uniform random sampling, the two end-to-end engine entry points for search by item and search by vector, query cache lookup latency for a hit and for a miss, query cache mutation cost under the exclusive lock, a context recommendation over 200,000 vectors with and without exploration slots, and the same recommendation with exploration slots when no item is cold enough to fill them.
+`similarity_benchmark` profiles the components of the search pipeline directly, with no server and no TCP in the path. It measures ten things: the rebuild time of the vector store's defragmentation pass, a brute-force cosine scan with pre-computed norms, the top-k selection that follows it, uniform random sampling, the two end-to-end engine entry points for search by item and search by vector, query cache lookup latency for a hit and for a miss, query cache mutation cost under the exclusive lock, a context recommendation over 200,000 vectors (50,000 at the quick profile) with and without exploration slots, and the same recommendation with exploration slots when no item is cold enough to fill them.
 
 `ann_recall_benchmark` measures the only figure that decides whether an approximate index is usable: the trade-off between recall and latency. Any ANN structure can be made arbitrarily fast by returning worse answers, so a latency for `hnsw` or `ivf` on its own says nothing. It sweeps the knob that controls the trade-off — `hnsw_ef_search` for HNSW, `ivf_nprobe` for IVF — and reports recall next to latency at every point on the curve. Ground truth is an exhaustive scan over the same vectors with the same distance function, and the corpus and the queries are generated from a fixed seed, so there is no dataset to fetch. The indexes seed their own construction from the system's random source, so recall differs from run to run; the floors below are what a run is checked against.
 
-`feed_benchmark` times four event-side operations directly on the stores, with no server in the path: removing one item from an event store holding one million contexts (the work behind `ITEMDEL`), reading the top 100 from the popularity list the index maintains over one million items (`TOP`), summing the co-occurrence neighbours of fifty seeds with a thousand neighbours each (`REC`), and the same sum with popularity normalization (`events_norm=popularity`) against the raw one. No figures from it are published here.
+`feed_benchmark` times four event-side operations directly on the stores, with no server in the path: removing one item from an event store holding one million contexts (100,000 at the quick profile; the work behind `ITEMDEL`), reading the top 100 from the popularity list the index maintains over one million items (`TOP`), summing the co-occurrence neighbours of fifty seeds with a thousand neighbours each (`REC`), and the same sum with popularity normalization (`events_norm=popularity`) against the raw one. No figures from it are published here.
 
 ## Running them
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-
-./build/bin/similarity_benchmark --gtest_also_run_disabled_tests
-./build/bin/ann_recall_benchmark --gtest_also_run_disabled_tests
-./build/bin/feed_benchmark --gtest_also_run_disabled_tests
+make bench
 ```
 
-A single measurement:
+`make bench` builds the benchmark binaries in `build-release`, configured as `Release` on first use, and runs them one after another at the quick profile: the three above and `stream_scale_benchmark`, whose figures are in [Performance](./performance.md). The quick profile uses smaller corpora so the whole run takes a few minutes on a laptop; its figures show how your machine behaves, and are not comparable to the numbers on this page. `make bench-full` runs at the sizes this page and [Performance](./performance.md) publish, including `stream_scale_benchmark` once per configuration of the `retract_on_evict` table, and takes most of an hour.
+
+Each case prints the profile and the sizes it ran at. Where a case spends most of its time building an index or loading data, that time is reported on its own as `build_ms` or `ingest_ms`, apart from the measured operation. The run prints a summary with one entry per case, its seconds and its figures, and leaves it in `build-release/benchmark-results/` together with a GoogleTest JSON report and the output of each binary, and the version, commit, build type and host of the run.
+
+A single measurement, at the published sizes:
 
 ```bash
-./build/bin/similarity_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/similarity_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*SearchByIdVectors*"
 
-./build/bin/ann_recall_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/ann_recall_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*HnswRecallVsEfSearch*"
 
-./build/bin/feed_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/feed_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*TopReadAtOneMillionItems*"
 ```
 
-Build in `Release`, which a plain `make` selects when no build type is given. A `Debug` build makes every figure below several times worse and comparable to nothing.
+`NVECD_BENCH_PROFILE` takes `quick`, the default, or `full`; any other value fails the run.
 
-`ann_recall_benchmark` also asserts. Beyond printing its curves it checks the measured recall against floors recorded in the binary, so a change that degrades graph or partition quality fails the run instead of quietly making the published curve wrong. It builds a 50,000-vector index per dimension and corpus and computes exhaustive ground truth for every query, which is why it is not attached to any automated run.
+Build in `Release`, which `make bench` configures and a plain `make` selects when no build type is given. A `Debug` build makes every figure below several times worse and comparable to nothing.
+
+`ann_recall_benchmark` also asserts. Beyond printing its curves it checks the measured recall against floors recorded in the binary, so a change that degrades graph or partition quality fails the run instead of quietly making the published curve wrong. At the full profile it builds a 50,000-vector index per dimension and corpus and computes exhaustive ground truth for every query, which is why it is not attached to any automated run. At the quick profile the clustered corpus is small enough that HNSW reaches full recall at every `hnsw_ef_search`, so there its floors catch only a gross regression; the summary reports the uniform curves, where recall varies.
 
 ## Measurement environment
 
@@ -83,7 +84,7 @@ The scan is the dominant cost of an exhaustive search. These are not a decomposi
 Deleting a vector leaves a tombstone. The store rebuilds itself when tombstones exceed a quarter of its slots, taking an exclusive lock for the swap. `DISABLED_DefragmentTime` times one defragmentation of a store with 25% of its rows deleted, dimension 128, at 1,000, 10,000, 50,000 and 100,000 vectors, building a fresh store before each timed call. No figures from it are published here.
 
 ```bash
-./build/bin/similarity_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/similarity_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*DefragmentTime*"
 ```
 

@@ -136,7 +136,7 @@ make e2e-test-commands
 
 ### ベンチマーク
 
-`tests/benchmark/` には計測用のバイナリが 3 つあります（`similarity_benchmark`、`ann_recall_benchmark`、`feed_benchmark`）。テストには `DISABLED_` の接頭辞が付いているため通常の実行では飛ばされ、コストはかかりません。何を測り、どう実行するかは [ベンチマーク](./benchmarks.md) を参照してください。
+`tests/benchmark/` には計測用のバイナリが 3 つあります（`similarity_benchmark`、`ann_recall_benchmark`、`feed_benchmark`）。テストには `DISABLED_` の接頭辞が付いているため通常の実行では飛ばされ、コストはかかりません。`make bench` を使えば数分で実行できます。何を測り、どう実行するかは [ベンチマーク](./benchmarks.md) を参照してください。
 
 ## サニタイザービルド
 

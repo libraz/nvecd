@@ -44,7 +44,7 @@ Set at least one of `max_neighbors_per_item` and `min_support` on a workload wit
 
 With `events.retract_on_evict` on, a state pushed out of a context by `context_buffer_size` costs one more update of its pairs, equal in size to the update of the event that pushed it out. A context evicted by `max_contexts` costs a number of pair updates that grows with the square of the states it held, the same cost as `CTXDEL` (4,950 pairs at 100 states), paid by the write that creates the new context while other writes wait and reads continue between steps. A deployment with `max_contexts` below its live contexts and a large `context_buffer_size` pays that on every write at a positive score that creates a context; raise `max_contexts` to the number of contexts in use, or lower `context_buffer_size`.
 
-Measured with `stream_scale_benchmark` in a release build at `NVECD_BENCH_SCALE=0.1`, which writes 203,942 contexts against `max_contexts` of 100,000:
+Measured with `stream_scale_benchmark` in a release build at `NVECD_BENCH_SCALE=0.1`, the scale `make bench-full` runs it at, which writes 203,942 contexts against `max_contexts` of 100,000:
 
 | `context_buffer_size` | `retract_on_evict` | Ingest per second | Longest write (ms) | Longest `REC` wait (ms) | Contexts evicted | States evicted |
 |---|---|---|---|---|---|---|

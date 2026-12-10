@@ -136,7 +136,7 @@ The suite needs a Python 3 interpreter with `pytest` and `pytest-timeout` instal
 
 ### Benchmarks
 
-`tests/benchmark/` holds three measurement binaries: `similarity_benchmark`, `ann_recall_benchmark` and `feed_benchmark`. Their tests are prefixed `DISABLED_`, so a normal run skips them and they cost nothing. [Benchmarks](./benchmarks.md) covers what they measure and how to run them.
+`tests/benchmark/` holds three measurement binaries: `similarity_benchmark`, `ann_recall_benchmark` and `feed_benchmark`. Their tests are prefixed `DISABLED_`, so a normal run skips them and they cost nothing; `make bench` runs them in a few minutes. [Benchmarks](./benchmarks.md) covers what they measure and how to run them.
 
 ## Sanitizer builds
 

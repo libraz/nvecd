@@ -4,9 +4,10 @@
  *
  * Library calls only. Workload: contexts whose event counts are geometric (mean 18, clipped to
  * 1..100) over Zipf(s = 1) item ids, each context sending its latest 50 events as SET 100.
- * The stream test scales context and item counts by NVECD_BENCH_SCALE (default 0.1). It also reads
- * NVECD_BENCH_MAX_CONTEXTS, NVECD_BENCH_CTX_BUFFER_SIZE, NVECD_BENCH_MAX_NEIGHBORS and
- * NVECD_BENCH_RETRACT_ON_EVICT; an unreadable or out-of-range value fails the test.
+ * The stream test scales context and item counts by NVECD_BENCH_SCALE (default 0.005 at the quick
+ * profile, 0.1 at the full one; bench_profile.h). It also reads NVECD_BENCH_MAX_CONTEXTS,
+ * NVECD_BENCH_CTX_BUFFER_SIZE, NVECD_BENCH_MAX_NEIGHBORS and NVECD_BENCH_RETRACT_ON_EVICT; an
+ * unreadable or out-of-range value fails the test.
  */
 
 #include <gtest/gtest.h>
@@ -30,6 +31,7 @@
 #include <vector>
 
 #include "../utils/private_directory.h"
+#include "bench_profile.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -54,6 +56,8 @@ constexpr size_t kFullContexts = 2'039'424;
 constexpr size_t kFullItems = 1'778'064;
 constexpr size_t kFullTotalEvents = 36'608'257;
 constexpr size_t kFullMaxContexts = 1'000'000;
+constexpr double kQuickScale = 0.005;
+constexpr double kFullScale = 0.1;
 constexpr size_t kSentPerContext = 50;
 constexpr double kMeanContextEvents = 18.0;
 constexpr size_t kMaxContextEvents = 100;
@@ -211,8 +215,10 @@ TEST(StreamScaleBenchmark, DISABLED_DecayPassAtTwentyMillionEntries) {
 }
 
 TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
   double scale = 0.0;
-  ASSERT_TRUE(ReadEnvScale("NVECD_BENCH_SCALE", 0.1, scale));
+  ASSERT_TRUE(ReadEnvScale("NVECD_BENCH_SCALE", BySize(profile, kQuickScale, kFullScale), scale));
   const auto scaled = [scale](size_t full) { return std::max<size_t>(1, static_cast<size_t>(full * scale)); };
   const size_t contexts = scaled(kFullContexts);
   const size_t items = scaled(kFullItems);
@@ -234,6 +240,13 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
             << "ctx_buffer_size=" << ctx_buffer_size << '\n'
             << "max_neighbors_per_item=" << max_neighbors << '\n'
             << "retract_on_evict=" << retract_value << '\n';
+  RecordDetail("scale", scale);
+  RecordDetail("contexts", static_cast<double>(contexts));
+  RecordDetail("items", static_cast<double>(items));
+  RecordDetail("max_contexts", max_contexts);
+  RecordDetail("ctx_buffer_size", ctx_buffer_size);
+  RecordDetail("max_neighbors_per_item", max_neighbors);
+  RecordDetail("retract_on_evict", static_cast<double>(retract_value));
 
   std::mt19937_64 rng(kSeed);
   const ZipfSampler zipf(items);
@@ -262,18 +275,26 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
     }
     ++ctx_count;
   }
-  const double ingest_sec = ElapsedMs(ingest_start) / 1000.0;
+  const double ingest_ms = ElapsedMs(ingest_start);
+  const double ingest_sec = ingest_ms / 1000.0;
   std::cout << std::fixed << std::setprecision(3);
+  std::cout << "ingest_ms=" << ingest_ms << '\n';
   std::cout << "ingest_per_sec=" << static_cast<double>(sent) / ingest_sec << '\n';
   std::cout << "ingest_max_write_ms=" << ingest_max_write_ms << '\n';
+  RecordFigure("ingest_ms", ingest_ms);
+  RecordFigure("ingest_per_sec", static_cast<double>(sent) / ingest_sec);
+  RecordFigure("ingest_max_write_ms", ingest_max_write_ms);
   std::cout << "contexts_ingested=" << ctx_count << " contexts_resident=" << store.GetContextCount()
             << " items_indexed=" << index.GetItemCount() << '\n';
   const auto store_stats = store.GetStatistics();
   std::cout << "contexts_evicted=" << store_stats.contexts_evicted << '\n'
             << "states_evicted=" << store_stats.states_evicted << '\n';
+  RecordFigure("contexts_evicted", static_cast<double>(store_stats.contexts_evicted));
+  RecordFigure("states_evicted", static_cast<double>(store_stats.states_evicted));
 
   const auto memory = utils::GetProcessMemoryInfo();
   std::cout << "rss_bytes=" << (memory ? memory->rss_bytes : 0) << '\n';
+  RecordDetail("rss_bytes", static_cast<double>(memory ? memory->rss_bytes : 0));
 
   // ---- Snapshot
   // The snapshot writer refuses a directory others can write, which a shared temp directory is.
@@ -292,6 +313,8 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
     ASSERT_TRUE(static_cast<bool>(written)) << written.error().message();
     std::cout << "snapshot_bytes=" << std::filesystem::file_size(snapshot_path) << '\n';
     std::cout << "snapshot_write_ms=" << write_ms << '\n';
+    RecordDetail("snapshot_bytes", static_cast<double>(std::filesystem::file_size(snapshot_path)));
+    RecordFigure("snapshot_write_ms", write_ms);
 
     config::Config loaded_config;
     events::EventStore loaded_store(full_config.events);
@@ -303,6 +326,7 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
     const double load_ms = ElapsedMs(load_start);
     ASSERT_TRUE(static_cast<bool>(loaded)) << loaded.error().message();
     std::cout << "snapshot_load_ms=" << load_ms << '\n';
+    RecordFigure("snapshot_load_ms", load_ms);
   }
   std::filesystem::remove_all(snapshot_dir);
 
@@ -348,13 +372,21 @@ TEST(StreamScaleBenchmark, DISABLED_StreamScale) {
   std::sort(read_ms.begin(), read_ms.end());
   const double p99 =
       read_ms[std::min(read_ms.size() - 1, static_cast<size_t>(0.99 * static_cast<double>(read_ms.size())))];
+  const double max_wait = *std::max_element(sums_ms.begin(), sums_ms.end());
   std::cout << "reads=" << read_ms.size() << '\n';
   std::cout << "rec_p99_ms=" << p99 << '\n';
-  std::cout << "rec_max_wait_ms=" << *std::max_element(sums_ms.begin(), sums_ms.end()) << '\n';
+  std::cout << "rec_max_wait_ms=" << max_wait << '\n';
+  RecordDetail("reads", static_cast<double>(read_ms.size()));
+  RecordFigure("rec_p99_ms", p99);
+  RecordFigure("rec_max_wait_ms", max_wait);
 
   // ---- Single-context deletion cost
-  std::cout << "ctxdel_100_ms=" << TimeContextDeletion(100) << '\n';
-  std::cout << "ctxdel_1000_ms=" << TimeContextDeletion(1000) << '\n';
+  const double ctxdel_100_ms = TimeContextDeletion(100);
+  const double ctxdel_1000_ms = TimeContextDeletion(1000);
+  std::cout << "ctxdel_100_ms=" << ctxdel_100_ms << '\n';
+  std::cout << "ctxdel_1000_ms=" << ctxdel_1000_ms << '\n';
+  RecordFigure("ctxdel_100_ms", ctxdel_100_ms);
+  RecordFigure("ctxdel_1000_ms", ctxdel_1000_ms);
 }
 
 }  // namespace nvecd::benchmark

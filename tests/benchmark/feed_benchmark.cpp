@@ -1,6 +1,9 @@
 /**
  * @file feed_benchmark.cpp
  * @brief Benchmarks for item deletion, popularity and recommendation scans
+ *
+ * All tests are DISABLED by default; `make bench` runs them at the quick profile
+ * and `make bench-full` at the full one (bench_profile.h).
  */
 
 #include <gtest/gtest.h>
@@ -15,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "bench_profile.h"
 #include "config/config.h"
 #include "events/co_occurrence_index.h"
 #include "events/event_store.h"
@@ -27,7 +31,10 @@ using Clock = std::chrono::steady_clock;
 using Microseconds = std::chrono::duration<double, std::micro>;
 
 constexpr size_t kMillion = 1'000'000;
+constexpr size_t kQuickItemdelContexts = 100'000;
 constexpr size_t kRuns = 20;
+/// Calls per timed run where one call is too short for the clock; the figure is the per-call mean of a run.
+constexpr size_t kTopReadBatch = 1000;
 constexpr uint32_t kSeed = 42;
 
 double MedianUs(std::vector<double>& samples) {
@@ -79,7 +86,11 @@ double MaxUs(const Run& run) {
 
 }  // namespace
 
-TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
+TEST(FeedBenchmark, DISABLED_ItemdelScan) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  const size_t contexts = BySize(profile, kQuickItemdelContexts, kMillion);
+  RecordSize("contexts", contexts);
   constexpr uint32_t kEventsPerContext = 50;
   constexpr uint32_t kTargetFrequency = 100;
   constexpr uint64_t kTimestamp = 1;
@@ -98,7 +109,8 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
 
   std::mt19937 rng(kSeed);
   size_t expected_removed = 0;
-  for (size_t i = 0; i < kMillion; ++i) {
+  const auto ingest_start = Clock::now();
+  for (size_t i = 0; i < contexts; ++i) {
     const std::string ctx = "ctx_" + std::to_string(i);
     const bool contains_target = rng() % kTargetFrequency == 0;
     expected_removed += static_cast<size_t>(contains_target);
@@ -110,8 +122,9 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
       }
     }
   }
-  ASSERT_EQ(store.GetContextCount(), kMillion);
-  ASSERT_EQ(store.GetTotalEventCount(), kMillion * kEventsPerContext);
+  const double ingest_ms = std::chrono::duration<double, std::milli>(Clock::now() - ingest_start).count();
+  ASSERT_EQ(store.GetContextCount(), contexts);
+  ASSERT_EQ(store.GetTotalEventCount(), contexts * kEventsPerContext);
   ASSERT_EQ(store.GetStates("ctx_0").size(), kEventsPerContext);
   ASSERT_GT(expected_removed, 0U);
 
@@ -122,12 +135,19 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
   ASSERT_TRUE(deletion.newly_deleted);
   ASSERT_EQ(deletion.states_removed, expected_removed);
   ASSERT_EQ(deletion.contexts_removed, 0U);
-  std::cout << "DISABLED_ItemdelScanAtOneMillionContexts: " << std::fixed << std::setprecision(3)
-            << Microseconds(end - start).count() << " us states_removed=" << deletion.states_removed
-            << " contexts_removed=" << deletion.contexts_removed << '\n';
+  std::cout << "DISABLED_ItemdelScan: " << std::fixed << std::setprecision(3) << Microseconds(end - start).count()
+            << " us states_removed=" << deletion.states_removed << " contexts_removed=" << deletion.contexts_removed
+            << '\n';
+  std::cout << "ingest_ms=" << std::setprecision(1) << ingest_ms << '\n';
+  RecordFigure("itemdel_us", Microseconds(end - start).count());
+  RecordFigure("ingest_ms", ingest_ms);
 }
 
 TEST(FeedBenchmark, DISABLED_TopReadAtOneMillionItems) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("items", kMillion);
+  RecordSize("batch", kTopReadBatch);
   constexpr size_t kTopK = 100;
   events::CoOccurrenceIndex index;
   for (size_t i = 0; i < kMillion; ++i) {
@@ -138,10 +158,15 @@ TEST(FeedBenchmark, DISABLED_TopReadAtOneMillionItems) {
   std::vector<double> samples;
   samples.reserve(kRuns);
   for (size_t run = 0; run < kRuns; ++run) {
+    size_t returned = 0;
     const auto start = Clock::now();
+    for (size_t call = 1; call < kTopReadBatch; ++call) {
+      returned += index.GetTopItems(kTopK).size();
+    }
     const auto top = index.GetTopItems(kTopK);
     const auto end = Clock::now();
-    samples.push_back(Microseconds(end - start).count());
+    samples.push_back(Microseconds(end - start).count() / static_cast<double>(kTopReadBatch));
+    ASSERT_EQ(returned, (kTopReadBatch - 1) * kTopK);
 
     ASSERT_EQ(top.size(), kTopK);
     for (size_t rank = 0; rank < top.size(); ++rank) {
@@ -150,11 +175,15 @@ TEST(FeedBenchmark, DISABLED_TopReadAtOneMillionItems) {
       ASSERT_DOUBLE_EQ(top[rank].second, static_cast<double>(score));
     }
   }
-  std::cout << "DISABLED_TopReadAtOneMillionItems: " << std::fixed << std::setprecision(3) << MedianUs(samples)
-            << " us\n";
+  const double median = MedianUs(samples);
+  std::cout << "DISABLED_TopReadAtOneMillionItems: " << std::fixed << std::setprecision(3) << median << " us\n";
+  RecordFigure("top_us", median);
 }
 
 TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("runs", kRuns);
   events::CoOccurrenceIndex index;
   std::vector<events::SeedWeight> seeds;
   AddFiftySeedRows(index, seeds);
@@ -177,8 +206,10 @@ TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
     ASSERT_NEAR(shared->second, 1.0, 1e-9);
     ASSERT_TRUE(result.contributions.empty());
   }
-  std::cout << "DISABLED_RecWithFiftySeedsAndThousandNeighbours: " << std::fixed << std::setprecision(3)
-            << MedianUs(samples) << " us sums_size=" << sums_size << '\n';
+  const double median = MedianUs(samples);
+  std::cout << "DISABLED_RecWithFiftySeedsAndThousandNeighbours: " << std::fixed << std::setprecision(3) << median
+            << " us sums_size=" << sums_size << '\n';
+  RecordFigure("sums_us", median);
 }
 
 TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) {
@@ -186,6 +217,9 @@ TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) 
   constexpr double kPopularity = 4.0;
   constexpr double kNormalizedEdge = 0.25;
   constexpr size_t kNeighbourCount = kSharedNeighbours + kSeedCount * kPrivateNeighbours;
+  Profile profile{};
+  ASSERT_TRUE(ReadProfile(profile));
+  RecordSize("timed_runs", kTimedRuns);
   events::CoOccurrenceIndex index;
   std::vector<events::SeedWeight> seeds;
   AddFiftySeedRows(index, seeds);
@@ -217,6 +251,8 @@ TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) 
 
   std::cout << std::fixed << std::setprecision(3) << "norm_sums_max_us=" << norm_us << '\n'
             << "raw_sums_max_us=" << raw_us << '\n';
+  RecordFigure("norm_sums_max_us", norm_us);
+  RecordFigure("raw_sums_max_us", raw_us);
 }
 
 }  // namespace nvecd::benchmark

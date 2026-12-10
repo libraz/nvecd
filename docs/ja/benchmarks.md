@@ -6,39 +6,40 @@
 
 3 つとも `tests/benchmark/` にあり、他のテストと一緒にビルドされ、`benchmark` ラベルで CTest に登録されます。テストケースには `DISABLED_` の接頭辞が付いているため、通常のテスト実行では飛ばされます。実行に数分かかるうえ、負荷のかかった共有マシンで測った時間には意味がないためです。
 
-`similarity_benchmark` は、サーバーも TCP も経由せずに検索パイプラインの構成要素を直接測ります。測るのは 10 項目です。ベクトルストアのデフラグ処理の再構築時間、事前計算したノルムを使うブルートフォースのコサインスキャン、それに続く top-k の選択、一様ランダムサンプリング、アイテム検索とベクトル検索という 2 つのエンドツーエンドの入口、ヒットとミスそれぞれのクエリキャッシュの参照レイテンシ、排他ロック下でのクエリキャッシュの変更コスト、そして 20 万ベクトルに対する、探索枠を使う場合と使わない場合のコンテキストの推薦、そして探索枠を埋められるほど人気の低いアイテムが無いときの、探索枠を使う同じ推薦です。
+`similarity_benchmark` は、サーバーも TCP も経由せずに検索パイプラインの構成要素を直接測ります。測るのは 10 項目です。ベクトルストアのデフラグ処理の再構築時間、事前計算したノルムを使うブルートフォースのコサインスキャン、それに続く top-k の選択、一様ランダムサンプリング、アイテム検索とベクトル検索という 2 つのエンドツーエンドの入口、ヒットとミスそれぞれのクエリキャッシュの参照レイテンシ、排他ロック下でのクエリキャッシュの変更コスト、そして 20 万ベクトル（quick プロファイルでは 5 万）に対する、探索枠を使う場合と使わない場合のコンテキストの推薦、そして探索枠を埋められるほど人気の低いアイテムが無いときの、探索枠を使う同じ推薦です。
 
 `ann_recall_benchmark` は、近似インデックスが使えるかどうかを決める唯一の指標、すなわち再現率とレイテンシのトレードオフを測ります。ANN の構造はどれも、答えを悪くすればいくらでも速くできます。したがって `hnsw` や `ivf` のレイテンシだけを見ても何も分かりません。このバイナリはトレードオフを決めるつまみ、HNSW なら `hnsw_ef_search`、IVF なら `ivf_nprobe` を振り、曲線上のすべての点で再現率をレイテンシと並べて出力します。正解は同じベクトル群を同じ距離関数で全走査したもので、コーパスとクエリは固定のシードから生成するため、取得すべきデータセットはありません。一方、インデックスは構築時の乱数をシステムの乱数源から取るので、再現率は実行ごとに変わります。実行の合否は後述の再現率の下限で判定します。
 
-`feed_benchmark` は、サーバーを経由せずにストアに対してイベント側の 4 つの操作を直接計時します。100 万コンテキストを保持するイベントストアから 1 アイテムを取り除く処理（`ITEMDEL` の中身）、100 万アイテムについてインデックスが保持している人気の一覧から上位 100 件を読む処理（`TOP`）、それぞれ 1,000 件の隣接を持つ 50 個のシードについて共起の隣接を合算する処理（`REC`）、そして同じ合算を人気で正規化した場合（`events_norm=popularity`）と正規化しない場合の比較です。このバイナリの数値はここには載せていません。
+`feed_benchmark` は、サーバーを経由せずにストアに対してイベント側の 4 つの操作を直接計時します。100 万コンテキスト（quick プロファイルでは 10 万）を保持するイベントストアから 1 アイテムを取り除く処理（`ITEMDEL` の中身）、100 万アイテムについてインデックスが保持している人気の一覧から上位 100 件を読む処理（`TOP`）、それぞれ 1,000 件の隣接を持つ 50 個のシードについて共起の隣接を合算する処理（`REC`）、そして同じ合算を人気で正規化した場合（`events_norm=popularity`）と正規化しない場合の比較です。このバイナリの数値はここには載せていません。
 
 ## 実行方法
 
 ```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-
-./build/bin/similarity_benchmark --gtest_also_run_disabled_tests
-./build/bin/ann_recall_benchmark --gtest_also_run_disabled_tests
-./build/bin/feed_benchmark --gtest_also_run_disabled_tests
+make bench
 ```
 
-単一の計測だけを実行する場合は次のようにします。
+`make bench` はベンチマークのバイナリを `build-release` にビルドし（初回は `Release` として構成します）、quick プロファイルで 1 つずつ順に実行します。対象は上の 3 つと、数値を [パフォーマンス](./performance.md) に載せている `stream_scale_benchmark` です。quick プロファイルはコーパスを小さくしてあり、ノート PC でも全体が数分で終わります。その数値は手元のマシンの傾向を見るためのもので、このページの数値とは比較できません。`make bench-full` はこのページと [パフォーマンス](./performance.md) が載せている規模で実行し、`retract_on_evict` の表の構成ごとに `stream_scale_benchmark` を 1 回ずつ実行します。1 時間近くかかります。
+
+各ケースは、実行したプロファイルと規模を出力します。インデックスの構築やデータの投入に時間の大半を使うケースは、その時間を計測対象の操作とは別に `build_ms` または `ingest_ms` として報告します。実行の最後にケースごとの秒数と数値をまとめた要約を表示し、`build-release/benchmark-results/` に残します。同じ場所に、GoogleTest の JSON レポート、各バイナリの出力、そして実行時のバージョン、コミット、ビルドタイプ、ホストも残ります。
+
+公開している規模で単一の計測だけを実行する場合は次のようにします。
 
 ```bash
-./build/bin/similarity_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/similarity_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*SearchByIdVectors*"
 
-./build/bin/ann_recall_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/ann_recall_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*HnswRecallVsEfSearch*"
 
-./build/bin/feed_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/feed_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*TopReadAtOneMillionItems*"
 ```
 
-ビルドは `Release` で行ってください。ビルドタイプを指定しなければ素の `make` が `Release` を選びます。`Debug` のビルドでは、以下のどの数値も数倍悪くなり、何とも比較できなくなります。
+`NVECD_BENCH_PROFILE` に指定できるのは `quick`（既定）と `full` で、それ以外の値では実行が失敗します。
 
-`ann_recall_benchmark` は表示だけでなく検証もします。曲線を出力したうえで、測定した再現率をバイナリに記録された下限と突き合わせるため、グラフや分割の品質を落とす変更は、公開された曲線を黙って誤らせるのではなく実行の失敗として現れます。次元とコーパスの組み合わせごとに 5 万ベクトルのインデックスを構築し、すべてのクエリについて全走査で正解を求めるため、自動実行には組み込まれていません。
+ビルドは `Release` で行ってください。`make bench` は `Release` として構成し、ビルドタイプを指定しなければ素の `make` も `Release` を選びます。`Debug` のビルドでは、以下のどの数値も数倍悪くなり、何とも比較できなくなります。
+
+`ann_recall_benchmark` は表示だけでなく検証もします。曲線を出力したうえで、測定した再現率をバイナリに記録された下限と突き合わせるため、グラフや分割の品質を落とす変更は、公開された曲線を黙って誤らせるのではなく実行の失敗として現れます。full プロファイルでは次元とコーパスの組み合わせごとに 5 万ベクトルのインデックスを構築し、すべてのクエリについて全走査で正解を求めるため、自動実行には組み込まれていません。quick プロファイルではクラスタ化コーパスが小さく、HNSW はどの `hnsw_ef_search` でも再現率が 1 に達するため、下限で捉えられるのは大きな劣化だけです。要約には、再現率が変化する一様コーパスの曲線を載せます。
 
 ## 計測環境
 
@@ -83,7 +84,7 @@ Apple Silicon は一般的なサーバーのメモリ構成よりメモリ帯域
 ベクトルを削除すると墓標が残ります。墓標がスロットの 4 分の 1 を超えるとストアは自身を再構築し、その入れ替えのために排他ロックを取ります。`DISABLED_DefragmentTime` は、行の 25% を削除したストアを 1 回デフラグする時間を、次元 128、1,000・10,000・50,000・100,000 ベクトルで測ります。計時する呼び出しごとに新しいストアを作ります。このケースの数値はここには載せていません。
 
 ```bash
-./build/bin/similarity_benchmark --gtest_also_run_disabled_tests \
+NVECD_BENCH_PROFILE=full ./build-release/bin/similarity_benchmark --gtest_also_run_disabled_tests \
   --gtest_filter="*DefragmentTime*"
 ```
 
