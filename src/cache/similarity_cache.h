@@ -66,9 +66,11 @@ struct CacheStatisticsSnapshot {
   uint64_t ttl_expirations = 0;
   uint64_t decompression_failures = 0;
 
-  // Timing statistics
-  double total_cache_hit_time_ms = 0.0;
-  double total_cache_miss_time_ms = 0.0;
+  // Timing statistics; latencies cover only the sampled lookups
+  double sampled_hit_time_ms = 0.0;
+  double sampled_miss_time_ms = 0.0;
+  uint64_t sampled_hits = 0;
+  uint64_t sampled_misses = 0;
   double total_query_saved_time_ms = 0.0;
 
   // Per-search-type statistics
@@ -87,17 +89,17 @@ struct CacheStatisticsSnapshot {
   }
 
   /**
-   * @brief Calculate average cache hit latency
+   * @brief Calculate average cache hit latency over the sampled hits
    */
   [[nodiscard]] double AverageCacheHitLatency() const {
-    return cache_hits > 0 ? total_cache_hit_time_ms / static_cast<double>(cache_hits) : 0.0;
+    return sampled_hits > 0 ? sampled_hit_time_ms / static_cast<double>(sampled_hits) : 0.0;
   }
 
   /**
-   * @brief Calculate average cache miss latency
+   * @brief Calculate average cache miss latency over the sampled misses
    */
   [[nodiscard]] double AverageCacheMissLatency() const {
-    return cache_misses > 0 ? total_cache_miss_time_ms / static_cast<double>(cache_misses) : 0.0;
+    return sampled_misses > 0 ? sampled_miss_time_ms / static_cast<double>(sampled_misses) : 0.0;
   }
 
   /**
@@ -128,10 +130,12 @@ struct CacheStatistics {
   std::atomic<uint64_t> per_type_queries[kSearchTypeCount]{};
   std::atomic<uint64_t> per_type_hits[kSearchTypeCount]{};
 
-  // Timing statistics (protected by mutex)
+  // Timing statistics (protected by mutex); latencies cover only the sampled lookups
   mutable std::mutex timing_mutex_;
-  double total_cache_hit_time_ms{0.0};
-  double total_cache_miss_time_ms{0.0};
+  double sampled_hit_time_ms{0.0};
+  double sampled_miss_time_ms{0.0};
+  uint64_t sampled_hits{0};
+  uint64_t sampled_misses{0};
   double total_query_saved_time_ms{0.0};
 };
 
@@ -327,8 +331,10 @@ class SimilarityCache {
     snapshot.decompression_failures = stats_.decompression_failures.load();
     {
       std::lock_guard<std::mutex> lock(stats_.timing_mutex_);
-      snapshot.total_cache_hit_time_ms = stats_.total_cache_hit_time_ms;
-      snapshot.total_cache_miss_time_ms = stats_.total_cache_miss_time_ms;
+      snapshot.sampled_hit_time_ms = stats_.sampled_hit_time_ms;
+      snapshot.sampled_miss_time_ms = stats_.sampled_miss_time_ms;
+      snapshot.sampled_hits = stats_.sampled_hits;
+      snapshot.sampled_misses = stats_.sampled_misses;
       snapshot.total_query_saved_time_ms = stats_.total_query_saved_time_ms;
     }
     // Per-type stats
@@ -358,6 +364,7 @@ class SimilarityCache {
     std::chrono::steady_clock::time_point expires_at = std::chrono::steady_clock::time_point::max();
     std::atomic<bool> invalidated{false};          ///< Invalidation flag (lock-free)
     std::vector<std::string> referenced_item_ids;  ///< Item IDs in results (for reverse index cleanup)
+    uint64_t entry_generation = 0;                 ///< Distinguishes successive entries under one key
 
     CachedEntry() = default;
     ~CachedEntry() = default;
@@ -369,7 +376,8 @@ class SimilarityCache {
           created_at(other.created_at),
           expires_at(other.expires_at),
           invalidated(other.invalidated.load()),
-          referenced_item_ids(other.referenced_item_ids) {}
+          referenced_item_ids(other.referenced_item_ids),
+          entry_generation(other.entry_generation) {}
     CachedEntry& operator=(const CachedEntry& other) {
       if (this != &other) {
         compressed_data = other.compressed_data;
@@ -380,6 +388,7 @@ class SimilarityCache {
         expires_at = other.expires_at;
         invalidated.store(other.invalidated.load());
         referenced_item_ids = other.referenced_item_ids;
+        entry_generation = other.entry_generation;
       }
       return *this;
     }
@@ -391,7 +400,8 @@ class SimilarityCache {
           created_at(other.created_at),
           expires_at(other.expires_at),
           invalidated(other.invalidated.load()),
-          referenced_item_ids(std::move(other.referenced_item_ids)) {}
+          referenced_item_ids(std::move(other.referenced_item_ids)),
+          entry_generation(other.entry_generation) {}
     CachedEntry& operator=(CachedEntry&& other) noexcept {
       if (this != &other) {
         compressed_data = std::move(other.compressed_data);
@@ -402,6 +412,7 @@ class SimilarityCache {
         expires_at = other.expires_at;
         invalidated.store(other.invalidated.load());
         referenced_item_ids = std::move(other.referenced_item_ids);
+        entry_generation = other.entry_generation;
       }
       return *this;
     }
@@ -478,6 +489,9 @@ class SimilarityCache {
   size_t total_memory_bytes_ = 0;
   LockedMemoryAccount account_;
 
+  /// Generation the next inserted entry takes. Guarded by mutex_ held exclusively.
+  uint64_t next_entry_generation_ = 0;
+
   // Thread safety
   mutable std::shared_mutex mutex_;
 
@@ -485,11 +499,22 @@ class SimilarityCache {
   CacheStatistics stats_;
 
   /**
+   * @brief Monotonic time for entry ages and expiry
+   *
+   * Coarse where the platform offers a cheaper monotonic clock (Linux
+   * CLOCK_MONOTONIC_COARSE, one scheduler tick of resolution), steady_clock
+   * elsewhere. TTLs are whole seconds, so the tick is below their resolution.
+   */
+  static std::chrono::steady_clock::time_point CoarseNow();
+
+  /**
    * @brief Compute the absolute expiry time for an effective TTL
    * @param effective_ttl_sec TTL in seconds (<= 0 means no expiration)
+   * @param now Insert time the TTL counts from
    * @return Absolute expiry time, or time_point::max() when there is no expiration
    */
-  static std::chrono::steady_clock::time_point ComputeExpiry(int effective_ttl_sec);
+  static std::chrono::steady_clock::time_point ComputeExpiry(int effective_ttl_sec,
+                                                             std::chrono::steady_clock::time_point now);
 
   /**
    * @brief Lookup cache entry using a precomputed effective TTL
@@ -535,15 +560,15 @@ class SimilarityCache {
   /// Count a cache miss and the specific @p reason counter.
   void CountMiss(std::atomic<uint64_t>& reason);
 
-  /// Count a miss under @p reason, record its latency since @p start_time, and return an empty lookup result.
+  /// Count a miss under @p reason, record its latency if the lookup is sampled, and return an empty lookup result.
   std::optional<std::vector<similarity::SimilarityResult>> Miss(
-      std::atomic<uint64_t>& reason, std::chrono::high_resolution_clock::time_point start_time);
+      std::atomic<uint64_t>& reason, std::optional<std::chrono::high_resolution_clock::time_point> start_time);
 
-  /// Erase @p key if it still holds the entry created at @p created_at. Takes mutex_ exclusively; caller holds no lock.
-  void EraseIfSameEntry(const CacheKey& key, std::chrono::steady_clock::time_point created_at);
+  /// Erase @p key if it still holds the entry of @p entry_generation. Takes mutex_ exclusively; caller holds no lock.
+  void EraseIfSameEntry(const CacheKey& key, uint64_t entry_generation);
 
-  /// Add the time elapsed since @p start_time to the miss-latency total.
-  void RecordMissLatency(std::chrono::high_resolution_clock::time_point start_time);
+  /// Add the time elapsed since @p start_time to the sampled miss latency; no-op for an unsampled lookup.
+  void RecordMissLatency(std::optional<std::chrono::high_resolution_clock::time_point> start_time);
 
   /// Track up to kMaxTrackedItemsPerEntry of @p item_ids for @p key. Caller holds mutex_ exclusively.
   void RegisterResultItemsLocked(const CacheKey& key, CachedEntry& entry, const std::vector<std::string>& item_ids);

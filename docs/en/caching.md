@@ -284,8 +284,10 @@ they are hit a second time. That is the case where raising the bound helps.
 before they are reused; raise `cache.ttl_sec`, but only after confirming the
 underlying data is stable enough for an older result to still be correct.
 
-`avg_hit_latency_ms` covers lookup and decompression. Comparing it against
-`avg_miss_latency_ms` is not the useful comparison — a miss is measured only up
-to the point the lookup fails, not including the search that follows. The
-comparison that matters is `avg_hit_latency_ms` against
-`cache.min_query_cost_ms`, the cost a stored query had to exceed.
+`avg_hit_latency_ms` covers lookup and decompression. Both averages are taken
+over one lookup in 64, so each reads 0 until a sampled lookup has had that
+outcome. Comparing `avg_hit_latency_ms` against `avg_miss_latency_ms` is not
+the useful comparison — a miss is measured only up to the point the lookup
+fails, not including the search that follows. The comparison that matters is
+`avg_hit_latency_ms` against `cache.min_query_cost_ms`, the cost a stored query
+had to exceed.

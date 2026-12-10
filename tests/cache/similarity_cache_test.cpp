@@ -102,6 +102,23 @@ class SimilarityCacheTestHelper {
     std::shared_lock lock(cache.mutex_);
     return cache.AccountedMemoryLocked();
   }
+
+  /// Move an entry's insert time and stored expiry back by @p age, as if it had been resident that long.
+  static bool AgeEntry(SimilarityCache& cache, const CacheKey& key, std::chrono::seconds age) {
+    std::unique_lock lock(cache.mutex_);
+    auto iter = cache.cache_map_.find(key);
+    if (iter == cache.cache_map_.end()) {
+      return false;
+    }
+    auto& entry = iter->second.first;
+    entry.created_at -= age;
+    if (entry.expires_at != std::chrono::steady_clock::time_point::max()) {
+      entry.expires_at -= age;
+    }
+    return true;
+  }
+
+  static std::chrono::steady_clock::time_point CoarseNow() { return SimilarityCache::CoarseNow(); }
 };
 
 namespace {
@@ -503,6 +520,63 @@ TEST(SimilarityCacheTest, TtlExpiration_StatsTracked) {
   auto stats = cache.GetStatistics();
   EXPECT_EQ(stats.current_entries, 0);
   EXPECT_EQ(stats.ttl_expirations, 3);
+}
+
+TEST(SimilarityCacheTest, TtlExpiration_CoarseClockExpiresAgedEntries) {
+  SimilarityCache cache(1024 * 1024, 0.0, 1);
+  const std::vector<similarity::SimilarityResult> results = {{"item2", 0.95f}};
+
+  // Age against the global TTL.
+  const auto global_key = MakeKey("global", 10);
+  ASSERT_TRUE(cache.Insert(global_key, results, 1.0));
+  EXPECT_TRUE(cache.Lookup(global_key).has_value());
+  ASSERT_TRUE(SimilarityCacheTestHelper::AgeEntry(cache, global_key, std::chrono::seconds(2)));
+  EXPECT_FALSE(cache.Lookup(global_key).has_value());
+
+  // The stored per-type expiry, with the global TTL disabled.
+  cache.SetTtl(0);
+  const auto filtered_key = MakeKey("filtered", 10);
+  ASSERT_TRUE(cache.Insert(filtered_key, results, 1.0, SearchType::kFilteredSearch));
+  EXPECT_TRUE(cache.Lookup(filtered_key, SearchType::kFilteredSearch).has_value());
+  ASSERT_TRUE(SimilarityCacheTestHelper::AgeEntry(cache, filtered_key, std::chrono::seconds(61)));
+  EXPECT_FALSE(cache.Lookup(filtered_key, SearchType::kFilteredSearch).has_value());
+
+  const auto stats = cache.GetStatistics();
+  EXPECT_EQ(stats.ttl_expirations, 2);
+  EXPECT_EQ(stats.current_entries, 0);
+}
+
+TEST(SimilarityCacheTest, CoarseClockIsMonotonicAndNearSteadyClock) {
+  const auto first = SimilarityCacheTestHelper::CoarseNow();
+  const auto steady = std::chrono::steady_clock::now();
+  const auto second = SimilarityCacheTestHelper::CoarseNow();
+  EXPECT_LE(first, second);
+  const auto gap = steady > first ? steady - first : first - steady;
+  EXPECT_LT(gap, std::chrono::milliseconds(100));
+}
+
+// ============================================================================
+// Latency Sampling Tests
+// ============================================================================
+
+TEST(SimilarityCacheTest, HitLatencyIsSampledWhileSavedTimeCountsEveryHit) {
+  SimilarityCache cache(1024 * 1024, 0.0);
+  const auto key = MakeKey("item1", 10);
+  ASSERT_TRUE(cache.Insert(key, {{"item2", 0.95f}}, 2.0));
+
+  // 130 lookups sample the 1st, 65th and 129th.
+  constexpr int kLookups = 130;
+  for (int i = 0; i < kLookups; ++i) {
+    ASSERT_TRUE(cache.Lookup(key).has_value());
+  }
+
+  const auto stats = cache.GetStatistics();
+  EXPECT_EQ(stats.cache_hits, static_cast<uint64_t>(kLookups));
+  EXPECT_EQ(stats.sampled_hits, 3U);
+  EXPECT_GT(stats.AverageCacheHitLatency(), 0.0);
+  EXPECT_DOUBLE_EQ(stats.TotalTimeSaved(), 2.0 * kLookups);
+  EXPECT_EQ(stats.sampled_misses, 0U);
+  EXPECT_DOUBLE_EQ(stats.AverageCacheMissLatency(), 0.0);
 }
 
 // ============================================================================
