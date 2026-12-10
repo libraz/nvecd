@@ -18,9 +18,9 @@
 #endif
 
 /** Library version as 0xMMmmpp (major, minor, patch). */
-#define NVECDCLIENT_VERSION_NUMBER 0x000801
+#define NVECDCLIENT_VERSION_NUMBER 0x000900
 
 /** Library version as text, the same release as NVECDCLIENT_VERSION_NUMBER. */
-#define NVECDCLIENT_VERSION_STRING "0.8.1"
+#define NVECDCLIENT_VERSION_STRING "0.9.0"
 
 #endif /* NVECD_CLIENT_EXPORT_H */
