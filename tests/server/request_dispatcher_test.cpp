@@ -1481,7 +1481,6 @@ TEST_F(RequestDispatcherTest, ReplaySkipLineCarriesTheRunningTotalAndOnlyTheIdsT
       log.LinesWith(std::string(R"("event":")") + std::string(nvecd::utils::kLogWalReplayRecordSkipped.text) + "\"");
   ASSERT_EQ(lines.size(), 2U) << log.Logged();
   EXPECT_NE(lines[0].find(R"("item_id":"a\r\nb","wal_replay_records_skipped":1,)"), std::string::npos) << lines[0];
-  EXPECT_EQ(lines[0].find(R"("context_id")"), std::string::npos) << lines[0];
   EXPECT_NE(lines[1].find(R"("command":"METASET","wal_replay_records_skipped":2,)"), std::string::npos) << lines[1];
   EXPECT_EQ(lines[1].find(R"("item_id")"), std::string::npos) << lines[1];
 }

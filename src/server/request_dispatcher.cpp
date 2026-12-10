@@ -75,9 +75,6 @@ void ReportSkippedRecord(utils::LogEvent event, utils::LogField total_key, std::
   if (!cmd.id.empty()) {
     log.Field(utils::kLogFieldItemId, cmd.id);
   }
-  if (!cmd.ctx.empty()) {
-    log.Field(utils::kLogFieldContextId, cmd.ctx);
-  }
   log.Field(total_key, skipped_total).Field(utils::kLogFieldError, error.message()).Warn();
 }
 
