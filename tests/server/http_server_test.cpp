@@ -831,22 +831,30 @@ TEST_F(HttpServerTest, SearchRendersAStoredIdThatIsNotValidUtf8) {
   EXPECT_EQ(json::parse(sim->body)["count"], 1);
 }
 
-TEST_F(HttpServerTest, BindFailureIsReportedSynchronouslyAndStopStillJoinsSafely) {
-  server::HttpServerConfig duplicate_config;
-  duplicate_config.bind = "invalid-bind-address";
-  // The bind fails while resolving the address, so no port is ever claimed;
-  // 0 keeps the test from depending on a fixed port being free anyway.
-  duplicate_config.port = 0;
-  duplicate_config.allow_cidrs = {"127.0.0.0/8"};
-  server::HttpServer duplicate(duplicate_config, &handler_ctx_);
+TEST_F(HttpServerTest, BindAddressThatIsNoIPv4LiteralIsRefusedBeforeListening) {
+  test::DefaultLoggerSwap log;
+  const std::vector<std::string> binds = {"localhost", "::1", ""};
+  for (const auto& bind : binds) {
+    server::HttpServerConfig config;
+    config.bind = bind;
+    config.port = 0;
+    config.allow_cidrs = {"127.0.0.0/8"};
+    server::HttpServer refused(config, &handler_ctx_);
 
-  auto started = duplicate.Start();
-  ASSERT_FALSE(started.has_value());
-  // A failure to resolve the address is not a port conflict, and must not be
-  // reported as one.
-  EXPECT_EQ(started.error().code(), utils::ErrorCode::kNetworkBindFailed) << started.error().to_string();
-  duplicate.Stop();
-  EXPECT_FALSE(duplicate.IsRunning());
+    auto started = refused.Start();
+    ASSERT_FALSE(started.has_value()) << bind;
+    EXPECT_EQ(started.error().code(), utils::ErrorCode::kNetworkInvalidBindAddress) << started.error().to_string();
+    EXPECT_EQ(started.error().message(), "Invalid bind address: " + bind);
+    EXPECT_FALSE(refused.IsRunning()) << bind;
+    EXPECT_EQ(refused.GetPort(), 0) << bind;
+    refused.Stop();
+  }
+  const auto lines = log.LinesWith(R"("operation":"http_server_bind")");
+  ASSERT_EQ(lines.size(), binds.size()) << log.Logged();
+  for (size_t i = 0; i < binds.size(); ++i) {
+    EXPECT_NE(lines[i].find(R"("event":"server_error")"), std::string::npos) << lines[i];
+    EXPECT_NE(lines[i].find(R"("bind":")" + binds[i] + R"(")"), std::string::npos) << lines[i];
+  }
 }
 
 TEST_F(HttpServerTest, SecondServerOnTheSamePortIsRefused) {
@@ -864,8 +872,11 @@ TEST_F(HttpServerTest, SecondServerOnTheSamePortIsRefused) {
   auto started = duplicate.Start();
   ASSERT_FALSE(started.has_value()) << "Second server bound port " << port_ << " already held by the first";
   EXPECT_EQ(started.error().code(), utils::ErrorCode::kNetworkAddressInUse) << started.error().to_string();
-  EXPECT_NE(started.error().message().find("another server is listening"), std::string::npos)
-      << "Bind conflict was not reported as such: " << started.error().message();
+  EXPECT_EQ(started.error().message(),
+            "Failed to bind to 127.0.0.1:" + std::to_string(port_) + " (another server is listening on this address)");
+  EXPECT_FALSE(duplicate.IsRunning());
+  // The failure is reported synchronously, and Stop() on the server that never listened still returns.
+  duplicate.Stop();
   EXPECT_FALSE(duplicate.IsRunning());
 
   // The original server must still be the one serving the port.

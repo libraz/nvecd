@@ -1,17 +1,19 @@
 /**
  * @file connection_acceptor_bind_test.cpp
- * @brief Bind failure classification for the TCP listener
+ * @brief Bind failure classification for the TCP and replication listeners
  *
  * A listener that cannot bind must say why. A port already held by another
- * server and an address that does not resolve are different operational
+ * server and an address that is no IPv4 literal are different operational
  * problems with different fixes, so they must not collapse into one code.
  */
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <string>
 
 #include "server/connection_acceptor.h"
+#include "server/listener_errors.h"
 #include "server/server_types.h"
 #include "utils/error.h"
 
@@ -44,23 +46,43 @@ TEST_F(ConnectionAcceptorBindTest, SecondAcceptorOnTheSamePortReportsAddressInUs
   auto conflict = duplicate.Start();
   ASSERT_FALSE(conflict.has_value()) << "Second acceptor bound port " << port << " already held by the first";
   EXPECT_EQ(conflict.error().code(), nvecd::utils::ErrorCode::kNetworkAddressInUse) << conflict.error().to_string();
-  EXPECT_NE(conflict.error().message().find("another server is listening"), std::string::npos)
-      << "Port conflict was not reported as such: " << conflict.error().message();
+  EXPECT_EQ(conflict.error().message(),
+            "Failed to bind to 127.0.0.1:" + std::to_string(port) + " (another server is listening on this address)");
   EXPECT_FALSE(duplicate.IsRunning());
 
   EXPECT_TRUE(first.IsRunning());
   first.Stop();
 }
 
-TEST_F(ConnectionAcceptorBindTest, UnresolvableBindAddressIsNotReportedAsAPortConflict) {
-  auto config = MakeTcpConfig();
-  config.host = "not-an-address";
-  nvecd::server::ConnectionAcceptor acceptor(config);
+TEST_F(ConnectionAcceptorBindTest, BindAddressThatIsNoIPv4LiteralIsNotReportedAsAPortConflict) {
+  for (const std::string host : {"not-an-address", "localhost", "::1", ""}) {
+    auto config = MakeTcpConfig();
+    config.host = host;
+    nvecd::server::ConnectionAcceptor acceptor(config);
 
-  auto started = acceptor.Start();
-  ASSERT_FALSE(started.has_value());
-  EXPECT_EQ(started.error().code(), nvecd::utils::ErrorCode::kNetworkInvalidBindAddress) << started.error().to_string();
-  EXPECT_FALSE(acceptor.IsRunning());
+    auto started = acceptor.Start();
+    ASSERT_FALSE(started.has_value()) << host;
+    EXPECT_EQ(started.error().code(), nvecd::utils::ErrorCode::kNetworkInvalidBindAddress)
+        << started.error().to_string();
+    EXPECT_EQ(started.error().message(), "Invalid bind address: " + host);
+    EXPECT_FALSE(acceptor.IsRunning()) << host;
+  }
+}
+
+TEST(ListenerErrorTest, BindFailureTextNamesTheAddressAndTheCause) {
+  auto denied = nvecd::server::listener_error::BindFailed("127.0.0.1", 80, EACCES);
+  EXPECT_EQ(denied.code(), nvecd::utils::ErrorCode::kNetworkBindFailed);
+  EXPECT_EQ(denied.message(), "Failed to bind to 127.0.0.1:80: Permission denied");
+
+  // The HTTP listener library may fail without setting errno; the text then ends at the address.
+  auto unexplained = nvecd::server::listener_error::BindFailed("127.0.0.1", 80, 0);
+  EXPECT_EQ(unexplained.code(), nvecd::utils::ErrorCode::kNetworkBindFailed);
+  EXPECT_EQ(unexplained.message(), "Failed to bind to 127.0.0.1:80");
+
+  // A Unix socket names its path where an address and port would go.
+  auto socket_denied = nvecd::server::listener_error::BindFailed("/run/nvecd/nvecd.sock", EACCES);
+  EXPECT_EQ(socket_denied.code(), nvecd::utils::ErrorCode::kNetworkBindFailed);
+  EXPECT_EQ(socket_denied.message(), "Failed to bind to /run/nvecd/nvecd.sock: Permission denied");
 }
 
 }  // namespace

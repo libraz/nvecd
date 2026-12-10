@@ -20,6 +20,7 @@
 #include <thread>
 
 #include "server/error_reply.h"
+#include "server/listener_errors.h"
 #include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/send_once.h"
@@ -207,8 +208,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     std::strncpy(bind_addr.sun_path, unix_socket_path_.c_str(), sizeof(bind_addr.sun_path) - 1);
 
     if (bind(sfd, ToSockaddrUn(&bind_addr), sizeof(bind_addr)) < 0) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kNetworkBindFailed, "Failed to bind unix socket: " + std::string(strerror(errno))));
+      return MakeUnexpected(listener_error::BindFailed(unix_socket_path_, errno));
     }
 
     struct stat bound_info {};
@@ -287,25 +287,21 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
   address.sin_family = AF_INET;
   address.sin_port = htons(config_.port);
 
-  // Determine bind address (default to 0.0.0.0 for backward compatibility)
-  in_addr bind_addr{};
-  if (config_.host.empty() || config_.host == "0.0.0.0") {
-    bind_addr.s_addr = INADDR_ANY;
-  } else {
-    if (inet_pton(AF_INET, config_.host.c_str(), &bind_addr) != 1) {
-      close(sfd);
-      auto error = MakeError(ErrorCode::kNetworkInvalidBindAddress, "Invalid bind address: " + config_.host);
-      nvecd::utils::StructuredLog()
-          .Event(utils::kLogServerError)
-          .Operation(utils::kLogOpSocketBind)
-          .Field(utils::kLogFieldBind, config_.host)
-          .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.port))
-          .Field(utils::kLogFieldError, error.to_string())
-          .Error();
-      return MakeUnexpected(error);
-    }
+  // An IPv4 literal; "0.0.0.0" listens on every interface. The configuration load refuses anything else.
+  const auto bind_addr = utils::ParseIPv4(config_.host);
+  if (!bind_addr) {
+    close(sfd);
+    auto error = listener_error::InvalidBindAddress(config_.host);
+    nvecd::utils::StructuredLog()
+        .Event(utils::kLogServerError)
+        .Operation(utils::kLogOpSocketBind)
+        .Field(utils::kLogFieldBind, config_.host)
+        .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.port))
+        .Field(utils::kLogFieldError, error.to_string())
+        .Error();
+    return MakeUnexpected(error);
   }
-  address.sin_addr = bind_addr;
+  address.sin_addr.s_addr = htonl(*bind_addr);
 
   if (bind(sfd, ToSockaddr(&address), sizeof(address)) < 0) {
     // Capture errno before close(), which may overwrite it. EADDRINUSE means
@@ -314,11 +310,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> ConnectionAcceptor::Start() {
     // told which one it is rather than that a bind failed.
     const int bind_errno = errno;
     close(sfd);
-    const bool address_in_use = bind_errno == EADDRINUSE;
-    auto error =
-        MakeError(address_in_use ? ErrorCode::kNetworkAddressInUse : ErrorCode::kNetworkBindFailed,
-                  "Failed to bind to port " + std::to_string(config_.port) + ": " + std::string(strerror(bind_errno)) +
-                      (address_in_use ? " (another server is listening on this address)" : ""));
+    auto error = listener_error::BindFailed(config_.host, config_.port, bind_errno);
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpSocketBind)

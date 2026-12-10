@@ -118,7 +118,7 @@ TEST(ReplicationConfigTest, RangeEndsAreAccepted) {
       "replication:\n  password: \"pa ss\\u00fc\\u00e9\"\n",
       "replication:\n  initial_role: primary\n",
       "replication:\n  initial_role: replica\n",
-      "replication:\n  listen:\n    bind: \"h\"\n",
+      "replication:\n  listen:\n    bind: \"0.0.0.0\"\n",
   };
   for (const auto& yaml : accepted) {
     auto loaded = Load(yaml);

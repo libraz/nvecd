@@ -27,6 +27,7 @@
 #include "server/http_status.h"
 #include "server/http_surface.h"
 #include "server/http_task_queue.h"
+#include "server/listener_errors.h"
 #include "server/refusal_log.h"
 #include "server/refusals.h"
 #include "server/send_once.h"
@@ -696,6 +697,19 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     return MakeUnexpected(error);
   }
 
+  // An IPv4 literal, like the TCP listener; the configuration load refuses anything else, this guards direct use.
+  if (!nvecd::utils::ParseIPv4(config_.bind)) {
+    auto error = listener_error::InvalidBindAddress(config_.bind);
+    nvecd::utils::StructuredLog()
+        .Event(utils::kLogServerError)
+        .Operation(utils::kLogOpHttpServerBind)
+        .Field(utils::kLogFieldBind, config_.bind)
+        .Field(utils::kLogFieldPort, static_cast<uint64_t>(config_.port))
+        .Field(utils::kLogFieldError, error.to_string())
+        .Error();
+    return MakeUnexpected(error);
+  }
+
   // Port 0 means "let the OS choose"; bind_to_any_port reports back what the
   // listening socket actually got, so GetPort() can answer truthfully.
   errno = 0;
@@ -706,13 +720,7 @@ nvecd::utils::Expected<void, nvecd::utils::Error> HttpServer::Start() {
     // process already holds the port. Report that as its own condition: an
     // operator who started a second instance needs to know that, not just that
     // a bind failed.
-    const int bind_errno = errno;
-    const bool address_in_use = bind_errno == EADDRINUSE;
-    const std::string target = config_.bind + ":" + std::to_string(config_.port);
-    const std::string detail = address_in_use ? " (another server is listening on this address)"
-                                              : (bind_errno != 0 ? " (" + std::string(strerror(bind_errno)) + ")" : "");
-    auto error = MakeError(address_in_use ? ErrorCode::kNetworkAddressInUse : ErrorCode::kNetworkBindFailed,
-                           "Failed to bind to " + target + detail);
+    auto error = listener_error::BindFailed(config_.bind, config_.port, errno);
     nvecd::utils::StructuredLog()
         .Event(utils::kLogServerError)
         .Operation(utils::kLogOpHttpServerBind)

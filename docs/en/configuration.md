@@ -213,7 +213,7 @@ A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.e
 | `timeout_sec` | int | 5 | HTTP read/write timeout in seconds (1-300) |
 <!-- END GENERATED: options api.http -->
 
-`port` is range-checked only when `enabled` is true; `timeout_sec` is checked either way. An empty `cors_allow_origin` omits the header rather than sending `null`, so `cors_enabled` alone does not permit any origin. A failed HTTP bind is logged and the server keeps running on TCP alone. See [http-api.md](./http-api.md).
+`port` is range-checked only when `enabled` is true; `timeout_sec` is checked either way. An empty `cors_allow_origin` omits the header rather than sending `null`, so `cors_enabled` alone does not permit any origin. A failed HTTP bind is logged and the server keeps running on the TCP listener and the Unix socket, whichever of them started; startup fails only when none of the three did. See [http-api.md](./http-api.md).
 
 ### `api.unix_socket`
 
@@ -223,7 +223,7 @@ A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.e
 | `path` | string | "" | Unix socket path (empty string = disabled) |
 <!-- END GENERATED: options api.unix_socket -->
 
-The Unix socket serves the same protocol as the TCP port, but bypasses `network.allow_cidrs`, `performance.max_connections_per_ip` and rate limiting — filesystem permissions on the socket file are its access control. A failed Unix-socket bind is logged as a warning and does not stop the server.
+The Unix socket serves the same protocol as the TCP port, but bypasses `network.allow_cidrs`, `performance.max_connections_per_ip` and rate limiting — filesystem permissions on the socket file are its access control. A failed Unix-socket bind is logged as `listener_start_failed` and the server keeps running on the TCP or HTTP listener, whichever started; startup fails only when none of the three did.
 
 ### `api.rate_limiting`
 
@@ -249,7 +249,7 @@ The three numeric keys are checked for positivity only when `enabled` is true. R
 
 The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener, to each HTTP connection when it is accepted and to each HTTP route, and to the replication listener, and does not apply to the Unix socket.
 
-IPv6 is not supported. An IPv6 entry such as `::1/128` fails the load like any other entry that does not parse. `api.tcp.bind` and `replication.listen.bind` take an IPv4 address and the server refuses to start on any other. `api.http.bind` must be IPv4 as well: a client that reaches an HTTP listener over IPv6, including an IPv4 client mapped onto an IPv6 socket, matches no entry in either list and is refused.
+IPv6 is not supported. An IPv6 entry such as `::1/128` fails the load like any other entry that does not parse. `api.tcp.bind`, `api.http.bind` and `replication.listen.bind` take an IPv4 address, with `0.0.0.0` for every interface. An empty value fails the configuration load with `<key> must not be empty`, and any other value, a host name such as `localhost` included, with `<key> must be an IPv4 address: <value>`.
 
 When the list is empty and the TCP, HTTP or replication listener is enabled, the server logs the warning `network_acl_empty` once at startup, and the refusal lines it logs carry the reason `allow_cidrs_empty` (how often a refusal is logged is described in [performance.md](./performance.md#info)).
 

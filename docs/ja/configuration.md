@@ -213,7 +213,7 @@ Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を�
 | `timeout_sec` | int | 5 | HTTP の読み書きタイムアウト（秒） (1-300) |
 <!-- END GENERATED: options api.http -->
 
-`port` の範囲検査は `enabled` が true のときにだけ行われ、`timeout_sec` はどちらでも検査されます。`cors_allow_origin` が空の場合はヘッダを `null` として送るのではなく省くため、`cors_enabled` だけではどのオリジンも許可されません。HTTP のバインドに失敗した場合はログに記録され、サーバーは TCP のみで動作を続けます。[http-api.md](./http-api.md) を参照してください。
+`port` の範囲検査は `enabled` が true のときにだけ行われ、`timeout_sec` はどちらでも検査されます。`cors_allow_origin` が空の場合はヘッダを `null` として送るのではなく省くため、`cors_enabled` だけではどのオリジンも許可されません。HTTP のバインドに失敗した場合はログに記録され、サーバーは TCP の受け口と Unix ソケットのうち起動できたもので動作を続けます。3 つのどれも起動できなかったときだけ起動に失敗します。[http-api.md](./http-api.md) を参照してください。
 
 ### `api.unix_socket`
 
@@ -223,7 +223,7 @@ Unix ソケットだけで動かすサーバーは、`api.unix_socket.path` を�
 | `path` | string | "" | Unix ソケットのパス（空文字列 = 無効） |
 <!-- END GENERATED: options api.unix_socket -->
 
-Unix ソケットは TCP ポートと同じプロトコルを提供しますが、`network.allow_cidrs`、`performance.max_connections_per_ip`、レート制限を迂回します。ソケットファイルのファイルシステム権限がそのアクセス制御です。Unix ソケットのバインドに失敗した場合は警告としてログに記録され、サーバーは停止しません。
+Unix ソケットは TCP ポートと同じプロトコルを提供しますが、`network.allow_cidrs`、`performance.max_connections_per_ip`、レート制限を迂回します。ソケットファイルのファイルシステム権限がそのアクセス制御です。Unix ソケットのバインドに失敗した場合は `listener_start_failed` としてログに記録され、サーバーは TCP の受け口と HTTP のうち起動できたもので動作を続けます。3 つのどれも起動できなかったときだけ起動に失敗します。
 
 ### `api.rate_limiting`
 
@@ -249,7 +249,7 @@ Unix ソケットは TCP ポートと同じプロトコルを提供しますが�
 
 このリストの既定値は `["127.0.0.1/32"]` で、設定ファイルの有無によりません。そのため、リストにほかの範囲を載せるまで、サーバーはローカルのクライアントだけを受け付けます。検査はフェイルクローズで、明示的な空のリスト（`allow_cidrs: []`）はすべてのアドレスを拒否しますが、サーバーは起動します。すべてのエントリは CIDR として解析できなければならず、解析できないエントリは読み飛ばされるのではなく、読み込みそのものを失敗させます。この検査は TCP リスナー、受け付けた時点の各 HTTP 接続、各 HTTP ルート、レプリケーションのリスナーに適用され、Unix ソケットには適用されません。
 
-IPv6 には対応していません。`::1/128` のような IPv6 のエントリは、解析できないほかのエントリと同じく読み込みを失敗させます。`api.tcp.bind` と `replication.listen.bind` は IPv4 アドレスを取り、それ以外ではサーバーは起動しません。`api.http.bind` も IPv4 にしてください。IPv6 で HTTP リスナーに届いたクライアントは、IPv6 ソケットに対応付けられた IPv4 クライアントも含め、どちらのリストのエントリにも一致せず拒否されます。
+IPv6 には対応していません。`::1/128` のような IPv6 のエントリは、解析できないほかのエントリと同じく読み込みを失敗させます。`api.tcp.bind`、`api.http.bind`、`replication.listen.bind` は IPv4 アドレスを取り、全インターフェースは `0.0.0.0` で指定します。空の値は `<key> must not be empty` で、`localhost` のようなホスト名を含むそれ以外の値は `<key> must be an IPv4 address: <value>` で、設定の読み込みが失敗します。
 
 リストが空で、TCP、HTTP、レプリケーションのいずれかのリスナーが有効なとき、サーバーは起動時に警告 `network_acl_empty` を 1 回ログに出力し、拒否をログに出す行には理由 `allow_cidrs_empty` を付けます（拒否をどの頻度でログに出すかは [performance.md](./performance.md#info) を参照してください）。
 

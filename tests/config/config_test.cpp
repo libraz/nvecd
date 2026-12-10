@@ -794,6 +794,62 @@ TEST(ConfigTest, RejectsConfigWithNoListener) {
 }
 
 /**
+ * @brief Every bind key takes an IPv4 literal, refused at load with one text per key whether the listener is on or not
+ */
+TEST(ConfigTest, BindKeysTakeOnlyAnIPv4Literal) {
+  struct Key {
+    const char* name;
+    std::string* (*field)(Config&);
+    const char* yaml_prefix;
+    const char* yaml_suffix;
+  };
+  const std::vector<Key> keys = {
+      {"api.tcp.bind", [](Config& cfg) { return &cfg.api.tcp.bind; }, "api:\n  tcp:\n    bind: \"", "\"\n"},
+      {"api.http.bind", [](Config& cfg) { return &cfg.api.http.bind; }, "api:\n  http:\n    bind: \"", "\"\n"},
+      {"replication.listen.bind", [](Config& cfg) { return &cfg.replication.listen.bind; },
+       "replication:\n  listen:\n    bind: \"", "\"\n"},
+  };
+  const std::vector<std::pair<std::string, std::string>> refused = {
+      {"localhost", " must be an IPv4 address: localhost"},
+      {"::1", " must be an IPv4 address: ::1"},
+      {"", " must not be empty"},
+  };
+  for (const auto& key : keys) {
+    for (const auto& [value, suffix] : refused) {
+      const std::string expected = key.name + suffix;
+      // The default enables TCP only; the flipped set enables HTTP and replication and disables TCP.
+      for (const bool flipped : {false, true}) {
+        Config config;
+        if (flipped) {
+          config.api.tcp.enabled = false;
+          config.api.http.enabled = true;
+          config.replication.listen.enabled = true;
+          config.replication.initial_role = "primary";
+          config.wal.enabled = true;
+        }
+        *key.field(config) = value;
+        auto validated = ValidateConfig(config);
+        ASSERT_FALSE(validated) << key.name << "=" << value << " flipped=" << flipped;
+        EXPECT_EQ(validated.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+        EXPECT_EQ(validated.error().message(), expected);
+      }
+
+      std::ofstream("bind_key_test_config.yaml") << key.yaml_prefix << value << key.yaml_suffix;
+      auto loaded = LoadConfig("bind_key_test_config.yaml");
+      ASSERT_FALSE(loaded) << key.name << "=" << value;
+      EXPECT_EQ(loaded.error().code(), nvecd::utils::ErrorCode::kConfigInvalidValue);
+      EXPECT_EQ(loaded.error().message(), expected);
+    }
+    for (const std::string value : {"0.0.0.0", "10.0.0.1"}) {
+      Config config;
+      *key.field(config) = value;
+      EXPECT_TRUE(ValidateConfig(config)) << key.name << "=" << value;
+    }
+  }
+  std::remove("bind_key_test_config.yaml");
+}
+
+/**
  * @brief api.tcp.enabled is a boolean that defaults to true; no other type is accepted
  */
 TEST(ConfigTest, TcpEnabledIsABooleanThatDefaultsToTrue) {

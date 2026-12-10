@@ -98,7 +98,7 @@ enum class ErrorCode : std::uint16_t {
   kReplicationStateCorrupt = 5039,    ///< Replication state file unreadable or of an unknown version
 
   // ===== Network/Server Errors (6000-6999) =====
-  kNetworkBindFailed = 6000,             ///< Failed to bind to port
+  kNetworkBindFailed = 6000,             ///< Failed to bind a listener
   kNetworkListenFailed = 6001,           ///< Failed to listen on socket
   kNetworkIPNotAllowed = 6009,           ///< IP address not in allowed CIDRs
   kNetworkAlreadyRunning = 6011,         ///< Server already running

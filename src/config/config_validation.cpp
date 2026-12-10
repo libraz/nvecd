@@ -3,7 +3,6 @@
  * @brief Semantic invariants of a built Config, independent of where it came from
  */
 
-#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -264,6 +263,20 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
     return utils::MakeUnexpected(*error);
   }
 
+  // Every listener binds an IPv4 literal; "0.0.0.0" is the spelling for every interface.
+  for (const auto& [bind, name] :
+       {std::pair{&config.api.tcp.bind, "api.tcp.bind"}, std::pair{&config.api.http.bind, "api.http.bind"},
+        std::pair{&config.replication.listen.bind, "replication.listen.bind"}}) {
+    if (bind->empty()) {
+      return utils::MakeUnexpected(
+          utils::MakeError(utils::ErrorCode::kConfigInvalidValue, std::string(name) + " must not be empty"));
+    }
+    if (!utils::ParseIPv4(*bind)) {
+      return utils::MakeUnexpected(utils::MakeError(utils::ErrorCode::kConfigInvalidValue,
+                                                    std::string(name) + " must be an IPv4 address: " + *bind));
+    }
+  }
+
   // Validate API configuration
   if (config.api.tcp.enabled) {
     if (auto error = CheckRange("api.tcp.port", config.api.tcp.port, 1, kMaxPortNumber)) {
@@ -350,15 +363,6 @@ utils::Expected<void, utils::Error> ValidateConfig(const Config& config) {
 
   // Validate replication configuration
   const auto& replication = config.replication;
-  if (replication.listen.bind.empty()) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must not be empty"));
-  }
-  if (std::any_of(replication.listen.bind.begin(), replication.listen.bind.end(),
-                  [](char byte) { return static_cast<unsigned char>(byte) >= 0x80; })) {
-    return utils::MakeUnexpected(
-        utils::MakeError(utils::ErrorCode::kConfigInvalidValue, "replication.listen.bind must be ASCII"));
-  }
   if (auto error = CheckRange("replication.listen.port", replication.listen.port, 0, kMaxPortNumber)) {
     return utils::MakeUnexpected(*error);
   }
