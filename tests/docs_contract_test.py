@@ -477,7 +477,59 @@ def literal_or_hole(argument: str) -> str:
     return unescape(match.group(1)) if match else "<>"
 
 
-def text_helper_templates(code: str) -> list[str]:
+STRING_CONSTANT = re.compile(r'\bconstexpr (?:const char\*|std::string_view) (k\w+) = ("(?:[^"\\]|\\.)*");')
+WORD_ARRAY = re.compile(r"\bconstexpr\b[^;{]*?\b(k\w+Words)\s*=?\s*\{(.*?)\};", re.S)
+
+
+class EnumWords:
+    """The words an InvalidEnumText list names: literals, string constants, a word array or a function over one."""
+
+    def __init__(self, source_root: Path) -> None:
+        self.code = "\n".join(
+            scan_cpp(path.read_text(encoding="utf-8"))[0]
+            for path in sorted((source_root / "src").rglob("*"))
+            if path.suffix in (".h", ".cpp")
+        )
+        spellings: dict[str, set[str]] = defaultdict(set)
+        for name, literal in STRING_CONSTANT.findall(self.code):
+            spellings[name].add(literal_or_hole(literal))
+        # A name declared with two spellings in different scopes resolves to neither.
+        self.constants = {name: next(iter(words)) for name, words in spellings.items() if len(words) == 1}
+        self.arrays: dict[str, list[str]] = {}
+        for name, body in WORD_ARRAY.findall(self.code):
+            if "{" in body:  # pairs: the word is the first member of each
+                self.arrays[name] = [unescape(word) for word in re.findall(r'\{\s*"((?:[^"\\]|\\.)*)"', body)]
+            else:
+                self.arrays[name] = [self.word(element) for element in split_top_level(body, ",") if element.strip()]
+
+    def word(self, element: str) -> str:
+        literal = literal_or_hole(element)
+        if literal != "<>":
+            return literal
+        return self.constants.get(element.strip().rsplit("::", 1)[-1], "<>")
+
+    def words(self, argument: str) -> list[str] | None:
+        """The listed words in order, or None when the list cannot be read from the source."""
+        argument = argument.strip()
+        listed = re.fullmatch(r"\{(.*)\}", argument, re.S)
+        if listed:
+            words = [self.word(element) for element in split_top_level(listed.group(1), ",")]
+            return None if "<>" in words else words
+        ranged = re.search(r"\(\s*([\w:]+)\.begin\(\)\s*,\s*\1\.end\(\)\s*\)", argument)
+        if ranged:
+            return self.arrays.get(ranged.group(1).rsplit("::", 1)[-1])
+        called = re.fullmatch(r"[\w:]*?(\w+)\(\)", argument)
+        if called:
+            definition = re.search(rf"\b{called.group(1)}\(\)\s*\{{", self.code)
+            if definition:
+                body = self.code[definition.end() : balanced(self.code, definition.end(), "{", "}")]
+                arrays = set(re.findall(r"\bk\w+Words\b", body)) & set(self.arrays)
+                if len(arrays) == 1:
+                    return self.arrays[arrays.pop()]
+        return None
+
+
+def text_helper_templates(code: str, enum_words: EnumWords) -> list[str]:
     """Messages built by the range, enum and boolean text helpers of src/config/config.h."""
     templates = []
     for call in re.finditer(r"\b(InvalidRangeText|InvalidEnumText|InvalidBooleanText)\(", code):
@@ -492,12 +544,11 @@ def text_helper_templates(code: str) -> list[str]:
             if high not in ("", "{}", '""', "std::string()"):
                 templates.append(f"Invalid {name}: <> (must be {low} to {literal_or_hole(high)})")
         elif call.group(1) == "InvalidEnumText":
-            listed = re.fullmatch(r"\{(.*)\}", arguments[2].strip(), re.S)
-            words = [literal_or_hole(word) for word in split_top_level(listed.group(1), ",")] if listed else []
-            if len(words) > 1 and "<>" not in words:
-                allowed = ", ".join(words[:-1]) + " or " + words[-1]
-            else:
-                allowed = words[0] if len(words) == 1 else "<>"
+            words = enum_words.words(arguments[2])
+            if not words:
+                fail(f"cannot read the words of InvalidEnumText({name}, ..., {arguments[2].strip()[:60]})")
+                continue
+            allowed = ", ".join(words[:-1]) + " or " + words[-1] if len(words) > 1 else words[0]
             templates.append(f"Invalid {name} value: <> (must be {allowed})")
         else:
             templates.append(f"Invalid {name} value: <> (must be true, false, on, off, yes, no, 1 or 0)")
@@ -510,6 +561,7 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
     A template is the text after the class token, as the error table lists it.
     """
     tokens = error_class_tokens(source_root)
+    enum_words = EnumWords(source_root)
     templates: dict[str, str] = {}
     for relative, function in WIRE_ERROR_SOURCES:
         code, _ = scan_cpp((source_root / relative).read_text(encoding="utf-8"))
@@ -545,7 +597,7 @@ def wire_error_templates(source_root: Path) -> dict[str, str]:
             )
             for template in message_templates(expression):
                 templates.setdefault(without_class_token(template, tokens), relative)
-        for template in text_helper_templates(code):
+        for template in text_helper_templates(code, enum_words):
             templates.setdefault(template, relative)
     return templates
 
