@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <random>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
@@ -109,6 +110,7 @@ class IvfIndex {
     float convergence_threshold = 0.001F;   ///< K-means convergence threshold
     uint32_t seal_threshold = 100000;       ///< Seal write buffer at this size
     IvfMetric metric = IvfMetric::kCosine;  ///< Distance metric (must match engine)
+    uint32_t seed = 0;                      ///< Training RNG seed (0 = system entropy)
   };
 
   /**
@@ -348,12 +350,13 @@ class IvfIndex {
    * @param metric Similarity metric for assignment
    * @param max_iterations Iteration cap
    * @param convergence_threshold Stop when the largest centroid move falls below this
+   * @param rng Generator for seeding and empty-cluster reseeding
    * @param centroids Output: nlist x dim centroid matrix
    * @param centroid_norms Output: L2 norm of each centroid
    */
   static void KMeansTrain(const float* matrix, const size_t* sample_indices, size_t sample_size, uint32_t dim,
                           uint32_t nlist, IvfMetric metric, uint32_t max_iterations, float convergence_threshold,
-                          std::vector<float>& centroids, std::vector<float>& centroid_norms);
+                          std::mt19937& rng, std::vector<float>& centroids, std::vector<float>& centroid_norms);
 
   /**
    * @brief Append a compact index to an inverted list

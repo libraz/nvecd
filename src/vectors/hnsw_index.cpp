@@ -78,7 +78,7 @@ HnswIndex::HnswIndex(uint32_t dimension, DistanceFunc distance_func, const Confi
       dimension_(dimension),
       distance_func_(distance_func),
       use_cosine_prenorm_(distance_func == CosineDistanceRaw),
-      rng_(std::random_device{}()) {
+      rng_(config.seed != 0 ? config.seed : std::random_device{}()) {
   level_mult_ = 1.0 / std::log(static_cast<double>(std::max(config_.m, 2U)));
 
   if (config_.max_elements > 0) {

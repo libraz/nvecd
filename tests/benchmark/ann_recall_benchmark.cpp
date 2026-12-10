@@ -11,8 +11,10 @@
  *
  * Ground truth is an exhaustive scan over the same vectors with the same
  * distance function, so recall here is measured against this engine's own
- * exact answer rather than against an external label set. That makes the
- * numbers reproducible anywhere the binary builds, with no dataset to fetch.
+ * exact answer rather than against an external label set, with no dataset to
+ * fetch. The directly built indexes take a fixed construction seed, so their
+ * recall repeats exactly on one platform and standard library; the engine-path
+ * case trains in the background from system entropy and varies between runs.
  *
  * All tests are DISABLED by default; `make bench` runs them at the quick
  * profile and `make bench-full` at the sizes the docs publish (bench_profile.h).
@@ -63,6 +65,9 @@ namespace {
 
 /// Fixed seed so a re-run on any machine produces the same vectors.
 constexpr uint32_t kSeed = 42;
+
+/// Construction seed for the directly built indexes, so their recall repeats between runs.
+constexpr uint32_t kIndexSeed = 1;
 
 /// Neighbours requested per query; recall is measured at this k.
 constexpr uint32_t kTopK = 10;
@@ -381,6 +386,7 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
   RecordSize("vectors", vector_count);
   RecordSize("queries", kQueryCount);
   RecordSize("dimensions", dimensions.size());
+  RecordSize("index_seed", kIndexSeed);
   double build_ms_total = 0.0;
   for (Corpus corpus : {Corpus::kUniform, Corpus::kClustered}) {
     for (uint32_t dim : dimensions) {
@@ -403,6 +409,7 @@ TEST(AnnRecallBenchmark, DISABLED_HnswRecallVsEfSearch) {
       config.m = 16;
       config.ef_construction = 200;
       config.max_elements = vector_count;
+      config.seed = kIndexSeed;
       vectors::HnswIndex index(dim, vectors::CosineDistanceRaw, config);
 
       const vectors::RowView rows{matrix.data(), norms.data(), dim, vector_count};
@@ -469,6 +476,7 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
   const uint32_t vector_count = BySize(profile, kQuickVectorCount, kFullVectorCount);
   RecordSize("vectors", vector_count);
   RecordSize("queries", kQueryCount);
+  RecordSize("index_seed", kIndexSeed);
   double build_ms_total = 0.0;
   for (Corpus corpus : {Corpus::kUniform, Corpus::kClustered}) {
     for (uint32_t dim : kDimensions) {
@@ -490,6 +498,7 @@ TEST(AnnRecallBenchmark, DISABLED_IvfRecallVsNprobe) {
       vectors::IvfIndex::Config config;
       config.nlist = 256;
       config.train_threshold = 1000;
+      config.seed = kIndexSeed;
       vectors::IvfIndex index(dim, config);
 
       std::vector<size_t> valid(vector_count);

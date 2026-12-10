@@ -55,6 +55,7 @@ class HnswIndex : public AnnIndex {
     uint32_t max_elements = 0;              ///< Pre-allocate capacity (0 = grow dynamically)
     float rebuild_tombstone_ratio = 0.25F;  ///< Tombstone ratio at which NeedsCompaction() turns true
     uint32_t rebuild_min_nodes = 64;        ///< Minimum graph size before NeedsCompaction() can turn true
+    uint32_t seed = 0;                      ///< Level-assignment RNG seed (0 = system entropy)
   };
 
   /**

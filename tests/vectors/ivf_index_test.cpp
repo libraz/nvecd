@@ -378,6 +378,53 @@ TEST_F(IvfIndexTest, SearchQualityWithLowNprobe) {
   EXPECT_TRUE(found_self) << "Query vector should be in its own cluster";
 }
 
+// Above kMaxTrainingSamples, so the seeded subsample is exercised as well as the K-means seeding.
+TEST(IvfIndexSeedTest, SameSeedAndTrainingSetGiveTheSameLayout) {
+  constexpr uint32_t kDim = 8;
+  constexpr size_t kCount = IvfIndex::kMaxTrainingSamples + 500;
+  std::mt19937 data_rng(42);
+  std::vector<std::vector<float>> vecs;
+  vecs.reserve(kCount);
+  for (size_t i = 0; i < kCount; ++i) {
+    vecs.push_back(RandomVector(kDim, data_rng));
+  }
+  const std::vector<float> matrix = BuildMatrix(vecs);
+  const std::vector<float> norms = ComputeNorms(vecs);
+  std::vector<size_t> valid(kCount);
+  std::iota(valid.begin(), valid.end(), size_t{0});
+
+  IvfIndex::Config config;
+  config.nlist = 16;
+  config.nprobe = 1;
+  config.max_iterations = 3;
+  config.seed = 7;
+  IvfIndex first(kDim, config);
+  IvfIndex second(kDim, config);
+  first.Train(matrix.data(), valid.data(), valid.size(), kDim);
+  second.Train(matrix.data(), valid.data(), valid.size(), kDim);
+
+  // With nprobe 1 a result set is the content of one cell, so it differs whenever the partition does.
+  for (size_t q = 0; q < 20; ++q) {
+    const std::vector<float> query = RandomVector(kDim, data_rng);
+    const float query_norm = L2Norm(query);
+    EXPECT_EQ(first.Search(query.data(), query_norm, matrix.data(), norms.data(), kCount, kDim, 10),
+              second.Search(query.data(), query_norm, matrix.data(), norms.data(), kCount, kDim, 10));
+  }
+}
+
+TEST_F(IvfIndexTest, ZeroSeedStillTrains) {
+  IvfIndex::Config config;
+  config.nlist = 16;
+  config.seed = 0;
+
+  IvfIndex index(kDim, config);
+  index.Train(matrix_.data(), valid_indices_.data(), valid_indices_.size(), kDim);
+
+  EXPECT_TRUE(index.IsTrained());
+  EXPECT_EQ(index.GetClusterCount(), 16);
+  EXPECT_EQ(index.GetIndexedCount(), kNumVectors);
+}
+
 // ============================================================================
 // Write Buffer Tests
 // ============================================================================

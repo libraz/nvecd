@@ -539,5 +539,47 @@ TEST_F(HnswIndexTest, SetEfSearch) {
   EXPECT_EQ(index_->GetEfSearch(), 100U);
 }
 
+// ============================================================================
+// Seed
+// ============================================================================
+
+TEST_F(HnswIndexTest, SameSeedAndInsertsBuildTheSameGraph) {
+  constexpr uint32_t kCount = 300;
+  constexpr uint32_t kQueries = 20;
+  std::mt19937 data_rng(42);
+  for (uint32_t i = 0; i < kCount; ++i) {
+    rows_.Set(i, RandomVector(data_rng));
+  }
+
+  HnswIndex::Config config;
+  config.m = 4;
+  config.ef_construction = 16;
+  config.ef_search = 4;
+  config.seed = 7;
+  HnswIndex first(kDim, CosineDistanceRaw, config);
+  HnswIndex second(kDim, CosineDistanceRaw, config);
+  for (uint32_t i = 0; i < kCount; ++i) {
+    first.Add(i, rows_.View());
+    second.Add(i, rows_.View());
+  }
+
+  EXPECT_EQ(first.GetMaxLevel(), second.GetMaxLevel());
+  for (uint32_t q = 0; q < kQueries; ++q) {
+    const std::vector<float> query = RandomVector(data_rng);
+    EXPECT_EQ(first.Search(query.data(), 10, rows_.View()), second.Search(query.data(), 10, rows_.View()));
+  }
+}
+
+TEST_F(HnswIndexTest, ZeroSeedStillBuildsASearchableGraph) {
+  std::mt19937 data_rng(42);
+  for (uint32_t i = 0; i < 50; ++i) {
+    AddRow(*index_, rows_, i, RandomVector(data_rng));
+  }
+
+  const auto results = index_->Search(rows_.Row(0), 5, rows_.View());
+  ASSERT_FALSE(results.empty());
+  EXPECT_EQ(results[0].first, 0U);
+}
+
 }  // namespace
 }  // namespace nvecd::vectors

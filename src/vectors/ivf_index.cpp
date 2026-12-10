@@ -189,6 +189,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
   uint32_t max_iterations = 0;
   float convergence_threshold = 0.0F;
   IvfMetric metric = IvfMetric::kCosine;
+  uint32_t seed = 0;
   uint64_t start_generation = 0;
   {
     std::unique_lock lock(mutex_);
@@ -196,6 +197,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
     max_iterations = config_.max_iterations;
     convergence_threshold = config_.convergence_threshold;
     metric = config_.metric;
+    seed = config_.seed;
     start_generation = layout_generation_;
     // Set before recording so a first-run AddVector can copy its vector.
     dimension_.store(dimension, std::memory_order_relaxed);
@@ -220,6 +222,9 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
     effective_nlist = static_cast<uint32_t>(num_valid);
   }
 
+  // One generator per run, so a fixed seed repeats both the subsample and the K-means seeding.
+  std::mt19937 rng(seed != 0 ? seed : std::random_device{}());
+
   // Subsample if too many vectors for training
   std::vector<size_t> train_indices;
   const size_t* train_ptr = valid_indices;
@@ -227,7 +232,6 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
 
   if (num_valid > kMaxTrainingSamples) {
     // Sample positions from the live-row index list so tombstones stay excluded.
-    thread_local std::mt19937 rng(std::random_device{}());
     const auto sample_positions = utils::SampleIndices(num_valid, kMaxTrainingSamples, rng);
     train_indices.reserve(kMaxTrainingSamples);
     for (size_t position : sample_positions) {
@@ -248,7 +252,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
   std::vector<float> centroids;
   std::vector<float> centroid_norms;
   KMeansTrain(matrix, train_ptr, train_size, dimension, effective_nlist, metric, max_iterations, convergence_threshold,
-              centroids, centroid_norms);
+              rng, centroids, centroid_norms);
 
   if (train_hook_) {
     train_hook_();
@@ -825,13 +829,12 @@ std::vector<std::pair<float, size_t>> IvfIndex::SearchBuffer(const float* query_
 
 void IvfIndex::KMeansTrain(const float* matrix, const size_t* sample_indices, size_t sample_size, uint32_t dim,
                            uint32_t nlist, IvfMetric metric, uint32_t max_iterations, float convergence_threshold,
-                           std::vector<float>& centroids, std::vector<float>& centroid_norms) {
+                           std::mt19937& rng, std::vector<float>& centroids, std::vector<float>& centroid_norms) {
   // Random initialization: pick nlist random vectors as initial centroids.
   // Seeding consumes one distinct sample per cluster, so nlist <= sample_size.
   std::vector<size_t> init_indices(sample_size);
   std::iota(init_indices.begin(), init_indices.end(), size_t{0});
 
-  thread_local std::mt19937 rng(std::random_device{}());
   std::shuffle(init_indices.begin(), init_indices.end(), rng);
   std::uniform_int_distribution<size_t> sample_distribution(0, sample_size - 1);
 
