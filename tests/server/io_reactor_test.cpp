@@ -738,6 +738,40 @@ TEST(IoReactorTest, PeerHangupWhileRepliesAreQueuedEndsAClosingConnection) {
   reactor.Stop();
 }
 
+TEST(IoReactorTest, ClosingConnectionWaitingOnAPeerThatDoesNotReadDoesNotSpinTheReactor) {
+  ThreadPool pool(1);
+  IoReactor reactor(FillableBudgetReactorConfig());
+  ASSERT_TRUE(reactor.Start());
+
+  int sockets[2];
+  ASSERT_EQ(MakeSocketPair(sockets), 0);
+  const std::string big_reply(1024 * 1024, 'x');
+  std::atomic<int> processor_calls{0};
+  // The handler ends the connection after a reply too large to flush while the peer is not reading.
+  ASSERT_TRUE(reactor.Register(sockets[0], &pool, TestIoConfig(),
+                               [&big_reply, &processor_calls](const std::string&, ConnectionContext& context) {
+                                 ++processor_calls;
+                                 context.close_after_reply = true;
+                                 return big_reply;
+                               }));
+
+  ASSERT_EQ(::write(sockets[1], "QUIT\n", 5), 5);
+  ASSERT_TRUE(WaitFor([&processor_calls] { return processor_calls.load() == 1; }));
+  ASSERT_GT(SettledUsedBytes(*reactor.MemoryBudget()), 0U);
+  ASSERT_EQ(reactor.ConnectionCount(), 1U) << "the reply is still waiting to be flushed";
+
+  const double cpu_before = ProcessCpuMilliseconds();
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const double cpu_spent = ProcessCpuMilliseconds() - cpu_before;
+  EXPECT_LT(cpu_spent, 100.0) << "a closing connection must wait for the peer to drain, not poll it in a loop";
+  EXPECT_EQ(reactor.ConnectionCount(), 1U);
+
+  ::close(sockets[1]);
+  EXPECT_TRUE(WaitFor([&reactor] { return reactor.ConnectionCount() == 0; }));
+  pool.Shutdown();
+  reactor.Stop();
+}
+
 TEST(IoReactorTest, ExecutingRequestIsNotReapedAsIdle) {
   ThreadPool pool(1);
   ReactorConfig config;

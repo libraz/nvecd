@@ -202,10 +202,14 @@ class StructuredLog {
     localtime_r(&seconds, &local);
     const long offset_minutes = local.tm_gmtoff / 60;
     const long offset_abs = std::labs(offset_minutes);
-    char buffer[40];  // NOLINT(modernize-avoid-c-arrays)
-    std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02ld:%02ld", local.tm_year + 1900,
+    // Real offsets stay under 100 hours; the bound lets the compiler size the offset fields.
+    const int offset_hours = static_cast<int>(offset_abs / 60 % 100);
+    const int offset_rest = static_cast<int>(offset_abs % 60);
+    // Room for every int field at its widest, so no tm value can truncate the line.
+    char buffer[96];  // NOLINT(modernize-avoid-c-arrays)
+    std::snprintf(buffer, sizeof(buffer), "%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02d:%02d", local.tm_year + 1900,
                   local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec, static_cast<int>(millis),
-                  offset_minutes < 0 ? '-' : '+', offset_abs / 60, offset_abs % 60);
+                  offset_minutes < 0 ? '-' : '+', offset_hours, offset_rest);
     return buffer;
   }
 
