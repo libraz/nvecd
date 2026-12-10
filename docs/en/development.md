@@ -152,7 +152,7 @@ cmake --build build-tsan --parallel
 ctest --test-dir build-tsan -L concurrency --output-on-failure
 ```
 
-The two cannot be combined in one build. The tests most worth running under ThreadSanitizer carry the `sanitizer` and `concurrency` labels: the ANN index tests, the shared index contract tests, the tiered store tests and the similarity concurrency stress test.
+The two cannot be combined in one build. The tests most worth running under ThreadSanitizer carry the `sanitizer` and `concurrency` labels: the ANN index tests, the shared index contract tests and the similarity concurrency stress test.
 
 ## Coverage
 

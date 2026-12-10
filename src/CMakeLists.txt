@@ -96,8 +96,6 @@ add_library(nvecd_vectors STATIC
   vectors/hnsw_index.cpp
   vectors/metadata_filter.cpp
   vectors/metadata_store.cpp
-  vectors/tiered_vector_store.cpp
-  vectors/merge_scheduler.cpp
   vectors/quantizer.cpp
   vectors/cpu_features.cpp
   # Holds the single definition of the kernel selection.

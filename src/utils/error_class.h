@@ -111,7 +111,6 @@ constexpr ErrorClass ClassifyErrorCode(ErrorCode code) {
     case ErrorCode::kCommandUnknown:
       return ErrorClass::kSyntax;
     case ErrorCode::kNotFound:
-    case ErrorCode::kVectorNotFound:
     case ErrorCode::kStorageFileNotFound:
     case ErrorCode::kConfigFileNotFound:
       return ErrorClass::kNotFound;

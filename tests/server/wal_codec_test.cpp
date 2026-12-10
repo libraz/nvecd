@@ -386,16 +386,16 @@ TEST(WalCheckpointTest, RejectsMalformedUnboundAndUnsafeFrames) {
 TEST(WalCodecTest, NoMissingVectorSubjectCountsAsAnIntendedReplayGap) {
   // A VECDEL whose subject is absent is a no-op at replay, so a missing vector
   // is never a gap; metadata belongs to the item and applies.
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecDel, utils::ErrorCode::kVectorNotFound));
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaSet, utils::ErrorCode::kVectorNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecDel, utils::ErrorCode::kNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaSet, utils::ErrorCode::kNotFound));
 
   // Every other operation stays fail-closed for the same error.
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecSet, utils::ErrorCode::kVectorNotFound));
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventAdd, utils::ErrorCode::kVectorNotFound));
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventDel, utils::ErrorCode::kVectorNotFound));
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaDel, utils::ErrorCode::kVectorNotFound));
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kCoOccurrenceMaintenance, utils::ErrorCode::kVectorNotFound));
-  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kItemDel, utils::ErrorCode::kVectorNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kVecSet, utils::ErrorCode::kNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventAdd, utils::ErrorCode::kNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kEventDel, utils::ErrorCode::kNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kMetaDel, utils::ErrorCode::kNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kCoOccurrenceMaintenance, utils::ErrorCode::kNotFound));
+  EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kItemDel, utils::ErrorCode::kNotFound));
 }
 
 TEST(WalCodecTest, DamageIsNeverAnIntendedReplayGap) {
@@ -490,10 +490,9 @@ TEST(WalCodecTest, MetasetRejectsTrailingBytesAfterEitherTail) {
 
 TEST(WalCodecTest, ItemdelIsNeverAnIntendedReplayGap) {
   for (const auto code :
-       {utils::ErrorCode::kVectorNotFound, utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument,
-        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandSyntaxError,
-        utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError, utils::ErrorCode::kStorageCorrupted,
-        utils::ErrorCode::kInternalError}) {
+       {utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument, utils::ErrorCode::kCommandInvalidArgument,
+        utils::ErrorCode::kCommandSyntaxError, utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError,
+        utils::ErrorCode::kStorageCorrupted, utils::ErrorCode::kInternalError}) {
     EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kItemDel, code)) << static_cast<int>(code);
   }
 }
@@ -532,10 +531,9 @@ TEST(WalCodecTest, CtxdelRejectsTruncationAndTrailingBytes) {
 
 TEST(WalCodecTest, CtxdelIsNeverAnIntendedReplayGap) {
   for (const auto code :
-       {utils::ErrorCode::kVectorNotFound, utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument,
-        utils::ErrorCode::kCommandInvalidArgument, utils::ErrorCode::kCommandSyntaxError,
-        utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError, utils::ErrorCode::kStorageCorrupted,
-        utils::ErrorCode::kInternalError}) {
+       {utils::ErrorCode::kNotFound, utils::ErrorCode::kInvalidArgument, utils::ErrorCode::kCommandInvalidArgument,
+        utils::ErrorCode::kCommandSyntaxError, utils::ErrorCode::kEventItemDeleted, utils::ErrorCode::kEventStoreError,
+        utils::ErrorCode::kStorageCorrupted, utils::ErrorCode::kInternalError}) {
     EXPECT_FALSE(IsIntendedReplayGap(WalOpType::kCtxDel, code)) << static_cast<int>(code);
   }
 }

@@ -61,7 +61,6 @@ const std::vector<ClassRow>& Table() {
        404,
        {
            ErrorCode::kNotFound,
-           ErrorCode::kVectorNotFound,
            ErrorCode::kStorageFileNotFound,
            ErrorCode::kConfigFileNotFound,
        }},

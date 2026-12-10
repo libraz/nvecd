@@ -68,7 +68,6 @@ enum class ErrorCode : std::uint16_t {
 
   // ===== Vector/Similarity Errors (4000-4999) =====
   kVectorDimensionMismatch = 4000,  ///< Vector dimension mismatch
-  kVectorNotFound = 4001,           ///< Vector not found
   kVectorInvalidDimension = 4002,   ///< Invalid vector dimension
 
   // ===== Storage/Snapshot Errors (5000-5999) =====
@@ -127,7 +126,7 @@ enum class ErrorCode : std::uint16_t {
 };
 
 /// Every ErrorCode enumerator, in declaration order.
-inline constexpr std::array<ErrorCode, 76> kAllErrorCodes = {
+inline constexpr std::array<ErrorCode, 75> kAllErrorCodes = {
     ErrorCode::kSuccess,
     ErrorCode::kInvalidArgument,
     ErrorCode::kNotImplemented,
@@ -154,7 +153,6 @@ inline constexpr std::array<ErrorCode, 76> kAllErrorCodes = {
     ErrorCode::kCommandInvalidTopK,
     ErrorCode::kCommandInvalidVector,
     ErrorCode::kVectorDimensionMismatch,
-    ErrorCode::kVectorNotFound,
     ErrorCode::kVectorInvalidDimension,
     ErrorCode::kStorageFileNotFound,
     ErrorCode::kStorageReadError,
@@ -272,8 +270,6 @@ inline const char* ErrorCodeToString(ErrorCode code) {
     // Vector/Similarity
     case ErrorCode::kVectorDimensionMismatch:
       return "Vector dimension mismatch";
-    case ErrorCode::kVectorNotFound:
-      return "Vector not found";
     case ErrorCode::kVectorInvalidDimension:
       return "Invalid vector dimension";
 

@@ -152,7 +152,7 @@ cmake --build build-tsan --parallel
 ctest --test-dir build-tsan -L concurrency --output-on-failure
 ```
 
-この 2 つを 1 つのビルドで組み合わせることはできません。ThreadSanitizer で走らせる価値が最も高いのは `sanitizer` と `concurrency` のラベルが付いたテスト、すなわち ANN 索引のテスト、索引の共通契約テスト、階層ストアのテスト、類似度の並行ストレステストです。
+この 2 つを 1 つのビルドで組み合わせることはできません。ThreadSanitizer で走らせる価値が最も高いのは `sanitizer` と `concurrency` のラベルが付いたテスト、すなわち ANN 索引のテスト、索引の共通契約テスト、類似度の並行ストレステストです。
 
 ## カバレッジ
 
