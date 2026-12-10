@@ -36,10 +36,10 @@ make rebuild    # delete build/ and build from scratch
 make run        # build, then start the server on examples/config.yaml
 ```
 
-`make` reuses the existing CMake cache. Changing a CMake option means re-running the configure step with the new value:
+A plain `make` builds `Release`, which compiles the assertions out; configure with `-DCMAKE_BUILD_TYPE=Debug` for a tree that runs them. `make` reuses the existing CMake cache. Changing a CMake option means re-running the configure step with the new value:
 
 ```bash
-make CMAKE_OPTIONS="-DENABLE_ASAN=ON" configure
+make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON" configure
 make
 ```
 
@@ -157,7 +157,7 @@ The two cannot be combined in one build. The tests most worth running under Thre
 ## Coverage
 
 ```bash
-cmake -B build-coverage -DENABLE_COVERAGE=ON
+cmake -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DENABLE_COVERAGE=ON
 cmake --build build-coverage --parallel
 cmake --build build-coverage --target coverage
 ```

@@ -84,7 +84,7 @@ help:
 	@echo "  make test TEST_JOBS=1 TEST_VERBOSE=1  # Sequential verbose tests (combined)"
 	@echo "  make install                          # Install to $(PREFIX) (default: /usr/local)"
 	@echo "  make PREFIX=/opt/nvecd install        # Install to custom location"
-	@echo "  make CMAKE_OPTIONS=\"-DENABLE_ASAN=ON\" configure  # Enable AddressSanitizer"
+	@echo "  make CMAKE_OPTIONS=\"-DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON\" configure  # Debug build with AddressSanitizer"
 	@echo "  make CMAKE_OPTIONS=\"-DBUILD_TESTS=OFF\" configure # Disable tests"
 
 # Configure CMake

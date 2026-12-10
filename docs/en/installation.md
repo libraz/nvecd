@@ -165,10 +165,10 @@ cd nvecd
 make
 ```
 
-The wrapper passes no build type, so a plain `make` produces a build with warnings enabled and no optimisation level selected. For a build to measure or deploy, pass the build type through to the configure step:
+The wrapper passes no build type, and a configure that is given none selects `Release`, so a plain `make` produces an optimised build. For a debug build, pass the build type through to the configure step:
 
 ```bash
-make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Release" configure
+make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Debug" configure
 make
 ```
 
@@ -190,7 +190,7 @@ Binaries land in `build/bin/` and libraries in `build/lib/`, regardless of which
 | `Debug` | `-g -O0 -fno-omit-frame-pointer` |
 | `Release` | `-O3 -DNDEBUG` |
 | `RelWithDebInfo` | CMake's defaults for the type |
-| (unset) | Neither set; only the common warning and architecture flags apply |
+| (unset) | Treated as `Release` |
 
 Every build also gets `-Wall -Wextra -Wpedantic` and an architecture flag chosen by `NVECD_PORTABLE_BUILD`, described below. nvecd's own targets additionally promote `-Wswitch` to an error, so adding an enumerator breaks the build at every switch that decides something about it.
 

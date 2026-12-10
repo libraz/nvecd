@@ -100,7 +100,7 @@ make e2e-test     # Python end-to-end suite against the built server
 make format       # apply clang-format
 ```
 
-Build options are listed in [Installation](docs/en/installation.md), and the test tiers in [Development](docs/en/development.md).
+`make` builds Release by default, so `make test` runs the tests against the optimised build; `make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Debug" configure` gives a tree with assertions. Build options are listed in [Installation](docs/en/installation.md), and the test tiers in [Development](docs/en/development.md).
 
 ## Documentation
 

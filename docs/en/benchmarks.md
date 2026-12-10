@@ -36,7 +36,7 @@ A single measurement:
   --gtest_filter="*TopReadAtOneMillionItems*"
 ```
 
-Build in `Release`. A plain `make` selects no build type and therefore no optimisation level, which makes every figure below several times worse and comparable to nothing.
+Build in `Release`, which a plain `make` selects when no build type is given. A `Debug` build makes every figure below several times worse and comparable to nothing.
 
 `ann_recall_benchmark` also asserts. Beyond printing its curves it checks the measured recall against floors recorded in the binary, so a change that degrades graph or partition quality fails the run instead of quietly making the published curve wrong. It builds a 50,000-vector index per dimension and corpus and computes exhaustive ground truth for every query, which is why it is not attached to any automated run.
 

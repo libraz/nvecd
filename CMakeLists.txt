@@ -51,6 +51,12 @@ elseif(NVECDCLIENT_HEADER_VERSION GREATER NVECDCLIENT_PROJECT_VERSION)
   message(STATUS "Client header version is ahead of project version ${PROJECT_VERSION}")
 endif()
 
+# A configure given no build type builds Release, so `make` and a bare `cmake -B build` produce an optimised
+# binary; a tree that should keep assertions (Debug, sanitizer, coverage) names its type.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 # C++ Standard
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

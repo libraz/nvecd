@@ -100,7 +100,7 @@ make e2e-test     # ビルドしたサーバーに対する Python の end-to-en
 make format       # clang-format を適用
 ```
 
-ビルドオプションは[インストール](docs/ja/installation.md)に、テストの階層は[開発](docs/ja/development.md)にまとめています。
+`make` は既定で Release をビルドするため、`make test` は最適化したビルドに対してテストを実行します。アサーションを有効にしたツリーは `make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Debug" configure` で作れます。ビルドオプションは[インストール](docs/ja/installation.md)に、テストの階層は[開発](docs/ja/development.md)にまとめています。
 
 ## ドキュメント
 

@@ -12,7 +12,7 @@
 |---|---|
 | `src/utils/` | `Expected`、`Error`、構造化ログ、文字列・メモリ・パス・ネットワークのヘルパー、ファイルディスクリプタとフラグの RAII ガード |
 | `src/config/` | YAML パーサー、検証に使う JSON スキーマ、ビルド時に生成されるその埋め込みコピー、`CONFIG SHOW` の整形、実行時変数マネージャ |
-| `src/events/` | コンテキストごとのアイテムの状態、共起索引、`ADD` の重複排除キャッシュ |
+| `src/events/` | コンテキストごとのアイテムの状態、共起索引、`ADD` の重複除去キャッシュ |
 | `src/vectors/` | ベクトルストア、HNSW と IVF の索引、メタデータストアとフィルタ、CPU 機能検出、スカラー・AVX2・NEON の距離カーネル |
 | `src/similarity/` | ANN 索引を所有し、ベクトルと共起の信号を組み合わせる検索エンジン |
 | `src/cache/` | クエリキャッシュ、そのキー生成と MD5、LZ4 による結果圧縮、実行時に有効・無効を切り替えるコントローラ |
@@ -36,10 +36,10 @@ make rebuild    # build/ を削除して一からビルド
 make run        # ビルドして examples/config.yaml でサーバーを起動
 ```
 
-`make` は既存の CMake キャッシュを再利用します。CMake オプションを変えるには、新しい値で configure をやり直します。
+素の `make` は `Release` でビルドするため、アサーションは取り除かれます。アサーションを動かすツリーは `-DCMAKE_BUILD_TYPE=Debug` で configure してください。`make` は既存の CMake キャッシュを再利用します。CMake オプションを変えるには、新しい値で configure をやり直します。
 
 ```bash
-make CMAKE_OPTIONS="-DENABLE_ASAN=ON" configure
+make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON" configure
 make
 ```
 
@@ -157,7 +157,7 @@ ctest --test-dir build-tsan -L concurrency --output-on-failure
 ## カバレッジ
 
 ```bash
-cmake -B build-coverage -DENABLE_COVERAGE=ON
+cmake -B build-coverage -DCMAKE_BUILD_TYPE=Debug -DENABLE_COVERAGE=ON
 cmake --build build-coverage --parallel
 cmake --build build-coverage --target coverage
 ```

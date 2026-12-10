@@ -165,10 +165,10 @@ cd nvecd
 make
 ```
 
-このラッパーはビルドタイプを渡さないため、素の `make` では警告は有効なまま最適化レベルが選択されないビルドができます。計測や配備に使うビルドでは、configure の段階でビルドタイプを指定してください。
+このラッパーはビルドタイプを渡しませんが、ビルドタイプの指定がない configure は `Release` を選ぶため、素の `make` で最適化されたビルドができます。デバッグ用のビルドでは、configure の段階でビルドタイプを指定してください。
 
 ```bash
-make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Release" configure
+make CMAKE_OPTIONS="-DCMAKE_BUILD_TYPE=Debug" configure
 make
 ```
 
@@ -190,7 +190,7 @@ cmake --build build --parallel
 | `Debug` | `-g -O0 -fno-omit-frame-pointer` |
 | `Release` | `-O3 -DNDEBUG` |
 | `RelWithDebInfo` | そのタイプに対する CMake の既定値 |
-| （未指定） | どちらも設定されず、共通の警告フラグとアーキテクチャフラグだけが効きます |
+| （未指定） | `Release` として扱われます |
 
 どのビルドにも `-Wall -Wextra -Wpedantic` と、後述する `NVECD_PORTABLE_BUILD` が決めるアーキテクチャフラグが付きます。さらに nvecd 自身のターゲットでは `-Wswitch` をエラーに格上げしてあるため、列挙子を追加するとその値について判断しているすべての switch でビルドが止まります。
 
