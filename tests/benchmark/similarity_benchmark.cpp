@@ -137,25 +137,27 @@ TEST_F(SimilarityBenchmark, DISABLED_DefragmentTime) {
     size_t scale = kScales[si];
     config::VectorsConfig vcfg;
     vcfg.index_presize_dimension = kDim;
-    vectors::VectorStore store(vcfg);
-
-    std::mt19937 rng(kSeed);
-    PopulateStore(store, scale, kDim, rng);
-
-    // Delete ~25% of vectors to create tombstones, then defragment
-    for (size_t i = 0; i < scale / 4; ++i) {
-      store.DeleteVector("item_" + std::to_string(i * 4));
-    }
 
     std::vector<double> samples;
     samples.reserve(kIterations);
 
+    // A defragmented store has no tombstones left, so every timed call gets a freshly built one.
     for (int iter = 0; iter < kIterations; ++iter) {
+      vectors::VectorStore store(vcfg);
+      std::mt19937 rng(kSeed);
+      PopulateStore(store, scale, kDim, rng);
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      for (size_t i = 0; i < scale / 4; ++i) {
+        ASSERT_TRUE(store.DeleteVector("item_" + std::to_string(i * 4)));
+      }
+      ASSERT_EQ(store.GetCompactCount(), scale) << "a delete compacted the store before the timed call";
+
       auto start = std::chrono::high_resolution_clock::now();
-      store.Defragment();
+      const bool rewritten = store.Defragment();
       auto end = std::chrono::high_resolution_clock::now();
-      double us = std::chrono::duration<double, std::micro>(end - start).count();
-      samples.push_back(us);
+      ASSERT_TRUE(rewritten);
+      ASSERT_EQ(store.GetCompactCount(), scale - scale / 4);
+      samples.push_back(std::chrono::duration<double, std::micro>(end - start).count());
     }
 
     PrintRow(scale, MedianUs(samples));

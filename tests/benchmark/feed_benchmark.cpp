@@ -24,13 +24,13 @@ namespace nvecd::benchmark {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-using Milliseconds = std::chrono::duration<double, std::milli>;
+using Microseconds = std::chrono::duration<double, std::micro>;
 
 constexpr size_t kMillion = 1'000'000;
 constexpr size_t kRuns = 20;
 constexpr uint32_t kSeed = 42;
 
-double MedianMs(std::vector<double>& samples) {
+double MedianUs(std::vector<double>& samples) {
   std::sort(samples.begin(), samples.end());
   const size_t lower = (samples.size() - 1) / 2;
   const size_t upper = samples.size() / 2;
@@ -63,18 +63,18 @@ constexpr size_t kTimedRuns = 200;
 
 /// Longest of kTimedRuns calls of @p run after kWarmupRuns untimed ones; stops at the first fatal failure.
 template <typename Run>
-double MaxMs(const Run& run) {
+double MaxUs(const Run& run) {
   for (size_t i = 0; i < kWarmupRuns && !::testing::Test::HasFatalFailure(); ++i) {
     run();
   }
-  double max_ms = 0.0;
+  double max_us = 0.0;
   for (size_t i = 0; i < kTimedRuns && !::testing::Test::HasFatalFailure(); ++i) {
     const auto start = Clock::now();
     run();
     const auto end = Clock::now();
-    max_ms = std::max(max_ms, Milliseconds(end - start).count());
+    max_us = std::max(max_us, Microseconds(end - start).count());
   }
-  return max_ms;
+  return max_us;
 }
 
 }  // namespace
@@ -123,11 +123,11 @@ TEST(FeedBenchmark, DISABLED_ItemdelScanAtOneMillionContexts) {
   ASSERT_EQ(deletion.states_removed, expected_removed);
   ASSERT_EQ(deletion.contexts_removed, 0U);
   std::cout << "DISABLED_ItemdelScanAtOneMillionContexts: " << std::fixed << std::setprecision(3)
-            << Milliseconds(end - start).count() << " ms states_removed=" << deletion.states_removed
+            << Microseconds(end - start).count() << " us states_removed=" << deletion.states_removed
             << " contexts_removed=" << deletion.contexts_removed << '\n';
 }
 
-TEST(FeedBenchmark, DISABLED_TopScanAtOneMillionItems) {
+TEST(FeedBenchmark, DISABLED_TopReadAtOneMillionItems) {
   constexpr size_t kTopK = 100;
   events::CoOccurrenceIndex index;
   for (size_t i = 0; i < kMillion; ++i) {
@@ -141,7 +141,7 @@ TEST(FeedBenchmark, DISABLED_TopScanAtOneMillionItems) {
     const auto start = Clock::now();
     const auto top = index.GetTopItems(kTopK);
     const auto end = Clock::now();
-    samples.push_back(Milliseconds(end - start).count());
+    samples.push_back(Microseconds(end - start).count());
 
     ASSERT_EQ(top.size(), kTopK);
     for (size_t rank = 0; rank < top.size(); ++rank) {
@@ -150,8 +150,8 @@ TEST(FeedBenchmark, DISABLED_TopScanAtOneMillionItems) {
       ASSERT_DOUBLE_EQ(top[rank].second, static_cast<double>(score));
     }
   }
-  std::cout << "DISABLED_TopScanAtOneMillionItems: " << std::fixed << std::setprecision(3) << MedianMs(samples)
-            << " ms\n";
+  std::cout << "DISABLED_TopReadAtOneMillionItems: " << std::fixed << std::setprecision(3) << MedianUs(samples)
+            << " us\n";
 }
 
 TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
@@ -167,7 +167,7 @@ TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
     const auto start = Clock::now();
     const auto result = index.GetWeightedNeighborSums(seeds, false);
     const auto end = Clock::now();
-    samples.push_back(Milliseconds(end - start).count());
+    samples.push_back(Microseconds(end - start).count());
 
     sums_size = result.sums.size();
     ASSERT_EQ(sums_size, kSharedNeighbours + kSeedCount * kPrivateNeighbours);
@@ -178,7 +178,7 @@ TEST(FeedBenchmark, DISABLED_RecWithFiftySeedsAndThousandNeighbours) {
     ASSERT_TRUE(result.contributions.empty());
   }
   std::cout << "DISABLED_RecWithFiftySeedsAndThousandNeighbours: " << std::fixed << std::setprecision(3)
-            << MedianMs(samples) << " ms sums_size=" << sums_size << '\n';
+            << MedianUs(samples) << " us sums_size=" << sums_size << '\n';
 }
 
 TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) {
@@ -200,7 +200,7 @@ TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) 
 
   const std::string shared = "neighbour_0";
   const std::string first_private = "neighbour_" + std::to_string(kSharedNeighbours);
-  const auto norm_ms = MaxMs([&] {
+  const auto norm_us = MaxUs([&] {
     const auto result = index.GetWeightedNeighborSums(seeds, false, events::EdgeNorm::kPopularity);
     ASSERT_EQ(result.sums.size(), kNeighbourCount);
     // Fifty additions of 0.25/50 drift a few ulps from 0.25; a private neighbour has one seed.
@@ -208,15 +208,15 @@ TEST(FeedBenchmark, DISABLED_NormalizedSumsWithFiftySeedsAndThousandNeighbours) 
     ASSERT_NEAR(result.sums.at(first_private), kSeedWeight * kNormalizedEdge, 1e-12);
   });
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  const auto raw_ms = MaxMs([&] {
+  const auto raw_us = MaxUs([&] {
     const auto result = index.GetWeightedNeighborSums(seeds, false);
     ASSERT_EQ(result.sums.size(), kNeighbourCount);
     ASSERT_NEAR(result.sums.at(shared), 1.0, 1e-9);
   });
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
 
-  std::cout << std::fixed << std::setprecision(3) << "norm_sums_max_ms=" << norm_ms << '\n'
-            << "raw_sums_max_ms=" << raw_ms << '\n';
+  std::cout << std::fixed << std::setprecision(3) << "norm_sums_max_us=" << norm_us << '\n'
+            << "raw_sums_max_us=" << raw_us << '\n';
 }
 
 }  // namespace nvecd::benchmark
