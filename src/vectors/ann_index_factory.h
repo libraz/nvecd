@@ -73,7 +73,7 @@ static_assert(AnnIndexTypeName(AnnIndexType::kFlat) == std::string_view(config::
  * @param name Value of `similarity.index_type`
  * @return The matching type, or nullopt for an unrecognised name
  */
-inline std::optional<AnnIndexType> AnnIndexTypeFromString(const std::string& name) {
+inline std::optional<AnnIndexType> AnnIndexTypeFromString(std::string_view name) {
   for (const AnnIndexType type : {AnnIndexType::kFlat, AnnIndexType::kHnsw, AnnIndexType::kIvf}) {
     if (name == AnnIndexTypeName(type)) {
       return type;

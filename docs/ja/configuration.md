@@ -298,15 +298,21 @@ network:
 | `server_starting` | info | — | 設定を適用し、サーバーの起動を始めた。`version` と `simd` がビルドと使っている距離計算の実装を示します |
 | `network_acl_empty` | warn | — | TCP、HTTP、レプリケーションのいずれかのリスナーが有効なのに `network.allow_cidrs` が空。起動時に 1 回だけ書きます |
 | `recovery_snapshot_loaded` | info | — | 起動時の復旧が `filepath` のスナップショットを読み込んだ |
+| `recovery_skipped` | warn | — | 起動時の復旧が、`reason` の理由で手元のデータを読み込まなかった |
+| `config_validation` | info | — | 設定が検証を通った（`status` が `passed`）か、通らなかった（`status` が `failed`。error のレベルで `error` を添えて書きます） |
 | `listener_started` | info | — | リスナーが 1 つ開いた。`listener` は `tcp`、`unix_socket`、`http`、`replication` のどれかです |
 | `listener_start_failed` | error | — | 設定したリスナーを開けなかった。TCP とレプリケーションでは起動が止まり、Unix ソケットと HTTP では別のリスナーが開いていれば起動を続けます |
 | `server_started` | info | — | 開いたすべてのリスナーで要求を受け付けている |
+| `component_disabled` | info | — | `component` の裏方の部品が、`reason` の理由で動かない |
 | `decay_clock_untrusted` | error | — | 時計が保存された減衰の時刻より前か、366 日より後を指している。減衰は行わず、次の周期でやり直します |
 | `snapshot_limits_enforced` | info | — | スナップショットの読み込みで、コンテキストと状態を今の上限まで切り詰めた |
-| `snapshot_refused` | warn | — | 別のスナップショットのセッションかバックグラウンドの保存が動いていたため、保存、読み込み、保持数による削除のいずれかを断った |
+| `snapshot_refused` | warn | — | 別のスナップショットのセッションかバックグラウンドの保存が動いていたため、保存、読み込み、保持数による古いスナップショットの削除のいずれかを断った |
 | `wal_append_failed` | warn | — | WAL への追記に失敗した。再起動まで書き込みを断ります |
 | `replication_config_mismatch` | warn | — | 接続している複製の相手と、イベントの設定が違う |
 | `replication_link_refused` | warn | — | このレプリカのハンドシェイクを一次側が断った。`refuse_code` が拒否の理由を示し、リンクの状態もその理由を示し、間隔をおいて再接続します |
+| `replication_link_state_changed` | info | — | このレプリカのリンクが `replication_link_state` の示す状態に移った。`connecting` のときと、最後に書いた状態と同じときは書かないので、止まった一次側への再接続を繰り返すリンクが書くのは `disconnected` の 1 行です |
+| `replication_link_failed` | error | — | このレプリカがリンクを止め、永続化の失敗を記録した。一次側が順に適用できないレコードを送った（`reason`）か、適用に失敗した（`error`）ときです。再起動まで書き込みと役割の変更を断ります |
+| `replication_session_closed` | warn | — | 一次側がレプリカのセッションを終えた。`reason` が決まった原因を、`error` が下から上がってきた失敗を示し、`session` と `client_ip` がセッションを示します |
 | `server_warning` | warn | — | 詳細を `type`、または失敗した手順の `operation` と `error` に持つ警告。Event が `server_warning` の下の行は、その `type` の一部です |
 | `server_error` | error | — | 詳細を `type`、または失敗した手順の `operation` と `error` に持つエラー |
 | `connection_limit_reached` | warn | `server_warning` | リスナーの接続の枠が埋まっていたため、接続を受け付け時に断った。枠は TCP、Unix ソケット、HTTP では `performance.max_connections`、レプリケーションのリスナーでは 16 です |
@@ -321,6 +327,38 @@ network:
 | `replication_handshake_refused` | warn | `server_warning` | レプリケーションのリスナーがレプリカのハンドシェイクを断った。`refuse_code` が拒否の理由を示し（例: `auth`）、`replication_handshakes_refused` に数えます |
 
 `server_warning` の拒否の行はどれも `client_ip` と `suppressed_since_last_log` を持ち、`request_rejected_auth` はさらにエラーの分類を `code` に、`replication_handshake_refused` はレプリケーションの拒否の理由を `refuse_code` に持ちます。レプリカ側の `replication_link_refused` の行は `refuse_code` と `detail` を持ち、アドレスは持ちません。`network.allow_cidrs` が空のとき、`connection_rejected_acl` と `request_rejected_acl` の行はさらに `reason` 欄に `allow_cidrs_empty` を持ちます。拒否の行をどれだけの頻度で書くかは [performance.md](./performance.md#info) で説明しています。
+
+### Log reasons
+
+`reason` と `status` は決まった語を持ちます。この表には、すべての語と、それを持つ欄と、それを書くイベントを載せています。
+
+| Word | Field | Event | Meaning |
+|---|---|---|---|
+| `allow_cidrs_empty` | reason | `server_warning` | `connection_rejected_acl` か `request_rejected_acl` の拒否が、どのアドレスも断る空の許可リストによるものだった |
+| `background_save_in_progress` | reason | `snapshot_refused` | バックグラウンドの保存が動いていた。子プロセスがあるあいだは `child_pid` がそれを示します |
+| `checkpoint_not_durable` | reason | `replication_session_closed` | `replication.timeout_ms` のうちに、WAL がスナップショットのチェックポイントまで永続化されなかった |
+| `config_not_available` | reason | `server_warning` | `CONFIG SHOW` に示す設定が無かった（`operation` は `config_show`） |
+| `cooccurrence_index_not_available` | reason | `component_disabled` | 減衰のスケジューラーに、減衰させる共起インデックスが無い（`component` は `decay_scheduler`） |
+| `decay_interval_sec_zero` | reason | `component_disabled` | `events.decay_interval_sec` が 0 なので、定期的な減衰を行わない（`component` は `decay_scheduler`） |
+| `first_frame_not_hello` | reason | `replication_session_closed` | レプリカの最初のフレームが hello ではなかった。`frame_type` がそのフレームを示します |
+| `frame_type_unexpected` | reason | `replication_session_closed` | レプリカが、セッションの受け付けないフレームを送った。`frame_type` がそのフレームを示します |
+| `full_sync_interrupted` | reason | `recovery_skipped` | このレプリカの前回のフル同期が終わっていない。途中のデータを捨て、最初から同期し直します |
+| `hello_not_received` | reason | `replication_session_closed` | レプリカが `replication.timeout_ms` のうちに hello を送らなかった |
+| `interval_sec_zero` | reason | `component_disabled` | `snapshot.interval_sec` が 0 なので、自動のスナップショットを取らない（`component` は `snapshot_scheduler`） |
+| `load_in_progress` | reason | `snapshot_refused` | スナップショットの読み込みが動いていた |
+| `lock_mode_save_in_progress` | reason | `snapshot_refused` | `lock` モードの保存が動いていた |
+| `max_lag_exceeded` | reason | `replication_session_closed` | レプリカの遅れが `replication.max_lag_mb` を超えた |
+| `path_not_allowed` | reason | `server_warning` | `CONFIG VERIFY` が設定ディレクトリの外のファイルを指した。設定ファイルなしで動いているときは `snapshot.dir` の外です（`operation` は `config_verify`） |
+| `promotion_answer_unexpected` | reason | `replication_session_closed` | 昇格の依頼を送っていないのに、レプリカが昇格の応答を送った。`frame_type` がそのフレームを示します |
+| `receiver_thread_start_failed` | reason | `replication_session_closed` | レプリカの確認応答を読むスレッドを起動できなかった。`error` が原因を示します |
+| `records_sequence_mismatch` | reason | `replication_link_failed` | `records` フレームの最初のレコードが、フレームの示すシーケンスを持っていない |
+| `records_trailing_bytes` | reason | `replication_link_failed` | `records` フレームの最後のレコードの後ろにバイトが残っている |
+| `recovery_base_not_available` | reason | `replication_session_closed` | 新しく取り直しても、続きの WAL が残っているスナップショットをフル同期のために見つけられなかった |
+| `snapshot_read_failed` | reason | `replication_session_closed` | 送っているスナップショットを読めなかった。`filepath` がファイルを、`error` が原因を示します |
+| `snapshot_start_failed` | reason | `replication_session_closed` | フル同期のためのバックグラウンドの保存を始められなかった。`error` が原因を示します |
+| `wal_not_available` | reason | `replication_session_closed` | このノードに、送り出す WAL が無い |
+| `failed` | status | `config_validation` | 設定ファイルなしで起動し、既定値と環境変数の秘密の値が検証を通らなかった。`error` が原因を示し、サーバーは終了ステータス 1 で終了します |
+| `passed` | status | `config_validation` | 設定ファイルがスキーマの検証を通った |
 
 ## `cache`
 

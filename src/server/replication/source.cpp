@@ -535,7 +535,7 @@ Source::CloseCause Source::Serve(const std::shared_ptr<Session>& session) {
   if (config_mismatch) {
     utils::StructuredLog()
         .Event(utils::kLogReplicationConfigMismatch)
-        .Field(utils::kLogFieldSide, kRolePrimary)
+        .Field(utils::kLogFieldRole, kRolePrimary)
         .Field(utils::kLogFieldSession, session->id)
         .ClientIp(session->peer_ip)
         .Warn();

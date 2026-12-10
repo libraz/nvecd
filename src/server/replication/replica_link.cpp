@@ -251,6 +251,7 @@ struct ReplicaLink::Impl {
   Session* session = nullptr;  ///< The live session, for Stop()
 
   std::string state = kLinkStateNone;
+  std::string logged_state = kLinkStateNone;  ///< The state the last replication_link_state_changed line named
   bool streaming = false;
   std::atomic<uint64_t> applied_seq{0};
   std::atomic<uint64_t> known_durable{0};
@@ -258,10 +259,24 @@ struct ReplicaLink::Impl {
   std::atomic<bool> config_mismatch{false};  ///< The primary's events fingerprint differs from ours
   Clock::time_point caught_up_at{};          ///< Last time applied_seq reached known_durable
 
+  /// Publish @p next; a state other than connecting that differs from the last one logged is logged.
   void SetState(const std::string& next, bool is_streaming = false) {
-    const std::lock_guard<std::mutex> lock(mutex);
-    state = next;
-    streaming = is_streaming;
+    bool log_change = false;
+    {
+      const std::lock_guard<std::mutex> lock(mutex);
+      state = next;
+      streaming = is_streaming;
+      if (next != kLinkStateConnecting && next != logged_state) {
+        logged_state = next;
+        log_change = true;
+      }
+    }
+    if (log_change) {
+      utils::StructuredLog()
+          .Event(utils::kLogReplicationLinkStateChanged)
+          .Field(utils::kLogFieldReplicationLinkState, next)
+          .Info();
+    }
   }
 
   /// Record a newer durable position or applied position, and whether the two now meet.
@@ -434,7 +449,7 @@ struct ReplicaLink::Impl {
     if (mismatch) {
       utils::StructuredLog()
           .Event(utils::kLogReplicationConfigMismatch)
-          .Field(utils::kLogFieldSide, kRoleReplica)
+          .Field(utils::kLogFieldRole, kRoleReplica)
           .Warn();
     }
 
@@ -797,8 +812,14 @@ void ReplicaLink::Start(const std::string& host, uint16_t port) {
     const std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->stopping = false;
     impl_->caught_up_at = Clock::now();
+    impl_->logged_state = kLinkStateNone;
   }
-  impl_->runner = std::thread([this, host, port] { impl_->Run(host, port); });
+  // Before the thread, so no line of the link's own can precede it.
+  utils::StructuredLog().Event(utils::kLogComponentStarted).Component(utils::kLogComponentReplicationLink).Info();
+  impl_->runner = std::thread([this, host, port] {
+    impl_->Run(host, port);
+    utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentReplicationLink).Info();
+  });
 }
 
 void ReplicaLink::Stop() {

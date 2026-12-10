@@ -382,13 +382,16 @@ Expected<void, Error> WriteAheadLog::Open(const Config& config, uint64_t sequenc
   if (!config_.sync_on_write && config_.sync_interval_ms > 0) {
     sync_running_.store(true);
     sync_thread_ = std::thread(&WriteAheadLog::SyncLoop, this);
+    utils::StructuredLog().Event(utils::kLogComponentStarted).Component(utils::kLogComponentWal).Info();
+  } else {
+    utils::StructuredLog().Event(utils::kLogComponentInitialized).Component(utils::kLogComponentWal).Info();
   }
 
   utils::StructuredLog()
       .Event(utils::kLogWalOpened)
       .Field(utils::kLogFieldDirectory, config_.dir)
       .Field(utils::kLogFieldFiles, static_cast<int64_t>(files_.size()))
-      .Field(utils::kLogFieldSequence, static_cast<int64_t>(current_sequence_))
+      .Field(utils::kLogFieldWalSequence, static_cast<int64_t>(current_sequence_))
       .Info();
 
   return {};
@@ -407,6 +410,7 @@ void WriteAheadLog::Close() {
     if (sync_thread_.joinable()) {
       sync_thread_.join();
     }
+    utils::StructuredLog().Event(utils::kLogComponentStopped).Component(utils::kLogComponentWal).Info();
   }
 
   std::lock_guard<std::mutex> lock(mutex_);

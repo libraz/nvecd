@@ -19,6 +19,9 @@
 #include <string>
 #include <vector>
 
+#include "../server/log_capture.h"
+#include "utils/log_words.h"
+
 namespace nvecd::storage {
 namespace {
 
@@ -92,6 +95,44 @@ class WalTest : public ::testing::Test {
 };
 
 // --- Basic Operations ---
+
+TEST_F(WalTest, ComponentLinesFollowTheSyncThread) {
+  nvecd::test::DefaultLoggerSwap log;
+  auto component_lines = [&log](const nvecd::utils::LogEvent& event) {
+    const std::string component = R"("component":")" + std::string(nvecd::utils::kLogComponentWal.text) + "\"";
+    std::vector<std::string> found;
+    for (const auto& line : log.LinesWith(R"("event":")" + std::string(event.text) + "\"")) {
+      if (line.find(component) != std::string::npos) {
+        found.push_back(line);
+      }
+    }
+    return found;
+  };
+
+  // Every write is synced in place: no thread, so the WAL is only initialized.
+  {
+    WriteAheadLog wal;
+    ASSERT_TRUE(wal.Open(MakeConfig()).has_value());
+    wal.Close();
+  }
+  EXPECT_EQ(component_lines(nvecd::utils::kLogComponentInitialized).size(), 1U) << log.Logged();
+  EXPECT_TRUE(component_lines(nvecd::utils::kLogComponentStarted).empty()) << log.Logged();
+  EXPECT_TRUE(component_lines(nvecd::utils::kLogComponentStopped).empty()) << log.Logged();
+
+  // A sync interval runs a thread: started on open, stopped once it has been joined.
+  {
+    WriteAheadLog wal;
+    auto config = MakeConfig();
+    config.sync_on_write = false;
+    config.sync_interval_ms = 10;  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    ASSERT_TRUE(wal.Open(config).has_value());
+    EXPECT_EQ(component_lines(nvecd::utils::kLogComponentStarted).size(), 1U) << log.Logged();
+    EXPECT_TRUE(component_lines(nvecd::utils::kLogComponentStopped).empty()) << log.Logged();
+    wal.Close();
+  }
+  EXPECT_EQ(component_lines(nvecd::utils::kLogComponentStopped).size(), 1U) << log.Logged();
+  EXPECT_EQ(component_lines(nvecd::utils::kLogComponentInitialized).size(), 1U) << log.Logged();
+}
 
 TEST_F(WalTest, OpenClose) {
   WriteAheadLog wal;

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <initializer_list>
 #include <nlohmann/json.hpp>
 #include <string_view>
@@ -30,6 +31,11 @@ inline constexpr std::string_view kHealthDegraded = "degraded";
 inline constexpr std::string_view kHealthLoading = "loading";
 inline constexpr std::string_view kHealthRoleChangeInProgress = "role_change_in_progress";
 inline constexpr std::string_view kHealthDurabilityFailed = "durability_failed";
+/// Every /health word above, the closed set a probe reads.
+inline constexpr std::array<std::string_view, 9> kHealthWords = {
+    kHealthAlive,           kHealthReady,    kHealthNotReady, kHealthNotPrimary,
+    kHealthHealthy,         kHealthDegraded, kHealthLoading,  kHealthRoleChangeInProgress,
+    kHealthDurabilityFailed};
 
 /**
  * @brief Admission for a write or dump on the HTTP surface

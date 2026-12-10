@@ -44,6 +44,7 @@
 
 from collections import defaultdict
 from pathlib import Path
+import json
 import re
 import sys
 
@@ -135,6 +136,7 @@ CLOSED_SET_ARRAYS = [
     (Path("src/server/replication/control.h"), "kHandoverWords"),
     (Path("src/utils/memory_utils.h"), "kMemoryHealthWords"),
     (Path("src/storage/snapshot_fork.h"), "kSnapshotStatusWords"),
+    (Path("src/server/http_surface.h"), "kHealthWords"),
 ]
 # The client reads every closed set through one table of the same words.
 CLOSED_SET_CLIENT_TABLE = Path("src/client/closed_set_words.h")
@@ -146,8 +148,15 @@ CLOSED_SET_SHARED_WORDS = {
         Path("src/server/argument_validation.h"): "events normalization kEventsNormNone",
         Path("src/server/replication/replica_link.h"): "link state kLinkStateNone",
     },
-    "healthy": {
-        Path("src/server/http_surface.h"): "/health/detail status kHealthHealthy",
+    "loading": {
+        Path("src/server/replication/protocol.cpp"): "refuse and reject code name",
+        Path("src/server/http_server.cpp"): "/health/ready and /health/detail key loading",
+    },
+    "not_primary": {
+        Path("src/server/replication/protocol.cpp"): "refuse and reject code name",
+    },
+    "durability_failed": {
+        Path("src/server/replication/protocol.cpp"): "refuse and reject code name",
     },
     "unknown": {
         Path("src/server/replication/protocol.cpp"): "refuse and reject code name fallback",
@@ -176,7 +185,16 @@ CODE_NAME_FUNCTIONS = ("RefuseCodeName", "RejectCodeName")
 CLOSED_VALUE = re.compile(r"[a-z][a-z0-9_]*")
 
 REFUSAL_LOG = Path("src/server/refusal_log.h")
-LOG_TYPE_DECLARATION = re.compile(r"\bLogType\s+(kLog\w+)\s*\{")
+# A refusal type word says what was refused and why; any type named this way goes through RefusalLog.
+REFUSAL_TYPE_WORD = re.compile(r"_rejected_|_refused$|_limit_reached$|_rate_limited$")
+LOG_TYPE_WORD = re.compile(r'\bLogType\s+(kLog\w+)\s*\{"([a-z0-9_]+)"\}')
+LOG_FIELD_WORD = re.compile(r'\bLogField\s+(kLogField\w+)\s*\{"([a-z0-9_]+)"\}')
+LOG_WORD_NAME = re.compile(r"\binline constexpr Log\w+\s+(kLog\w+)\s*\{")
+# A log field fed from a configured value takes the schema key; these members reach the log under the
+# name the rulebook sets: a directory is `directory`, a listener's host holds `bind`, a byte count is in MB.
+CONFIG_FIELD = re.compile(r"\.Field\(\s*(?:nvecd::)?(?:utils::)?(kLogField\w+)\s*,\s*([^;]*?)\)\s*(?=[.;\n])", re.S)
+CONFIG_MEMBER = re.compile(r"\bconfig_?\w*(?:\.|->)(?:\w+\.)*(\w+)\b(?!\s*\()")
+CONFIG_MEMBER_LOG_NAMES = {"dir": "directory", "host": "bind", "max_memory_bytes": "max_memory_mb"}
 
 HTTP_SERVER = Path("src/server/http_server.cpp")
 ROUTE = re.compile(r'Register(Batch)?Route\(\s*RouteMethod::k(\w+),\s*"([^"]+)",\s*CommandType::k(\w+)')
@@ -491,13 +509,19 @@ def check_closed_value_spelling(root: Path) -> None:
 
 
 def check_refusal_types_logged_once(root: Path) -> None:
-    declared = set(LOG_TYPE_DECLARATION.findall((root / LOG_WORD_OWNER).read_text(encoding="utf-8")))
+    declared = dict(LOG_TYPE_WORD.findall((root / LOG_WORD_OWNER).read_text(encoding="utf-8")))
     refusal_code = strip_comments((root / REFUSAL_LOG).read_text(encoding="utf-8"))
-    types = {name for name in re.findall(r"\bkLog\w+", refusal_code) if name in declared}
-    if not types:
+    written = {name for name in re.findall(r"\bkLog\w+", refusal_code) if name in declared}
+    if not written:
         fail(f"{REFUSAL_LOG}: no refusal type word read")
         return
-    pattern = re.compile(r"\b(?:" + "|".join(sorted(types)) + r")\b")
+    shaped = {name for name, word in declared.items() if REFUSAL_TYPE_WORD.search(word)}
+    for name in sorted(shaped - written):
+        fail(f"{LOG_WORD_OWNER}: {name} (\"{declared[name]}\") is named as a refusal type but {REFUSAL_LOG} never writes it")
+    for name in sorted(written - shaped):
+        fail(f"{REFUSAL_LOG}: refusal type {name} (\"{declared[name]}\") is not named <subject>_rejected_<why>, "
+             "_refused, _limit_reached or _rate_limited")
+    pattern = re.compile(r"\b(?:" + "|".join(sorted(written | shaped)) + r")\b")
     for path in source_files(root):
         relative = path.relative_to(root)
         if relative in (REFUSAL_LOG, LOG_WORD_OWNER):
@@ -508,21 +532,85 @@ def check_refusal_types_logged_once(root: Path) -> None:
             fail(f"{relative}:{line}: refusal type {match.group(0)} used outside {REFUSAL_LOG}")
 
 
-# config.h declares the vectors.distance_metric words and distance.h mirrors them under a static_assert.
-DISTANCE_METRIC_WORD_OWNERS = (Path("src/config/config.h"), Path("src/vectors/distance.h"))
-DISTANCE_METRIC_LITERAL = re.compile(r'"(cosine|dot|l2)"')
+def schema_leaf_keys(node: dict) -> set[str]:
+    keys: set[str] = set()
+    for key, child in node.get("properties", {}).items():
+        if isinstance(child, dict) and "properties" in child:
+            keys |= schema_leaf_keys(child)
+        else:
+            keys.add(key)
+    return keys
 
 
-def check_distance_metric_literals(root: Path) -> None:
+def check_config_log_field_names(root: Path) -> None:
+    fields = dict(LOG_FIELD_WORD.findall((root / LOG_WORD_OWNER).read_text(encoding="utf-8")))
+    keys = schema_leaf_keys(json.loads((root / CONFIG_SCHEMA).read_text(encoding="utf-8")))
+    seen = 0
     for path in source_files(root):
         relative = path.relative_to(root)
-        if relative in DISTANCE_METRIC_WORD_OWNERS:
-            continue
         code = strip_comments(path.read_text(encoding="utf-8"))
-        for match in DISTANCE_METRIC_LITERAL.finditer(code):
-            line = code.count("\n", 0, match.start()) + 1
-            fail(f"{relative}:{line}: metric word \"{match.group(1)}\" spelled outside {DISTANCE_METRIC_WORD_OWNERS[0]}; "
-                 "use its constant or vectors::DistanceMetricName")
+        for match in CONFIG_FIELD.finditer(code):
+            member = CONFIG_MEMBER.search(match.group(2))
+            if member is None or (member.group(1) not in keys and member.group(1) not in CONFIG_MEMBER_LOG_NAMES):
+                continue
+            seen += 1
+            expected = CONFIG_MEMBER_LOG_NAMES.get(member.group(1), member.group(1))
+            word = fields.get(match.group(1))
+            if word != expected:
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: log field {word} carries config value {member.group(1)}; name it {expected}")
+    if seen == 0:
+        fail("no log field fed from a configured value found; the pattern no longer matches the call shape")
+
+
+def check_log_words_used(root: Path) -> None:
+    names = LOG_WORD_NAME.findall((root / LOG_WORD_OWNER).read_text(encoding="utf-8"))
+    used: set[str] = set()
+    for path in source_files(root):
+        if path.relative_to(root) != LOG_WORD_OWNER:
+            used.update(re.findall(r"\bkLog\w+", strip_comments(path.read_text(encoding="utf-8"))))
+    for name in names:
+        if name not in used:
+            fail(f"{LOG_WORD_OWNER}: {name} is declared but no other file under src/ uses it")
+
+
+# The schema enums whose words only config.h and the parser that mirrors them under a static_assert spell.
+# replication.initial_role is a closed set checked by check_closed_set_word_owners; the logging.level
+# words are also JSON keys and log levels, so a literal check on them could not tell the uses apart.
+CONFIG_SCHEMA = Path("src/config/config-schema.json")
+CONFIG_ENUM_LITERAL_OWNERS = {
+    "vectors.distance_metric": (Path("src/config/config.h"), Path("src/vectors/distance.h")),
+    "similarity.index_type": (Path("src/config/config.h"), Path("src/vectors/ann_index_factory.h")),
+    "snapshot.mode": (Path("src/config/config.h"),),
+}
+
+
+def schema_enum_words(root: Path, dotted: str) -> list[str]:
+    node = json.loads((root / CONFIG_SCHEMA).read_text(encoding="utf-8"))
+    for part in dotted.split("."):
+        node = node.get("properties", {}).get(part, {})
+    return list(node.get("enum", []))
+
+
+def check_config_enum_literals(root: Path) -> None:
+    owners_of: dict[str, tuple[str, tuple[Path, ...]]] = {}
+    for key, owners in CONFIG_ENUM_LITERAL_OWNERS.items():
+        words = schema_enum_words(root, key)
+        if not words:
+            fail(f"{CONFIG_SCHEMA}: {key} declares no enum")
+        for word in words:
+            owners_of[word] = (key, owners)
+    if not owners_of:
+        return
+    literal = re.compile(r'"(' + "|".join(re.escape(word) for word in sorted(owners_of)) + r')"')
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for match in literal.finditer(code):
+            key, owners = owners_of[match.group(1)]
+            if relative not in owners:
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: {key} word \"{match.group(1)}\" spelled outside {owners[0]}; use its constant")
 
 
 def check_http_route_names(root: Path) -> None:
@@ -585,7 +673,9 @@ def main() -> int:
     check_closed_set_word_owners(root)
     check_closed_value_spelling(root)
     check_refusal_types_logged_once(root)
-    check_distance_metric_literals(root)
+    check_config_log_field_names(root)
+    check_log_words_used(root)
+    check_config_enum_literals(root)
     check_http_route_names(root)
     check_c_api_shape(root)
 

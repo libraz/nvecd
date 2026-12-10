@@ -265,9 +265,11 @@ utils::Expected<std::string, utils::Error> ParseSearchMode(std::string_view text
       text == similarity::kSearchModeFusion) {
     return std::string(text);
   }
-  return utils::MakeUnexpected(
-      utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                       "Invalid mode value: " + std::string(text) + " (must be events, vectors or fusion)"));
+  return utils::MakeUnexpected(utils::MakeError(
+      utils::ErrorCode::kCommandInvalidArgument,
+      config::InvalidEnumText(
+          "mode", text,
+          {similarity::kSearchModeEvents, similarity::kSearchModeVectors, similarity::kSearchModeFusion})));
 }
 
 std::optional<events::EventType> ParseEventType(std::string_view text) {
@@ -404,7 +406,7 @@ utils::Expected<std::string, utils::Error> ParseEventsNorm(std::string_view text
   }
   return utils::MakeUnexpected(
       utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                       "Invalid events_norm value: " + std::string(text) + " (must be none or popularity)"));
+                       config::InvalidEnumText("events_norm", text, {kEventsNormNone, kEventsNormPopularity})));
 }
 
 utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view text) {
@@ -413,7 +415,7 @@ utils::Expected<std::string, utils::Error> ParseFusionMethod(std::string_view te
   }
   return utils::MakeUnexpected(
       utils::MakeError(utils::ErrorCode::kCommandInvalidArgument,
-                       "Invalid fusion_method value: " + std::string(text) + " (must be linear or rrf)"));
+                       config::InvalidEnumText("fusion_method", text, {kFusionLinear, kFusionRrf})));
 }
 
 utils::Expected<ExploreOption, utils::Error> ParseExplore(std::string_view text) {

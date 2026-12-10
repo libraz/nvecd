@@ -28,6 +28,7 @@
 #include <thread>
 #include <vector>
 
+#include "../log_capture.h"
 #include "cache/similarity_cache.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
@@ -43,6 +44,7 @@
 #include "storage/wal.h"
 #include "storage/wal_checkpoint.h"
 #include "utils/fd_guard.h"
+#include "utils/log_words.h"
 #include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 
@@ -626,6 +628,63 @@ TEST_F(ReplicaLinkTest, SilenceDropsTheConnectionAndTheLinkReconnects) {
   EXPECT_NE(hello.flags & kHelloFlagHasLocalData, 0);
   ASSERT_EQ(hello.lineage.size(), 1U);
   EXPECT_EQ(hello.lineage[0].history_id, MakeId(0x30));
+}
+
+TEST_F(ReplicaLinkTest, AnOutageIsLoggedOnceHoweverManyRetriesItTakes) {
+  test::DefaultLoggerSwap log;  // declared before the link, so it outlives the link's thread
+  const std::string state_field = "\"" + std::string(utils::kLogFieldReplicationLinkState.text) + "\":\"";
+  auto logged_states = [&log, &state_field] {
+    std::vector<std::string> states;
+    for (const auto& line : log.LinesWith(R"("event":")" + std::string(utils::kLogReplicationLinkStateChanged.text))) {
+      const size_t at = line.find(state_field);
+      if (at != std::string::npos) {
+        const size_t begin = at + state_field.size();
+        states.push_back(line.substr(begin, line.find('"', begin) - begin));
+      }
+    }
+    return states;
+  };
+  // Backoff is 1 s and then 2 s, so each reconnect is awaited past it.
+  constexpr milliseconds kReconnectWait{4000};
+
+  StartLink();
+  auto first = primary_.Accept();
+  ASSERT_NE(first, nullptr);
+  first->ReadHello();
+  first->SendContinue(1, 2, kPrimaryLineage);
+  ASSERT_TRUE(AwaitState(kLinkStateStreaming));
+
+  // The primary goes away, and the first retry is dropped too: two disconnected sessions.
+  first.reset();
+  ASSERT_TRUE(AwaitState(kLinkStateDisconnected));
+  auto retry = primary_.Accept(kReconnectWait);
+  ASSERT_NE(retry, nullptr);
+  retry->ReadHello();
+  retry.reset();
+
+  auto recovered = primary_.Accept(kReconnectWait);
+  ASSERT_NE(recovered, nullptr);
+  recovered->ReadHello();
+  recovered->SendContinue(1, 2, kPrimaryLineage);
+  ASSERT_TRUE(AwaitState(kLinkStateStreaming));
+
+  EXPECT_EQ(logged_states(),
+            (std::vector<std::string>{kLinkStateStreaming, kLinkStateDisconnected, kLinkStateStreaming}))
+      << log.Logged();
+
+  // The link's thread is announced when it starts and when it has returned.
+  const std::string component = R"("component":")" + std::string(utils::kLogComponentReplicationLink.text) + "\"";
+  auto component_lines = [&log, &component](const utils::LogEvent& event) {
+    size_t count = 0;
+    for (const auto& line : log.LinesWith(R"("event":")" + std::string(event.text) + "\"")) {
+      count += line.find(component) != std::string::npos ? 1 : 0;
+    }
+    return count;
+  };
+  EXPECT_EQ(component_lines(utils::kLogComponentStarted), 1U) << log.Logged();
+  EXPECT_EQ(component_lines(utils::kLogComponentStopped), 0U) << log.Logged();
+  link_.reset();
+  EXPECT_EQ(component_lines(utils::kLogComponentStopped), 1U) << log.Logged();
 }
 
 TEST_F(ReplicaLinkTest, FingerprintMismatchIsReportedPerSessionWithoutRefusingTheStream) {

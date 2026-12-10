@@ -59,7 +59,8 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
       metadata_store_(metadata_store),
       config_(config),
       distance_func_(vectors::GetDistanceFunc(vectors_config.distance_metric)),
-      use_prenorm_(vectors::MetricFromString(vectors_config.distance_metric) == vectors::DistanceMetric::kCosine) {
+      use_prenorm_(vectors::DistanceMetricFromString(vectors_config.distance_metric)
+                       .value_or(vectors::DistanceMetric::kCosine) == vectors::DistanceMetric::kCosine) {
   // Config load rejects unknown names; the fallback only guards a hand-built config.
   index_type_ = vectors::AnnIndexTypeFromString(config_.index_type).value_or(vectors::AnnIndexType::kFlat);
 
@@ -86,18 +87,18 @@ SimilarityEngine::SimilarityEngine(events::EventStore* event_store, events::CoOc
     case vectors::AnnIndexType::kHnsw:
       utils::StructuredLog()
           .Event(utils::kLogHnswIndexCreated)
-          .Field(utils::kLogFieldM, static_cast<int64_t>(config_.hnsw_m))
-          .Field(utils::kLogFieldEfConstruction, static_cast<int64_t>(config_.hnsw_ef_construction))
-          .Field(utils::kLogFieldEfSearch, static_cast<int64_t>(config_.hnsw_ef_search))
+          .Field(utils::kLogFieldHnswM, static_cast<int64_t>(config_.hnsw_m))
+          .Field(utils::kLogFieldHnswEfConstruction, static_cast<int64_t>(config_.hnsw_ef_construction))
+          .Field(utils::kLogFieldHnswEfSearch, static_cast<int64_t>(config_.hnsw_ef_search))
           .Info();
       break;
     case vectors::AnnIndexType::kIvf:
       utils::StructuredLog()
           .Event(utils::kLogIvfIndexCreated)
-          .Field(utils::kLogFieldNlist, static_cast<int64_t>(config_.ivf_nlist))
-          .Field(utils::kLogFieldNprobe, static_cast<int64_t>(config_.ivf_nprobe))
-          .Field(utils::kLogFieldTrainThreshold, static_cast<int64_t>(config_.ivf_train_threshold))
-          .Field(utils::kLogFieldSealThreshold, static_cast<int64_t>(config_.ivf_seal_threshold))
+          .Field(utils::kLogFieldIvfNlist, static_cast<int64_t>(config_.ivf_nlist))
+          .Field(utils::kLogFieldIvfNprobe, static_cast<int64_t>(config_.ivf_nprobe))
+          .Field(utils::kLogFieldIvfTrainThreshold, static_cast<int64_t>(config_.ivf_train_threshold))
+          .Field(utils::kLogFieldIvfSealThreshold, static_cast<int64_t>(config_.ivf_seal_threshold))
           .Info();
       break;
     case vectors::AnnIndexType::kCount:

@@ -92,7 +92,7 @@ void ClearTier(std::vector<size_t>& indices, std::vector<float>& vectors, std::v
 }  // namespace
 
 IvfMetric IvfMetricFromString(const std::string& metric) {
-  switch (MetricFromString(metric)) {
+  switch (DistanceMetricFromString(metric).value_or(DistanceMetric::kCosine)) {
     case DistanceMetric::kDot:
       return IvfMetric::kDot;
     case DistanceMetric::kL2:
@@ -304,7 +304,7 @@ void IvfIndex::Train(const float* matrix, const size_t* valid_indices, size_t nu
   utils::StructuredLog()
       .Event(utils::kLogIvfIndexTrained)
       .Field(utils::kLogFieldNlist, static_cast<int64_t>(effective_nlist))
-      .Field(utils::kLogFieldNprobe, static_cast<int64_t>(nprobe))
+      .Field(utils::kLogFieldIvfNprobe, static_cast<int64_t>(nprobe))
       .Field(utils::kLogFieldIndexed, static_cast<int64_t>(total_indexed))
       .Field(utils::kLogFieldDimension, static_cast<int64_t>(dimension))
       .Info();

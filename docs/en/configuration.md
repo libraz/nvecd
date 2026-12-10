@@ -298,15 +298,21 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `server_starting` | info | — | the configuration is applied and the server is starting; `version` and `simd` name the build and the distance implementation in use |
 | `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP, HTTP or replication listener is enabled; written once at startup |
 | `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `filepath` |
+| `recovery_skipped` | warn | — | startup recovery did not load local data, for the `reason` given |
+| `config_validation` | info | — | the configuration passed (`status` `passed`) or failed (`status` `failed`, written at error with `error`) validation |
 | `listener_started` | info | — | one listener is bound; `listener` is `tcp`, `unix_socket`, `http` or `replication` |
 | `listener_start_failed` | error | — | a configured listener could not be opened; a TCP or replication failure ends the start, and a Unix-socket or HTTP failure is tolerated while another listener is up |
 | `server_started` | info | — | the server accepts requests on every listener that started |
+| `component_disabled` | info | — | a background component named in `component` does not run, for the `reason` given |
 | `decay_clock_untrusted` | error | — | the clock reads earlier than the stored decay time or more than 366 days after it; decay is skipped and retried on the next tick |
 | `snapshot_limits_enforced` | info | — | a snapshot load trimmed contexts and states to the current limits |
 | `snapshot_refused` | warn | — | a snapshot save, load or retention cleanup was refused because another snapshot session or a background save was running |
 | `wal_append_failed` | warn | — | a WAL append failed; writes are refused until restart |
 | `replication_config_mismatch` | warn | — | a connected replication peer's event settings differ from this node's |
 | `replication_link_refused` | warn | — | this replica's primary refused its handshake; `refuse_code` names the refusal, the link state names it too, and the link retries after a backoff |
+| `replication_link_state_changed` | info | — | this replica's link moved to the state shown in `replication_link_state`; not written for `connecting` or when the state repeats the last one written, so a link retrying a down primary writes one `disconnected` |
+| `replication_link_failed` | error | — | this replica stopped its link and latched the durability failure: the primary sent records it cannot apply in order (`reason`), or applying them failed (`error`); writes and role changes are refused until restart |
+| `replication_session_closed` | warn | — | the primary ended a replica's session; `reason` names a closed cause, `error` a failure passed up from below, and `session` and `client_ip` name the session |
 | `server_warning` | warn | — | a warning whose detail is in `type`, or in `operation` and `error` for a failed step; the rows below with `server_warning` under Event are some of its types |
 | `server_error` | error | — | an error whose detail is in `type`, or in `operation` and `error` for a failed step |
 | `connection_limit_reached` | warn | `server_warning` | a connection was refused at accept because the listener's connection budget was full: `performance.max_connections` for TCP, Unix socket and HTTP, 16 slots for the replication listener |
@@ -321,6 +327,38 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `replication_handshake_refused` | warn | `server_warning` | the replication listener refused a replica's handshake; `refuse_code` names the refusal (for example `auth`), and it is counted in `replication_handshakes_refused` |
 
 Every refusal line under `server_warning` carries `client_ip` and `suppressed_since_last_log`. `request_rejected_auth` also carries `code`, the error class, and `replication_handshake_refused` carries `refuse_code`, the replication refusal; the replica's `replication_link_refused` line carries `refuse_code` and `detail` and no address. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
+
+### Log reasons
+
+`reason` and `status` hold a closed word. The table lists every word, the field that carries it and the events that write it.
+
+| Word | Field | Event | Meaning |
+|---|---|---|---|
+| `allow_cidrs_empty` | reason | `server_warning` | a `connection_rejected_acl` or `request_rejected_acl` refusal came from an empty allow-list, which refuses every address |
+| `background_save_in_progress` | reason | `snapshot_refused` | a background save was running; `child_pid` names its child while one exists |
+| `checkpoint_not_durable` | reason | `replication_session_closed` | the WAL did not become durable up to the snapshot's checkpoint within `replication.timeout_ms` |
+| `config_not_available` | reason | `server_warning` | `CONFIG SHOW` found no configuration to show (`operation` `config_show`) |
+| `cooccurrence_index_not_available` | reason | `component_disabled` | the decay scheduler has no co-occurrence index to decay (`component` `decay_scheduler`) |
+| `decay_interval_sec_zero` | reason | `component_disabled` | `events.decay_interval_sec` is 0, so periodic decay does not run (`component` `decay_scheduler`) |
+| `first_frame_not_hello` | reason | `replication_session_closed` | the replica's first frame was not a hello; `frame_type` names it |
+| `frame_type_unexpected` | reason | `replication_session_closed` | the replica sent a frame the session does not accept; `frame_type` names it |
+| `full_sync_interrupted` | reason | `recovery_skipped` | this replica's last full sync did not finish; its partial data is dropped and it syncs again from scratch |
+| `hello_not_received` | reason | `replication_session_closed` | the replica sent no hello within `replication.timeout_ms` |
+| `interval_sec_zero` | reason | `component_disabled` | `snapshot.interval_sec` is 0, so no automatic snapshot is taken (`component` `snapshot_scheduler`) |
+| `load_in_progress` | reason | `snapshot_refused` | a snapshot load was running |
+| `lock_mode_save_in_progress` | reason | `snapshot_refused` | a `lock`-mode save was running |
+| `max_lag_exceeded` | reason | `replication_session_closed` | the replica fell further behind than `replication.max_lag_mb` |
+| `path_not_allowed` | reason | `server_warning` | `CONFIG VERIFY` named a file outside the configuration directory, or outside `snapshot.dir` when the server runs without a configuration file (`operation` `config_verify`) |
+| `promotion_answer_unexpected` | reason | `replication_session_closed` | the replica sent a promotion answer while no promotion request was outstanding; `frame_type` names it |
+| `receiver_thread_start_failed` | reason | `replication_session_closed` | the thread that reads the replica's acknowledgements could not be started; `error` gives the cause |
+| `records_sequence_mismatch` | reason | `replication_link_failed` | a `records` frame's first record does not carry the sequence the frame announced |
+| `records_trailing_bytes` | reason | `replication_link_failed` | a `records` frame holds bytes after its last record |
+| `recovery_base_not_available` | reason | `replication_session_closed` | no snapshot whose following WAL is still retained could be found for a full sync, even after taking a new one |
+| `snapshot_read_failed` | reason | `replication_session_closed` | reading the snapshot being sent failed; `filepath` names it and `error` gives the cause |
+| `snapshot_start_failed` | reason | `replication_session_closed` | the background save for a full sync could not be started; `error` gives the cause |
+| `wal_not_available` | reason | `replication_session_closed` | this node has no WAL to stream from |
+| `failed` | status | `config_validation` | started without a configuration file, the defaults and the environment's secrets did not validate; `error` gives the cause and the server exits with status 1 |
+| `passed` | status | `config_validation` | the configuration file passed schema validation |
 
 ## `cache`
 

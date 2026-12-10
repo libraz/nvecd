@@ -1703,6 +1703,74 @@ def check_log_events(source_root: Path) -> None:
             fail(f"en/{path.relative_to(english)} names the log word {word}, which the table in {page} does not list")
 
 
+
+LOG_REASONS_HEADING = "### Log reasons"
+LOG_REASONS_TABLE_HEADER = "| Word | Field | Event | Meaning |"
+LOG_REASONS_TABLE_ROW = re.compile(r"^\| `([a-z0-9_]+)` \| (reason|status) \| ((?:`[a-z0-9_]+`(?:, )?)+) \|")
+LOG_CLOSED_WORD_DECLARATION = re.compile(r'\binline constexpr Log(Reason|Status) \w+\{"([a-z0-9_]+)"\};')
+
+
+def read_log_reasons_table(source_root: Path, language: str) -> list[tuple[str, str, tuple[str, ...]]] | None:
+    """The (word, field, events) rows of one language's log reasons table; None when malformed."""
+    page = f"{language}/{LOG_EVENTS_PAGE}"
+    lines = strip_code((source_root / "docs" / language / LOG_EVENTS_PAGE).read_text(encoding="utf-8")).split("\n")
+    if lines.count(LOG_REASONS_TABLE_HEADER) != 1:
+        fail(f"{page} needs exactly one log reasons table headed '{LOG_REASONS_TABLE_HEADER}'")
+        return None
+    header = lines.index(LOG_REASONS_TABLE_HEADER)
+    heading = next((line for line in reversed(lines[:header]) if line.startswith("#")), None)
+    if heading != LOG_REASONS_HEADING:
+        fail(f"{page} log reasons table sits under {heading!r}, not under '{LOG_REASONS_HEADING}'")
+    if header + 1 >= len(lines) or lines[header + 1] != LOG_EVENTS_TABLE_SEPARATOR:
+        fail(f"{page} log reasons table header is not followed by '{LOG_EVENTS_TABLE_SEPARATOR}'")
+        return None
+    rows = []
+    for line in lines[header + 2 :]:
+        if not line.startswith("|"):
+            break
+        match = LOG_REASONS_TABLE_ROW.match(line)
+        if match is None:
+            fail(f"{page} log reasons table row does not parse: {line[:70]}")
+            continue
+        rows.append((match.group(1), match.group(2), tuple(re.findall(r"`([a-z0-9_]+)`", match.group(3)))))
+    return rows
+
+
+def check_log_reasons(source_root: Path) -> None:
+    """The log reasons table has one row per reason and status word, under real events, the same in en and ja."""
+    declared = {word: kind.lower() for kind, word in
+                LOG_CLOSED_WORD_DECLARATION.findall((source_root / LOG_WORDS).read_text(encoding="utf-8"))}
+    if not declared:
+        fail(f"{LOG_WORDS} declares no LogReason or LogStatus")
+        return
+    events, types = event_and_type_words(source_root)
+    page = f"en/{LOG_EVENTS_PAGE}"
+    rows = read_log_reasons_table(source_root, "en")
+    if rows is None:
+        return
+    listed: set[str] = set()
+    for word, field, row_events in rows:
+        if word in listed:
+            fail(f"{page} log reasons table lists {word} twice")
+        listed.add(word)
+        if word not in declared:
+            fail(f"{page} log reasons table lists {word}, which is not a reason or status word of {LOG_WORDS}")
+        elif declared[word] != field:
+            fail(f"{page} gives {word} the field {field}; {LOG_WORDS} declares it a {declared[word]}")
+        for event in row_events:
+            if event not in events and event not in types:
+                fail(f"{page} says {word} is written by {event}, which is not an event or type word")
+    for word in sorted(set(declared) - listed):
+        fail(f"{page} log reasons table does not list the {declared[word]} word {word}")
+    in_table = [word for word, _, _ in rows if word in declared]
+    in_owner = [word for word in declared if word in listed]
+    if in_table != in_owner:
+        fail(f"{page} log reasons table rows are not in {LOG_WORDS} order")
+    japanese = read_log_reasons_table(source_root, "ja")
+    if japanese is not None and japanese != rows:
+        fail(f"ja/{LOG_EVENTS_PAGE} log reasons table differs from en")
+
+
 def check_language_parity(source_root: Path) -> None:
     """The English and Japanese guides state the same set of facts."""
     english_dir = source_root / "docs" / "en"
@@ -2010,6 +2078,7 @@ def main() -> int:
     check_info_field_parser()
     check_metrics_exposition(source_root)
     check_log_events(source_root)
+    check_log_reasons(source_root)
     check_metric_naming(source_root)
     check_cache_stats_fields(source_root)
     check_cache_stats_settings(source_root)

@@ -106,21 +106,12 @@ inline std::optional<DistanceMetric> DistanceMetricFromString(std::string_view n
 }
 
 /**
- * @brief Map a metric name to a DistanceMetric
- * @param metric "cosine", "dot", or "l2"
- * @return The named metric; empty or unknown names mean cosine
- */
-inline DistanceMetric MetricFromString(const std::string& metric) {
-  return DistanceMetricFromString(metric).value_or(DistanceMetric::kCosine);
-}
-
-/**
  * @brief Get a DistanceFunc for the given metric name
  * @param metric "cosine", "dot", or "l2"
  * @return Function pointer for the requested metric (defaults to cosine)
  */
 inline DistanceFunc GetDistanceFunc(const std::string& metric) {
-  switch (MetricFromString(metric)) {
+  switch (DistanceMetricFromString(metric).value_or(DistanceMetric::kCosine)) {
     case DistanceMetric::kDot:
       return DotProductRaw;
     case DistanceMetric::kL2:
