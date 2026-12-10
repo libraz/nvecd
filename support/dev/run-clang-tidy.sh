@@ -74,10 +74,10 @@ find_llvm_tool() {
 get_changed_files() {
   local base="$1" files
   if [ -n "$base" ]; then
-    files=$(git -C "$PROJECT_DIR" diff --name-only "$base"...HEAD)
+    files=$(git -C "$PROJECT_DIR" diff --name-only --diff-filter=d "$base"...HEAD)
   else
-    files=$(printf '%s\n%s\n' "$(git -C "$PROJECT_DIR" diff --name-only HEAD)" \
-      "$(git -C "$PROJECT_DIR" diff --cached --name-only)" | sort -u)
+    files=$(printf '%s\n%s\n' "$(git -C "$PROJECT_DIR" diff --name-only --diff-filter=d HEAD)" \
+      "$(git -C "$PROJECT_DIR" diff --cached --name-only --diff-filter=d)" | sort -u)
   fi
   echo "$files" | grep -E '^src/.*\.cpp$' | sed "s|^|$PROJECT_DIR/|" || true
 }
