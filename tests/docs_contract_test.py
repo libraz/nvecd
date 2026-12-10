@@ -293,8 +293,8 @@ DOCUMENTED_LIMITS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...]
 )
 
 # JSON samples that are requests although no `### \`POST` heading directly
-# precedes them: (page, a root key only that request carries).
-JSON_REQUEST_SAMPLES = (("http-api.md", "explore"),)
+# precedes them: (page, a root key that marks the request among the later blocks).
+JSON_REQUEST_SAMPLES = (("http-api.md", "explore"), ("http-api.md", "explain"))
 
 # Objects in prose or ```text blocks that carry a `code` key without being a
 # reply: a metadata filter whose field is named `code`. Matched by their start.
@@ -1933,6 +1933,14 @@ def check_log_reasons(source_root: Path) -> None:
         fail(f"ja/{LOG_EVENTS_PAGE} log reasons table differs from en")
 
 
+def parsed_or_text(body: str):
+    """A json block's value, or its stripped text when it does not parse (a sample abridged with ...)."""
+    try:
+        return json.loads(body)
+    except ValueError:
+        return body.strip()
+
+
 def check_language_parity(source_root: Path) -> None:
     """The English and Japanese guides state the same set of facts."""
     english_dir = source_root / "docs" / "en"
@@ -1950,6 +1958,18 @@ def check_language_parity(source_root: Path) -> None:
                 f"{relative}: heading structure differs between en and ja "
                 f"({len(headings(english))} vs {len(headings(japanese))} headings)"
             )
+
+        # Samples are not translated: each ```json block equals the ja block at its position.
+        english_samples = [(line, body) for line, _, body, _ in json_samples(english)]
+        japanese_samples = [(line, body) for line, _, body, _ in json_samples(japanese)]
+        if len(english_samples) != len(japanese_samples):
+            fail(f"{relative}: {len(english_samples)} json blocks in en, {len(japanese_samples)} in ja")
+        for (en_line, en_body), (ja_line, ja_body) in zip(english_samples, japanese_samples):
+            if parsed_or_text(en_body) != parsed_or_text(ja_body):
+                fail(f"{relative}: json block at en:{en_line} differs from the one at ja:{ja_line}")
+                # With a block missing on one side every later pair differs; the first is the one to fix.
+                if len(english_samples) != len(japanese_samples):
+                    break
 
         english_tokens = {t for t in backticked(english) if IDENTIFIER.match(t)}
         japanese_tokens = {t for t in backticked(japanese) if IDENTIFIER.match(t)}

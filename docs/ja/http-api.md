@@ -291,7 +291,7 @@ Connection: close
 {"events": [
   {"ctx": "user_alice", "id": "item1", "type": "ADD", "score": 100},
   {"ctx": "user_alice", "id": "item2", "type": "ADD", "score": 101},
-  {"ctx": "user_bob", "id": "item1", "type": "SET", "score": 60, "timestamp": 1730000000}
+  {"ctx": "user_alice", "id": "item2", "type": "SET", "score": 0, "timestamp": 1730000100}
 ]}
 ```
 
@@ -392,7 +392,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 ### `POST /sim`
 
 ```json
-{"id": "item1", "top_k": 3, "mode": "vectors", "filter": "category:books", "min_score": 0.1, "adaptive": true,
+{"id": "item1", "top_k": 3, "mode": "vectors", "filter": "category:books", "min_score": 0.1,
  "exclude": ["item9"], "diversify": {"field": "author", "limit": 2}, "explain": false}
 ```
 
@@ -403,12 +403,12 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 | `mode` | 文字列 | いいえ | `fusion`（`events`、`vectors`、`fusion` のいずれか） |
 | `filter` | 文字列またはオブジェクト | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | 足切りなし |
-| `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion` |
+| `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion`。モード `fusion` でのみ指定できる |
 | `exclude` | 文字列の配列 | いいえ | 除外なし |
 | `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
 | `explain` | 真偽値 | いいえ | `false` |
-| `events_norm` | 文字列 | いいえ | `none`（`none`、`popularity` のいずれか） |
-| `fusion_method` | 文字列 | いいえ | `linear`（`linear`、`rrf` のいずれか） |
+| `events_norm` | 文字列 | いいえ | `none`（`none`、`popularity` のいずれか）。モード `events` か `fusion` でのみ指定できる |
+| `fusion_method` | 文字列 | いいえ | `linear`（`linear`、`rrf` のいずれか）。モード `fusion` でのみ指定できる |
 
 ```json
 {"count":1,"mode":"vectors","results":[{"id":"item3","score":0.9333}],"status":"ok"}
@@ -417,6 +417,10 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 `count` は `min_score` 適用後の `results` の要素数です。スコアは小数点以下 4 桁に丸められ、これは TCP 面が描画する精度と同じです。
 
 `"explain": true` では、各結果が `explain` オブジェクトを持ちます。中身は TCP の `# EXPLAIN` ブロックがその行に出す成分と同じです。ソースが出さなかった成分はなく、数値の成分はどれも `score` と同じく小数点以下 4 桁に丸められます。
+
+```json
+{"id": "item1", "top_k": 1, "mode": "fusion", "explain": true}
+```
 
 ```json
 {"count":1,"mode":"fusion","results":[{"explain":{"event_score":10000.0,"event_score_normalized":1.0,"event_weight":0.4,"vector_score":0.994,"vector_score_normalized":1.0,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
@@ -479,7 +483,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 | `ctx` | 文字列 | はい | — |
 | `top_k` | 整数 | いいえ | `similarity.default_top_k` |
 | `mode` | 文字列 | いいえ | `fusion`（`events`、`vectors`、`fusion` のいずれか） |
-| `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion` |
+| `adaptive` | 真偽値 | いいえ | サーバーの `similarity.adaptive_fusion`。モード `fusion` でのみ指定できる |
 | `filter` | 文字列またはオブジェクト | いいえ | フィルタなし |
 | `min_score` | 有限の数値 | いいえ | 足切りなし |
 | `max_seeds` | 整数 | いいえ | すべてのシード（1〜10000） |
@@ -487,8 +491,8 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 | `exclude` | 文字列の配列 | いいえ | 除外なし |
 | `diversify` | オブジェクト `{"field": 文字列, "limit": 整数}` | いいえ | 上限なし |
 | `explain` | 真偽値 | いいえ | `false` |
-| `events_norm` | 文字列 | いいえ | `none`（`none`、`popularity` のいずれか） |
-| `fusion_method` | 文字列 | いいえ | `linear`（`linear`、`rrf` のいずれか） |
+| `events_norm` | 文字列 | いいえ | `none`（`none`、`popularity` のいずれか）。モード `events` か `fusion` でのみ指定できる |
+| `fusion_method` | 文字列 | いいえ | `linear`（`linear`、`rrf` のいずれか）。モード `fusion` でのみ指定できる |
 | `explore` | オブジェクト `{"ratio": 数値, "max_popularity": 数値}` | いいえ | 探索行なし |
 
 ```json

@@ -27,11 +27,13 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -4102,6 +4104,174 @@ TEST_F(HttpServerTest, AMonitoringOnlyAddressIsRefusedACommandRouteWhicheverLaye
     EXPECT_EQ(reply.rfind("HTTP/1.1 403", 0), 0U) << request << "\n" << reply;
   }
   EXPECT_EQ(stats_.requests_refused_acl.load(), refused_before + requests.size());
+}
+
+/// Contents of @p path, or empty when it cannot be read.
+std::string ReadDoc(const std::string& path) {
+  std::ifstream in(path);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+/// The ```json blocks of @p doc, each as its text, limited to the section under the heading line @p heading
+/// (up to the next level-2 or level-3 heading) when one is given.
+std::vector<std::string> JsonBlocks(const std::string& doc, const std::string& heading = "") {
+  std::vector<std::string> blocks;
+  std::istringstream lines(doc);
+  std::string line;
+  bool in_section = heading.empty();
+  bool in_block = false;
+  while (std::getline(lines, line)) {
+    if (in_block) {
+      if (line == "```") {
+        in_block = false;
+      } else {
+        blocks.back() += line + "\n";
+      }
+      continue;
+    }
+    if (!heading.empty() && (line.rfind("## ", 0) == 0 || line.rfind("### ", 0) == 0)) {
+      in_section = line == heading;
+      continue;
+    }
+    if (in_section && line == "```json") {
+      in_block = true;
+      blocks.emplace_back();
+    }
+  }
+  return blocks;
+}
+
+/// JSON type of @p value, with every number one type.
+std::string ShapeType(const json& value) {
+  return value.is_number() ? "number" : value.type_name();
+}
+
+/// Empty when @p actual has the keys and JSON types of @p sample at every depth, otherwise the first difference.
+/// With @p subset, an object of @p actual may carry keys the sample leaves out and arrays may differ in length;
+/// otherwise arrays have the sample's length. Elements are compared position by position.
+std::string ShapeDifference(const json& sample, const json& actual, bool subset, const std::string& path = "$") {
+  if (ShapeType(sample) != ShapeType(actual)) {
+    return path + ": sample is " + ShapeType(sample) + ", reply is " + ShapeType(actual);
+  }
+  if (sample.is_object()) {
+    for (const auto& [key, value] : sample.items()) {
+      if (!actual.contains(key)) {
+        return path + "." + key + ": missing from the reply";
+      }
+      if (auto difference = ShapeDifference(value, actual[key], subset, path + "." + key); !difference.empty()) {
+        return difference;
+      }
+    }
+    if (!subset) {
+      for (const auto& [key, value] : actual.items()) {
+        if (!sample.contains(key)) {
+          return path + "." + key + ": missing from the sample";
+        }
+      }
+    }
+  }
+  if (sample.is_array()) {
+    if (subset ? !sample.empty() && actual.empty() : sample.size() != actual.size()) {
+      return path + ": sample array has " + std::to_string(sample.size()) + " elements, reply array " +
+             std::to_string(actual.size());
+    }
+    for (size_t i = 0; i < std::min(sample.size(), actual.size()); ++i) {
+      if (auto difference = ShapeDifference(sample[i], actual[i], subset, path + "[" + std::to_string(i) + "]");
+          !difference.empty()) {
+        return difference;
+      }
+    }
+  }
+  return "";
+}
+
+TEST_F(HttpServerTest, DocumentedRepliesMatchTheServer) {
+  const std::string en = ReadDoc(NVECD_HTTP_API_DOC);
+  ASSERT_FALSE(en.empty()) << NVECD_HTTP_API_DOC;
+
+  struct DocumentedCall {
+    std::string heading;
+    std::string method;
+    std::string target;
+    int request_block;  // -1: no body
+    int reply_block;
+    bool subset;
+  };
+  // Data the sample requests read, so each non-empty sample array has rows to compare.
+  auto seed = [&](const std::string& path, const json& body) {
+    auto res = client_->Post(path, body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << path << " " << body.dump() << " " << res->body;
+  };
+  // Order matters: the deletes run after the reads that need the data they remove. Not compared: the samples
+  // that need a snapshot file, the completed /dump/status, the not-ready /health/ready, the replica
+  // /health/primary and /info, which is bound to the server elsewhere.
+  const std::vector<DocumentedCall> calls = {
+      {"### `POST /event`", "POST", "/event", 0, 1, false},
+      {"### `POST /events`", "POST", "/events", 0, 1, false},
+      {"### `POST /vecset`", "POST", "/vecset", 0, 1, false},
+      {"### `GET /ctxget`", "GET", "/ctxget?ctx=user_alice", -1, 0, false},
+      {"### `POST /sim`", "POST", "/sim", 0, 1, false},
+      {"### `POST /sim`", "POST", "/sim", 2, 3, false},
+      {"### `POST /simv`", "POST", "/simv", 0, 1, false},
+      {"### `POST /rec`", "POST", "/rec", 0, 1, false},
+      {"### `POST /rec`", "POST", "/rec", 2, 3, false},
+      {"### `POST /top`", "POST", "/top", 0, 1, false},
+      {"### `POST /vecdel`", "POST", "/vecdel", 0, 1, false},
+      {"### `POST /metaset`", "POST", "/metaset", 0, 1, false},
+      {"### `POST /itemdel`", "POST", "/itemdel", 0, 1, false},
+      {"### `POST /ctxdel`", "POST", "/ctxdel", 0, 1, false},
+      {"### `GET /config`", "GET", "/config", -1, 0, true},
+      {"### `GET /cache/stats`", "GET", "/cache/stats", -1, 0, false},
+      {"### `POST /cache/clear`", "POST", "/cache/clear", -1, 0, false},
+      {"### `POST /cache/enable` and `POST /cache/disable`", "POST", "/cache/enable", -1, 0, false},
+      {"### `POST /cache/enable` and `POST /cache/disable`", "POST", "/cache/disable", -1, 1, false},
+      {"### `GET /dump/status`", "GET", "/dump/status", -1, 1, false},
+      {"## Health probes", "GET", "/health", -1, 0, false},
+      {"## Health probes", "GET", "/health/live", -1, 1, false},
+      {"## Health probes", "GET", "/health/ready", -1, 2, false},
+      {"## Health probes", "GET", "/health/detail", -1, 4, false},
+      {"## Health probes", "GET", "/health/primary", -1, 5, false},
+  };
+  bool seeded = false;
+  for (const auto& call : calls) {
+    SCOPED_TRACE(call.method + " " + call.target);
+    if (!seeded && call.target == "/ctxget?ctx=user_alice") {
+      seeded = true;
+      seed("/vecset", {{"id", "item3"},
+                       {"vector", {0.1, 0.2, 0.3, 0.4}},
+                       {"metadata", {{"category", "books"}, {"author", "a"}, {"active", true}}}});
+      for (const char* id : {"widget", "cold1", "cold2"}) {
+        seed("/vecset", {{"id", id}, {"vector", {0.1, 0.2, 0.3, 0.45}}});
+      }
+      seed("/event", {{"ctx", "carol"}, {"id", "widget"}, {"type", "ADD"}, {"score", 100}});
+      seed("/event", {{"ctx", "dave"}, {"id", "widget"}, {"type", "ADD"}, {"score", 100}});
+      seed("/event", {{"ctx", "dave"}, {"id", "flange"}, {"type", "ADD"}, {"score", 100}});
+      seed("/event", {{"ctx", "erin"}, {"id", "gasket"}, {"type", "ADD"}, {"score", 100}});
+      seed("/event", {{"ctx", "frank"}, {"id", "item1"}, {"type", "ADD"}, {"score", 100}});
+      seed("/event", {{"ctx", "frank"}, {"id", "item3"}, {"type", "ADD"}, {"score", 100}});
+      seed("/metaset", {{"id", "gasket"}, {"metadata", {{"in_stock", true}}}});
+    }
+    const auto blocks = JsonBlocks(en, call.heading);
+    ASSERT_GT(blocks.size(), static_cast<size_t>(std::max(call.request_block, call.reply_block)));
+    const std::string body = call.request_block < 0 ? "" : blocks[call.request_block];
+    auto res = call.method == "GET" ? client_->Get(call.target) : client_->Post(call.target, body, "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    const json sample = json::parse(blocks[call.reply_block]);
+    const json reply = json::parse(res->body);
+    EXPECT_EQ(ShapeDifference(sample, reply, call.subset), "") << res->body;
+    for (const json* body : {&sample, &reply}) {
+      for (const char* rows : {"results", "states"}) {
+        if (body->contains("count") && body->contains(rows)) {
+          EXPECT_EQ((*body)["count"], (*body)[rows].size()) << body->dump();
+        }
+      }
+    }
+    if (sample.contains("mode")) {
+      EXPECT_EQ(sample["mode"], reply.value("mode", json())) << res->body;
+    }
+  }
 }
 
 TEST_F(HttpServerTest, ATooLongRequestTargetIsTheTooLargeRefusal) {

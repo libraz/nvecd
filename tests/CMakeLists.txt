@@ -325,6 +325,9 @@ target_link_libraries(http_server_test
   gtest
   gtest_main
 )
+target_compile_definitions(http_server_test PRIVATE
+  NVECD_HTTP_API_DOC="${CMAKE_SOURCE_DIR}/docs/en/http-api.md"
+)
 gtest_discover_tests(http_server_test
   DISCOVERY_TIMEOUT 30
   PROPERTIES

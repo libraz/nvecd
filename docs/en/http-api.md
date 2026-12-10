@@ -289,7 +289,7 @@ A float `score` is rejected rather than truncated, so the integer contract match
 {"events": [
   {"ctx": "user_alice", "id": "item1", "type": "ADD", "score": 100},
   {"ctx": "user_alice", "id": "item2", "type": "ADD", "score": 101},
-  {"ctx": "user_bob", "id": "item1", "type": "SET", "score": 60, "timestamp": 1730000000}
+  {"ctx": "user_alice", "id": "item2", "type": "SET", "score": 0, "timestamp": 1730000100}
 ]}
 ```
 
@@ -390,7 +390,7 @@ The HTTP form of `CTXGET`. The context is taken from the `ctx` query parameter; 
 ### `POST /sim`
 
 ```json
-{"id": "item1", "top_k": 3, "mode": "vectors", "filter": "category:books", "min_score": 0.1, "adaptive": true,
+{"id": "item1", "top_k": 3, "mode": "vectors", "filter": "category:books", "min_score": 0.1,
  "exclude": ["item9"], "diversify": {"field": "author", "limit": 2}, "explain": false}
 ```
 
@@ -401,12 +401,12 @@ The HTTP form of `CTXGET`. The context is taken from the `ctx` query parameter; 
 | `mode` | string | no | `fusion`; one of `events`, `vectors`, `fusion` |
 | `filter` | string or object | no | no filter |
 | `min_score` | finite number | no | no cut |
-| `adaptive` | boolean | no | the server's `similarity.adaptive_fusion` |
+| `adaptive` | boolean | no | the server's `similarity.adaptive_fusion`; mode `fusion` only |
 | `exclude` | array of strings | no | nothing excluded |
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
 | `explain` | boolean | no | `false` |
-| `events_norm` | string | no | `none`; one of `none`, `popularity` |
-| `fusion_method` | string | no | `linear`; one of `linear`, `rrf` |
+| `events_norm` | string | no | `none`; one of `none`, `popularity`; mode `events` or `fusion` only |
+| `fusion_method` | string | no | `linear`; one of `linear`, `rrf`; mode `fusion` only |
 
 ```json
 {"count":1,"mode":"vectors","results":[{"id":"item3","score":0.9333}],"status":"ok"}
@@ -415,6 +415,10 @@ The HTTP form of `CTXGET`. The context is taken from the `ctx` query parameter; 
 `count` is the number of entries in `results` after `min_score` has been applied. Scores are rounded to four decimal places, the same precision the TCP surface renders.
 
 With `"explain": true`, each result carries an `explain` object holding the components the TCP `# EXPLAIN` block prints for that row. A component its source did not supply is absent, and every numeric component is rounded to four decimal places, as `score` is:
+
+```json
+{"id": "item1", "top_k": 1, "mode": "fusion", "explain": true}
+```
 
 ```json
 {"count":1,"mode":"fusion","results":[{"explain":{"event_score":10000.0,"event_score_normalized":1.0,"event_weight":0.4,"vector_score":0.994,"vector_score_normalized":1.0,"vector_weight":0.6},"id":"item7","score":1.0}],"status":"ok"}
@@ -477,7 +481,7 @@ All of these are `400` with the code `ARG`.
 | `ctx` | string | yes | — |
 | `top_k` | integer | no | `similarity.default_top_k` |
 | `mode` | string | no | `fusion`; one of `events`, `vectors`, `fusion` |
-| `adaptive` | boolean | no | the server's `similarity.adaptive_fusion` |
+| `adaptive` | boolean | no | the server's `similarity.adaptive_fusion`; mode `fusion` only |
 | `filter` | string or object | no | no filter |
 | `min_score` | finite number | no | no cut |
 | `max_seeds` | integer | no | every seed; 1 to 10000 |
@@ -485,8 +489,8 @@ All of these are `400` with the code `ARG`.
 | `exclude` | array of strings | no | nothing excluded |
 | `diversify` | object `{"field": string, "limit": integer}` | no | no cap |
 | `explain` | boolean | no | `false` |
-| `events_norm` | string | no | `none`; one of `none`, `popularity` |
-| `fusion_method` | string | no | `linear`; one of `linear`, `rrf` |
+| `events_norm` | string | no | `none`; one of `none`, `popularity`; mode `events` or `fusion` only |
+| `fusion_method` | string | no | `linear`; one of `linear`, `rrf`; mode `fusion` only |
 | `explore` | object `{"ratio": number, "max_popularity": number}` | no | no exploration rows |
 
 ```json
