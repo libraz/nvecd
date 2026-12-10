@@ -17,15 +17,22 @@ Each release page on [GitHub](https://github.com/libraz/nvecd/releases) carries 
 | Enterprise Linux 9, 10 | `nvecd-<version>-1.el<N>.<arch>.rpm` |
 | Ubuntu 22.04 (`jammy`), 24.04 (`noble`) | `nvecd_<version>-1.<codename>_<arch>.deb` |
 
-Download the file for the host, check it against `SHA256SUMS` and install it:
+`<arch>` is `x86_64` or `aarch64` in an RPM name and `amd64` or `arm64` in a DEB name. Each file is published at `https://github.com/libraz/nvecd/releases/download/v<version>/<file name>`, and `dnf` installs an RPM straight from that address:
 
 ```bash
+sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd-0.9.0-1.el9.x86_64.rpm
+```
+
+`apt` does not install from a URL, so download the DEB, check it against `SHA256SUMS` and install it:
+
+```bash
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd_0.9.0-1.noble_amd64.deb
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo dnf install ./nvecd-0.9.0-1.el9.x86_64.rpm
 sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
 ```
 
-The first install command is for the RPM and the second for the DEB. A package installs these files:
+To check an RPM against `SHA256SUMS` before installing it, download it the same way and install the local file with `sudo dnf install ./<file name>`. A package installs these files:
 
 | Path | Contents |
 |---|---|
@@ -423,7 +430,7 @@ The server writes snapshots and write-ahead log segments under its own account, 
 
 **`nvecd-cli` has no tab completion.** `readline` was not found when the CLI was configured. Install it and re-run the configure step; the search result is cached, so a rebuild alone does not pick it up.
 
-**The server exits reporting that it cannot bind.** Another process holds the port. Check with `lsof -i :11017`, then either stop it or change `api.tcp.port`.
+**The server exits reporting that it cannot bind.** Another process holds the port. A TCP or replication listener that cannot bind stops startup. An HTTP listener or a Unix socket that cannot bind is logged as `listener_start_failed` and the server keeps running on the listeners that started, so look for that line when the HTTP port does not answer. Check the port with `lsof -i :11017`, then either stop the other process or change `api.tcp.port`, `api.http.port` or `replication.listen.port`.
 
 **The server starts but refuses every connection.** `network.allow_cidrs` defaults to `127.0.0.1/32` and an explicit empty list denies everything. A client on another host, or outside the container the server runs in, needs its network listed explicitly, and `api.tcp.bind` and `api.http.bind` must be an address it can reach.
 

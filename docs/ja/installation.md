@@ -17,15 +17,22 @@ nvecd は Linux と macOS の x86_64 および 64 ビット ARM でビルドし�
 | Enterprise Linux 9、10 | `nvecd-<version>-1.el<N>.<arch>.rpm` |
 | Ubuntu 22.04（`jammy`）、24.04（`noble`） | `nvecd_<version>-1.<codename>_<arch>.deb` |
 
-ホストに合うファイルをダウンロードし、`SHA256SUMS` と照合してからインストールします。
+`<arch>` は、RPM の名前では `x86_64` か `aarch64`、DEB の名前では `amd64` か `arm64` です。各ファイルは `https://github.com/libraz/nvecd/releases/download/v<version>/<ファイル名>` で公開しており、`dnf` は RPM をこのアドレスから直接インストールできます。
 
 ```bash
+sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd-0.9.0-1.el9.x86_64.rpm
+```
+
+`apt` は URL を指定してインストールできないため、DEB はダウンロードして `SHA256SUMS` と照合してからインストールします。
+
+```bash
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd_0.9.0-1.noble_amd64.deb
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
-sudo dnf install ./nvecd-0.9.0-1.el9.x86_64.rpm
 sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
 ```
 
-1 つ目のインストールコマンドは RPM 用、2 つ目は DEB 用です。パッケージは次のファイルをインストールします。
+RPM をインストールする前に `SHA256SUMS` と照合するには、同じようにダウンロードしてから `sudo dnf install ./<ファイル名>` でローカルのファイルをインストールします。パッケージは次のファイルをインストールします。
 
 | パス | 内容 |
 |---|---|
@@ -423,7 +430,7 @@ sudo chmod 640 /etc/nvecd/config.yaml
 
 **`nvecd-cli` でタブ補完が効かない。** CLI を configure した時点で `readline` が見つかっていません。インストールしてから configure をやり直してください。探索結果はキャッシュされるため、再ビルドだけでは反映されません。
 
-**サーバーが bind できずに終了する。** 別のプロセスがポートを掴んでいます。`lsof -i :11017` で確認し、そのプロセスを止めるか `api.tcp.port` を変更してください。
+**サーバーが bind できずに終了する。** 別のプロセスがポートを掴んでいます。TCP の受け口かレプリケーションの受け口が bind できないと、起動が止まります。HTTP の受け口か Unix ソケットが bind できない場合は `listener_start_failed` としてログに記録され、サーバーは起動できた受け口で動作を続けます。HTTP のポートが応答しないときは、この行を探してください。`lsof -i :11017` でポートを確認し、そのプロセスを止めるか、`api.tcp.port`、`api.http.port`、`replication.listen.port` を変更してください。
 
 **サーバーは起動するがすべての接続を拒否する。** `network.allow_cidrs` の既定値は `127.0.0.1/32` で、明示的な空のリストはすべてを拒否します。別ホストのクライアントや、サーバーが動くコンテナの外のクライアントは、そのネットワークを明示的に列挙する必要があり、`api.tcp.bind` と `api.http.bind` もそのクライアントが到達できるアドレスにしてください。
 

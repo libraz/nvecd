@@ -29,10 +29,15 @@
 
 ## Installation
 
-RPM packages (Enterprise Linux 9 and 10) and DEB packages (Ubuntu 22.04 and 24.04) for `x86_64` and `aarch64` are attached to each [release](https://github.com/libraz/nvecd/releases):
+RPM packages (Enterprise Linux 9 and 10) and DEB packages (Ubuntu 22.04 and 24.04) for `x86_64` and `aarch64` are attached to each [release](https://github.com/libraz/nvecd/releases). For another distribution release, change `el9` or `noble` in the file name; for ARM, change `x86_64` to `aarch64` in an RPM name and `amd64` to `arm64` in a DEB name. For another nvecd version, change `v0.9.0` in the URL and `0.9.0` in the file name. [Installation](docs/en/installation.md#install-from-a-package) shows how to check a package against `SHA256SUMS`:
 
 ```bash
-sudo dnf install ./nvecd-0.9.0-1.el9.x86_64.rpm     # or: sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
+# Enterprise Linux 9, x86_64
+sudo dnf install https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd-0.9.0-1.el9.x86_64.rpm
+# Ubuntu 24.04, amd64
+curl -fLO https://github.com/libraz/nvecd/releases/download/v0.9.0/nvecd_0.9.0-1.noble_amd64.deb
+sudo apt install ./nvecd_0.9.0-1.noble_amd64.deb
+
 sudo cp /etc/nvecd/config.yaml.example /etc/nvecd/config.yaml
 sudo systemctl enable --now nvecd
 ```
