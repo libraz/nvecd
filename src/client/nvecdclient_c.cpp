@@ -767,6 +767,8 @@ int build_server_info(NvecdClient_C* client, const ServerInfo& src, NvecdServerI
   c_info->events_bytes = src.events_bytes;
   c_info->vectors_bytes = src.vectors_bytes;
   c_info->cooccurrence_bytes = src.cooccurrence_bytes;
+  c_info->metadata_bytes = src.metadata_bytes;
+  c_info->metadata_items = src.metadata_items;
   c_info->ann_index_bytes = src.ann_index_bytes;
   c_info->ann_stash_bytes = src.ann_stash_bytes;
   c_info->memory_limit_bytes = src.memory_limit_bytes;

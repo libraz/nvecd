@@ -100,6 +100,9 @@ MemoryFigures GatherMemoryFigures(const HandlerContext& ctx) {
   if (ctx.co_index != nullptr) {
     figures.co_index_bytes = ctx.co_index->MemoryUsage();
   }
+  if (ctx.metadata_store != nullptr) {
+    figures.metadata_bytes = ctx.metadata_store->MemoryUsage();
+  }
   if (ctx.similarity_engine != nullptr) {
     figures.ann_index_bytes = ctx.similarity_engine->AnnMemoryBytes();
     figures.ann_stash_bytes = ctx.similarity_engine->AnnStashBytes();
@@ -210,6 +213,9 @@ IntrospectionInputs GatherIntrospectionInputs(const HandlerContext* ctx, const S
     const auto vector_stats = ctx->vector_store->GetStatistics();
     inputs.vectors = vector_stats.vector_count;
     inputs.dimension = vector_stats.dimension;
+  }
+  if (ctx->metadata_store != nullptr) {
+    inputs.metadata_items = ctx->metadata_store->Size();
   }
   return inputs;
 }

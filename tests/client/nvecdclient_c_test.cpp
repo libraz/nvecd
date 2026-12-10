@@ -826,6 +826,8 @@ const std::vector<CInfoMember>& CInfoMembers() {
       {"requests_refused_buffer_limit", offsetof(NvecdServerInfo_C, requests_refused_buffer_limit), std::nullopt},
       {"requests_refused_busy", offsetof(NvecdServerInfo_C, requests_refused_busy), std::nullopt},
       {"requests_refused_auth", offsetof(NvecdServerInfo_C, requests_refused_auth), std::nullopt},
+      {"metadata_bytes", offsetof(NvecdServerInfo_C, metadata_bytes), std::nullopt},
+      {"metadata_items", offsetof(NvecdServerInfo_C, metadata_items), std::nullopt},
   };
   return members;
 }

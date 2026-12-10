@@ -920,25 +920,29 @@ void HttpServer::HandleHealthDetail(const httplib::Request& /*req*/, httplib::Re
   response["uptime_seconds"] = handlers::InfoFieldJson("uptime_seconds", inputs);
 
   json components;
-  components["server"] = {{"status", is_loading ? kHealthLoading : kHealthReady}, {"loading", is_loading}};
+  components[std::string(kHealthComponentServer)] = {{"status", is_loading ? kHealthLoading : kHealthReady},
+                                                     {"loading", is_loading}};
 
   // Each store's figures under the keys INFO gives them.
-  const auto component = [&](const char* name, std::initializer_list<std::string_view> keys) {
+  const auto component = [&](std::string_view name, std::initializer_list<std::string_view> keys) {
     json obj;
     for (const auto key : keys) {
       obj[std::string(key)] = handlers::InfoFieldJson(key, inputs);
     }
     obj["status"] = kStatusOk;
-    components[name] = obj;
+    components[std::string(name)] = obj;
   };
   if (handler_context_ != nullptr && handler_context_->event_store) {
-    component("event_store", {"contexts", "total_events"});
+    component(kHealthComponentEventStore, {"contexts", "total_events"});
   }
   if (handler_context_ != nullptr && handler_context_->vector_store) {
-    component("vector_store", {"vectors", "dimension"});
+    component(kHealthComponentVectorStore, {"vectors", "dimension"});
   }
   if (handler_context_ != nullptr && handler_context_->co_index) {
-    component("cooccurrence_index", {"tracked_ids"});
+    component(kHealthComponentCooccurrenceIndex, {"tracked_ids"});
+  }
+  if (handler_context_ != nullptr && handler_context_->metadata_store) {
+    component(kHealthComponentMetadataStore, {"metadata_items"});
   }
   response["components"] = components;
 

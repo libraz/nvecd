@@ -112,6 +112,7 @@ struct IntrospectionInputs {
   uint64_t contexts = 0;
   uint64_t vectors = 0;
   uint64_t dimension = 0;
+  uint64_t metadata_items = 0;
   uint64_t total_events = 0;
   uint64_t deleted_items = 0;
   uint64_t deleted_item_events_dropped = 0;
@@ -209,7 +210,7 @@ inline constexpr InfoField kInfoFields[] = {
     {InfoSection::kStats, "wal_replay_records_skipped", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_wal_replay_records_skipped_total", MetricValue::kSame, "WAL records startup replay skipped as an intended gap",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.wal_replay_records_skipped); }},
 
-    {InfoSection::kMemory, "used_memory_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_memory_bytes", MetricValue::kSame, "Memory held by the event, vector and co-occurrence stores in bytes",
+    {InfoSection::kMemory, "used_memory_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_memory_bytes", MetricValue::kSame, "Memory held by the event, vector, co-occurrence and metadata stores in bytes",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.memory.StoresTotal()); }},
     {InfoSection::kMemory, "used_memory_human", InfoKind::kText, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::HumanBytes(in.memory.StoresTotal()); }},
@@ -221,6 +222,8 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.memory.vectors_bytes); }},
     {InfoSection::kMemory, "cooccurrence_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.memory.co_index_bytes); }},
+    {InfoSection::kMemory, "metadata_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.memory.metadata_bytes); }},
     {InfoSection::kMemory, "ann_index_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_ann_index_bytes", MetricValue::kSame, "Memory held by the ANN index structure",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.memory.ann_index_bytes); }},
     {InfoSection::kMemory, "ann_stash_bytes", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_ann_stash_bytes", MetricValue::kSame, "Memory held by ANN rows kept for replaced vectors",
@@ -325,6 +328,8 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.vectors); }},
     {InfoSection::kData, "dimension", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "", MetricValue::kSame, "",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.dimension); }},
+    {InfoSection::kData, "metadata_items", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_metadata_items", MetricValue::kSame, "Items with a metadata map stored, an emptied one included",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.metadata_items); }},
     {InfoSection::kData, "total_events", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_events_total", MetricValue::kSame, "Events that changed a context's state since start (deduplicated and no-op events excluded)",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.total_events); }},
     {InfoSection::kData, "deleted_items", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_deleted_items", MetricValue::kSame, "Number of permanently deleted item ids",

@@ -31,11 +31,27 @@ inline constexpr std::string_view kHealthDegraded = "degraded";
 inline constexpr std::string_view kHealthLoading = "loading";
 inline constexpr std::string_view kHealthRoleChangeInProgress = "role_change_in_progress";
 inline constexpr std::string_view kHealthDurabilityFailed = "durability_failed";
+/// Component names under /health/detail "components".
+inline constexpr std::string_view kHealthComponentServer = "server";
+inline constexpr std::string_view kHealthComponentEventStore = "event_store";
+inline constexpr std::string_view kHealthComponentVectorStore = "vector_store";
+inline constexpr std::string_view kHealthComponentCooccurrenceIndex = "cooccurrence_index";
+inline constexpr std::string_view kHealthComponentMetadataStore = "metadata_store";
 /// Every /health word above, the closed set a probe reads.
-inline constexpr std::array kHealthWords = {
-    kHealthAlive,           kHealthReady,    kHealthNotReady, kHealthNotPrimary,
-    kHealthHealthy,         kHealthDegraded, kHealthLoading,  kHealthRoleChangeInProgress,
-    kHealthDurabilityFailed};
+inline constexpr std::array kHealthWords = {kHealthAlive,
+                                            kHealthReady,
+                                            kHealthNotReady,
+                                            kHealthNotPrimary,
+                                            kHealthHealthy,
+                                            kHealthDegraded,
+                                            kHealthLoading,
+                                            kHealthRoleChangeInProgress,
+                                            kHealthDurabilityFailed,
+                                            kHealthComponentServer,
+                                            kHealthComponentEventStore,
+                                            kHealthComponentVectorStore,
+                                            kHealthComponentCooccurrenceIndex,
+                                            kHealthComponentMetadataStore};
 
 /**
  * @brief Admission for a write or dump on the HTTP surface

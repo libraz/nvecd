@@ -32,12 +32,13 @@ struct MemoryFigures {
   size_t events_bytes = 0;
   size_t vectors_bytes = 0;
   size_t co_index_bytes = 0;
+  size_t metadata_bytes = 0;
   size_t ann_index_bytes = 0;       ///< ANN index structure
   size_t ann_stash_bytes = 0;       ///< ANN rows kept for replaced vectors
   uint64_t memory_limit_bytes = 0;  ///< Runtime memory.limit_mb in bytes; 0 = no limit
   bool memory_limited = false;      ///< Growing writes are refused
 
-  size_t StoresTotal() const { return events_bytes + vectors_bytes + co_index_bytes; }
+  size_t StoresTotal() const { return events_bytes + vectors_bytes + co_index_bytes + metadata_bytes; }
 };
 
 /// Read the memory figures from the stores in @p ctx; absent stores count as zero.

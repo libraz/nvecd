@@ -175,7 +175,7 @@ bytes ≈ vectors × dimension × 4      （行列。float32）
 
 キャッシュのメモリは `max_memory_mb` で上限が決まり、`CACHE STATS` が正確に報告します。
 
-合計を見積もるのではなく読んでください。`INFO` は `used_memory_bytes` を報告します。これは `events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計で、`vector_matrix_bytes`（ベクトル数と次元と 4 の積）はベクトル行列だけの大きさです。HTTP のメトリクスエンドポイントは同じ合計を `nvecd_memory_bytes` として報告します。どちらもキャッシュと ANN 索引を含まず、それらは `cache_memory_bytes` と `ann_index_bytes` が報告します。メタデータストアも含まず、これを報告する行はありません。`process_rss_bytes` は、プラットフォームが答えられる場合に、オペレーティングシステムがプロセスに割り当てている量を示します。これらのどれもアロケーターのオーバーヘッドを含まないため、マシンのサイジングはオペレーティングシステムが報告するプロセスの値に対して行い、これらは内訳の把握に使ってください。
+合計を見積もるのではなく読んでください。`INFO` は `used_memory_bytes` を報告します。これは `events_bytes`、`vectors_bytes`、`cooccurrence_bytes`、`metadata_bytes` の合計で、`vector_matrix_bytes`（ベクトル数と次元と 4 の積）はベクトル行列だけの大きさです。HTTP のメトリクスエンドポイントは同じ合計を `nvecd_memory_bytes` として報告します。どちらもキャッシュと ANN 索引を含まず、それらは `cache_memory_bytes` と `ann_index_bytes` が報告します。`process_rss_bytes` は、プラットフォームが答えられる場合に、オペレーティングシステムがプロセスに割り当てている量を示します。これらのどれもアロケーターのオーバーヘッドを含まないため、マシンのサイジングはオペレーティングシステムが報告するプロセスの値に対して行い、これらは内訳の把握に使ってください。
 
 ### メモリの上限
 
@@ -191,7 +191,7 @@ bytes ≈ vectors × dimension × 4      （行列。float32）
 nvecd-cli INFO
 ```
 
-応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`performance.max_connections` から `active_connections` と `http_active_connections` の和を引いた値が、待機中の HTTP keep-alive 接続を含めた接続の余裕を、`connections_refused_*` のカウンタが接続を断った理由を、`busy_workers` と `queued_connections` が TCP の接続がワーカーを待っているかを、CPU コア数と比べた `http_busy_workers` が HTTP の飽和を（HTTP のリクエストは待ち行列で待たないため）、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `tracked_ids`、`contexts`、`vectors`、`total_events` が他の数値の前提となるデータ量を示します。
+応答はセクションに分かれ、`END` で終わります。`total_commands_processed` と `failed_commands` がエラー率を、`performance.max_connections` から `active_connections` と `http_active_connections` の和を引いた値が、待機中の HTTP keep-alive 接続を含めた接続の余裕を、`connections_refused_*` のカウンタが接続を断った理由を、`busy_workers` と `queued_connections` が TCP の接続がワーカーを待っているかを、CPU コア数と比べた `http_busy_workers` が HTTP の飽和を（HTTP のリクエストは待ち行列で待たないため）、`event_commands`、`sim_commands`、`vecset_commands` が読み書きの比率を、`memory_health` がメモリ逼迫についてのサーバー自身の判断を、`cache_hit_rate` がキャッシュの代表値を、`cmdstat_*` の行がコマンドグループ別の呼び出し数と失敗数を、そして `tracked_ids`、`contexts`、`vectors`、`metadata_items`、`total_events` が他の数値の前提となるデータ量を示します。
 
 `connections_refused_*` の 3 つのカウンタは、受け付けの時点で拒否した TCP・Unix ソケット・HTTP の接続を、検査の順（上限、許可のリスト、アドレスごとの上限）で最初に拒否した検査の欄に数えます。Unix ソケットの接続はアドレスを持たないので、`connections_refused_limit` にだけ数えられます。`connections_refused_limit` が増えるなら `performance.max_connections` が負荷に対して足りず、`connections_refused_acl` が増えるなら許可のリストの外のアドレスから接続が来ており、`connections_refused_per_ip` が増えるなら 1 つのアドレスが自分の枠を使い切っています。受け付けた接続のリクエストを拒否した場合は、代わりに次に述べる `requests_refused_*` のカウンタに数えます。レプリケーションのリスナーは、自分の拒否を `replication_connections_refused_limit`、`replication_connections_refused_acl`、`replication_handshakes_refused` に数えます（[レプリケーション](./replication.md#監視) を参照）。
 
@@ -211,7 +211,7 @@ curl http://localhost:8080/metrics
 
 公開されるのは `nvecd_start_time_seconds`、コマンドグループ別の `nvecd_commands_total` と `nvecd_commands_failed_total`、`nvecd_memory_bytes`、`nvecd_vectors`、`nvecd_events_total`、`nvecd_contexts`、そしてキャッシュの系列である `nvecd_cache_queries_total`、`nvecd_cache_hits_total`、`nvecd_cache_misses_total`、`nvecd_cache_hit_ratio`、`nvecd_cache_entries` などです。ほかのメトリクスは、対応する `INFO` のキーとともに [http-api.md](./http-api.md#メトリクス) に一覧があります。
 
-アラートを設定すべきなのは変化率です。`vecset` の `nvecd_commands_total` が伸びながら `nvecd_cache_hit_ratio` が下がるなら、書き込みが読み込みによる再充填を上回っています。`nvecd_vectors` が横ばいのまま `nvecd_memory_bytes` が伸びるなら、増えているのはイベント側です。
+アラートを設定すべきなのは変化率です。`vecset` の `nvecd_commands_total` が伸びながら `nvecd_cache_hit_ratio` が下がるなら、書き込みが読み込みによる再充填を上回っています。`nvecd_vectors` が横ばいのまま `nvecd_memory_bytes` が伸びるなら、増えているのはイベント側かメタデータ側で、どちらかは `events_bytes`、`cooccurrence_bytes`、`metadata_bytes` で見分けられます。
 
 ### ヘルスエンドポイント
 
@@ -222,7 +222,7 @@ curl http://localhost:8080/metrics
 | `GET /health` | タイムスタンプ付きの単純な生存確認 |
 | `GET /health/live` | 生存プローブ。プロセスが動いている間は 200 |
 | `GET /health/ready` | 準備プローブ。準備できていれば 200、スナップショットの読み込み中は 503 |
-| `GET /health/detail` | コンポーネントごとの状態、稼働時間、イベントストア・ベクトルストア・共起索引の件数 |
+| `GET /health/detail` | コンポーネントごとの状態、稼働時間、イベントストア・ベクトルストア・共起索引・メタデータストアの件数 |
 
 ロードバランサーの下に置くべきなのは `GET /health/ready` です。スナップショットの読み込み中は `not_ready` を 503 とともに返します。まさにその間、サーバーは待ち受けてはいても有用な応答ができません。
 
@@ -230,7 +230,7 @@ curl http://localhost:8080/metrics
 curl -s http://localhost:8080/health/detail
 ```
 
-応答には `status`、`uptime_seconds`、そして `components` オブジェクトが入ります。その中の `vector_store` はベクトル数と次元を、`event_store` はコンテキスト数とイベント数を、`cooccurrence_index` は近傍を持つアイテムの数を示します。
+応答には `status`、`uptime_seconds`、そして `components` オブジェクトが入ります。その中の `vector_store` はベクトル数と次元を、`event_store` はコンテキスト数とイベント数を、`cooccurrence_index` は近傍を持つアイテムの数を、`metadata_store` はメタデータのマップを持つアイテムの数を示します。
 
 ## 遅いクエリの切り分け
 
@@ -242,7 +242,7 @@ curl -s http://localhost:8080/health/detail
 4. モードが問いに必要な以上の仕事をしていないか確認します。`mode=vectors` で答えられる問いを統合検索で投げれば、両方の信号のコストを払います。
 5. コーパスサイズと索引タイプを突き合わせます。`flat` はすべてを走査するので、コーパスがレイテンシの予算を超えて育ったのなら、それはチューニングではなく構造の答えです。
 
-レイテンシではなくメモリが問題なら、まず `nvecd_memory_bytes` を読んでどちら側が伸びているかを見て、その側を抑えます。キャッシュなら `max_memory_mb`、イベントなら `max_neighbors_per_item` と `max_contexts`、ベクトルなら次元かコーパスサイズです。
+レイテンシではなくメモリが問題なら、`nvecd_memory_bytes` からわかるのはストア全体が伸びていることだけです。どのストアかは `INFO` の `events_bytes`、`vectors_bytes`、`cooccurrence_bytes`、`metadata_bytes` の行と、`cache_memory_bytes`、`ann_index_bytes` で見て、その側を抑えます。キャッシュなら `max_memory_mb`、イベントなら `max_neighbors_per_item` と `max_contexts`、ベクトルなら次元かコーパスサイズです。
 
 ## 複数台での運用
 

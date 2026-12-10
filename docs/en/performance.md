@@ -175,7 +175,7 @@ Event memory has no comparable formula, because the co-occurrence index is a map
 
 Cache memory is bounded by `max_memory_mb` and reported exactly by `CACHE STATS`.
 
-Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, with `vector_matrix_bytes` (vectors times dimension times four) as the vector matrix alone; the HTTP metrics endpoint reports the same total as `nvecd_memory_bytes`. Both exclude the cache and the ANN index, which `cache_memory_bytes` and `ann_index_bytes` report, and the metadata store, which no row reports. `process_rss_bytes` is what the operating system holds for the process, where the platform can tell. None of these includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
+Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, the sum of `events_bytes`, `vectors_bytes`, `cooccurrence_bytes` and `metadata_bytes`, with `vector_matrix_bytes` (vectors times dimension times four) as the vector matrix alone; the HTTP metrics endpoint reports the same total as `nvecd_memory_bytes`. Both exclude the cache and the ANN index, which `cache_memory_bytes` and `ann_index_bytes` report. `process_rss_bytes` is what the operating system holds for the process, where the platform can tell. None of these includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
 
 ### Memory limit
 
@@ -191,7 +191,7 @@ The check is a sample, so writes in the second before it can take RSS past the l
 nvecd-cli INFO
 ```
 
-The response is grouped into sections and ends with `END`. `total_commands_processed` and `failed_commands` give the error rate; `performance.max_connections` minus the sum of `active_connections` and `http_active_connections` gives connection headroom, idle HTTP keep-alive connections included, and the `connections_refused_*` counters say why connections were turned away; `busy_workers` and `queued_connections` show whether TCP connections wait for a worker, and `http_busy_workers` against the number of CPU cores shows HTTP saturation, since HTTP requests do not queue; `event_commands`, `sim_commands` and `vecset_commands` give the read-write mix; `memory_health` is the server's own assessment of memory pressure; `cache_hit_rate` repeats the cache's headline number; the `cmdstat_*` lines give calls and failures per command group, and `tracked_ids`, `contexts`, `vectors` and `total_events` give the data volume the rest of the numbers apply to.
+The response is grouped into sections and ends with `END`. `total_commands_processed` and `failed_commands` give the error rate; `performance.max_connections` minus the sum of `active_connections` and `http_active_connections` gives connection headroom, idle HTTP keep-alive connections included, and the `connections_refused_*` counters say why connections were turned away; `busy_workers` and `queued_connections` show whether TCP connections wait for a worker, and `http_busy_workers` against the number of CPU cores shows HTTP saturation, since HTTP requests do not queue; `event_commands`, `sim_commands` and `vecset_commands` give the read-write mix; `memory_health` is the server's own assessment of memory pressure; `cache_hit_rate` repeats the cache's headline number; the `cmdstat_*` lines give calls and failures per command group, and `tracked_ids`, `contexts`, `vectors`, `metadata_items` and `total_events` give the data volume the rest of the numbers apply to.
 
 The three `connections_refused_*` counters count TCP, Unix-socket and HTTP connections refused when they were accepted, each under the first check that refused it, in the order the checks run (connection limit, allow lists, per-address limit); a Unix-socket connection has no address, so it can only be counted under `connections_refused_limit`: `connections_refused_limit` rising means `performance.max_connections` is too low for the load, `connections_refused_acl` means connections arrive from addresses outside the allow lists, and `connections_refused_per_ip` means one address is using up its share. A request refused after its connection was admitted is counted in a `requests_refused_*` counter instead, described next. The replication listener counts its own refusals in `replication_connections_refused_limit`, `replication_connections_refused_acl` and `replication_handshakes_refused` (see [Replication](./replication.md#monitoring)).
 
@@ -211,7 +211,7 @@ curl http://localhost:8080/metrics
 
 It publishes `nvecd_start_time_seconds`, `nvecd_commands_total` and `nvecd_commands_failed_total` broken down by command group, `nvecd_memory_bytes`, `nvecd_vectors`, `nvecd_events_total`, `nvecd_contexts`, and the cache series `nvecd_cache_queries_total`, `nvecd_cache_hits_total`, `nvecd_cache_misses_total`, `nvecd_cache_hit_ratio` and `nvecd_cache_entries`, among the others that [http-api.md](./http-api.md#metrics) lists against their `INFO` keys.
 
-Rate of change is what to alert on. A `nvecd_cache_hit_ratio` that falls while `nvecd_commands_total` for `vecset` rises means writes are invalidating faster than reads can repopulate; `nvecd_memory_bytes` rising while `nvecd_vectors` is flat means the growth is on the event side.
+Rate of change is what to alert on. A `nvecd_cache_hit_ratio` that falls while `nvecd_commands_total` for `vecset` rises means writes are invalidating faster than reads can repopulate; `nvecd_memory_bytes` rising while `nvecd_vectors` is flat means the growth is on the event or metadata side, which `events_bytes`, `cooccurrence_bytes` and `metadata_bytes` tell apart.
 
 ### Health endpoints
 
@@ -222,7 +222,7 @@ Four endpoints, all uncounted, so probing them does not move the command counter
 | `GET /health` | A bare liveness answer with a timestamp |
 | `GET /health/live` | Liveness probe; 200 while the process is running |
 | `GET /health/ready` | Readiness probe; 200 when ready, 503 while a snapshot is loading |
-| `GET /health/detail` | Per-component status, uptime, and counts for the event store, vector store and co-occurrence index |
+| `GET /health/detail` | Per-component status, uptime, and counts for the event store, vector store, co-occurrence index and metadata store |
 
 `GET /health/ready` is the one to put behind a load balancer: it reports `not_ready` with a 503 while the server is loading a snapshot, which is exactly the window in which it is listening but cannot answer usefully.
 
@@ -230,7 +230,7 @@ Four endpoints, all uncounted, so probing them does not move the command counter
 curl -s http://localhost:8080/health/detail
 ```
 
-The response carries `status`, `uptime_seconds` and a `components` object, whose `vector_store` names the vector count and dimension, `event_store` the context and event counts, and `cooccurrence_index` the number of items with neighbours.
+The response carries `status`, `uptime_seconds` and a `components` object, whose `vector_store` names the vector count and dimension, `event_store` the context and event counts, `cooccurrence_index` the number of items with neighbours, and `metadata_store` the number of items with a metadata map.
 
 ## Diagnosing a slow query
 
@@ -242,7 +242,7 @@ Work through the settings in the order they affect cost.
 4. Check whether the mode is doing more work than the question needs — a fusion query where `mode=vectors` would answer pays for both signals.
 5. Check the corpus size against the index type. A `flat` index scans everything; if the corpus has outgrown the latency budget, that is a structural answer, not a tuning one.
 
-For memory rather than latency, read `nvecd_memory_bytes` first to see which side is growing, then bound that side: `max_memory_mb` for the cache, `max_neighbors_per_item` and `max_contexts` for events, and dimension or corpus size for vectors.
+For memory rather than latency, `nvecd_memory_bytes` says only that the stores are growing; the `INFO` rows `events_bytes`, `vectors_bytes`, `cooccurrence_bytes` and `metadata_bytes` say which one, alongside `cache_memory_bytes` and `ann_index_bytes`. Then bound that side: `max_memory_mb` for the cache, `max_neighbors_per_item` and `max_contexts` for events, and dimension or corpus size for vectors.
 
 ## Running on more than one machine
 

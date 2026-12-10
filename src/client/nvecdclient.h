@@ -308,24 +308,24 @@ struct ServerInfo {
   // # Memory. The process_* rows are missing when the process figures cannot be read, and the
   // *system_memory* rows when the system figures cannot be read (system_memory_usage_ratio also when
   // the total reads as 0); such a member is std::nullopt.
-  uint64_t used_memory_bytes = 0;                         ///< Memory held by the event, vector and co-occurrence stores
-  std::string used_memory_human;                          ///< used_memory_bytes as text, e.g. 1.63KB
-  uint64_t vector_matrix_bytes = 0;                       ///< Vector matrix only: vectors x dimension x 4 bytes
-  uint64_t events_bytes = 0;                              ///< Event store
-  uint64_t vectors_bytes = 0;                             ///< Vector store
-  uint64_t cooccurrence_bytes = 0;                        ///< Co-occurrence index
-  uint64_t ann_index_bytes = 0;                           ///< ANN index structure
-  uint64_t ann_stash_bytes = 0;                           ///< ANN rows kept for replaced vectors
-  uint64_t memory_limit_bytes = 0;                        ///< Runtime memory limit (0 = none)
-  bool memory_limited = false;                            ///< Growing writes are refused at the memory limit
-  MemoryHealth memory_health = MemoryHealth::kUnknown;    ///< memory_health
-  std::optional<uint64_t> process_rss_bytes;              ///< Resident set size of the server process
-  std::optional<std::string> process_rss_human;           ///< process_rss_bytes as text
-  std::optional<uint64_t> process_rss_peak_bytes;         ///< Peak resident set size
-  std::optional<std::string> process_rss_peak_human;      ///< process_rss_peak_bytes as text
-  std::optional<uint64_t> total_system_memory_bytes;      ///< Physical memory of the host or cgroup
-  std::optional<std::string> total_system_memory_human;   ///< total_system_memory_bytes as text
-  std::optional<uint64_t> available_system_memory_bytes;  ///< Physical memory available
+  uint64_t used_memory_bytes = 0;    ///< Memory held by the event, vector, co-occurrence and metadata stores
+  std::string used_memory_human;     ///< used_memory_bytes as text, e.g. 1.63KB
+  uint64_t vector_matrix_bytes = 0;  ///< Vector matrix only: vectors x dimension x 4 bytes
+  uint64_t events_bytes = 0;         ///< Event store
+  uint64_t vectors_bytes = 0;        ///< Vector store
+  uint64_t cooccurrence_bytes = 0;   ///< Co-occurrence index
+  uint64_t ann_index_bytes = 0;      ///< ANN index structure
+  uint64_t ann_stash_bytes = 0;      ///< ANN rows kept for replaced vectors
+  uint64_t memory_limit_bytes = 0;   ///< Runtime memory limit (0 = none)
+  bool memory_limited = false;       ///< Growing writes are refused at the memory limit
+  MemoryHealth memory_health = MemoryHealth::kUnknown;       ///< memory_health
+  std::optional<uint64_t> process_rss_bytes;                 ///< Resident set size of the server process
+  std::optional<std::string> process_rss_human;              ///< process_rss_bytes as text
+  std::optional<uint64_t> process_rss_peak_bytes;            ///< Peak resident set size
+  std::optional<std::string> process_rss_peak_human;         ///< process_rss_peak_bytes as text
+  std::optional<uint64_t> total_system_memory_bytes;         ///< Physical memory of the host or cgroup
+  std::optional<std::string> total_system_memory_human;      ///< total_system_memory_bytes as text
+  std::optional<uint64_t> available_system_memory_bytes;     ///< Physical memory available
   std::optional<std::string> available_system_memory_human;  ///< available_system_memory_bytes as text
   std::optional<double> system_memory_usage_ratio;           ///< 1 - available / total, four decimals
 
@@ -377,6 +377,8 @@ struct ServerInfo {
   /// TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password
   /// or a wrong one
   uint64_t requests_refused_auth = 0;
+  uint64_t metadata_bytes = 0;  ///< Metadata store; part of used_memory_bytes
+  uint64_t metadata_items = 0;  ///< Items with a metadata map stored, an emptied one included
 };
 
 // NOLINTBEGIN(readability-magic-numbers,cppcoreguidelines-avoid-magic-numbers) - Default nvecd client

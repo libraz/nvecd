@@ -107,6 +107,8 @@ inline constexpr ServerInfoField kServerInfoFields[] = {
     {"requests_refused_buffer_limit", &ServerInfo::requests_refused_buffer_limit},
     {"requests_refused_busy", &ServerInfo::requests_refused_busy},
     {"requests_refused_auth", &ServerInfo::requests_refused_auth},
+    {"metadata_bytes", &ServerInfo::metadata_bytes},
+    {"metadata_items", &ServerInfo::metadata_items},
 };
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 

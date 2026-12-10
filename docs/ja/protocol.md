@@ -685,12 +685,13 @@ cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 1672
-used_memory_human: 1.63KB
+used_memory_bytes: 1880
+used_memory_human: 1.84KB
 vector_matrix_bytes: 0
 events_bytes: 960
 vectors_bytes: 416
 cooccurrence_bytes: 296
+metadata_bytes: 208
 ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
@@ -722,6 +723,7 @@ tracked_ids: 0
 contexts: 0
 vectors: 0
 dimension: 0
+metadata_items: 0
 total_events: 0
 deleted_items: 0
 deleted_item_events_dropped: 0
@@ -760,7 +762,7 @@ replication_last_handover_result:
 END
 ```
 
-`used_memory_bytes` は、イベント、ベクトル、共起索引の各ストアが保持するメモリで、`events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計です。`used_memory_human` は同じ値を単位付きのバイト数表記（`1.63KB`、`0B`）で示します。`vector_matrix_bytes` はベクトル行列だけの大きさです（`vectors × dimension × 4`）。`process_rss_*` の行はプロセスの常駐メモリとそのピーク、`*_system_memory_*` の行と `system_memory_usage_ratio` はマシン全体の値で、どちらのグループもプラットフォームへの問い合わせが失敗したときは行ごと省かれ、0 として出力されることはありません。フラグは `0` または `1` で出力します。`# Cache` セクションの行は常にそろっていて、キャッシュが付いていなければすべて 0 です。同名の行は `CACHE STATS` にもあるので、2 つの場合は `cache_enabled` で見分けます。HTTP の `/info` も同じキー名を使います。`ann_index_bytes` は ANN 索引自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、索引が無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`total_events` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。
+`used_memory_bytes` は、イベント、ベクトル、共起索引、メタデータの各ストアが保持するメモリで、`events_bytes`、`vectors_bytes`、`cooccurrence_bytes`、`metadata_bytes` の合計です。`used_memory_human` は同じ値を単位付きのバイト数表記（`1.63KB`、`0B`）で示します。`vector_matrix_bytes` はベクトル行列だけの大きさです（`vectors × dimension × 4`）。`process_rss_*` の行はプロセスの常駐メモリとそのピーク、`*_system_memory_*` の行と `system_memory_usage_ratio` はマシン全体の値で、どちらのグループもプラットフォームへの問い合わせが失敗したときは行ごと省かれ、0 として出力されることはありません。フラグは `0` または `1` で出力します。`# Cache` セクションの行は常にそろっていて、キャッシュが付いていなければすべて 0 です。同名の行は `CACHE STATS` にもあるので、2 つの場合は `cache_enabled` で見分けます。HTTP の `/info` も同じキー名を使います。`ann_index_bytes` は ANN 索引自身のメモリ、`ann_stash_bytes` はそのうち置き換えられたベクトルの古い行を次の再構築まで持っている部分で、索引が無ければどちらも 0 です。`memory_limit_bytes` は `memory.limit_mb` をバイトにした値で、上限が無ければ 0 です。`memory_limited` は、その上限でデータを増やす書き込みを拒否している間 1 になります。`cmdstat_<group>` の行はコマンドグループごとの呼び出し数と失敗数で、呼び出し数の合計は `total_commands_processed` に、失敗数の合計は `failed_commands` に一致します。HTTP の `/info` と `/metrics` も同じグループを報告します。`wal_replay_records_skipped` は復旧が復元できなかった WAL レコードの累計で、[persistence.md](./persistence.md) で説明します。`deleted_items` は削除済みリストにある ID の数、`deleted_item_events_dropped` はアイテムがそのリストにあったために捨てたイベントの数で、サーバーの起動時または直前の `DUMP LOAD` から数えます。リストと違い、この数はスナップショットに保存されません。`total_events` は、コンテキストの状態を変えたイベントの数です。何も変えなかったイベントと、重複排除の時間窓で捨てたイベントは含みません。`metadata_items` は、メタデータのマップを保存しているアイテムの数です。ペアなしの `METASET` でマップを空にしたアイテムも、`ITEMDEL` で消すまでは数えます。
 
 `# Maintenance` セクションは、共起索引とスナップショットのバックグラウンド処理を報告します。HTTP の `/info` は同じ値を `maintenance` オブジェクトで、`/metrics` は `nvecd_decay_*`、`nvecd_cooccurrence_*`、`nvecd_context*`、`nvecd_snapshot_last_*` の系列で報告します。INFO のキーとメトリクスの対応は [http-api.md](./http-api.md#メトリクス) の表にあります。
 

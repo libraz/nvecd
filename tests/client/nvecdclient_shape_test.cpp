@@ -530,6 +530,7 @@ handlers::IntrospectionInputs DistinctInputs(bool second_set) {
   in.vectors = 17;
   in.tracked_ids = 18;
   in.contexts = 19;
+  in.metadata_items = 58;
   in.deleted_items = 20;
   in.deleted_item_events_dropped = 21;
   in.http_total_connections = 22;
@@ -572,11 +573,12 @@ handlers::IntrospectionInputs DistinctInputs(bool second_set) {
   in.cache_avg_miss_latency_ms = 2.25;
   in.cache_total_time_saved_ms = 12.5;
 
-  // Byte figures whose *_human texts all differ: 3.00KB, 5.00KB, 7.00KB, 15.0KB, 9.00KB, 11.0KB, 4.00MB, 1.00MB.
+  // Byte figures whose *_human texts all differ: 3.00KB, 5.00KB, 7.00KB, 16.0KB, 9.00KB, 11.0KB, 4.00MB, 1.00MB.
   in.memory.vector_matrix_bytes = 51;
   in.memory.events_bytes = 3 * 1024;
   in.memory.vectors_bytes = 5 * 1024;
   in.memory.co_index_bytes = 7 * 1024;
+  in.memory.metadata_bytes = 1024;
   in.memory.ann_index_bytes = 52;
   in.memory.ann_stash_bytes = 53;
   in.memory.memory_limit_bytes = 54;

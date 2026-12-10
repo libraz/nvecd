@@ -336,6 +336,8 @@ TEST_F(HttpServerTest, WalAppendFailureReturns503WithoutMutation) {
 }
 
 TEST_F(HttpServerTest, HealthDetail) {
+  metadata_store_->Set("tagged", {{"k", std::string("v")}});
+  metadata_store_->Set("emptied", {});
   auto res = client_->Get("/health/detail");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 200);
@@ -346,6 +348,7 @@ TEST_F(HttpServerTest, HealthDetail) {
   EXPECT_TRUE(body["components"].contains("event_store"));
   EXPECT_TRUE(body["components"].contains("vector_store"));
   EXPECT_TRUE(body["components"].contains("cooccurrence_index"));
+  EXPECT_EQ(body["components"]["metadata_store"], json({{"metadata_items", 2}, {"status", "ok"}}));
   EXPECT_FALSE(body["components"].contains("co_index"));
 }
 

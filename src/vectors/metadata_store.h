@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -98,6 +99,12 @@ class MetadataStore {
    * @brief Get number of items with metadata
    */
   uint32_t Size() const;
+
+  /**
+   * @brief Get estimated memory usage in bytes
+   * @return Estimated memory usage
+   */
+  size_t MemoryUsage() const;
 
   /**
    * @brief Clear all metadata

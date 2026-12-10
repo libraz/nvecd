@@ -5,6 +5,8 @@
 
 #include "vectors/metadata_store.h"
 
+#include "utils/container_memory.h"
+
 namespace nvecd::vectors {
 
 namespace {
@@ -74,6 +76,21 @@ std::optional<MetadataValue> MetadataStore::GetFieldLocked(const std::string& id
 uint32_t MetadataStore::Size() const {
   std::shared_lock lock(mutex_);
   return static_cast<uint32_t>(metadata_.size());
+}
+
+size_t MetadataStore::MemoryUsage() const {
+  std::shared_lock lock(mutex_);
+  size_t total = sizeof(*this) + utils::UnorderedBookkeeping(metadata_);
+  for (const auto& [id, fields] : metadata_) {
+    total += sizeof(std::pair<const std::string, Metadata>) + id.capacity() + utils::UnorderedBookkeeping(fields);
+    for (const auto& [key, value] : fields) {
+      total += sizeof(std::pair<const std::string, MetadataValue>) + key.capacity();
+      if (const auto* text = std::get_if<std::string>(&value)) {
+        total += text->capacity();
+      }
+    }
+  }
+  return total;
 }
 
 void MetadataStore::Clear() {

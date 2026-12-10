@@ -261,12 +261,13 @@ cmdstat_replication: calls=0,failed=0
 cmdstat_other: calls=0,failed=0
 
 # Memory
-used_memory_bytes: 3256
-used_memory_human: 3.18KB
+used_memory_bytes: 4440
+used_memory_human: 4.34KB
 vector_matrix_bytes: 64
 events_bytes: 1480
 vectors_bytes: 640
 cooccurrence_bytes: 1136
+metadata_bytes: 1184
 ann_index_bytes: 0
 ann_stash_bytes: 0
 memory_limit_bytes: 0
@@ -298,6 +299,7 @@ tracked_ids: 3
 contexts: 3
 vectors: 4
 dimension: 4
+metadata_items: 4
 total_events: 6
 deleted_items: 0
 deleted_item_events_dropped: 0
@@ -336,7 +338,7 @@ replication_last_handover_result:
 END
 ```
 
-`tracked_ids` が 4 ではなく 3 なのは、これが共起索引の知っているアイテムを数えていて、`bolt` はベクトルしか持たないからです。`cooccurrence_pairs` が 6 なのは、3 つのペアがそれぞれ両方向に保存されているためです。`# Maintenance` セクションは、減衰、バックグラウンドの掃除、追い出しのカウンタ、直近のスナップショットを報告します。まだ何も減衰していないので、`decay_last_timestamp` は減衰スケジュールが始まった時刻です。`vector_matrix_bytes` はベクトル行列だけの大きさで、4 次元のベクトル 4 本ぶんの 64 バイトです。`used_memory_bytes` はイベント、ベクトル、共起索引の各ストアの合計です。
+`tracked_ids` が 4 ではなく 3 なのは、これが共起索引の知っているアイテムを数えていて、`bolt` はベクトルしか持たないからです。`cooccurrence_pairs` が 6 なのは、3 つのペアがそれぞれ両方向に保存されているためです。`# Maintenance` セクションは、減衰、バックグラウンドの掃除、追い出しのカウンタ、直近のスナップショットを報告します。まだ何も減衰していないので、`decay_last_timestamp` は減衰スケジュールが始まった時刻です。`vector_matrix_bytes` はベクトル行列だけの大きさで、4 次元のベクトル 4 本ぶんの 64 バイトです。`used_memory_bytes` はイベント、ベクトル、共起索引、メタデータの各ストアの合計です。
 
 キャッシュには何も入っていません。ここまでのクエリはいずれも `cache.min_query_cost_ms` の 10 ミリ秒をはるかに下回っており、それより安いクエリは保存する価値がないと判断されます。ミス 8 件は `SIM` の照会 8 件で、絞り込みのない `SIMV` は既定の方針ではキャッシュ対象になりません。方針と無効化の規則は [キャッシュ](./caching.md) で扱います。
 

@@ -31,6 +31,7 @@
 #include "server/replication/control.h"
 #include "server/server_types.h"
 #include "storage/snapshot_fork.h"
+#include "vectors/metadata_store.h"
 #include "vectors/vector_store.h"
 
 using json = nlohmann::json;
@@ -49,6 +50,7 @@ class HttpInfoParityTest : public ::testing::Test {
     handler_ctx_.event_store = event_store_.get();
     handler_ctx_.co_index = co_index_.get();
     handler_ctx_.vector_store = vector_store_.get();
+    handler_ctx_.metadata_store = &metadata_store_;
     handler_ctx_.config = config_.get();
     handler_ctx_.write_serialization_gate = &write_serialization_gate_;
 
@@ -286,6 +288,7 @@ class HttpInfoParityTest : public ::testing::Test {
   std::unique_ptr<events::EventStore> event_store_;
   std::unique_ptr<events::CoOccurrenceIndex> co_index_;
   std::unique_ptr<vectors::VectorStore> vector_store_;
+  vectors::MetadataStore metadata_store_;
   server::ServerStats stats_;
   std::atomic<bool> loading_{false};
   std::atomic<bool> read_only_{false};
@@ -302,6 +305,10 @@ class HttpInfoParityTest : public ::testing::Test {
 TEST_F(HttpInfoParityTest, UsedMemoryBytesIsTheStoreTotalOnBothSurfaces) {
   ASSERT_TRUE(vector_store_->SetVector("a", {1.0F, 0.0F, 0.0F, 0.0F}).has_value());
   ASSERT_TRUE(vector_store_->SetVector("b", {0.0F, 1.0F, 0.0F, 0.0F}).has_value());
+  // Three metadata items against two vectors, so a row reading the wrong store shows.
+  metadata_store_.Set("a", {{"category", std::string("tools")}});
+  metadata_store_.Set("b", {{"category", std::string("seals")}});
+  metadata_store_.Set("c", {});
 
   auto tcp = server::handlers::HandleInfo(handler_ctx_);
   ASSERT_TRUE(tcp.has_value());
@@ -312,9 +319,13 @@ TEST_F(HttpInfoParityTest, UsedMemoryBytesIsTheStoreTotalOnBothSurfaces) {
   const auto body = json::parse(http->body);
   const auto& memory = body["memory"];
   EXPECT_EQ(std::to_string(memory["used_memory_bytes"].get<uint64_t>()), InfoField(*tcp, "used_memory_bytes"));
-  EXPECT_EQ(memory["used_memory_bytes"].get<uint64_t>(), memory["events_bytes"].get<uint64_t>() +
-                                                             memory["vectors_bytes"].get<uint64_t>() +
-                                                             memory["cooccurrence_bytes"].get<uint64_t>());
+  EXPECT_EQ(memory["used_memory_bytes"].get<uint64_t>(),
+            memory["events_bytes"].get<uint64_t>() + memory["vectors_bytes"].get<uint64_t>() +
+                memory["cooccurrence_bytes"].get<uint64_t>() + memory["metadata_bytes"].get<uint64_t>());
+  EXPECT_GT(memory["metadata_bytes"].get<uint64_t>(), 0U);
+  EXPECT_EQ(std::to_string(memory["metadata_bytes"].get<uint64_t>()), InfoField(*tcp, "metadata_bytes"));
+  EXPECT_EQ(body["data"]["metadata_items"], 3U);
+  EXPECT_EQ(InfoField(*tcp, "metadata_items"), "3");
   EXPECT_EQ(memory["vector_matrix_bytes"], 2U * 4U * sizeof(float));
   EXPECT_EQ(InfoField(*tcp, "vector_matrix_bytes"), "32");
   EXPECT_EQ(memory["used_memory_human"].get<std::string>(), InfoField(*tcp, "used_memory_human"));

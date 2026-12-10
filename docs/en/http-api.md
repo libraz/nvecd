@@ -570,6 +570,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "deleted_item_events_dropped": 0,
     "deleted_items": 0,
     "dimension": 0,
+    "metadata_items": 0,
     "total_events": 0,
     "tracked_ids": 0,
     "vectors": 0
@@ -596,6 +597,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "memory_health": "healthy",
     "memory_limit_bytes": 0,
     "memory_limited": false,
+    "metadata_bytes": 208,
     "process_rss_bytes": 12189696,
     "process_rss_human": "11.6MB",
     "process_rss_peak_bytes": 12189696,
@@ -603,8 +605,8 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "system_memory_usage_ratio": 0.4418,
     "total_system_memory_bytes": 137438953472,
     "total_system_memory_human": "128GB",
-    "used_memory_bytes": 1672,
-    "used_memory_human": "1.63KB",
+    "used_memory_bytes": 1880,
+    "used_memory_human": "1.84KB",
     "vector_matrix_bytes": 0,
     "vectors_bytes": 416
   },
@@ -660,7 +662,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
 }
 ```
 
-`server` carries `version` and `uptime_seconds`, `stats` the counters of the `# Stats` section, and `commandstats` the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`. `memory`, `cache`, `data`, `maintenance` and `replication` carry the rows of the sections of the same names under the TCP key names, explained in [protocol.md](./protocol.md); flags are JSON booleans, and counts, sizes and ratios are numbers. `memory.used_memory_bytes` is the memory held by the three stores, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, and `vector_matrix_bytes` is the vector matrix alone. The `process_rss*` rows appear only when process memory information is readable, and the `*_system_memory*` rows and `system_memory_usage_ratio` only when system memory information is. `memory.ann_index_bytes`, `ann_stash_bytes`, `memory_limit_bytes` and `memory_limited` are the TCP `INFO` rows of the same names. `cache` always has its rows; with no cache attached they are all zero and `cache_enabled` is `false`. `data` holds the store figures: `total_events` counts the events that changed a state, `tracked_ids` the items known to the co-occurrence index, and `deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` rows of the same names. In `maintenance`, `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `cooccurrence_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `replication` is the body of `GET /replication/status` without its `status` member: the keys of the `# Replication` section, with the per-replica lines as the `replicas` array; see [Replication](./replication.md#monitoring). `GET /info` has no `status` member.
+`server` carries `version` and `uptime_seconds`, `stats` the counters of the `# Stats` section, and `commandstats` the same per-group calls and failures as the `# Commandstats` section of TCP `INFO`. `memory`, `cache`, `data`, `maintenance` and `replication` carry the rows of the sections of the same names under the TCP key names, explained in [protocol.md](./protocol.md); flags are JSON booleans, and counts, sizes and ratios are numbers. `memory.used_memory_bytes` is the memory held by the four stores, the sum of `events_bytes`, `vectors_bytes`, `cooccurrence_bytes` and `metadata_bytes`, and `vector_matrix_bytes` is the vector matrix alone. The `process_rss*` rows appear only when process memory information is readable, and the `*_system_memory*` rows and `system_memory_usage_ratio` only when system memory information is. `memory.ann_index_bytes`, `ann_stash_bytes`, `memory_limit_bytes` and `memory_limited` are the TCP `INFO` rows of the same names. `cache` always has its rows; with no cache attached they are all zero and `cache_enabled` is `false`. `data` holds the store figures: `total_events` counts the events that changed a state, `tracked_ids` the items known to the co-occurrence index, `metadata_items` the items with a metadata map stored, and `deleted_items` and `deleted_item_events_dropped` carry the TCP `INFO` rows of the same names. In `maintenance`, `decay_last_duration_ms` is the time the newest decay held the co-occurrence index exclusively, `cooccurrence_pairs` counts directed edges, and `snapshot_last_size_bytes` and `snapshot_last_duration_ms` describe the newest successful snapshot (0 before the first). `replication` is the body of `GET /replication/status` without its `status` member: the keys of the `# Replication` section, with the per-replica lines as the `replicas` array; see [Replication](./replication.md#monitoring). `GET /info` has no `status` member.
 
 ### `GET /config`
 
@@ -872,6 +874,7 @@ and `503` while it is:
   "components": {
     "cooccurrence_index": {"status": "ok", "tracked_ids": 2},
     "event_store": {"contexts": 1, "status": "ok", "total_events": 4},
+    "metadata_store": {"metadata_items": 1, "status": "ok"},
     "server": {"loading": false, "status": "ready"},
     "vector_store": {"dimension": 4, "status": "ok", "vectors": 1}
   },
@@ -881,7 +884,7 @@ and `503` while it is:
 }
 ```
 
-The top-level `status` is `degraded` while a snapshot is loading and `healthy` otherwise; `components.server.status` is `loading` or `ready` for the same condition. A component whose store is not wired is omitted from `components`. Each component carries the `INFO` keys of its store under the same names: `event_store` has `contexts` and `total_events`, `vector_store` has `vectors` and `dimension`, and `cooccurrence_index` has `tracked_ids`.
+The top-level `status` is `degraded` while a snapshot is loading and `healthy` otherwise; `components.server.status` is `loading` or `ready` for the same condition. A component whose store is not wired is omitted from `components`. Each component carries the `INFO` keys of its store under the same names: `event_store` has `contexts` and `total_events`, `vector_store` has `vectors` and `dimension`, `cooccurrence_index` has `tracked_ids`, and `metadata_store` has `metadata_items`.
 
 `GET /health/primary` — the write-routing probe. `200` on the node that takes writes:
 
@@ -1016,9 +1019,9 @@ nvecd_http_busy_workers 1
 # TYPE nvecd_wal_replay_records_skipped_total counter
 nvecd_wal_replay_records_skipped_total 0
 
-# HELP nvecd_memory_bytes Memory held by the event, vector and co-occurrence stores in bytes
+# HELP nvecd_memory_bytes Memory held by the event, vector, co-occurrence and metadata stores in bytes
 # TYPE nvecd_memory_bytes gauge
-nvecd_memory_bytes 1672
+nvecd_memory_bytes 1880
 
 # HELP nvecd_ann_index_bytes Memory held by the ANN index structure
 # TYPE nvecd_ann_index_bytes gauge
@@ -1067,6 +1070,10 @@ nvecd_contexts 0
 # HELP nvecd_vectors Vectors stored
 # TYPE nvecd_vectors gauge
 nvecd_vectors 0
+
+# HELP nvecd_metadata_items Items with a metadata map stored, an emptied one included
+# TYPE nvecd_metadata_items gauge
+nvecd_metadata_items 0
 
 # HELP nvecd_events_total Events that changed a context's state since start (deduplicated and no-op events excluded)
 # TYPE nvecd_events_total counter
@@ -1202,7 +1209,7 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |
 | `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | WAL records that startup replay skipped as an intended gap |
-| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | event store, vector store and co-occurrence index combined, the same figure as `used_memory_bytes`; the cache, the ANN index and the metadata store are not in it |
+| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | event store, vector store, co-occurrence index and metadata store combined, the same figure as `used_memory_bytes`; the cache and the ANN index are not in it |
 | `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | memory of the ANN index, 0 without one |
 | `nvecd_ann_stash_bytes` | gauge | `ann_stash_bytes` | the part of it holding old rows of replaced vectors until the next rebuild |
 | `nvecd_memory_limit_bytes` | gauge | `memory_limit_bytes` | `memory.limit_mb` in bytes, 0 without a limit |
@@ -1215,6 +1222,7 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_cache_hit_ratio` | gauge | `cache_hit_rate` | hit ratio, from 0 to 1 |
 | `nvecd_contexts` | gauge | `contexts` | contexts holding at least one state |
 | `nvecd_vectors` | gauge | `vectors` | vectors stored |
+| `nvecd_metadata_items` | gauge | `metadata_items` | items with a metadata map stored, an emptied one included |
 | `nvecd_events_total` | counter | `total_events` | events that changed a context's state since start; a deduplicated event and a no-op one are not counted |
 | `nvecd_deleted_items` | gauge | `deleted_items` | item IDs permanently deleted by `ITEMDEL` |
 | `nvecd_deleted_item_events_dropped_total` | counter | `deleted_item_events_dropped` | events dropped because their item was deleted |

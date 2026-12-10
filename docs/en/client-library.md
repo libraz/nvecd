@@ -278,7 +278,7 @@ struct ServerInfo {
   uint64_t dimension;                     // dimension of the stored vectors
 
   // # Memory
-  uint64_t used_memory_bytes;             // event, vector and co-occurrence stores
+  uint64_t used_memory_bytes;             // event, vector, co-occurrence and metadata stores
   std::string used_memory_human;          // used_memory_bytes as text, e.g. 1.63KB
   uint64_t vector_matrix_bytes;
   uint64_t events_bytes;
@@ -336,6 +336,8 @@ struct ServerInfo {
   uint64_t requests_refused_buffer_limit;  // TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes, an HTTP request target over 8192 bytes, or on TCP and Unix sockets past performance.reactor_max_total_buffered_bytes
   uint64_t requests_refused_busy;  // TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
   uint64_t requests_refused_auth;  // TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password or a wrong one
+  uint64_t metadata_bytes;  // metadata store; part of used_memory_bytes
+  uint64_t metadata_items;  // items with a metadata map stored, an emptied one included
 };
 ```
 

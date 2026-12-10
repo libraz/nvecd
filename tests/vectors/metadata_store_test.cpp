@@ -27,6 +27,23 @@ TEST_F(MetadataStoreTest, SetAndGet) {
   EXPECT_EQ(std::get<int64_t>(result->at("count")), 42);
 }
 
+TEST_F(MetadataStoreTest, MemoryUsageGrowsWithItemsAndShrinksOnDelete) {
+  const size_t empty = store_.MemoryUsage();
+  const std::string long_text(256, 'x');
+  store_.Set("item0", {{"status", std::string("active")}});
+  const size_t one_item = store_.MemoryUsage();
+  EXPECT_GT(one_item, empty);
+
+  store_.Set("item1", {{"description", long_text}, {"count", int64_t(1)}});
+  const size_t two_items = store_.MemoryUsage();
+  EXPECT_GE(two_items - one_item, long_text.size());
+
+  store_.Delete("item1");
+  EXPECT_LT(store_.MemoryUsage(), two_items);
+  store_.Delete("item0");
+  EXPECT_LT(store_.MemoryUsage(), one_item);
+}
+
 TEST_F(MetadataStoreTest, GetFieldReturnsOneValueOrNullopt) {
   store_.Set("item0", {{"status", std::string("active")}, {"count", int64_t(42)}});
   store_.Set("empty", {});

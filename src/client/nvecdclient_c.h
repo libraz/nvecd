@@ -246,7 +246,7 @@ typedef struct NvecdServerInfo_C {
   uint64_t vecset_commands;                ///< VECSET commands since start
   uint64_t wal_replay_records_skipped;     ///< WAL records startup replay skipped as an intended gap
   uint64_t dimension;                      ///< Dimension of the stored vectors
-  uint64_t used_memory_bytes;              ///< Memory held by the event, vector and co-occurrence stores
+  uint64_t used_memory_bytes;              ///< Memory held by the event, vector, co-occurrence and metadata stores
   char* used_memory_human;                 ///< used_memory_bytes as text, e.g. 1.63KB
   uint64_t vector_matrix_bytes;            ///< Vector matrix only: vectors x dimension x 4 bytes
   uint64_t events_bytes;                   ///< Event store
@@ -316,6 +316,8 @@ typedef struct NvecdServerInfo_C {
   /// TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password
   /// or a wrong one
   uint64_t requests_refused_auth;
+  uint64_t metadata_bytes;  ///< Metadata store; part of used_memory_bytes
+  uint64_t metadata_items;  ///< Items with a metadata map stored, an emptied one included
 } NvecdServerInfo_C;
 
 /**

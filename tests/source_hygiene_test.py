@@ -194,6 +194,21 @@ CLOSED_SET_SHARED_WORDS = {
         Path("src/config/config.h"): "replication.initial_role word, pinned by control.h",
         Path("src/server/handlers/replication_handler.h"): "replica row prefix kReplicaRowPrefix",
     },
+    "server": {
+        Path("src/server/http_admin_routes.cpp"): "/info section key",
+    },
+    "event_store": {
+        Path("src/utils/log_words.h"): "log component kLogComponentEventStore",
+    },
+    "vector_store": {
+        Path("src/utils/log_words.h"): "log component kLogComponentVectorStore",
+    },
+    "cooccurrence_index": {
+        Path("src/utils/log_words.h"): "log component kLogComponentCooccurrenceIndex",
+    },
+    "metadata_store": {
+        Path("src/utils/log_words.h"): "log component kLogComponentMetadataStore",
+    },
 }
 # Closed reply values outside the arrays: link states and the names of refuse and reject codes.
 REPLICA_LINK = Path("src/server/replication/replica_link.h")
