@@ -66,7 +66,9 @@ USER nvecd
 EXPOSE 11017 8080
 
 # Holds for the image's configuration; a replaced configuration may need --health-cmd or --no-healthcheck.
-HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
+# Startup recovery runs before the HTTP listener opens and grows with the snapshot and WAL tail, so the
+# start period is long; the first passing probe ends it, and a startup that fails exits instead of hanging.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=5m --retries=3 \
     CMD curl -fsS http://127.0.0.1:8080/health/live || exit 1
 
 ENTRYPOINT ["/usr/local/bin/nvecd"]
