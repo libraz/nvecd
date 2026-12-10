@@ -156,7 +156,7 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 | `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`, for follow, promote and handover only) |
 | `410` | a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `405` | a known path reached with a method it does not take (see [Methods](#methods)) |
-| `413` | request body larger than `performance.max_query_bytes`, answered `{"code":"TOOLARGE","error":"Request too large"}` |
+| `413` | request body larger than `performance.max_query_bytes` or request target longer than 8192 bytes, answered `{"code":"TOOLARGE","error":"Request too large"}` |
 | `415` | a `POST` body without `Content-Type: application/json` (see [Content type](#content-type)) |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded, with `Retry-After: 1` |
@@ -982,7 +982,7 @@ nvecd_requests_refused_acl_total 0
 # HELP nvecd_requests_refused_rate_limit_total TCP and HTTP requests that found their rate-limit bucket empty
 # TYPE nvecd_requests_refused_rate_limit_total counter
 nvecd_requests_refused_rate_limit_total 0
-# HELP nvecd_requests_refused_buffer_limit_total TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes
+# HELP nvecd_requests_refused_buffer_limit_total TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes, an HTTP request target over 8192 bytes, or on TCP and Unix sockets past performance.reactor_max_total_buffered_bytes
 # TYPE nvecd_requests_refused_buffer_limit_total counter
 nvecd_requests_refused_buffer_limit_total 0
 # HELP nvecd_requests_refused_busy_total TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
@@ -1187,7 +1187,7 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_connections_closed_response_buffer_limit_total` | counter | `connections_closed_response_buffer_limit` | TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes` |
 | `nvecd_requests_refused_acl_total` | counter | `requests_refused_acl` | HTTP requests refused because the allow-list of their route does not admit the address |
 | `nvecd_requests_refused_rate_limit_total` | counter | `requests_refused_rate_limit` | TCP and HTTP requests that found their rate-limit bucket empty |
-| `nvecd_requests_refused_buffer_limit_total` | counter | `requests_refused_buffer_limit` | TCP, Unix-socket and HTTP requests refused as too large: longer than `performance.max_query_bytes` or, on TCP and Unix sockets, past `performance.reactor_max_total_buffered_bytes` |
+| `nvecd_requests_refused_buffer_limit_total` | counter | `requests_refused_buffer_limit` | TCP, Unix-socket and HTTP requests refused as too large: longer than `performance.max_query_bytes`, an HTTP request target over 8192 bytes, or on TCP and Unix sockets past `performance.reactor_max_total_buffered_bytes` |
 | `nvecd_requests_refused_busy_total` | counter | `requests_refused_busy` | TCP and Unix-socket requests refused with `SERVER_BUSY` because the worker pool did not accept them |
 | `nvecd_requests_refused_auth_total` | counter | `requests_refused_auth` | TCP, Unix-socket and HTTP requests refused because `security.requirepass` is set and the request carried no password or a wrong one |
 | `nvecd_busy_workers` | gauge | `busy_workers` | worker threads serving a TCP or Unix-socket connection |

@@ -173,7 +173,7 @@ nvecd -t -c /etc/nvecd/config.yaml
 
 `thread_pool_size` は負であってはならず、`max_connections` と `connection_timeout_sec` は 0 より大きい必要があります。
 
-これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから取ります。`thread_pool_size` は HTTP のワーカースレッドの最初の本数です（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 本を意味します）。処理中のリクエストに応じてスレッドを増やし、`max_connections` と `thread_pool_size` の大きいほうの本数まで増えます。`max_connections` は TCP・Unix ソケット・HTTP の接続を合わせて数え、`max_connections_per_ip` は同じアドレスの TCP と HTTP の接続を合わせて数えます。HTTP の接続は受け付けた時点から閉じるまで数えられるので、待機中の keep-alive 接続はワーカースレッドを使わなくても枠を使い続けます。`/health/*` と `/metrics` も同じ枠を使うので、TCP のクライアントが枠を使い切るとプローブも `503` を返します。`max_connections` は監視の接続の分も見込んで決めます。待機中の HTTP keep-alive 接続は `connection_timeout_sec` が過ぎると閉じられます。この値は TCP のアイドルタイムアウトと、TCP の接続が最初の完全なリクエストを送るまでの期限でもあるので、待機中の HTTP 接続を早く閉じるために下げると、その 2 つも短くなります。`max_query_bytes` は両方の面でリクエストボディの上限で、超えるボディは拒否されます。
+これらのキーは TCP 専用ではありません。HTTP サーバーも自身の上限をここから取ります。`thread_pool_size` は HTTP のワーカースレッドの最初の本数です（TCP と同じ方法で解決されるため、`0` はどちらでも検出したハードウェアスレッドごとに 1 本を意味します）。処理中のリクエストに応じてスレッドを増やし、`max_connections` と `thread_pool_size` の大きいほうの本数まで増えます。`max_connections` は TCP・Unix ソケット・HTTP の接続を合わせて数え、`max_connections_per_ip` は同じアドレスの TCP と HTTP の接続を合わせて数えます。HTTP の接続は受け付けた時点から閉じるまで数えられるので、待機中の keep-alive 接続はワーカースレッドを使わなくても枠を使い続けます。`/health/*` と `/metrics` も同じ枠を使うので、TCP のクライアントが枠を使い切るとプローブも `503` を返します。`max_connections` は監視の接続の分も見込んで決めます。待機中の HTTP keep-alive 接続は `connection_timeout_sec` が過ぎると閉じられます。この値は TCP のアイドルタイムアウトと、TCP の接続が最初の完全なリクエストを送るまでの期限でもあるので、待機中の HTTP 接続を早く閉じるために下げると、その 2 つも短くなります。`max_query_bytes` は両方の面でリクエストボディの上限で、超えるボディは拒否されます。HTTP は、リクエストターゲットが 8192 バイトを超えるリクエストも `TOOLARGE` で拒否します。
 
 ## `api`
 
@@ -320,7 +320,7 @@ network:
 | `per_ip_limit_reached` | warn | `server_warning` | `performance.max_connections_per_ip` に達したため、接続を受け付け時に断った |
 | `request_rejected_acl` | warn | `server_warning` | ルートの許可リストがアドレスを許さないため、HTTP の要求を断った。`requests_refused_acl` に数え、コマンドのルートでは `failed_commands` にも数えます |
 | `request_rate_limited` | warn | `server_warning` | TCP か HTTP の要求で、レート制限のバケットが空だった。`requests_refused_rate_limit` に数え、コマンドのルートでは `failed_commands` にも数えます |
-| `request_buffer_limit_reached` | warn | `server_warning` | 要求が `performance.max_query_bytes` より長かった（TCP と Unix ソケットでは、読んでいない要求の滞留がその 2 倍を超えたときも）か、HTTP の要求の本文が `performance.max_query_bytes` を超えた。要求を断って `requests_refused_buffer_limit` に数え、コマンドを名指す要求（TCP と Unix ソケットのすべての行と、HTTP のコマンドのルート）は `failed_commands` にも数えます。TCP と Unix ソケットでは応答を送ってから接続を閉じます |
+| `request_buffer_limit_reached` | warn | `server_warning` | 要求が `performance.max_query_bytes` より長かった（TCP と Unix ソケットでは、読んでいない要求の滞留がその 2 倍を超えたときも）か、HTTP の要求で本文が `performance.max_query_bytes` を超えたか、リクエストターゲットが 8192 バイトを超えた。要求を断って `requests_refused_buffer_limit` に数え、コマンドを名指す要求（TCP と Unix ソケットのすべての行と、HTTP のコマンドのルート）は `failed_commands` にも数えます。TCP と Unix ソケットでは応答を送ってから接続を閉じます |
 | `response_buffer_limit_reached` | warn | `server_warning` | TCP か Unix ソケットの接続で、応答が接続ごとの 16 MiB のレスポンスバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかった。接続を閉じ、`connections_closed_response_buffer_limit` に数えます |
 | `request_rejected_busy` | warn | `server_warning` | ワーカープールが受け付けなかったため、TCP か Unix ソケットの要求を `SERVER_BUSY` で断った。`requests_refused_busy` と `failed_commands` に数え、接続は先の応答を送り終えてから閉じます |
 | `request_rejected_auth` | warn | `server_warning` | `security.requirepass` が設定されていて、要求にパスワードが無いか違っていたため、TCP、Unix ソケットか HTTP の要求を断った。`code` は `NOAUTH` か `WRONGPASS` で、要求は `requests_refused_auth` と `failed_commands` に数えます |

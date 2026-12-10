@@ -369,8 +369,8 @@ struct ServerInfo {
   uint64_t requests_refused_acl = 0;
   /// TCP and HTTP requests that found their rate-limit bucket empty
   uint64_t requests_refused_rate_limit = 0;
-  /// TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on
-  /// TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes
+  /// TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes, an HTTP request
+  /// target over 8192 bytes, or on TCP and Unix sockets past performance.reactor_max_total_buffered_bytes
   uint64_t requests_refused_buffer_limit = 0;
   /// TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
   uint64_t requests_refused_busy = 0;

@@ -31,7 +31,7 @@ constexpr const char* kHttpReadBody = R"({"id":"seed","top_k":5,"mode":"vectors"
 constexpr const char* kHttpWriteBody = R"({"id":"probe","vector":[0.0,1.0,0.0]})";
 constexpr const char* kHttpDumpLoadBody = R"({"filepath":"missing.nvec"})";
 
-enum class State : uint8_t { kOpen, kSecured, kReplica, kSyncing, kMemory, kAcl, kMonitorOnly, kRate };
+enum class State : uint8_t { kOpen, kSecured, kReplica, kSyncing, kMemory, kAcl, kMonitorOnly, kRate, kTooLarge };
 enum class Surface : uint8_t { kTcp, kHttp };
 enum class Creds : uint8_t { kNa, kNone, kWrong, kRight };
 enum class Kind : uint8_t { kRead, kWrite, kDumpLoad };
@@ -63,8 +63,13 @@ constexpr Refusal kWrongPass{"WRONGPASS", "Invalid password", 401, false, true, 
 // monitoring-only address asking for a route other than the probes and /metrics).
 constexpr Refusal kAccessDenied{"NOPERM", "Access denied by network.allow_cidrs", 403, false, false, true};
 constexpr Refusal kRateLimited{"RATELIMIT", "Rate limit exceeded", 429, true, false, false};
+constexpr Refusal kTooLarge{"TOOLARGE", "Request too large", 413, false, false, true};
 
-constexpr std::array<Row, 25> kRows = {{
+/// The smallest performance.max_query_bytes, and padding that takes any probe past it.
+constexpr int kSmallestQueryLimit = 1024;
+constexpr size_t kOversizePadding = 2048;
+
+constexpr std::array<Row, 28> kRows = {{
     {State::kReplica, Surface::kTcp, Creds::kNa, Kind::kDumpLoad},
     {State::kReplica, Surface::kHttp, Creds::kNa, Kind::kDumpLoad},
     {State::kRate, Surface::kHttp, Creds::kNa, Kind::kRead},
@@ -90,6 +95,9 @@ constexpr std::array<Row, 25> kRows = {{
     {State::kMonitorOnly, Surface::kTcp, Creds::kNa, Kind::kRead},
     {State::kMonitorOnly, Surface::kHttp, Creds::kNa, Kind::kWrite},
     {State::kMonitorOnly, Surface::kHttp, Creds::kNa, Kind::kDumpLoad},
+    {State::kTooLarge, Surface::kTcp, Creds::kNa, Kind::kRead},
+    {State::kTooLarge, Surface::kHttp, Creds::kNa, Kind::kWrite},
+    {State::kTooLarge, Surface::kHttp, Creds::kNa, Kind::kDumpLoad},
 }};
 
 std::optional<Refusal> ExpectedRefusal(const Row& row) {
@@ -122,6 +130,8 @@ std::optional<Refusal> ExpectedRefusal(const Row& row) {
       return kAccessDenied;
     case State::kRate:
       return kRateLimited;
+    case State::kTooLarge:
+      return kTooLarge;
   }
   return std::nullopt;
 }
@@ -144,6 +154,8 @@ const char* StateName(State state) {
       return "MonitorOnly";
     case State::kRate:
       return "Rate";
+    case State::kTooLarge:
+      return "TooLarge";
   }
   return "";
 }
@@ -270,6 +282,11 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
         Node(node).config.api.rate_limiting.refill_rate = 1;
         ASSERT_TRUE(StartNode(node));
         return;
+      case State::kTooLarge:
+        node = AddNode(NodeRole::kStandalone);
+        Node(node).config.perf.max_query_bytes = kSmallestQueryLimit;
+        ASSERT_TRUE(StartNode(node));
+        return;
     }
   }
 
@@ -291,6 +308,10 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
       EXPECT_EQ(client->SendCommand(std::string("AUTH ") + kPassword), "OK AUTH\r\n");
     } else if (row.creds == Creds::kWrong) {
       command = "AUTH wrong";
+    }
+    // One send on loopback arrives in one read; a split line would draw the "(no newline detected)" text instead.
+    if (row.state == State::kTooLarge) {
+      command += " " + std::string(kOversizePadding, 'x');
     }
     observed.reply = client->SendCommand(command);
     observed.closed_after = client->SendCommand("INFO").empty();
@@ -314,9 +335,12 @@ class RefusalParityE2E : public ReplicationFixture, public ::testing::WithParamI
       http.Get("/health/live");
     }
     const char* path = row.kind == Kind::kRead ? "/sim" : row.kind == Kind::kWrite ? "/vecset" : "/dump/load";
-    const char* body = row.kind == Kind::kRead    ? kHttpReadBody
+    std::string body = row.kind == Kind::kRead    ? kHttpReadBody
                        : row.kind == Kind::kWrite ? kHttpWriteBody
                                                   : kHttpDumpLoadBody;
+    if (row.state == State::kTooLarge) {
+      body += std::string(kOversizePadding, ' ');
+    }
     HttpObservation observed;
     const auto result = http.Post(path, body, "application/json");
     if (result) {

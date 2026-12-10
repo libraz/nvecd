@@ -201,6 +201,27 @@ C_FUNCTION = re.compile(r"^nvecdclient_\w+\(\)$")
 # constant's value.
 DOCUMENTED_LIMITS: tuple[tuple[str, str, str, tuple[tuple[str, str], ...]], ...] = (
     (
+        "kMaxRequestTargetBytes",
+        "src/server/http_server.h",
+        "",
+        (
+            ("src/server/handlers/info_fields.h", "an HTTP request target over {n} bytes"),
+            ("src/client/nvecdclient.h", "target over {n} bytes"),
+            ("src/client/nvecdclient_c.h", "target over {n} bytes"),
+            ("docs/en/client-library.md", "an HTTP request target over {n} bytes"),
+            ("docs/ja/client-library.md", "an HTTP request target over {n} bytes"),
+            ("docs/en/http-api.md", "an HTTP request target over {n} bytes"),
+            ("docs/en/http-api.md", "request target longer than {n} bytes"),
+            ("docs/ja/http-api.md", "an HTTP request target over {n} bytes"),
+            ("docs/ja/http-api.md", "リクエストターゲットが {n} バイトより長い"),
+            ("docs/ja/http-api.md", "リクエストターゲットが {n} バイトを超えた"),
+            ("docs/en/configuration.md", "its request target exceeded {n} bytes"),
+            ("docs/en/configuration.md", "a request target over {n} bytes"),
+            ("docs/ja/configuration.md", "リクエストターゲットが {n} バイトを超えた"),
+            ("docs/ja/configuration.md", "リクエストターゲットが {n} バイトを超える"),
+        ),
+    ),
+    (
         "kMaxWriteQueueBytes",
         "src/server/reactor_connection.h",
         "MiB",

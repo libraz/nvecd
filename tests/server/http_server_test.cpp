@@ -4014,6 +4014,28 @@ TEST_F(HttpServerPayloadLimitTest, ResponsesGeneratedByTheHttpLayerCarryAJsonErr
   }
 }
 
+TEST_F(HttpServerTest, ATooLongRequestTargetIsTheTooLargeRefusal) {
+  const std::string padding(9000, 'a');  // NOLINT(cppcoreguidelines-avoid-magic-numbers) past httplib's 8192
+  const auto config_group = server::GroupIndex(server::CommandGroup::kConfig);
+  const uint64_t refused_before = stats_.requests_refused_buffer_limit.load();
+  const uint64_t failed_before = stats_.failed_commands.load();
+  const uint64_t config_failed_before = stats_.failed_by_group[config_group].load();
+
+  auto command = client_->Get("/config?pad=" + padding);
+  ASSERT_TRUE(command);
+  EXPECT_EQ(command->status, 413);
+  EXPECT_EQ(json::parse(command->body), json({{"error", "Request too large"}, {"code", "TOOLARGE"}}));
+  EXPECT_EQ(stats_.failed_by_group[config_group].load(), config_failed_before + 1) << "under the group /config names";
+
+  auto monitoring = client_->Get("/health/live?pad=" + padding);
+  ASSERT_TRUE(monitoring);
+  EXPECT_EQ(monitoring->status, 413);
+  EXPECT_EQ(json::parse(monitoring->body), json({{"error", "Request too large"}, {"code", "TOOLARGE"}}));
+
+  EXPECT_EQ(stats_.requests_refused_buffer_limit.load(), refused_before + 2);
+  EXPECT_EQ(stats_.failed_commands.load(), failed_before + 1) << "only the command route is a failed command";
+}
+
 // CORS behavior: when enabled but no origin is configured, the
 // Access-Control-Allow-Origin header must be omitted (not emitted as "null").
 class HttpServerCorsTest : public ::testing::Test {

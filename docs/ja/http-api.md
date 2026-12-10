@@ -158,7 +158,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`。follow、promote、handover のみ） |
 | `410` | `ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `405` | 表にあるパスに、そのルートが受け付けないメソッドで到達した（[メソッド](#メソッド)を参照） |
-| `413` | リクエストボディが `performance.max_query_bytes` より大きい。本文は `{"code":"TOOLARGE","error":"Request too large"}` |
+| `413` | リクエストボディが `performance.max_query_bytes` より大きいか、リクエストターゲットが 8192 バイトより長い。本文は `{"code":"TOOLARGE","error":"Request too large"}` |
 | `415` | `Content-Type: application/json` のない `POST` のボディ（[Content-Type](#content-type)を参照） |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過。`Retry-After: 1` が付く |
@@ -984,7 +984,7 @@ nvecd_requests_refused_acl_total 0
 # HELP nvecd_requests_refused_rate_limit_total TCP and HTTP requests that found their rate-limit bucket empty
 # TYPE nvecd_requests_refused_rate_limit_total counter
 nvecd_requests_refused_rate_limit_total 0
-# HELP nvecd_requests_refused_buffer_limit_total TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes
+# HELP nvecd_requests_refused_buffer_limit_total TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes, an HTTP request target over 8192 bytes, or on TCP and Unix sockets past performance.reactor_max_total_buffered_bytes
 # TYPE nvecd_requests_refused_buffer_limit_total counter
 nvecd_requests_refused_buffer_limit_total 0
 # HELP nvecd_requests_refused_busy_total TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
@@ -1189,7 +1189,7 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_connections_closed_response_buffer_limit_total` | counter | `connections_closed_response_buffer_limit` | 応答が接続あたり 16 MiB のレスポンスのバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかったために閉じた、TCP・Unix ソケットの接続の数 |
 | `nvecd_requests_refused_acl_total` | counter | `requests_refused_acl` | ルートの許可リストにアドレスが入っていないために拒否した、HTTP のリクエストの数 |
 | `nvecd_requests_refused_rate_limit_total` | counter | `requests_refused_rate_limit` | レート制限のバケットが空だった、TCP・HTTP のリクエストの数 |
-| `nvecd_requests_refused_buffer_limit_total` | counter | `requests_refused_buffer_limit` | 大きすぎるとして拒否した、TCP・Unix ソケット・HTTP のコマンドのリクエストの数。`performance.max_query_bytes` を超えたもの、TCP と Unix ソケットでは `performance.reactor_max_total_buffered_bytes` を超えたものを数えます |
+| `nvecd_requests_refused_buffer_limit_total` | counter | `requests_refused_buffer_limit` | 大きすぎるとして拒否した、TCP・Unix ソケット・HTTP のリクエストの数。`performance.max_query_bytes` を超えたもの、HTTP ではリクエストターゲットが 8192 バイトを超えたもの、TCP と Unix ソケットでは `performance.reactor_max_total_buffered_bytes` を超えたものを数えます |
 | `nvecd_requests_refused_busy_total` | counter | `requests_refused_busy` | ワーカープールが受け付けなかったために `SERVER_BUSY` で拒否した、TCP・Unix ソケットのリクエストの数 |
 | `nvecd_requests_refused_auth_total` | counter | `requests_refused_auth` | `security.requirepass` が設定されていて、パスワードがないか間違っていたために拒否した、TCP・Unix ソケット・HTTP のリクエストの数 |
 | `nvecd_busy_workers` | gauge | `busy_workers` | TCP と Unix ソケットの接続を処理中のワーカースレッドの数 |

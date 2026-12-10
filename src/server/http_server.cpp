@@ -201,13 +201,14 @@ std::optional<std::string> Base64Decode(const std::string& input) {
   return out;
 }
 
+static_assert(CPPHTTPLIB_REQUEST_URI_MAX_LENGTH == kMaxRequestTargetBytes,
+              "httplib's target limit is the documented one");
+
 /// Class of an error httplib answers itself, before any route runs.
 utils::ErrorClass TransportErrorClass(int status) {
   switch (status) {
     case kHttpNotFound:
       return utils::ErrorClass::kNotFound;
-    case kHttpUriTooLong:
-      return utils::ErrorClass::kTooLarge;
     case kHttpBadRequest:
     case kHttpMethodNotAllowed:
     case kHttpUnsupportedMediaType:
@@ -318,7 +319,7 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
   // Setup routes
   SetupRoutes();
 
-  // httplib answers unknown routes, unsupported methods and oversized bodies
+  // httplib answers unknown routes, unsupported methods and oversized bodies and targets
   // itself; give those the {"error": ...} body every other failure carries.
   // httplib has no 405: a known path it could not route under the request's
   // method comes back as 404 (or 400 for a method it keeps no table for).
@@ -326,8 +327,8 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
     if (!res.body.empty()) {
       return httplib::Server::HandlerResponse::Unhandled;
     }
-    if (res.status == kHttpPayloadTooLarge) {
-      // The body limit is the request buffer limit: logged and counted as TCP's.
+    if (res.status == kHttpPayloadTooLarge || res.status == kHttpUriTooLong) {
+      // A body past the limit or a too-long target is the request buffer limit: logged and counted as TCP's.
       refusal_log_.RequestBufferLimitReached(req.remote_addr);
       if (const auto command = RouteCommand(req)) {
         CommandStatsScope::CountRefusal(EffectiveStats(), &ServerStats::requests_refused_buffer_limit, *command);

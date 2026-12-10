@@ -12,6 +12,7 @@
 #endif
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -42,6 +43,9 @@ namespace nvecd::server {
 
 struct WriteAdmission;
 enum class CommandClass : uint8_t;
+
+/// Longest request target (path and query) httplib reads; a longer one is the too-large refusal.
+inline constexpr size_t kMaxRequestTargetBytes = 8192;
 
 /**
  * @brief HTTP server configuration

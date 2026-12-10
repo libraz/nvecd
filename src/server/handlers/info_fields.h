@@ -187,7 +187,7 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_acl); }},
     {InfoSection::kStats, "requests_refused_rate_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_rate_limit_total", MetricValue::kSame, "TCP and HTTP requests that found their rate-limit bucket empty",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_rate_limit); }},
-    {InfoSection::kStats, "requests_refused_buffer_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_buffer_limit_total", MetricValue::kSame, "TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes",
+    {InfoSection::kStats, "requests_refused_buffer_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_buffer_limit_total", MetricValue::kSame, "TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes, an HTTP request target over 8192 bytes, or on TCP and Unix sockets past performance.reactor_max_total_buffered_bytes",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_buffer_limit); }},
     {InfoSection::kStats, "requests_refused_busy", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_busy_total", MetricValue::kSame, "TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_busy); }},
