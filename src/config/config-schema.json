@@ -15,7 +15,7 @@
         "context_buffer_size": {
           "type": "integer",
           "description": "Maximum item states kept per context; a new item in a full context drops the state at score 0 changed longest ago, or the state changed longest ago when none has score 0",
-          "description_ja": "コンテキストごとに保持する item の状態の最大数。満杯のコンテキストに新しい item が来ると、スコア 0 の状態のうち最後に変更されてから最も時間が経ったもの、なければ最後に変更されてから最も時間が経った状態が捨てられる",
+          "description_ja": "コンテキストごとに保持するアイテムの状態の最大数。満杯のコンテキストに新しいアイテムが来ると、スコア 0 の状態のうち最後に変更されてから最も時間が経ったもの、なければ最後に変更されてから最も時間が経った状態が捨てられる",
           "default": 50,
           "minimum": 10,
           "maximum": 10000
@@ -37,7 +37,7 @@
         "max_neighbors_per_item": {
           "type": "integer",
           "description": "Maximum retained co-occurrence neighbors per item (0 = unlimited)",
-          "description_ja": "アイテムごとに保持する共起近傍の最大数（0 = 無制限）",
+          "description_ja": "アイテムごとに保持する共起の相手の最大数（0 = 無制限）",
           "default": 0,
           "minimum": 0,
           "maximum": 1000000
@@ -45,7 +45,7 @@
         "min_support": {
           "type": "number",
           "description": "Prune co-occurrence edges with absolute score below this threshold (0 = disabled)",
-          "description_ja": "絶対スコアがこの閾値未満の共起エッジを削除する（0 = 無効）",
+          "description_ja": "絶対スコアがこの閾値未満の共起のペアを削除する（0 = 無効）",
           "default": 0.0,
           "minimum": 0.0
         },
@@ -68,7 +68,7 @@
         "dedup_window_sec": {
           "type": "integer",
           "description": "Deduplication time window in seconds (0 = disabled)",
-          "description_ja": "重複排除の時間窓（秒、0 = 無効）",
+          "description_ja": "重複除去ウィンドウ（秒、0 = 無効）",
           "default": 60,
           "minimum": 0,
           "maximum": 86400
@@ -76,7 +76,7 @@
         "dedup_cache_size": {
           "type": "integer",
           "description": "Deduplication cache size (LRU) for repeated ADD events inside the dedup window; 0 = disable",
-          "description_ja": "重複排除キャッシュのサイズ（LRU）。時間窓の中で繰り返された ADD を捨てる。0 = 無効",
+          "description_ja": "重複除去キャッシュのサイズ（LRU）。重複除去ウィンドウの中で繰り返された ADD を捨てる。0 = 無効",
           "default": 10000,
           "minimum": 0,
           "maximum": 1000000
@@ -127,7 +127,7 @@
         "index_presize_dimension": {
           "type": "integer",
           "description": "Dimension the ANN index is pre-sized for; the first stored vector fixes the dimension the store accepts",
-          "description_ja": "ANN 索引を事前に確保する次元数。ストアが受け付ける次元は最初に保存されたベクトルで決まる",
+          "description_ja": "近似インデックス（ANN）を事前に確保する次元数。ストアが受け付ける次元は最初に保存されたベクトルで決まる",
           "default": 768,
           "minimum": 1,
           "maximum": 4096
@@ -135,7 +135,7 @@
         "distance_metric": {
           "type": "string",
           "description": "Distance metric for similarity search",
-          "description_ja": "類似検索に用いる距離メトリック",
+          "description_ja": "類似検索に用いる距離尺度",
           "default": "cosine",
           "enum": [
             "cosine",
@@ -194,7 +194,7 @@
         "ivf_nlist": {
           "type": "integer",
           "description": "Number of Voronoi cells/clusters for IVF index (0 = auto sqrt(n))",
-          "description_ja": "IVF 索引のボロノイセル（クラスタ）数（0 = 自動で sqrt(n)）",
+          "description_ja": "IVF インデックスのボロノイセル（クラスタ）数（0 = 自動で sqrt(n)）",
           "default": 256,
           "minimum": 0,
           "maximum": 65536
@@ -210,7 +210,7 @@
         "ivf_train_threshold": {
           "type": "integer",
           "description": "Minimum number of vectors before auto-training IVF index; the maximum is the range of the type it is read into, not a tuning limit",
-          "description_ja": "IVF 索引を自動学習するまでに必要な最小ベクトル数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない",
+          "description_ja": "IVF インデックスを自動学習するまでに必要な最小ベクトル数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない",
           "default": 10000,
           "minimum": 1,
           "maximum": 4294967295
@@ -248,7 +248,7 @@
         "adaptive_maturity_threshold": {
           "type": "integer",
           "description": "Co-occurrence neighbor count at which an item is considered mature; the maximum is the range of the type it is read into, not a tuning limit",
-          "description_ja": "アイテムを成熟とみなす共起近傍数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない",
+          "description_ja": "アイテムを成熟とみなす共起の相手の数。上限は読み込み先の型の範囲であり、チューニング上の制限ではない",
           "default": 50,
           "minimum": 1,
           "maximum": 4294967295
@@ -256,7 +256,7 @@
         "index_type": {
           "type": "string",
           "description": "ANN index type: hnsw, ivf, or flat (brute-force)",
-          "description_ja": "ANN 索引の種類: hnsw、ivf、flat（全探索）",
+          "description_ja": "近似インデックスの種類: hnsw、ivf、flat（全探索）",
           "default": "flat",
           "enum": [
             "hnsw",
@@ -312,8 +312,8 @@
         },
         "default_filename": {
           "type": "string",
-          "description": "Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so an absolute or escaping name is refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads",
-          "description_ja": "引数なしの DUMP SAVE がスナップショットディレクトリ内に書き込むファイル名。クライアント指定のパスと同様に検証されるため、絶対パスやディレクトリを抜け出す名前は拒否される（空 = タイムスタンプ付きの名前にフォールバック）。起動時の復旧が探す拡張子である .nvec か .dmp で終わる必要があり、それ以外の名前は設定の読み込み時に拒否される",
+          "description": "Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so a name holding whitespace or a control character, a name with a `..` component, and a name that resolves to the snapshot directory itself or outside it are refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads",
+          "description_ja": "引数なしの DUMP SAVE がスナップショットディレクトリ内に書き込むファイル名。クライアント指定のパスと同様に検証されるため、空白や制御文字を含む名前、`..` の要素を持つ名前、スナップショットディレクトリそのものかその外を指す名前は拒否される（空 = タイムスタンプ付きの名前にフォールバック）。起動時の復旧が探す拡張子である .nvec か .dmp で終わる必要があり、それ以外の名前は設定の読み込み時に拒否される",
           "default": "nvecd.nvec"
         },
         "interval_sec": {
@@ -327,15 +327,15 @@
         "retain": {
           "type": "integer",
           "description": "Number of automatic snapshots to retain; only files named auto_*.nvec are pruned (0 = keep every file)",
-          "description_ja": "保持する自動スナップショット数。刈り取るのは auto_*.nvec という名前のファイルだけ（0 = すべてのファイルを残す）",
+          "description_ja": "保持する自動スナップショット数。刈り込むのは auto_*.nvec という名前のファイルだけ（0 = すべてのファイルを残す）",
           "default": 3,
           "minimum": 0,
           "maximum": 100
         },
         "mode": {
           "type": "string",
-          "description": "Snapshot consistency mode: fork (COW, non-blocking) or lock (global write lock, blocking)",
-          "description_ja": "スナップショットの一貫性モード: fork（COW、非ブロッキング）または lock（グローバル書き込みロック、ブロッキング）",
+          "description": "Snapshot consistency mode: fork (copy-on-write; writes pause only across the sequence capture and fork()) or lock (global write lock, blocking)",
+          "description_ja": "スナップショットの一貫性モード: fork（コピーオンライト。書き込みが止まるのはシーケンスの取得と fork() の間だけ）または lock（グローバル書き込みロック、ブロッキング）",
           "default": "fork",
           "enum": [
             "fork",
@@ -444,8 +444,8 @@
             },
             "bind": {
               "type": "string",
-              "description": "TCP bind address (\"0.0.0.0\" listens on every interface)",
-              "description_ja": "TCP バインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
+              "description": "TCP IPv4 bind address (\"0.0.0.0\" listens on every interface)",
+              "description_ja": "TCP の IPv4 バインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
               "default": "127.0.0.1"
             },
             "port": {
@@ -472,8 +472,8 @@
             },
             "bind": {
               "type": "string",
-              "description": "HTTP bind address (\"0.0.0.0\" listens on every interface)",
-              "description_ja": "HTTP バインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
+              "description": "HTTP IPv4 bind address (\"0.0.0.0\" listens on every interface)",
+              "description_ja": "HTTP の IPv4 バインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
               "default": "127.0.0.1"
             },
             "port": {
@@ -756,8 +756,8 @@
             },
             "bind": {
               "type": "string",
-              "description": "Replication bind address (\"0.0.0.0\" listens on every interface)",
-              "description_ja": "レプリケーションのバインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
+              "description": "Replication IPv4 bind address (\"0.0.0.0\" listens on every interface)",
+              "description_ja": "レプリケーションの IPv4 バインドアドレス（\"0.0.0.0\" は全インターフェースで待ち受ける）",
               "default": "127.0.0.1"
             },
             "port": {

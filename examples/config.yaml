@@ -87,13 +87,13 @@ similarity:
 snapshot:
   # Snapshot directory path
   dir: "/var/lib/nvecd/snapshots"
-  # Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so an absolute or escaping name is refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads
+  # Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so a name holding whitespace or a control character, a name with a `..` component, and a name that resolves to the snapshot directory itself or outside it are refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads
   default_filename: "nvecd.nvec"
   # Snapshot interval in seconds (0 = disabled) [0-86400]
   interval_sec: 0
   # Number of automatic snapshots to retain; only files named auto_*.nvec are pruned (0 = keep every file) [0-100]
   retain: 3
-  # Snapshot consistency mode: fork (COW, non-blocking) or lock (global write lock, blocking) [fork lock]
+  # Snapshot consistency mode: fork (copy-on-write; writes pause only across the sequence capture and fork()) or lock (global write lock, blocking) [fork lock]
   mode: "fork"
 
 # Performance and threading configuration
@@ -124,7 +124,7 @@ api:
   tcp:
     # Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled)
     enabled: true
-    # TCP bind address ("0.0.0.0" listens on every interface)
+    # TCP IPv4 bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # TCP port [1-65535]
     port: 11017
@@ -133,7 +133,7 @@ api:
   http:
     # Enable HTTP server
     enabled: false
-    # HTTP bind address ("0.0.0.0" listens on every interface)
+    # HTTP IPv4 bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # HTTP port [1-65535]
     port: 8080
@@ -219,7 +219,7 @@ replication:
   listen:
     # Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role
     enabled: false
-    # Replication bind address ("0.0.0.0" listens on every interface)
+    # Replication IPv4 bind address ("0.0.0.0" listens on every interface)
     bind: "127.0.0.1"
     # Replication port (0 = the OS picks a free port) [0-65535]
     port: 11019

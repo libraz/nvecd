@@ -141,19 +141,19 @@ See [persistence.md](./persistence.md).
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `dir` | string | "/var/lib/nvecd/snapshots" | Snapshot directory path |
-| `default_filename` | string | "nvecd.nvec" | Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so an absolute or escaping name is refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads |
+| `default_filename` | string | "nvecd.nvec" | Filename an argument-less DUMP SAVE writes inside the snapshot directory; validated like a client-supplied path, so a name holding whitespace or a control character, a name with a `..` component, and a name that resolves to the snapshot directory itself or outside it are refused (empty = fall back to a timestamped name). Must end in .nvec or .dmp, the extensions startup recovery scans for; any other name is rejected when the configuration loads |
 | `interval_sec` | int | 0 | Snapshot interval in seconds (0 = disabled) (0-86400) |
 | `retain` | int | 3 | Number of automatic snapshots to retain; only files named auto_*.nvec are pruned (0 = keep every file) (0-100) |
-| `mode` | string | "fork" | Snapshot consistency mode: fork (COW, non-blocking) or lock (global write lock, blocking) (`fork` `lock`) |
+| `mode` | string | "fork" | Snapshot consistency mode: fork (copy-on-write; writes pause only across the sequence capture and fork()) or lock (global write lock, blocking) (`fork` `lock`) |
 <!-- END GENERATED: options snapshot -->
 
 `interval_sec` and `retain` must not be negative, and `mode` must be one of the two values.
 
 At startup the server creates `dir` when it is missing, parents included, each created directory with mode `0700`; the mode of a directory that already exists is left alone. It then checks that it can write there. If either step fails, startup aborts with `Error: snapshot.dir <path>: <reason>` and exit status 1, for example `Error: snapshot.dir /var/lib/nvecd/snapshots: Permission denied`.
 
-`default_filename` is validated exactly like a client-supplied path, so an absolute or escaping name is refused rather than resolved against `dir`; an empty value falls back to a timestamped name. `retain` selects by name: it counts and prunes only files in `dir` named `auto_*.nvec`, the names the scheduler writes, so a file from an explicit `DUMP SAVE` is never removed unless it is given such a name.
+`default_filename` is validated exactly like a client-supplied path, so a name holding whitespace or a control character, a name with a `..` component, and a name that resolves to `dir` itself or outside it are refused, and an absolute path is accepted only when it names a file inside `dir`; an empty value falls back to a timestamped name. `retain` selects by name: it counts and prunes only files in `dir` named `auto_*.nvec`, the names the scheduler writes, so a file from an explicit `DUMP SAVE` is never removed unless it is given such a name.
 
-`mode: fork` writes in a forked child over a copy-on-write image and does not block writers, at the cost of a memory spike. `mode: lock` blocks writes for the duration and reports the finished file synchronously. The mode changes what `DUMP SAVE` answers: `OK DUMP_SAVE_STARTED` for `fork`, `OK DUMP_SAVED` for `lock`.
+`mode: fork` writes in a forked child over a copy-on-write image; writers pause only while the WAL sequence is captured and the process forks, at the cost of a memory spike. `mode: lock` blocks writes for the duration and reports the finished file synchronously. The mode changes what `DUMP SAVE` answers: `OK DUMP_SAVE_STARTED` for `fork`, `OK DUMP_SAVED` for `lock`.
 
 ## `performance`
 
@@ -183,7 +183,7 @@ These keys are not TCP-only. The HTTP server takes its limits from them too. `th
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | bool | true | Enable the TCP listener (at least one of TCP, HTTP and the Unix socket must be enabled) |
-| `bind` | string | "127.0.0.1" | TCP bind address ("0.0.0.0" listens on every interface) |
+| `bind` | string | "127.0.0.1" | TCP IPv4 bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 11017 | TCP port (1-65535) |
 <!-- END GENERATED: options api.tcp -->
 
@@ -206,7 +206,7 @@ A Unix-socket-only server sets `api.unix_socket.path` and leaves both `api.tcp.e
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | bool | false | Enable HTTP server |
-| `bind` | string | "127.0.0.1" | HTTP bind address ("0.0.0.0" listens on every interface) |
+| `bind` | string | "127.0.0.1" | HTTP IPv4 bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 8080 | HTTP port (1-65535) |
 | `cors_enabled` | bool | false | Enable CORS headers |
 | `cors_allow_origin` | string | "" | Value for Access-Control-Allow-Origin header when CORS is enabled |
@@ -248,6 +248,8 @@ The three numeric keys are checked for positivity only when `enabled` is true. R
 <!-- END GENERATED: options network -->
 
 The list defaults to `["127.0.0.1/32"]`, with or without a configuration file, so a server accepts local clients only until the list names other ranges. The check is fail-closed: an explicit empty list (`allow_cidrs: []`) denies every address, and the server still starts. Every entry must parse as a CIDR; one that does not fails the load rather than being skipped. The check applies to the TCP listener, to each HTTP connection when it is accepted and to each HTTP route, and to the replication listener, and does not apply to the Unix socket.
+
+IPv6 is not supported. An IPv6 entry such as `::1/128` fails the load like any other entry that does not parse. `api.tcp.bind` and `replication.listen.bind` take an IPv4 address and the server refuses to start on any other. `api.http.bind` must be IPv4 as well: a client that reaches an HTTP listener over IPv6, including an IPv4 client mapped onto an IPv6 socket, matches no entry in either list and is refused.
 
 When the list is empty and the TCP, HTTP or replication listener is enabled, the server logs the warning `network_acl_empty` once at startup, and the refusal lines it logs carry the reason `allow_cidrs_empty` (how often a refusal is logged is described in [performance.md](./performance.md#info)).
 
@@ -434,7 +436,7 @@ Replication between one primary and its replicas.
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `enabled` | bool | false | Open the replication listener; requires wal.enabled, wal.include_vectors and an explicit initial_role |
-| `bind` | string | "127.0.0.1" | Replication bind address ("0.0.0.0" listens on every interface) |
+| `bind` | string | "127.0.0.1" | Replication IPv4 bind address ("0.0.0.0" listens on every interface) |
 | `port` | int | 11019 | Replication port (0 = the OS picks a free port) (0-65535) |
 <!-- END GENERATED: options replication.listen -->
 
