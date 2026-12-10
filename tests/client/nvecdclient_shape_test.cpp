@@ -516,6 +516,11 @@ handlers::IntrospectionInputs DistinctInputs(bool second_set) {
   in.connections_refused_acl = 25;
   in.connections_refused_per_ip = 26;
   in.connections_closed_response_buffer_limit = 30;
+  in.requests_refused_acl = 46;
+  in.requests_refused_rate_limit = 47;
+  in.requests_refused_buffer_limit = 48;
+  in.requests_refused_busy = 49;
+  in.requests_refused_auth = 50;
   in.busy_workers = 27;
   in.queued_connections = 28;
   in.http_busy_workers = 29;

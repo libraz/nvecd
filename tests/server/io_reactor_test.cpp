@@ -608,6 +608,7 @@ TEST(IoReactorTest, ServerBusyReplyIsFlushedBeforeTheClose) {
   reactor.Stop();
   ::close(sockets[1]);
   EXPECT_EQ(stats.failed_commands.load(), 1U);
+  EXPECT_EQ(stats.requests_refused_busy.load(), 1U);
   EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 0U);
   const auto lines = log.LinesWith(R"("type":")" + std::string(utils::kLogRequestRejectedBusy.text) + "\"");
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
@@ -651,6 +652,7 @@ TEST(IoReactorTest, ServerBusyReplyThatDoesNotFitStillFlushesTheEarlierReply) {
   EXPECT_EQ(received.size(), big_reply.size() + 2) << "the reply queued before the refusal is flushed";
   EXPECT_TRUE(PeerClosed(sockets[1]));
   EXPECT_EQ(stats.failed_commands.load(), 1U);
+  EXPECT_EQ(stats.requests_refused_busy.load(), 1U);
   EXPECT_EQ(stats.connections_closed_response_buffer_limit.load(), 1U);
 
   budget->Release(filler);

@@ -233,14 +233,13 @@ ReactorConnection::FrameStatus ReactorConnection::ExtractFramesLocked(bool& queu
 
 void ReactorConnection::RejectRequest(FrameStatus status, CommandType type) {
   if (config_.stats != nullptr) {
-    CommandStatsScope::CountFailure(*config_.stats, type);
+    CommandStatsScope::CountRefusal(*config_.stats, &ServerStats::requests_refused_buffer_limit, type);
   }
   if (config_.refusal_log != nullptr) {
     config_.refusal_log->RequestBufferLimitReached(context_.client_ip);
   }
-  (void)EnqueueResponse(FormatErrorReply(utils::MakeError(
-      utils::ErrorCode::kCommandTooLong,
-      status == FrameStatus::kNoNewline ? "Request too large (no newline detected)" : "Request too large")));
+  (void)EnqueueResponse(FormatErrorReply(status == FrameStatus::kNoNewline ? refusal::UnterminatedRequestTooLarge()
+                                                                           : refusal::RequestTooLarge()));
   CloseAfterFlush();
 }
 
@@ -286,7 +285,8 @@ bool ReactorConnection::ScheduleDrain() {
       std::lock_guard<std::mutex> lock(read_mutex_);
       if (config_.stats != nullptr) {
         for (const auto& request : requests_) {
-          CommandStatsScope::CountFailure(*config_.stats, ClassifyRequest(request));
+          CommandStatsScope::CountRefusal(*config_.stats, &ServerStats::requests_refused_busy,
+                                          ClassifyRequest(request));
         }
       }
       memory_budget_->Release(request_bytes_);
@@ -297,8 +297,7 @@ bool ReactorConnection::ScheduleDrain() {
       config_.refusal_log->RequestRejectedBusy(context_.client_ip);
     }
     // Stay registered so the earlier replies are flushed before the close, whether or not this one fits.
-    (void)EnqueueResponse(
-        FormatErrorReply(utils::MakeError(utils::ErrorCode::kServerBusy, "Worker pool is saturated")));
+    (void)EnqueueResponse(FormatErrorReply(refusal::WorkerPoolBusy()));
     CloseAfterFlush();
   }
   return true;

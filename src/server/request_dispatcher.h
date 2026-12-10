@@ -81,16 +81,15 @@ class RequestDispatcher {
   std::string Dispatch(const std::string& request, ConnectionContext& conn_ctx);
 
   /**
-   * @brief Answer a request the server refuses before dispatch (rate limit)
+   * @brief Answer a request the rate limiter refused before dispatch
    *
-   * The request is accounted as one failed command under the group its verb
-   * names, exactly as a dispatched failure would be.
+   * The request counts in requests_refused_rate_limit and as one failed
+   * command under the group its verb names, exactly as a dispatched failure would.
    *
    * @param request Request line as received
-   * @param error Refusal sent as the error line
    * @return ERROR response
    */
-  std::string Refuse(const std::string& request, const utils::Error& error);
+  std::string RefuseRateLimited(const std::string& request);
 
   /**
    * @brief Re-apply a single WAL record during crash recovery

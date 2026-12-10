@@ -819,6 +819,11 @@ const std::vector<CInfoMember>& CInfoMembers() {
       {"replication_last_handover_result", offsetof(NvecdServerInfo_C, replication_last_handover_result), std::nullopt},
       {"connections_closed_response_buffer_limit",
        offsetof(NvecdServerInfo_C, connections_closed_response_buffer_limit), std::nullopt},
+      {"requests_refused_acl", offsetof(NvecdServerInfo_C, requests_refused_acl), std::nullopt},
+      {"requests_refused_rate_limit", offsetof(NvecdServerInfo_C, requests_refused_rate_limit), std::nullopt},
+      {"requests_refused_buffer_limit", offsetof(NvecdServerInfo_C, requests_refused_buffer_limit), std::nullopt},
+      {"requests_refused_busy", offsetof(NvecdServerInfo_C, requests_refused_busy), std::nullopt},
+      {"requests_refused_auth", offsetof(NvecdServerInfo_C, requests_refused_auth), std::nullopt},
   };
   return members;
 }

@@ -47,7 +47,7 @@ A response is a sequence of CRLF-terminated lines with exactly one trailing CRLF
 
 Option names, boolean spellings and enum values (`mode=`, `fusion_method=`, `events_norm=`) are ASCII case-insensitive, so `MODE=EVENTS` and `explain=On` are accepted. Item IDs, context IDs, metadata keys and values, and filter fields and values are case-sensitive. An error text echoes a rejected value as the client spelled it: `MODE=Vectorz` is answered `Invalid mode value: Vectorz (must be events, vectors or fusion)`. See [Quoting](#quoting) for the three places a value may be double-quoted.
 
-A request longer than `performance.max_query_bytes` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. A too-large request, and each request refused with the saturated-pool reply, is counted in `failed_commands` under the group its verb names, and saturated-pool refusals are logged as `request_rejected_busy` (see [Performance](./performance.md#info) for how often a refusal is logged). A reply that does not fit the 16 MiB per-connection response buffer or the reactor budget is dropped, the connection is closed once its earlier replies are flushed, and the connection is counted once in `connections_closed_response_buffer_limit`; a too-large or saturated-pool refusal whose own reply does not fit either is counted in both.
+A request longer than `performance.max_query_bytes` (default 1 MiB) is answered with `ERROR TOOLARGE Request too large`. An unterminated line is answered with `ERROR TOOLARGE Request too large (no newline detected)` as soon as it grows past that limit, without waiting for a newline. The same `ERROR TOOLARGE Request too large` also covers a connection that exhausts the reactor's process-wide buffer budget, `performance.reactor_max_total_buffered_bytes`. When the worker pool cannot accept a request for processing, the reply is `ERROR SERVER_BUSY Worker pool is saturated`. Both conditions close the connection once the reply has been flushed. A too-large request, and each request refused with the saturated-pool reply, is counted in `failed_commands` under the group its verb names and in `requests_refused_buffer_limit` or `requests_refused_busy`, and saturated-pool refusals are logged as `request_rejected_busy` (see [Performance](./performance.md#info) for how often a refusal is logged). A reply that does not fit the 16 MiB per-connection response buffer or the reactor budget is dropped, the connection is closed once its earlier replies are flushed, and the connection is counted once in `connections_closed_response_buffer_limit`; a too-large or saturated-pool refusal whose own reply does not fit either is counted in both.
 
 A response is framed by its first line alone. A reply whose first line is listed below continues up to the first line that is exactly `END`; a line that only begins with `END`, such as the result row `END 0.5` for an item named `END`, does not end it.
 
@@ -653,6 +653,11 @@ connections_refused_limit: 0
 connections_refused_acl: 0
 connections_refused_per_ip: 0
 connections_closed_response_buffer_limit: 0
+requests_refused_acl: 0
+requests_refused_rate_limit: 0
+requests_refused_buffer_limit: 0
+requests_refused_busy: 0
+requests_refused_auth: 0
 busy_workers: 1
 queued_connections: 0
 http_busy_workers: 0
@@ -1060,7 +1065,7 @@ The full variable list and its mutability is in [configuration.md](./configurati
 
 ## Error responses
 
-Every failure is a single `ERROR <TOKEN> <text>` line. The token names the class of the error; the text is for people and may change. A client branches on the token. A rejected command, including one refused by the rate limiter, still counts towards the `total_commands_processed` and `failed_commands` counters under the group its verb names, so the failure ratio an operator alerts on cannot exceed one. A request refused before it reaches a handler, with `Request too large`, `Request too large (no newline detected)` or `Worker pool is saturated`, is counted the same way, under the group its verb names.
+Every failure is a single `ERROR <TOKEN> <text>` line. The token names the class of the error; the text is for people and may change. A client branches on the token. A rejected command, including one refused by the rate limiter, still counts towards the `total_commands_processed` and `failed_commands` counters under the group its verb names, so the failure ratio an operator alerts on cannot exceed one. A request refused before it reaches a handler, with `Request too large`, `Request too large (no newline detected)` or `Worker pool is saturated`, is counted the same way, under the group its verb names. Each of these refusals, the rate-limited one included, and one for no or a wrong password, also counts in the `requests_refused_*` row of its reason (see [Performance](./performance.md#info)).
 
 The set of tokens is closed; each error carries exactly one of them.
 

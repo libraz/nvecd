@@ -592,6 +592,20 @@ TEST_F(RequestDispatcherTest, EveryAuthenticationRefusalIsLoggedWithItsClass) {
             std::string::npos)
       << lines[1];
   EXPECT_EQ(stats_.failed_commands.load(), 2U);
+  EXPECT_EQ(stats_.requests_refused_auth.load(), 2U);
+}
+
+TEST_F(RequestDispatcherTest, AuthenticationRefusalsAreCountedWithoutARefusalLog) {
+  ctx_->requirepass = "correct_password";
+  ASSERT_EQ(ctx_->refusal_log, nullptr);
+
+  ConnectionContext conn_ctx;
+  EXPECT_EQ(Dispatch("EVENT ctx1 ADD item1 95\r\n", conn_ctx), "ERROR NOAUTH Authentication required\r\n");
+  EXPECT_EQ(Dispatch("AUTH wrong_password\r\n", conn_ctx), "ERROR WRONGPASS Invalid password\r\n");
+  EXPECT_EQ(stats_.requests_refused_auth.load(), 2U);
+  EXPECT_EQ(stats_.failed_commands.load(), 2U) << "each refusal is also one failed command, not two";
+  EXPECT_EQ(Dispatch("AUTH correct_password\r\n", conn_ctx), "OK AUTH\r\n");
+  EXPECT_EQ(stats_.requests_refused_auth.load(), 2U);
 }
 
 // ============================================================================
@@ -662,9 +676,9 @@ TEST_F(RequestDispatcherTest, MalformedRequestIsAccountedUnderTheGroupItsVerbNam
   EXPECT_EQ(failed(CommandGroup::kOther), 1U);
 }
 
-TEST_F(RequestDispatcherTest, RefusedRequestIsOneFailedCommandOfItsGroup) {
-  const auto refusal = nvecd::utils::MakeError(nvecd::utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded");
-  EXPECT_EQ(dispatcher_->Refuse("VECSET item 1 0\r\n", refusal), "ERROR RATELIMIT Rate limit exceeded\r\n");
+TEST_F(RequestDispatcherTest, RateLimitedRequestIsOneFailedCommandOfItsGroupAndOneRateLimitRefusal) {
+  EXPECT_EQ(dispatcher_->RefuseRateLimited("VECSET item 1 0\r\n"), "ERROR RATELIMIT Rate limit exceeded\r\n");
+  EXPECT_EQ(stats_.requests_refused_rate_limit.load(), 1U);
   EXPECT_EQ(stats_.total_commands.load(), 1U);
   EXPECT_EQ(stats_.failed_commands.load(), 1U);
   EXPECT_EQ(stats_.calls_by_group[GroupIndex(CommandGroup::kVecset)].load(), 1U);

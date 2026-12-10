@@ -70,6 +70,11 @@ struct IntrospectionInputs {
   uint64_t connections_refused_acl = 0;
   uint64_t connections_refused_per_ip = 0;
   uint64_t connections_closed_response_buffer_limit = 0;
+  uint64_t requests_refused_acl = 0;
+  uint64_t requests_refused_rate_limit = 0;
+  uint64_t requests_refused_buffer_limit = 0;
+  uint64_t requests_refused_busy = 0;
+  uint64_t requests_refused_auth = 0;
   uint64_t busy_workers = 0;
   uint64_t queued_connections = 0;
   uint64_t http_busy_workers = 0;
@@ -178,6 +183,16 @@ inline constexpr InfoField kInfoFields[] = {
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_refused_per_ip); }},
     {InfoSection::kStats, "connections_closed_response_buffer_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_connections_closed_response_buffer_limit_total", MetricValue::kSame, "TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.connections_closed_response_buffer_limit); }},
+    {InfoSection::kStats, "requests_refused_acl", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_acl_total", MetricValue::kSame, "HTTP requests refused because the allow-list of their route does not admit the address",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_acl); }},
+    {InfoSection::kStats, "requests_refused_rate_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_rate_limit_total", MetricValue::kSame, "TCP and HTTP requests that found their rate-limit bucket empty",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_rate_limit); }},
+    {InfoSection::kStats, "requests_refused_buffer_limit", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_buffer_limit_total", MetricValue::kSame, "TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_buffer_limit); }},
+    {InfoSection::kStats, "requests_refused_busy", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_busy_total", MetricValue::kSame, "TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_busy); }},
+    {InfoSection::kStats, "requests_refused_auth", InfoKind::kCounter, kOnInfo, TextFormat::kPlain, "nvecd_requests_refused_auth_total", MetricValue::kSame, "TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password or a wrong one",
+     [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.requests_refused_auth); }},
     {InfoSection::kStats, "busy_workers", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_busy_workers", MetricValue::kSame, "Worker threads serving a TCP or Unix-socket connection",
      [](const IntrospectionInputs& in) -> InfoReading { return info_value::AsUnsigned(in.busy_workers); }},
     {InfoSection::kStats, "queued_connections", InfoKind::kGauge, kOnInfo, TextFormat::kPlain, "nvecd_queued_connections", MetricValue::kSame, "TCP and Unix-socket connections with requests waiting for a worker thread",

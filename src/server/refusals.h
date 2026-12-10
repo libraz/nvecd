@@ -70,6 +70,19 @@ inline utils::Error TooManyConnectionsFromAddress() {
                           "Too many connections from this address (performance.max_connections_per_ip)");
 }
 
+inline utils::Error RequestTooLarge() {
+  return utils::MakeError(utils::ErrorCode::kCommandTooLong, "Request too large");
+}
+
+/// A TCP or Unix-socket line that grew past the limit before its newline arrived.
+inline utils::Error UnterminatedRequestTooLarge() {
+  return utils::MakeError(utils::ErrorCode::kCommandTooLong, "Request too large (no newline detected)");
+}
+
+inline utils::Error WorkerPoolBusy() {
+  return utils::MakeError(utils::ErrorCode::kServerBusy, "Worker pool is saturated");
+}
+
 inline utils::Error RateLimited() {
   return utils::MakeError(utils::ErrorCode::kNetworkRateLimited, "Rate limit exceeded");
 }

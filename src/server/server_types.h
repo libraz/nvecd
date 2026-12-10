@@ -270,6 +270,12 @@ struct ServerStats {
   std::atomic<uint64_t> connections_refused_per_ip{0};
   /// TCP and Unix-socket connections closed because a reply did not fit the response buffer.
   std::atomic<uint64_t> connections_closed_response_buffer_limit{0};
+  /// Requests refused by why, counted through CountRequestRefused; a refused command also counts in failed_commands.
+  std::atomic<uint64_t> requests_refused_acl{0};
+  std::atomic<uint64_t> requests_refused_rate_limit{0};
+  std::atomic<uint64_t> requests_refused_buffer_limit{0};
+  std::atomic<uint64_t> requests_refused_busy{0};
+  std::atomic<uint64_t> requests_refused_auth{0};
   /// TCP and Unix-socket connections being served on, and with requests waiting for, a worker thread.
   alignas(64) std::atomic<uint64_t> busy_workers{0};
   std::atomic<uint64_t> queued_connections{0};
@@ -309,6 +315,11 @@ struct ServerStats {
     return stats;
   }
 
+  /// Count one request refused for @p why; the caller's CommandStatsScope, if any, counts the command's failure.
+  void CountRequestRefused(std::atomic<uint64_t> ServerStats::*why) {
+    (this->*why).fetch_add(1, std::memory_order_relaxed);
+  }
+
   /**
    * @brief Get uptime in seconds
    */
@@ -341,7 +352,7 @@ struct ServerStats {
  *
  * The guard is created after a request has been recognised as a command, so
  * both surfaces count the same population: the TCP dispatcher creates one per
- * Dispatch() or Refuse() call (a parse failure under the group its verb names),
+ * Dispatch() or RefuseRateLimited() call (a parse failure under the group its verb names),
  * the reactor counts a request it refuses for its size or a saturated pool the
  * same way, and the HTTP server creates one per request to a route that mirrors
  * a TCP command, including one refused by the ACL, rate limiter or body limit.
@@ -367,6 +378,12 @@ class CommandStatsScope {
 
   /// Count one failed @p type that never reached a handler.
   static void CountFailure(ServerStats& stats, CommandType type) { CommandStatsScope counted(stats, type); }
+
+  /// Count one @p type refused for @p why before a handler ran: its refusal row and its failure.
+  static void CountRefusal(ServerStats& stats, std::atomic<uint64_t> ServerStats::*why, CommandType type) {
+    stats.CountRequestRefused(why);
+    CountFailure(stats, type);
+  }
 
   /// Record that the client receives a success response for this command.
   void MarkSucceeded() { succeeded_ = true; }

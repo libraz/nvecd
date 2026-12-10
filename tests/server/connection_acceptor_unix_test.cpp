@@ -886,11 +886,20 @@ TEST_F(SharedConnectionBudgetTest, ReplicationRefusalsAreCountedApartFromClientR
 
 namespace {
 
-/// Every refusal count INFO reports: the client listeners' three, then the replication listener's three.
+/// Every refusal count INFO reports: the client listeners' three, the five request refusals, then the replication
+/// listener's three.
 const std::vector<std::string> kRefusalKeys = {
-    "connections_refused_limit",           "connections_refused_acl",
-    "connections_refused_per_ip",          "replication_connections_refused_limit",
-    "replication_connections_refused_acl", "replication_handshakes_refused",
+    "connections_refused_limit",
+    "connections_refused_acl",
+    "connections_refused_per_ip",
+    "requests_refused_acl",
+    "requests_refused_rate_limit",
+    "requests_refused_buffer_limit",
+    "requests_refused_busy",
+    "requests_refused_auth",
+    "replication_connections_refused_limit",
+    "replication_connections_refused_acl",
+    "replication_handshakes_refused",
 };
 
 /// "key: value" rows of a framed text reply (INFO, REPLICATION STATUS).
@@ -1221,21 +1230,23 @@ TEST_F(RefusalCountSurfaceTest, BufferLimitRefusalsAreCountedOnEverySurfaceAndTr
   EXPECT_EQ(sim_failures(), sim_failed_before + 4) << "counted under the group /sim names";
   // Each listener keeps its own window, so HTTP adds one line for the address.
   EXPECT_EQ(log.LinesWith("request_buffer_limit_reached").size(), 2U);
-  // A path no POST route serves is refused before its body is read: no command, so nothing is logged or counted.
+  // An oversized body to a route that is no command is still a refused request, though no failed command.
   {
     const int sock = Connect(*server, Surface::kHttp);
     ASSERT_GE(sock, 0);
     const std::string body(2000, ' ');  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
     const std::string request =
-        "POST /health/live HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+        "GET /health/live HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
         "Content-Length: " +
         std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     ASSERT_EQ(send(sock, request.data(), request.size(), 0), static_cast<ssize_t>(request.size()));
-    (void)ReadUntilClosed(sock);
+    const std::string reply = ReadUntilClosed(sock);
+    EXPECT_EQ(reply.rfind("HTTP/1.1 413", 0), 0U) << reply;
     close(sock);
   }
   EXPECT_EQ(stats.failed_commands.load(), failed_before + 4);
-  EXPECT_EQ(log.LinesWith("request_buffer_limit_reached").size(), 2U);
+  EXPECT_EQ(stats.requests_refused_buffer_limit.load(), 5U) << "a route that is no command counts too";
+  EXPECT_EQ(log.LinesWith("request_buffer_limit_reached").size(), 2U) << "inside the address's log window";
 
   // Unread INFO replies pile up in the server until one passes the 1 MiB budget and its connection is closed;
   // one request at a time keeps the request bytes from hitting the budget before a reply does.
@@ -1273,7 +1284,11 @@ TEST_F(RefusalCountSurfaceTest, BufferLimitRefusalsAreCountedOnEverySurfaceAndTr
   EXPECT_EQ(json("connections_closed_response_buffer_limit"), "1") << "GET /info";
   const auto metric = metrics.find("nvecd_connections_closed_response_buffer_limit_total");
   EXPECT_EQ(metric != metrics.end() ? metric->second : "<absent>", "1") << "/metrics";
-  // The four rejected requests are the only failures.
+  EXPECT_EQ(text("requests_refused_buffer_limit"), "5") << "INFO";
+  EXPECT_EQ(json("requests_refused_buffer_limit"), "5") << "GET /info";
+  const auto refused_metric = metrics.find("nvecd_requests_refused_buffer_limit_total");
+  EXPECT_EQ(refused_metric != metrics.end() ? refused_metric->second : "<absent>", "5") << "/metrics";
+  // The four rejected command requests are the only failures.
   EXPECT_EQ(text("failed_commands"), std::to_string(failed_before + 4)) << "INFO";
   EXPECT_EQ(json("failed_commands"), std::to_string(failed_before + 4)) << "GET /info";
   server->Stop();

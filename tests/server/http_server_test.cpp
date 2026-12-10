@@ -967,11 +967,16 @@ TEST_F(HttpServerTest, RepeatedRefusalFromOneAddressIsCountedEachTimeAndLoggedOn
     ASSERT_TRUE(rec);
     EXPECT_EQ(rec->status, 403);
   }
+  // A path that is no command is refused and counted as a refusal, but not as a failed command.
+  auto unrouted = monitor.Get("/no/such/route");
+  ASSERT_TRUE(unrouted);
+  EXPECT_EQ(unrouted->status, 403);
   monitor.stop();
   monitoring_only->Stop();
   neither->Stop();
 
   EXPECT_EQ(stats_.connections_refused_acl.load(), 2U);
+  EXPECT_EQ(stats_.requests_refused_acl.load(), 3U);
   EXPECT_EQ(stats_.failed_commands.load() - failed_before, 2U);
   for (const char* type : {R"("type":"connection_rejected_acl")", R"("type":"request_rejected_acl")"}) {
     const auto lines = log.LinesWith(type);
@@ -3544,6 +3549,7 @@ TEST_F(HttpServerAuthTest, AuthenticationRefusalIsCountedEachTimeAndLoggedOncePe
   test::DefaultLoggerSwap log;
   spdlog::default_logger()->set_level(spdlog::level::warn);  // the refusal is a warning, not an info line
   const uint64_t failed_before = stats_.failed_commands.load();
+  const uint64_t refused_before = stats_.requests_refused_auth.load();
   json vec;
   vec["id"] = "x";
   vec["vector"] = {0.1f, 0.2f, 0.3f, 0.4f};
@@ -3556,6 +3562,7 @@ TEST_F(HttpServerAuthTest, AuthenticationRefusalIsCountedEachTimeAndLoggedOncePe
   ASSERT_EQ(refused->status, 401);
 
   EXPECT_EQ(stats_.failed_commands.load() - failed_before, 2U);
+  EXPECT_EQ(stats_.requests_refused_auth.load() - refused_before, 2U);
   const auto lines = log.LinesWith(R"("type":")" + std::string(utils::kLogRequestRejectedAuth.text) + "\"");
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
   EXPECT_NE(lines[0].find(R"("client_ip":"127.0.0.1")"), std::string::npos) << lines[0];
@@ -3877,6 +3884,7 @@ TEST_F(HttpServerRateLimitTest, RateLimitedCommandRouteIsAccountedUnderItsGroup)
 TEST_F(HttpServerRateLimitTest, RepeatedRefusalFromOneAddressIsCountedEachTimeAndLoggedOnce) {
   test::DefaultLoggerSwap log;
   const uint64_t failed_before = stats_.failed_commands.load();
+  const uint64_t refused_before = stats_.requests_refused_rate_limit.load();
 
   uint64_t limited = 0;
   for (int i = 0; i < 50 && limited < 2; ++i) {
@@ -3891,6 +3899,7 @@ TEST_F(HttpServerRateLimitTest, RepeatedRefusalFromOneAddressIsCountedEachTimeAn
   ASSERT_EQ(limited, 2U);
 
   EXPECT_EQ(stats_.failed_commands.load() - failed_before, 2U);
+  EXPECT_EQ(stats_.requests_refused_rate_limit.load() - refused_before, 2U);
   const auto lines = log.LinesWith(R"("type":"request_rate_limited")");
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
   EXPECT_NE(lines[0].find(R"("client_ip":"127.0.0.1")"), std::string::npos) << lines[0];
@@ -3996,7 +4005,7 @@ TEST_F(HttpServerPayloadLimitTest, ResponsesGeneratedByTheHttpLayerCarryAJsonErr
   EXPECT_EQ(unknown_method->status, 405);
   EXPECT_EQ(unknown_method->get_header_value("Allow"), "POST");
   EXPECT_EQ(json::parse(unknown_method->body), json({{"error", "Method Not Allowed"}, {"code", "SYNTAX"}}));
-  EXPECT_EQ(json::parse(oversized->body)["code"], "TOOLARGE");
+  EXPECT_EQ(json::parse(oversized->body), json({{"error", "Request too large"}, {"code", "TOOLARGE"}}));
   for (const auto* res : {&unknown_route, &unknown_method, &oversized}) {
     EXPECT_GE((*res)->status, 400);
     auto body = json::parse((*res)->body, nullptr, false);

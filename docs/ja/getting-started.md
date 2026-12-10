@@ -229,6 +229,11 @@ connections_refused_limit: 0
 connections_refused_acl: 0
 connections_refused_per_ip: 0
 connections_closed_response_buffer_limit: 0
+requests_refused_acl: 0
+requests_refused_rate_limit: 0
+requests_refused_buffer_limit: 0
+requests_refused_busy: 0
+requests_refused_auth: 0
 busy_workers: 1
 queued_connections: 0
 http_busy_workers: 0

@@ -185,6 +185,11 @@ class IntrospectionParity : public ::testing::Test {
     stats_.connections_refused_acl.store(102);                   // NOLINT(cppcoreguidelines-avoid-magic-numbers)
     stats_.connections_refused_per_ip.store(103);                // NOLINT(cppcoreguidelines-avoid-magic-numbers)
     stats_.connections_closed_response_buffer_limit.store(104);  // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.requests_refused_acl.store(105);                      // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.requests_refused_rate_limit.store(106);               // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.requests_refused_buffer_limit.store(107);             // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.requests_refused_busy.store(108);                     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
+    stats_.requests_refused_auth.store(109);                     // NOLINT(cppcoreguidelines-avoid-magic-numbers)
   }
 
   void TearDown() override {
@@ -294,6 +299,22 @@ TEST_F(IntrospectionParity, InfoRowsAppearInTableOrderUnderTheirHeadingOnTcp) {
     ASSERT_FALSE(expected.empty());
     ASSERT_TRUE(blocks.count(heading));
     EXPECT_EQ(KeysOf(blocks.at(heading)), expected);
+  }
+}
+
+TEST_F(IntrospectionParity, RefusalRowsReadTheirOwnCounter) {
+  const std::vector<std::pair<std::string, std::string>> expected = {
+      {"connections_refused_limit", "101"},     {"connections_refused_acl", "102"},
+      {"connections_refused_per_ip", "103"},    {"connections_closed_response_buffer_limit", "104"},
+      {"requests_refused_acl", "105"},          {"requests_refused_rate_limit", "106"},
+      {"requests_refused_buffer_limit", "107"}, {"requests_refused_busy", "108"},
+      {"requests_refused_auth", "109"},
+  };
+  const auto blocks = InfoBlocks(TcpInfo());
+  const std::string heading(server::handlers::InfoSectionName(InfoSection::kStats));
+  ASSERT_TRUE(blocks.count(heading));
+  for (const auto& [key, value] : expected) {
+    EXPECT_EQ(Find(blocks.at(heading), key), value) << key;
   }
 }
 

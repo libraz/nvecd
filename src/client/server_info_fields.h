@@ -102,6 +102,11 @@ inline constexpr ServerInfoField kServerInfoFields[] = {
     {"replication_handover_state", &ServerInfo::replication_handover_state},
     {"replication_last_handover_result", &ServerInfo::replication_last_handover_result},
     {"connections_closed_response_buffer_limit", &ServerInfo::connections_closed_response_buffer_limit},
+    {"requests_refused_acl", &ServerInfo::requests_refused_acl},
+    {"requests_refused_rate_limit", &ServerInfo::requests_refused_rate_limit},
+    {"requests_refused_buffer_limit", &ServerInfo::requests_refused_buffer_limit},
+    {"requests_refused_busy", &ServerInfo::requests_refused_busy},
+    {"requests_refused_auth", &ServerInfo::requests_refused_auth},
 };
 // NOLINTEND(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 

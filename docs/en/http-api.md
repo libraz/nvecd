@@ -66,7 +66,7 @@ A path that is not in this table is answered `404`. A path in the table reached 
 
 The replication routes, their request bodies and their reply objects are described in the [HTTP section of replication.md](./replication.md#http).
 
-Each route declares the TCP command it is the HTTP form of, and that single declaration decides both its privilege and which per-command counter the request lands in, so the two surfaces cannot drift apart on either. A request to a command route that is refused with `403` or `429` before routing still counts as one failed command of that route's group. A connection refused when it is accepted, by a connection limit or because its address is in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, has sent no request and is not counted, as on TCP. A path outside the table, and the health and metrics endpoints, are not commands and are not counted.
+Each route declares the TCP command it is the HTTP form of, and that single declaration decides both its privilege and which per-command counter the request lands in, so the two surfaces cannot drift apart on either. A request to a command route that is refused with `403` or `429` before routing still counts as one failed command of that route's group. Every request refused with `403` or `429` there, on a command route or not, also counts in `requests_refused_acl` or `requests_refused_rate_limit`. A connection refused when it is accepted, by a connection limit or because its address is in neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`, has sent no request and is not counted, as on TCP. A path outside the table, and the health and metrics endpoints, are not commands and are not counted in `failed_commands` or the per-command counters.
 
 ## Authentication
 
@@ -156,7 +156,7 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 | `409` | a snapshot save or load while another snapshot operation is running; `/dump/load` on a replica; a refused replication command (`follow refused`, `handover rejected`, a role change already running, an invalid state, `replication is not enabled`, for follow, promote and handover only) |
 | `410` | a `VECSET` or `METASET` on an item ID that `ITEMDEL` deleted |
 | `405` | a known path reached with a method it does not take (see [Methods](#methods)) |
-| `413` | request body larger than `performance.max_query_bytes` |
+| `413` | request body larger than `performance.max_query_bytes`, answered `{"code":"TOOLARGE","error":"Request too large"}` |
 | `415` | a `POST` body without `Content-Type: application/json` (see [Content type](#content-type)) |
 | `422` | a snapshot file that exists but cannot be loaded, verified or inspected (unreadable, corrupt or an unsupported version) |
 | `429` | rate limit exceeded, with `Retry-After: 1` |
@@ -638,6 +638,11 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
     "http_busy_workers": 1,
     "http_connections_received": 1,
     "queued_connections": 0,
+    "requests_refused_acl": 0,
+    "requests_refused_auth": 0,
+    "requests_refused_buffer_limit": 0,
+    "requests_refused_busy": 0,
+    "requests_refused_rate_limit": 0,
     "sim_commands": 0,
     "total_commands_processed": 1,
     "total_connections_received": 0,
@@ -971,6 +976,21 @@ nvecd_connections_refused_per_ip_total 0
 # HELP nvecd_connections_closed_response_buffer_limit_total TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes
 # TYPE nvecd_connections_closed_response_buffer_limit_total counter
 nvecd_connections_closed_response_buffer_limit_total 0
+# HELP nvecd_requests_refused_acl_total HTTP requests refused because the allow-list of their route does not admit the address
+# TYPE nvecd_requests_refused_acl_total counter
+nvecd_requests_refused_acl_total 0
+# HELP nvecd_requests_refused_rate_limit_total TCP and HTTP requests that found their rate-limit bucket empty
+# TYPE nvecd_requests_refused_rate_limit_total counter
+nvecd_requests_refused_rate_limit_total 0
+# HELP nvecd_requests_refused_buffer_limit_total TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes
+# TYPE nvecd_requests_refused_buffer_limit_total counter
+nvecd_requests_refused_buffer_limit_total 0
+# HELP nvecd_requests_refused_busy_total TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
+# TYPE nvecd_requests_refused_busy_total counter
+nvecd_requests_refused_busy_total 0
+# HELP nvecd_requests_refused_auth_total TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password or a wrong one
+# TYPE nvecd_requests_refused_auth_total counter
+nvecd_requests_refused_auth_total 0
 
 # HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
 # TYPE nvecd_busy_workers gauge
@@ -1165,6 +1185,11 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_connections_refused_acl_total` | counter | `connections_refused_acl` | TCP and HTTP connections refused at accept because neither `network.allow_cidrs` nor, on HTTP, `network.monitoring_allow_cidrs` admits the address |
 | `nvecd_connections_refused_per_ip_total` | counter | `connections_refused_per_ip` | TCP and HTTP connections refused at accept because `performance.max_connections_per_ip` was reached |
 | `nvecd_connections_closed_response_buffer_limit_total` | counter | `connections_closed_response_buffer_limit` | TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes` |
+| `nvecd_requests_refused_acl_total` | counter | `requests_refused_acl` | HTTP requests refused because the allow-list of their route does not admit the address |
+| `nvecd_requests_refused_rate_limit_total` | counter | `requests_refused_rate_limit` | TCP and HTTP requests that found their rate-limit bucket empty |
+| `nvecd_requests_refused_buffer_limit_total` | counter | `requests_refused_buffer_limit` | TCP, Unix-socket and HTTP requests refused as too large: longer than `performance.max_query_bytes` or, on TCP and Unix sockets, past `performance.reactor_max_total_buffered_bytes` |
+| `nvecd_requests_refused_busy_total` | counter | `requests_refused_busy` | TCP and Unix-socket requests refused with `SERVER_BUSY` because the worker pool did not accept them |
+| `nvecd_requests_refused_auth_total` | counter | `requests_refused_auth` | TCP, Unix-socket and HTTP requests refused because `security.requirepass` is set and the request carried no password or a wrong one |
 | `nvecd_busy_workers` | gauge | `busy_workers` | worker threads serving a TCP or Unix-socket connection |
 | `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |

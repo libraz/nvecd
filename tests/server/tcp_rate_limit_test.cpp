@@ -123,6 +123,7 @@ TEST(TcpRateLimit, RepeatedRefusalIsCountedEachTimeAndLoggedOnceWithTheHttpWordA
   server.Stop();
 
   EXPECT_EQ(server.GetStats().failed_commands.load(), 2U);
+  EXPECT_EQ(server.GetStats().requests_refused_rate_limit.load(), 2U) << "each refusal, logged or not";
   const auto lines = log.LinesWith(R"("type":"request_rate_limited")");
   ASSERT_EQ(lines.size(), 1U) << log.Logged();
   EXPECT_NE(lines[0].find(R"("event":"server_warning")"), std::string::npos) << lines[0];

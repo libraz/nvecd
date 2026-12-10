@@ -206,7 +206,6 @@ utils::ErrorClass TransportErrorClass(int status) {
   switch (status) {
     case kHttpNotFound:
       return utils::ErrorClass::kNotFound;
-    case kHttpPayloadTooLarge:
     case kHttpUriTooLong:
       return utils::ErrorClass::kTooLarge;
     case kHttpBadRequest:
@@ -328,11 +327,15 @@ HttpServer::HttpServer(HttpServerConfig config, HandlerContext* handler_context,
       return httplib::Server::HandlerResponse::Unhandled;
     }
     if (res.status == kHttpPayloadTooLarge) {
-      // On a command route the body limit is the request buffer limit: logged and counted as TCP's.
+      // The body limit is the request buffer limit: logged and counted as TCP's.
+      refusal_log_.RequestBufferLimitReached(req.remote_addr);
       if (const auto command = RouteCommand(req)) {
-        refusal_log_.RequestBufferLimitReached(req.remote_addr);
-        CountWholeRequestFailure(*command);
+        CommandStatsScope::CountRefusal(EffectiveStats(), &ServerStats::requests_refused_buffer_limit, *command);
+      } else {
+        EffectiveStats().CountRequestRefused(&ServerStats::requests_refused_buffer_limit);
       }
+      SendFailure(res, refusal::RequestTooLarge());
+      return httplib::Server::HandlerResponse::Handled;
     }
     if (res.status == kHttpNotFound || res.status == kHttpBadRequest) {
       if (auto allow = MethodNotAllowed(req)) {
@@ -471,6 +474,7 @@ bool HttpServer::AdmitRouteRequest(RouteMethod method, CommandType command, cons
   if (GetCommandPrivilege(command) != CommandPrivilege::kRead) {
     if (auto refused = Unauthorized(req)) {
       refusal_log_.RequestRejectedAuth(req.remote_addr, *refused);
+      EffectiveStats().CountRequestRefused(&ServerStats::requests_refused_auth);
       SendFailure(res, *refused);
       return false;
     }
@@ -585,11 +589,13 @@ void HttpServer::SetupRoutes() {
 
 void HttpServer::SetupAccessControl() {
   server_->set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
-    // A refused request to a command route is one failed command of that
-    // route's group, as a refused TCP line is; other paths are not commands.
-    auto refuse = [&](const utils::Error& error) {
+    // Every refused request counts in its refusal row; one to a command route is also
+    // one failed command of that route's group, as a refused TCP line is.
+    auto refuse = [&](std::atomic<uint64_t> ServerStats::*why, const utils::Error& error) {
       if (const auto command = RouteCommand(req)) {
-        CountWholeRequestFailure(*command);
+        CommandStatsScope::CountRefusal(EffectiveStats(), why, *command);
+      } else {
+        EffectiveStats().CountRequestRefused(why);
       }
       SendFailure(res, error);
       return httplib::Server::HandlerResponse::Handled;
@@ -600,13 +606,13 @@ void HttpServer::SetupAccessControl() {
     if (!allowed) {
       const auto denied = refusal::AccessDenied();
       refusal_log_.RequestRejectedAcl(req.remote_addr, denied, parsed_allow_cidrs_.empty());
-      return refuse(denied);
+      return refuse(&ServerStats::requests_refused_acl, denied);
     }
 
     const auto rate_limit_key = RateLimitKey(req.remote_addr);
     if (rate_limiter_ != nullptr && rate_limit_key && !rate_limiter_->Allow(std::string(*rate_limit_key))) {
       refusal_log_.RequestRateLimited(req.remote_addr);
-      return refuse(refusal::RateLimited());
+      return refuse(&ServerStats::requests_refused_rate_limit, refusal::RateLimited());
     }
     return httplib::Server::HandlerResponse::Unhandled;
   });

@@ -24,7 +24,6 @@
 #include "server/handlers/dump_handler.h"
 #include "server/http_server.h"
 #include "server/refusal_log.h"
-#include "server/refusals.h"
 #include "server/replication/protocol.h"
 #include "server/request_dispatcher.h"
 #include "server/send_once.h"
@@ -1024,7 +1023,7 @@ std::string NvecdServer::ProcessRequest(const std::string& request, ConnectionCo
   const auto rate_limit_key = RateLimitKey(conn_ctx.client_ip);
   if (rate_limiter_ && rate_limit_key && !rate_limiter_->Allow(std::string(*rate_limit_key))) {
     refusal_log_.RequestRateLimited(conn_ctx.client_ip);
-    return dispatcher_->Refuse(request, refusal::RateLimited());
+    return dispatcher_->RefuseRateLimited(request);
   }
 
   return dispatcher_->Dispatch(request, conn_ctx);

@@ -303,6 +303,18 @@ typedef struct NvecdServerInfo_C {
   /// TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or
   /// performance.reactor_max_total_buffered_bytes
   uint64_t connections_closed_response_buffer_limit;
+  /// HTTP requests refused because the allow-list of their route does not admit the address
+  uint64_t requests_refused_acl;
+  /// TCP and HTTP requests that found their rate-limit bucket empty
+  uint64_t requests_refused_rate_limit;
+  /// TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on
+  /// TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes
+  uint64_t requests_refused_buffer_limit;
+  /// TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
+  uint64_t requests_refused_busy;
+  /// TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password
+  /// or a wrong one
+  uint64_t requests_refused_auth;
 } NvecdServerInfo_C;
 
 /**

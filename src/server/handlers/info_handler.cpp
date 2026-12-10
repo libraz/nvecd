@@ -167,6 +167,11 @@ IntrospectionInputs GatherIntrospectionInputs(const HandlerContext* ctx, const S
   inputs.connections_refused_per_ip = stats.connections_refused_per_ip.load(std::memory_order_relaxed);
   inputs.connections_closed_response_buffer_limit =
       stats.connections_closed_response_buffer_limit.load(std::memory_order_relaxed);
+  inputs.requests_refused_acl = stats.requests_refused_acl.load(std::memory_order_relaxed);
+  inputs.requests_refused_rate_limit = stats.requests_refused_rate_limit.load(std::memory_order_relaxed);
+  inputs.requests_refused_buffer_limit = stats.requests_refused_buffer_limit.load(std::memory_order_relaxed);
+  inputs.requests_refused_busy = stats.requests_refused_busy.load(std::memory_order_relaxed);
+  inputs.requests_refused_auth = stats.requests_refused_auth.load(std::memory_order_relaxed);
   inputs.busy_workers = stats.busy_workers.load(std::memory_order_relaxed);
   inputs.queued_connections = stats.queued_connections.load(std::memory_order_relaxed);
   inputs.http_busy_workers = stats.http_busy_workers.load(std::memory_order_relaxed);

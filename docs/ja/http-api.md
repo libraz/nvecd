@@ -66,7 +66,7 @@ network:
 
 レプリケーションのルートのリクエストボディと応答オブジェクトは、[replication.md の HTTP の節](./replication.md#http)で説明します。
 
-各ルートは自分がどの TCP コマンドの HTTP 形であるかを宣言し、その 1 つの宣言が権限とリクエストの計上先カウンタの両方を決めます。そのため 2 つの面がどちらの点でも食い違うことはありません。コマンドのルートへのリクエストがルーティング前に `403` や `429` で拒否された場合も、そのルートのグループで失敗したコマンド 1 件として計上されます。接続数の上限によって、またはアドレスが `network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないために、受け付けの時点で拒否された接続はリクエストを送っていないので、TCP と同じく計上されません。表にないパスと、ヘルスチェックおよびメトリクスのエンドポイントはコマンドではないので計上されません。
+各ルートは自分がどの TCP コマンドの HTTP 形であるかを宣言し、その 1 つの宣言が権限とリクエストの計上先カウンタの両方を決めます。そのため 2 つの面がどちらの点でも食い違うことはありません。コマンドのルートへのリクエストがルーティング前に `403` や `429` で拒否された場合も、そのルートのグループで失敗したコマンド 1 件として計上されます。ルーティング前に `403` や `429` で拒否したリクエストは、コマンドのルートかどうかにかかわらず、`requests_refused_acl` か `requests_refused_rate_limit` にも数えます。接続数の上限によって、またはアドレスが `network.allow_cidrs` にも `network.monitoring_allow_cidrs` にも入っていないために、受け付けの時点で拒否された接続はリクエストを送っていないので、TCP と同じく計上されません。表にないパスと、ヘルスチェックおよびメトリクスのエンドポイントはコマンドではないので、`failed_commands` とコマンドごとのカウンタには計上されません。
 
 ## 認証
 
@@ -158,7 +158,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 | `409` | 別のスナップショット操作の実行中に行われたスナップショットの保存または読み込み、レプリカでの `/dump/load`、拒否されたレプリケーションのコマンド（`follow refused`、`handover rejected`、実行中の役割の変更、不正な状態、`replication is not enabled`。follow、promote、handover のみ） |
 | `410` | `ITEMDEL` で削除したアイテム ID への `VECSET` または `METASET` |
 | `405` | 表にあるパスに、そのルートが受け付けないメソッドで到達した（[メソッド](#メソッド)を参照） |
-| `413` | リクエストボディが `performance.max_query_bytes` より大きい |
+| `413` | リクエストボディが `performance.max_query_bytes` より大きい。本文は `{"code":"TOOLARGE","error":"Request too large"}` |
 | `415` | `Content-Type: application/json` のない `POST` のボディ（[Content-Type](#content-type)を参照） |
 | `422` | 存在するが読み込み・検証・情報取得ができないスナップショットファイル（読めない、壊れている、未対応のバージョン） |
 | `429` | レート制限超過。`Retry-After: 1` が付く |
@@ -640,6 +640,11 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
     "http_busy_workers": 1,
     "http_connections_received": 1,
     "queued_connections": 0,
+    "requests_refused_acl": 0,
+    "requests_refused_auth": 0,
+    "requests_refused_buffer_limit": 0,
+    "requests_refused_busy": 0,
+    "requests_refused_rate_limit": 0,
     "sim_commands": 0,
     "total_commands_processed": 1,
     "total_connections_received": 0,
@@ -973,6 +978,21 @@ nvecd_connections_refused_per_ip_total 0
 # HELP nvecd_connections_closed_response_buffer_limit_total TCP and Unix-socket connections closed because a reply did not fit the 16 MiB per-connection response buffer or performance.reactor_max_total_buffered_bytes
 # TYPE nvecd_connections_closed_response_buffer_limit_total counter
 nvecd_connections_closed_response_buffer_limit_total 0
+# HELP nvecd_requests_refused_acl_total HTTP requests refused because the allow-list of their route does not admit the address
+# TYPE nvecd_requests_refused_acl_total counter
+nvecd_requests_refused_acl_total 0
+# HELP nvecd_requests_refused_rate_limit_total TCP and HTTP requests that found their rate-limit bucket empty
+# TYPE nvecd_requests_refused_rate_limit_total counter
+nvecd_requests_refused_rate_limit_total 0
+# HELP nvecd_requests_refused_buffer_limit_total TCP, Unix-socket and HTTP requests refused as too large: longer than performance.max_query_bytes or, on TCP and Unix sockets, past performance.reactor_max_total_buffered_bytes
+# TYPE nvecd_requests_refused_buffer_limit_total counter
+nvecd_requests_refused_buffer_limit_total 0
+# HELP nvecd_requests_refused_busy_total TCP and Unix-socket requests refused with SERVER_BUSY because the worker pool did not accept them
+# TYPE nvecd_requests_refused_busy_total counter
+nvecd_requests_refused_busy_total 0
+# HELP nvecd_requests_refused_auth_total TCP, Unix-socket and HTTP requests refused because security.requirepass is set and the request carried no password or a wrong one
+# TYPE nvecd_requests_refused_auth_total counter
+nvecd_requests_refused_auth_total 0
 
 # HELP nvecd_busy_workers Worker threads serving a TCP or Unix-socket connection
 # TYPE nvecd_busy_workers gauge
@@ -1167,6 +1187,11 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_connections_refused_acl_total` | counter | `connections_refused_acl` | `network.allow_cidrs` にも、HTTP では `network.monitoring_allow_cidrs` にもアドレスが入っていないために受け付けの時点で拒否した、TCP・HTTP の接続の数 |
 | `nvecd_connections_refused_per_ip_total` | counter | `connections_refused_per_ip` | `performance.max_connections_per_ip` に達していたために受け付けの時点で拒否した、TCP・HTTP の接続の数 |
 | `nvecd_connections_closed_response_buffer_limit_total` | counter | `connections_closed_response_buffer_limit` | 応答が接続あたり 16 MiB のレスポンスのバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかったために閉じた、TCP・Unix ソケットの接続の数 |
+| `nvecd_requests_refused_acl_total` | counter | `requests_refused_acl` | ルートの許可リストにアドレスが入っていないために拒否した、HTTP のリクエストの数 |
+| `nvecd_requests_refused_rate_limit_total` | counter | `requests_refused_rate_limit` | レート制限のバケットが空だった、TCP・HTTP のリクエストの数 |
+| `nvecd_requests_refused_buffer_limit_total` | counter | `requests_refused_buffer_limit` | 大きすぎるとして拒否した、TCP・Unix ソケット・HTTP のコマンドのリクエストの数。`performance.max_query_bytes` を超えたもの、TCP と Unix ソケットでは `performance.reactor_max_total_buffered_bytes` を超えたものを数えます |
+| `nvecd_requests_refused_busy_total` | counter | `requests_refused_busy` | ワーカープールが受け付けなかったために `SERVER_BUSY` で拒否した、TCP・Unix ソケットのリクエストの数 |
+| `nvecd_requests_refused_auth_total` | counter | `requests_refused_auth` | `security.requirepass` が設定されていて、パスワードがないか間違っていたために拒否した、TCP・Unix ソケット・HTTP のリクエストの数 |
 | `nvecd_busy_workers` | gauge | `busy_workers` | TCP と Unix ソケットの接続を処理中のワーカースレッドの数 |
 | `nvecd_queued_connections` | gauge | `queued_connections` | リクエストがワーカースレッドを待っている TCP と Unix ソケットの接続の数 |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP のリクエストを処理中のワーカースレッドの数。`/metrics` を読んでいるリクエスト自身も含みます。HTTP のリクエストは待ち行列で待たないので、HTTP の飽和はこの数で見ます |

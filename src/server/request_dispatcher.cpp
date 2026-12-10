@@ -81,8 +81,10 @@ void ReportSkippedRecord(utils::LogEvent event, utils::LogField total_key, std::
   log.Field(total_key, skipped_total).Field(utils::kLogFieldError, error.message()).Warn();
 }
 
-/// @p refusal, a NOAUTH or WRONGPASS answer to @p conn_ctx, logged through @p refusal_log when there is one.
-utils::Error AuthRefusal(RefusalLog* refusal_log, const ConnectionContext& conn_ctx, utils::Error refusal) {
+/// @p refusal, a NOAUTH or WRONGPASS answer to @p conn_ctx: counted, and logged through @p refusal_log if set.
+utils::Error AuthRefusal(ServerStats& stats, RefusalLog* refusal_log, const ConnectionContext& conn_ctx,
+                         utils::Error refusal) {
+  stats.CountRequestRefused(&ServerStats::requests_refused_auth);
   if (refusal_log != nullptr) {
     refusal_log->RequestRejectedAuth(conn_ctx.client_ip, refusal);
   }
@@ -125,7 +127,7 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   if (!ctx_.requirepass.empty()) {
     auto privilege = GetCommandPrivilege(cmd->type);
     if (privilege != CommandPrivilege::kRead && !conn_ctx.authenticated) {
-      return FormatErrorReply(AuthRefusal(ctx_.refusal_log, conn_ctx, refusal::AuthRequired()));
+      return FormatErrorReply(AuthRefusal(ctx_.stats, ctx_.refusal_log, conn_ctx, refusal::AuthRequired()));
     }
   }
 
@@ -301,9 +303,9 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
   return *result;
 }
 
-std::string RequestDispatcher::Refuse(const std::string& request, const utils::Error& error) {
-  CommandStatsScope::CountFailure(ctx_.stats, ClassifyRequest(request));
-  return FormatErrorReply(error);
+std::string RequestDispatcher::RefuseRateLimited(const std::string& request) {
+  CommandStatsScope::CountRefusal(ctx_.stats, &ServerStats::requests_refused_rate_limit, ClassifyRequest(request));
+  return FormatErrorReply(refusal::RateLimited());
 }
 
 utils::Expected<std::string, utils::Error> RequestDispatcher::HandleWrite(const Command& cmd) const {
@@ -446,7 +448,7 @@ utils::Expected<std::string, utils::Error> RequestDispatcher::HandleAuth(const C
     return utils::OkLine(utils::kReplyAuth);
   }
 
-  return utils::MakeUnexpected(AuthRefusal(ctx_.refusal_log, conn_ctx, refusal::WrongPassword()));
+  return utils::MakeUnexpected(AuthRefusal(ctx_.stats, ctx_.refusal_log, conn_ctx, refusal::WrongPassword()));
 }
 
 //
