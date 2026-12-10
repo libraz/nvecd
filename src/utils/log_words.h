@@ -149,6 +149,7 @@ inline constexpr LogEvent kLogWalResetFailed{"wal_reset_failed"};
 inline constexpr LogEvent kLogWalSegmentPoisoned{"wal_segment_poisoned"};
 inline constexpr LogEvent kLogWalSyncFailed{"wal_sync_failed"};
 inline constexpr LogEvent kLogWalTruncated{"wal_truncated"};
+inline constexpr LogEvent kLogWalWithoutSnapshots{"wal_without_snapshots"};
 
 // Type words, the detail under server_error and server_warning.
 inline constexpr LogType kLogAlreadyRunning{"already_running"};

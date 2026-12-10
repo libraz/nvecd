@@ -299,6 +299,7 @@ network:
 | `config_secret_from_env` | info | — | 起動時に環境変数が秘密の値を与えた。行は設定の鍵と変数の名前を示し、値は書きません |
 | `server_starting` | info | — | 設定を適用し、サーバーの起動を始めた。`version` と `simd` がビルドと使っている距離計算の実装を示します |
 | `network_acl_empty` | warn | — | TCP、HTTP、レプリケーションのいずれかのリスナーが有効なのに `network.allow_cidrs` が空。起動時に 1 回だけ書きます |
+| `wal_without_snapshots` | warn | — | `wal.enabled` が true なのに `snapshot.interval_sec` が 0。起動時に 1 回だけ書きます |
 | `recovery_snapshot_loaded` | info | — | 起動時の復旧が `filepath` のスナップショットを読み込んだ |
 | `recovery_skipped` | warn | — | 起動時の復旧が、`reason` の理由で手元のデータを読み込まなかった |
 | `config_validated` | info | — | `path` の設定ファイルが検証を通った。読み込んだときと、`CONFIG VERIFY` のたびに書きます |
@@ -410,7 +411,7 @@ network:
 | `include_vectors` | bool | true | VECSET の WAL レコードにベクトル本体を永続化する（VECSET に付けたメタデータはどちらでも記録される）。無効化してよいのは、ベクトルの耐久性をスナップショットで満たせる場合だけ |
 <!-- END GENERATED: options wal -->
 
-`enabled` が true のとき `dir` は空であってはなりません。WAL が有効なとき、サーバーは起動時に `dir` を `snapshot.dir` と同じ方法で作成し（親ディレクトリを含め、モードは `0700`、書き込めるかも確認します）、作成できなければ `Error: wal.dir <path>: <reason>` を出力して起動を中止します。WAL が無効なときはディレクトリを作りません。`sync_on_write` が true の間は `sync_interval_ms` は効きません。ここが永続性と書き込みスループットの取引になります。
+`enabled` が true のとき `dir` は空であってはなりません。WAL が有効なとき、サーバーは起動時に `dir` を `snapshot.dir` と同じ方法で作成し（親ディレクトリを含め、モードは `0700`、書き込めるかも確認します）、作成できなければ `Error: wal.dir <path>: <reason>` を出力して起動を中止します。WAL が無効なときはディレクトリを作りません。`sync_on_write` が true の間は `sync_interval_ms` は効きません。ここが永続性と書き込みスループットの取引になります。`enabled` が true で `snapshot.interval_sec` が 0 のとき、サーバーは起動時に警告 `wal_without_snapshots` を 1 回ログに出力します。詳しくは [persistence.md](./persistence.md) を参照してください。
 
 `include_vectors` は復旧に直接影響します。false にすると `VECSET` はレコードを書かず（一緒に送られたメタデータだけが同等の `METASET` として記録されます）、再起動後に復元されるベクトルは最後のスナップショットまでになります。スナップショットに含まれないベクトルを参照するログ中の `VECDEL` は読み飛ばされ、その回数が数えられ、`INFO` の `wal_replay_records_skipped` として報告されます。`METASET` はベクトルの有無にかかわらず再適用されます。これを切るのは、ベクトルデータの永続性の境界をスナップショットに置くという判断であり、結果として生じる欠落で復旧を失敗させるのではなくサーバーを起動可能に保ちます。
 

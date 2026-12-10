@@ -299,6 +299,7 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `config_secret_from_env` | info | — | an environment variable supplied a secret key at startup; the line names the key and the variable, never the value |
 | `server_starting` | info | — | the configuration is applied and the server is starting; `version` and `simd` name the build and the distance implementation in use |
 | `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP, HTTP or replication listener is enabled; written once at startup |
+| `wal_without_snapshots` | warn | — | `snapshot.interval_sec` is 0 while `wal.enabled` is true; written once at startup |
 | `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `filepath` |
 | `recovery_skipped` | warn | — | startup recovery did not load local data, for the `reason` given |
 | `config_validated` | info | — | the configuration file named in `path` passed validation; written when it is loaded and on every `CONFIG VERIFY` |
@@ -410,7 +411,7 @@ The write-ahead log. See [persistence.md](./persistence.md).
 | `include_vectors` | bool | true | Persist vector bodies in VECSET WAL records (metadata sent with a VECSET is logged either way); disable only when snapshots provide the required vector durability |
 <!-- END GENERATED: options wal -->
 
-`dir` must not be empty when `enabled` is true. With the WAL enabled, the server creates `dir` at startup the same way as `snapshot.dir` (missing parents included, mode `0700`, writability checked) and aborts with `Error: wal.dir <path>: <reason>` when it cannot; with the WAL disabled the directory is not created. `sync_interval_ms` has no effect while `sync_on_write` is true, which is the trade of durability against write throughput.
+`dir` must not be empty when `enabled` is true. With the WAL enabled, the server creates `dir` at startup the same way as `snapshot.dir` (missing parents included, mode `0700`, writability checked) and aborts with `Error: wal.dir <path>: <reason>` when it cannot; with the WAL disabled the directory is not created. `sync_interval_ms` has no effect while `sync_on_write` is true, which is the trade of durability against write throughput. With `enabled` true and `snapshot.interval_sec` 0, the server logs the warning `wal_without_snapshots` once at startup; see [persistence.md](./persistence.md).
 
 `include_vectors` interacts directly with recovery. With it false, a `VECSET` writes no record — only metadata sent with it is logged, as the equivalent `METASET` — so a restart restores vectors only as far as the last snapshot; a `VECDEL` in the log for a vector the snapshot does not contain is skipped, counted, and reported by `INFO` as `wal_replay_records_skipped`, while a `METASET` replays whether or not the vector exists. Turning it off is a decision to make snapshots the durability boundary for vector data, and it keeps the server startable rather than failing recovery on the resulting gap.
 

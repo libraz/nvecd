@@ -107,13 +107,14 @@ class MainLoggingTest : public ::testing::Test {
   void TearDown() override { fs::remove_all(root_); }
 
   fs::path WriteConfig(const fs::path& log_file, const std::string& extra_sections = "",
-                       const fs::path& snapshot_dir = {}, const std::string& logging_keys = "") const {
+                       const fs::path& snapshot_dir = {}, const std::string& logging_keys = "",
+                       const std::string& snapshot_keys = "") const {
     const fs::path config = root_ / "config.yaml";
     const fs::path snapshots = snapshot_dir.empty() ? root_ / "snapshots" : snapshot_dir;
     std::ofstream(config) << "api:\n  tcp:\n    bind: \"127.0.0.1\"\n    port: " << port_
                           << "\n  http:\n    enabled: false\n"
                           << "snapshot:\n  dir: \"" << snapshots.string() << "\"\n"
-                          << "logging:\n  file: \"" << log_file.string() << "\"\n"
+                          << snapshot_keys << "logging:\n  file: \"" << log_file.string() << "\"\n"
                           << logging_keys << extra_sections;
     return config;
   }
@@ -265,6 +266,15 @@ class MainLoggingTest : public ::testing::Test {
   int port_ = FreePort();
 };
 
+/// Occurrences of @p needle in @p contents.
+size_t CountOf(const std::string& contents, const std::string& needle) {
+  size_t found = 0;
+  for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
+    ++found;
+  }
+  return found;
+}
+
 }  // namespace
 
 TEST_F(MainLoggingTest, ConfigTestLeavesTheLogFileUntouched) {
@@ -298,14 +308,7 @@ TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmpty) {
   const auto log = root_ / "empty_acl.log";
   const std::string contents = RunUntilAccepting(WriteConfig(log, "network:\n  allow_cidrs: []\n"), log);
 
-  const auto count = [&](const std::string& needle) {
-    size_t found = 0;
-    for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
-      ++found;
-    }
-    return found;
-  };
-  EXPECT_EQ(count("network_acl_empty"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, "network_acl_empty"), 1U) << contents;
 }
 
 TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmptyAndOnlyTheReplicationListenerAppliesIt) {
@@ -328,17 +331,38 @@ TEST_F(MainLoggingTest, WarnsOnceWhenAllowCidrsIsEmptyAndOnlyTheReplicationListe
   const std::string contents = RunUntilAccepting(config, log);
   fs::remove_all(socket_dir);
 
-  const auto count = [&](const std::string& needle) {
-    size_t found = 0;
-    for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
-      ++found;
-    }
-    return found;
-  };
-  EXPECT_EQ(count(R"("event":"listener_started","listener":"replication")"), 1U) << contents;
-  EXPECT_EQ(count(R"("event":"listener_disabled","listener":"tcp")"), 1U) << contents;
-  EXPECT_EQ(count(R"("event":"listener_disabled","listener":"http")"), 1U) << contents;
-  EXPECT_EQ(count("network_acl_empty"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_started","listener":"replication")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_disabled","listener":"tcp")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_disabled","listener":"http")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, "network_acl_empty"), 1U) << contents;
+}
+
+constexpr const char* kWalWithoutSnapshotsLine = R"("level":"warn","event":"wal_without_snapshots")";
+constexpr const char* kSchedulerDisabledLine =
+    R"("event":"component_disabled","component":"snapshot_scheduler","reason":"interval_sec_zero")";
+
+TEST_F(MainLoggingTest, WarnsOnceWhenTheWalRunsWithoutScheduledSnapshots) {
+  const auto log = root_ / "wal_without_snapshots.log";
+  const std::string wal = "wal:\n  enabled: true\n  dir: \"" + (root_ / "wal").string() + "\"\n";
+  const std::string contents = RunUntilAccepting(WriteConfig(log, wal), log);
+  EXPECT_EQ(CountOf(contents, "wal_without_snapshots"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, kWalWithoutSnapshotsLine), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, kSchedulerDisabledLine), 1U) << contents;
+}
+
+TEST_F(MainLoggingTest, NoWalWarningWhenSnapshotsAreScheduled) {
+  const auto log = root_ / "wal_with_snapshots.log";
+  const std::string wal = "wal:\n  enabled: true\n  dir: \"" + (root_ / "wal").string() + "\"\n";
+  const std::string contents = RunUntilAccepting(WriteConfig(log, wal, {}, "", "  interval_sec: 60\n"), log);
+  EXPECT_EQ(CountOf(contents, "wal_without_snapshots"), 0U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"component_started","component":"snapshot_scheduler")"), 1U) << contents;
+}
+
+TEST_F(MainLoggingTest, NoWalWarningWithoutAWal) {
+  const auto log = root_ / "no_wal.log";
+  const std::string contents = RunUntilAccepting(WriteConfig(log), log);
+  EXPECT_EQ(CountOf(contents, "wal_without_snapshots"), 0U) << contents;
+  EXPECT_EQ(CountOf(contents, kSchedulerDisabledLine), 1U) << contents;
 }
 
 TEST_F(MainLoggingTest, NoAclWarningWhenAllowCidrsIsConfigured) {
@@ -359,34 +383,28 @@ TEST_F(MainLoggingTest, NoAclWarningWithTheDefaultAllowCidrs) {
 TEST_F(MainLoggingTest, EachListenerAndThePoolLogTheirLifecycleOnce) {
   const auto log = root_ / "lifecycle.log";
   const std::string contents = RunUntilAccepting(WriteConfig(log), log);
-  const auto count = [&](const std::string& needle) {
-    size_t found = 0;
-    for (size_t at = contents.find(needle); at != std::string::npos; at = contents.find(needle, at + 1)) {
-      ++found;
-    }
-    return found;
-  };
 
   // TCP is enabled; WriteConfig disables HTTP and replication has no WAL. The Unix socket has no switch, so an
   // empty path writes no listener line at all.
-  EXPECT_EQ(count(R"("event":"listener_started","listener":"tcp")"), 1U) << contents;
-  EXPECT_EQ(count(R"("event":"listener_stopped","listener":"tcp")"), 1U) << contents;
-  EXPECT_EQ(count(R"("event":"listener_started")"), 1U) << contents;
-  EXPECT_EQ(count(R"("event":"listener_stopped")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_started","listener":"tcp")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_stopped","listener":"tcp")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_started")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_stopped")"), 1U) << contents;
   for (const std::string listener : {"http", "replication"}) {
-    EXPECT_EQ(count(R"("event":"listener_disabled","listener":")" + listener + "\""), 1U) << listener << "\n"
-                                                                                          << contents;
+    EXPECT_EQ(CountOf(contents, R"("event":"listener_disabled","listener":")" + listener + "\""), 1U)
+        << listener << "\n"
+        << contents;
   }
-  EXPECT_EQ(count(R"("event":"listener_disabled")"), 2U) << contents;
-  EXPECT_EQ(count(R"("listener":"unix_socket")"), 0U) << contents;
-  EXPECT_EQ(count(R"("event":"component_stopped","component":"thread_pool"})"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"listener_disabled")"), 2U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("listener":"unix_socket")"), 0U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"component_stopped","component":"thread_pool"})"), 1U) << contents;
 
   const auto stopped = contents.find(R"("event":"server_stopped")");
   ASSERT_NE(stopped, std::string::npos) << contents;
   const std::string line = contents.substr(stopped, contents.find('\n', stopped) - stopped);
   EXPECT_NE(line.find(R"("total_commands_processed":)"), std::string::npos) << line;
   EXPECT_NE(line.find(R"("total_connections_received":)"), std::string::npos) << line;
-  EXPECT_EQ(count(R"("event":"server_stopped")"), 1U) << contents;
+  EXPECT_EQ(CountOf(contents, R"("event":"server_stopped")"), 1U) << contents;
 }
 
 TEST_F(MainLoggingTest, EveryJsonLogLineIsOneObjectLedByTimeAndLevel) {

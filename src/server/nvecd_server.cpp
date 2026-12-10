@@ -819,10 +819,17 @@ utils::Expected<void, utils::Error> NvecdServer::InitializeComponents() {
     similarity_engine_->RebuildAnnFromStore();
   }
 
-  // Create and start SnapshotScheduler (if auto-snapshot is enabled)
-  if (config_.snapshot.interval_sec > 0) {
-    snapshot_scheduler_ = std::make_unique<SnapshotScheduler>(config_.snapshot, handler_ctx_);
-    snapshot_scheduler_->Start();
+  // Create and start SnapshotScheduler. With interval_sec 0 Start() logs that it is disabled and runs no thread.
+  snapshot_scheduler_ = std::make_unique<SnapshotScheduler>(config_.snapshot, handler_ctx_);
+  snapshot_scheduler_->Start();
+  if (config_.wal.enabled && config_.snapshot.interval_sec == 0) {
+    utils::StructuredLog()
+        .Event(utils::kLogWalWithoutSnapshots)
+        .Field(utils::kLogFieldAction,
+               "WAL segments are reclaimed only by a snapshot (DUMP SAVE, DUMP LOAD) or a replica's full sync, so the "
+               "log and the replay at the next startup grow until one runs")
+        .Field(utils::kLogFieldHint, "Set snapshot.interval_sec above 0, or run DUMP SAVE periodically")
+        .Warn();
   }
 
   // Create and start DecayScheduler. The sweep runs even when decay is disabled.

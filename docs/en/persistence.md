@@ -140,7 +140,7 @@ A new segment is started when the current one would exceed `wal.max_file_size_by
 
 A crash between creating a new segment and writing its 8-byte header leaves the newest segment with a partial header. It holds no record, so opening the log removes it. A short header in any other segment, or a complete header with the wrong magic or version, stops startup.
 
-Truncation is the only thing that reclaims WAL space, and it runs solely as part of the snapshot durability handshake. A deployment that enables the WAL and never takes a snapshot accumulates segments without bound.
+Truncation, which runs as part of the snapshot durability handshake (`DUMP SAVE`, an automatic snapshot, `DUMP LOAD`), and a replica's full sync are the only things that reclaim WAL space. A deployment that enables the WAL and takes no snapshot accumulates segments without bound; when `wal.enabled` is true and `snapshot.interval_sec` is 0, the server logs the warning `wal_without_snapshots` once at startup, on a primary and a replica alike.
 
 ### Omitting vector bodies
 
