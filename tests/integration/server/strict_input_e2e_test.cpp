@@ -389,6 +389,14 @@ TEST_F(StrictInputE2E, TcpIgnoresCaseOfNamesAndEnumValuesWhileHttpMatchesThemExa
   ExpectHttpError(Http("/sim", R"({"id":"q","top_k":5,"MODE":"vectors"})"), "SYNTAX", "Unknown field: MODE");
 }
 
+TEST_F(StrictInputE2E, AnUnknownEventTypeIsTheSameArgumentErrorOnBothSurfaces) {
+  auto tcp = Tcp();
+  EXPECT_EQ(tcp->SendCommand("EVENT c Bogus i 10"),
+            ErrorLine("ARG", "Invalid type value: Bogus (must be ADD, SET or DEL)"));
+  ExpectHttpError(Http("/event", R"({"ctx":"c","id":"i","type":"Bogus","score":10})"), "ARG",
+                  "Invalid type value: Bogus (must be ADD, SET or DEL)");
+}
+
 TEST_F(StrictInputE2E, TcpBooleanOptionsTakeEightSpellings) {
   auto tcp = Tcp();
   for (const char* spelling : {"TRUE", "On", "yes", "1", "false", "OFF", "No", "0"}) {

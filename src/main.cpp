@@ -190,11 +190,12 @@ int main(int argc, char* argv[]) {
 
   using nvecd::utils::StructuredLog;
   const auto log_config_load_failed = [config_path](const std::string& error) {
-    StructuredLog()
-        .Event(nvecd::utils::kLogConfigLoadFailed)
-        .Field(nvecd::utils::kLogFieldPath, config_path)
-        .Field(nvecd::utils::kLogFieldError, error)
-        .Error();
+    StructuredLog log;
+    log.Event(nvecd::utils::kLogConfigLoadFailed);
+    if (config_path != nullptr) {
+      log.Field(nvecd::utils::kLogFieldPath, config_path);
+    }
+    log.Field(nvecd::utils::kLogFieldError, error).Error();
   };
 
   // Load configuration
@@ -238,11 +239,7 @@ int main(int argc, char* argv[]) {
     const auto secrets_used = nvecd::config::ApplyEnvironmentSecrets(config);
     auto valid = nvecd::config::ValidateConfig(config);
     if (!valid) {
-      StructuredLog()
-          .Event(nvecd::utils::kLogConfigValidation)
-          .Status(nvecd::utils::kLogStatusFailed)
-          .Field(nvecd::utils::kLogFieldError, valid.error().message())
-          .Error();
+      log_config_load_failed(valid.error().message());
       return 1;
     }
     // Defaults carry no logging.file, so this cannot fail.

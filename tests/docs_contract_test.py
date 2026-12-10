@@ -25,6 +25,7 @@ correspondence rather than spot-checking one sentence:
 * every error code is reachable from a `MakeError` call site.
 """
 
+from collections import defaultdict
 from pathlib import Path
 import json
 import re
@@ -76,6 +77,7 @@ WIRE_ERROR_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("src/config/runtime_variable_manager.cpp", None),
     ("src/events/id_validation.h", None),
     ("src/events/event_store.cpp", None),
+    ("src/events/event_store.h", "InvalidEventTypeText"),
     ("src/vectors/vector_store.cpp", None),
     ("src/similarity/similarity_engine.cpp", None),
     ("src/similarity/recommendation.cpp", None),
@@ -318,7 +320,10 @@ def scan_cpp(text: str) -> tuple[str, list[str]]:
             continue
         if text.startswith("/*", index):
             end = text.find("*/", index + 2)
-            index = len(text) if end < 0 else end + 2
+            end = len(text) if end < 0 else end + 2
+            # Keep the comment's line breaks so code offsets map to source lines.
+            code.append("\n" * text.count("\n", index, end))
+            index = end
             continue
         raw = re.match(r'R"([^()\\\s]{0,16})\(', text[index:])
         if raw is not None and (index == 0 or not text[index - 1].isalnum()):
@@ -1078,6 +1083,13 @@ LOG_EVENTS_HEADING = "### Log events"
 LOG_EVENTS_TABLE_HEADER = "| Word | Level | Event | Meaning |"
 LOG_EVENTS_TABLE_SEPARATOR = "|---|---|---|---|"
 LOG_NO_UMBRELLA = "—"
+LOG_CONSTANT_DECLARATION = re.compile(r'\binline constexpr (?:LogEvent|LogType) (\w+)\{"([a-z0-9_]+)"\};')
+# A chain naming its event or type, the level call that ends a statement, and a helper taking the word as a parameter.
+LOG_WORD_USE = r"\.(?:Event|Type)\(\s*(?:[\w:]*::)?({names})\s*\)"
+LOG_LEVEL_CALL = re.compile(r"\.(Info|Warn|Error|Debug)\(\)\s*;$")
+LOG_WORD_HELPER = re.compile(
+    r"\b(\w+)\s*\(([^()]*?\b(?:utils::)?Log(?:Event|Type)\s+(\w+)\b[^()]*)\)\s*(?:const\s*)?\{"
+)
 LOG_EVENTS_TABLE_ROW = re.compile(r"^\| `([a-z0-9_]+)` \| (\w+) \| (?:`(\w+)`|(—)) \|")
 METRIC_TABLE_ROW = re.compile(r"^\| `(nvecd_\w+)` \| (\w+) \| (?:`(\w+)`|(—)) \|")
 
@@ -1705,13 +1717,14 @@ def check_log_events(source_root: Path) -> None:
 
 
 LOG_REASONS_HEADING = "### Log reasons"
-LOG_REASONS_TABLE_HEADER = "| Word | Field | Event | Meaning |"
-LOG_REASONS_TABLE_ROW = re.compile(r"^\| `([a-z0-9_]+)` \| (reason|status) \| ((?:`[a-z0-9_]+`(?:, )?)+) \|")
-LOG_CLOSED_WORD_DECLARATION = re.compile(r'\binline constexpr Log(Reason|Status) \w+\{"([a-z0-9_]+)"\};')
+LOG_REASONS_TABLE_HEADER = "| Word | Event | Meaning |"
+LOG_REASONS_TABLE_SEPARATOR = "|---|---|---|"
+LOG_REASONS_TABLE_ROW = re.compile(r"^\| `([a-z0-9_]+)` \| ((?:`[a-z0-9_]+`(?:, )?)+) \|")
+LOG_REASON_DECLARATION = re.compile(r'\binline constexpr LogReason \w+\{"([a-z0-9_]+)"\};')
 
 
-def read_log_reasons_table(source_root: Path, language: str) -> list[tuple[str, str, tuple[str, ...]]] | None:
-    """The (word, field, events) rows of one language's log reasons table; None when malformed."""
+def read_log_reasons_table(source_root: Path, language: str) -> list[tuple[str, tuple[str, ...]]] | None:
+    """The (word, events) rows of one language's log reasons table; None when malformed."""
     page = f"{language}/{LOG_EVENTS_PAGE}"
     lines = strip_code((source_root / "docs" / language / LOG_EVENTS_PAGE).read_text(encoding="utf-8")).split("\n")
     if lines.count(LOG_REASONS_TABLE_HEADER) != 1:
@@ -1721,8 +1734,8 @@ def read_log_reasons_table(source_root: Path, language: str) -> list[tuple[str, 
     heading = next((line for line in reversed(lines[:header]) if line.startswith("#")), None)
     if heading != LOG_REASONS_HEADING:
         fail(f"{page} log reasons table sits under {heading!r}, not under '{LOG_REASONS_HEADING}'")
-    if header + 1 >= len(lines) or lines[header + 1] != LOG_EVENTS_TABLE_SEPARATOR:
-        fail(f"{page} log reasons table header is not followed by '{LOG_EVENTS_TABLE_SEPARATOR}'")
+    if header + 1 >= len(lines) or lines[header + 1] != LOG_REASONS_TABLE_SEPARATOR:
+        fail(f"{page} log reasons table header is not followed by '{LOG_REASONS_TABLE_SEPARATOR}'")
         return None
     rows = []
     for line in lines[header + 2 :]:
@@ -1732,16 +1745,94 @@ def read_log_reasons_table(source_root: Path, language: str) -> list[tuple[str, 
         if match is None:
             fail(f"{page} log reasons table row does not parse: {line[:70]}")
             continue
-        rows.append((match.group(1), match.group(2), tuple(re.findall(r"`([a-z0-9_]+)`", match.group(3)))))
+        rows.append((match.group(1), tuple(re.findall(r"`([a-z0-9_]+)`", match.group(2)))))
     return rows
 
 
+def closing_index(code: str, start: int, open_char: str, close_char: str) -> int:
+    """Index of the bracket closing the one at @p start, or len(code) when unbalanced."""
+    depth = 0
+    for index in range(start, len(code)):
+        if code[index] == open_char:
+            depth += 1
+        elif code[index] == close_char:
+            depth -= 1
+            if depth == 0:
+                return index
+    return len(code)
+
+
+def chain_level(code: str, position: int) -> str | None:
+    """The level ending the log statement around @p position, following a named StructuredLog to its level call."""
+    start = max(code.rfind(";", 0, position), code.rfind("{", 0, position), code.rfind("}", 0, position)) + 1
+    end = code.find(";", position)
+    if end < 0:
+        return None
+    level = LOG_LEVEL_CALL.search(code[start : end + 1])
+    if level is not None:
+        return level.group(1).lower()
+    receiver = re.match(r"\s*(\w+)\s*\.", code[start:end])
+    if receiver is None:
+        return None
+    later = re.search(rf"\b{receiver.group(1)}\b[^;{{}}]*\.(Info|Warn|Error|Debug)\(\)\s*;", code[end:])
+    return later.group(1).lower() if later is not None else None
+
+
+def log_word_levels(source_root: Path) -> dict[str, list[tuple[str | None, str]]]:
+    """Every (level, file:line) at which src writes each event and type word; level None where unresolved."""
+    constants = dict(LOG_CONSTANT_DECLARATION.findall((source_root / LOG_WORDS).read_text(encoding="utf-8")))
+    direct = re.compile(LOG_WORD_USE.format(names="|".join(sorted(constants))))
+    codes = {}
+    for path in sorted((source_root / "src").rglob("*")):
+        if path.suffix in (".h", ".cpp"):
+            relative = str(path.relative_to(source_root))
+            codes[relative] = re.sub(STRING_LITERAL, '""', source_code(source_root, relative))
+    found: dict[str, list[tuple[str | None, str]]] = defaultdict(list)
+    helpers: dict[str, set[str | None]] = defaultdict(set)
+    for relative, code in codes.items():
+        for match in direct.finditer(code):
+            line = code.count("\n", 0, match.start()) + 1
+            found[constants[match.group(1)]].append((chain_level(code, match.start()), f"{relative}:{line}"))
+        for helper in LOG_WORD_HELPER.finditer(code):
+            body_end = closing_index(code, helper.end() - 1, "{", "}")
+            body = code[helper.end() - 1 : body_end + 1]
+            for use in re.finditer(LOG_WORD_USE.format(names=re.escape(helper.group(3))), body):
+                helpers[helper.group(1)].add(chain_level(body, use.start()))
+    for relative, code in codes.items():
+        for name, levels in helpers.items():
+            for call in re.finditer(rf"\b{name}\(", code):
+                arguments = code[call.end() : closing_index(code, call.end() - 1, "(", ")")]
+                level = next(iter(levels)) if len(levels) == 1 else None
+                line = code.count("\n", 0, call.start()) + 1
+                for constant in re.findall(r"\b(k\w+)\b", arguments):
+                    if constant in constants:
+                        found[constants[constant]].append((level, f"{relative}:{line} via {name}"))
+    return found
+
+
+def check_log_event_levels(source_root: Path) -> None:
+    """Each documented row's Level is the level of every src chain writing its word, directly or through a helper."""
+    rows = read_log_events_table(source_root, "en")
+    if rows is None:
+        return
+    written = log_word_levels(source_root)
+    page = f"en/{LOG_EVENTS_PAGE}"
+    for word, level, _ in rows:
+        uses = written.get(word, [])
+        if not uses:
+            fail(f"{page} lists {word}, which no src log chain writes through its constant")
+        for used_level, where in uses:
+            if used_level is None:
+                fail(f"{where}: the level writing {word} cannot be read from its chain")
+            elif used_level != level:
+                fail(f"{where}: writes {word} at {used_level}; {page} gives it {level}")
+
+
 def check_log_reasons(source_root: Path) -> None:
-    """The log reasons table has one row per reason and status word, under real events, the same in en and ja."""
-    declared = {word: kind.lower() for kind, word in
-                LOG_CLOSED_WORD_DECLARATION.findall((source_root / LOG_WORDS).read_text(encoding="utf-8"))}
+    """The log reasons table has one row per reason word, under real events, the same in en and ja."""
+    declared = LOG_REASON_DECLARATION.findall((source_root / LOG_WORDS).read_text(encoding="utf-8"))
     if not declared:
-        fail(f"{LOG_WORDS} declares no LogReason or LogStatus")
+        fail(f"{LOG_WORDS} declares no LogReason")
         return
     events, types = event_and_type_words(source_root)
     page = f"en/{LOG_EVENTS_PAGE}"
@@ -1749,20 +1840,18 @@ def check_log_reasons(source_root: Path) -> None:
     if rows is None:
         return
     listed: set[str] = set()
-    for word, field, row_events in rows:
+    for word, row_events in rows:
         if word in listed:
             fail(f"{page} log reasons table lists {word} twice")
         listed.add(word)
         if word not in declared:
-            fail(f"{page} log reasons table lists {word}, which is not a reason or status word of {LOG_WORDS}")
-        elif declared[word] != field:
-            fail(f"{page} gives {word} the field {field}; {LOG_WORDS} declares it a {declared[word]}")
+            fail(f"{page} log reasons table lists {word}, which is not a reason word of {LOG_WORDS}")
         for event in row_events:
             if event not in events and event not in types:
                 fail(f"{page} says {word} is written by {event}, which is not an event or type word")
     for word in sorted(set(declared) - listed):
-        fail(f"{page} log reasons table does not list the {declared[word]} word {word}")
-    in_table = [word for word, _, _ in rows if word in declared]
+        fail(f"{page} log reasons table does not list the reason word {word}")
+    in_table = [word for word, _ in rows if word in declared]
     in_owner = [word for word in declared if word in listed]
     if in_table != in_owner:
         fail(f"{page} log reasons table rows are not in {LOG_WORDS} order")
@@ -2079,6 +2168,7 @@ def main() -> int:
     check_metrics_exposition(source_root)
     check_log_events(source_root)
     check_log_reasons(source_root)
+    check_log_event_levels(source_root)
     check_metric_naming(source_root)
     check_cache_stats_fields(source_root)
     check_cache_stats_settings(source_root)

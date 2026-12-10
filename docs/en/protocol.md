@@ -1121,7 +1121,7 @@ The HTTP status of each token is in the [HTTP API](./http-api.md#error-codes). T
 | `EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]` | `EVENT ADD` arity |
 | `EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]` | `EVENT SET` arity |
 | `EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]` | `EVENT DEL` arity |
-| `Invalid type value: <T> (must be ADD, SET or DEL)` | unknown `EVENT` subcommand, echoed as the client spelled it |
+| `Invalid type value: <T> (must be ADD, SET or DEL)` | an `EVENT` type that is not `ADD`, `SET` or `DEL` in any case, echoed as the client spelled it |
 | `Score must be in range [0, 100], got <n>` | event score out of range |
 | `Invalid integer: <t>` | integer token that is not a whole decimal number, such as a decimal score or `top_k` |
 | `Invalid timestamp value: <v>` | `timestamp=` that is not unsigned decimal digits fitting 64 bits |

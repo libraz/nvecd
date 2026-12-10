@@ -1,7 +1,7 @@
 /**
  * @file log_words.h
  * @brief Every word a structured log line carries in its event, type or operation field,
- *        every value of its component, listener, reason and status fields, and every field key
+ *        every value of its component, listener and reason fields, and every field key
  *
  * Each block below has its own type, and each StructuredLog writer takes only
  * that type, so a word from the wrong block does not compile. The types are
@@ -59,12 +59,6 @@ struct LogReason {
   std::string_view text;
 };
 
-/// The status field, a closed outcome word; constructed only in this file.
-struct LogStatus {
-  constexpr explicit LogStatus(std::string_view word) : text(word) {}
-  std::string_view text;
-};
-
 // Event words.
 inline constexpr LogEvent kLogAnnIndexRebuiltFromStore{"ann_index_rebuilt_from_store"};
 inline constexpr LogEvent kLogCommandParseError{"command_parse_error"};
@@ -75,7 +69,7 @@ inline constexpr LogEvent kLogComponentStopped{"component_stopped"};
 inline constexpr LogEvent kLogConfigLoadFailed{"config_load_failed"};
 inline constexpr LogEvent kLogConfigLoaded{"config_loaded"};
 inline constexpr LogEvent kLogConfigSecretFromEnv{"config_secret_from_env"};
-inline constexpr LogEvent kLogConfigValidation{"config_validation"};
+inline constexpr LogEvent kLogConfigValidated{"config_validated"};
 inline constexpr LogEvent kLogDecayClockUntrusted{"decay_clock_untrusted"};
 inline constexpr LogEvent kLogDecayMaintenanceFailed{"decay_maintenance_failed"};
 inline constexpr LogEvent kLogEventStoreError{"event_store_error"};
@@ -338,7 +332,6 @@ inline constexpr LogField kLogFieldSession{"session"};
 inline constexpr LogField kLogFieldSimd{"simd"};
 inline constexpr LogField kLogFieldSource{"source"};
 inline constexpr LogField kLogFieldStates{"states"};
-inline constexpr LogField kLogFieldStatus{"status"};
 inline constexpr LogField kLogFieldSuppressedSinceLastLog{"suppressed_since_last_log"};
 inline constexpr LogField kLogFieldThreadPoolSize{"thread_pool_size"};
 inline constexpr LogField kLogFieldTime{"time"};
@@ -379,9 +372,5 @@ inline constexpr LogReason kLogReasonRecoveryBaseNotAvailable{"recovery_base_not
 inline constexpr LogReason kLogReasonSnapshotReadFailed{"snapshot_read_failed"};
 inline constexpr LogReason kLogReasonSnapshotStartFailed{"snapshot_start_failed"};
 inline constexpr LogReason kLogReasonWalNotAvailable{"wal_not_available"};
-
-// Status values.
-inline constexpr LogStatus kLogStatusFailed{"failed"};
-inline constexpr LogStatus kLogStatusPassed{"passed"};
 
 }  // namespace nvecd::utils

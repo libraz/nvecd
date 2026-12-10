@@ -138,6 +138,25 @@ CLOSED_SET_ARRAYS = [
     (Path("src/storage/snapshot_fork.h"), "kSnapshotStatusWords"),
     (Path("src/server/http_surface.h"), "kHealthWords"),
 ]
+# Every /health word constant is an element of the /health closed set.
+HEALTH_SURFACE = Path("src/server/http_surface.h")
+HEALTH_WORD_CONSTANT = re.compile(r"\binline constexpr std::string_view (kHealth\w+)\s*=")
+# The EVENT type words are spelled at events::kEventTypeWords; the other files that spell one, with the use.
+EVENT_TYPE_OWNER = Path("src/events/event_store.h")
+EVENT_TYPE_WORD = re.compile(r'"(ADD|SET|DEL)"')
+EVENT_TYPE_LIST = re.compile(r'"[^"\n]*\bADD(?:\||, )SET\b[^"\n]*"')
+EVENT_TYPE_SPELLERS = {
+    Path("src/client/nvecdclient.cpp"): "the client's own EventType word table",
+    # SET is also a command name.
+    Path("src/server/command_types.h"): "SET command name",
+    Path("src/server/command_table.h"): "SET command name",
+    Path("src/server/command_parser.cpp"): "SET command name",
+    Path("src/utils/response_words.h"): "SET command reply word",
+}
+EVENT_TYPE_LIST_SPELLERS = {
+    Path("src/server/command_table.h"): "EVENT usage string",
+    Path("src/client/nvecdclient_c.cpp"): "C client error for an EventType outside the enum",
+}
 # The client reads every closed set through one table of the same words.
 CLOSED_SET_CLIENT_TABLE = Path("src/client/closed_set_words.h")
 # The other files that spell a closed-set word, each with its use there; a word in two owner arrays needs no entry.
@@ -167,7 +186,6 @@ CLOSED_SET_SHARED_WORDS = {
     "failed": {
         Path("src/server/http_admin_routes.cpp"): "commandstats reply key",
         Path("src/server/replication/control.h"): "replication_last_handover_result word kHandoverResultFailed",
-        Path("src/utils/log_words.h"): "config_validation log status kLogStatusFailed",
     },
     "primary": {
         Path("src/config/config.h"): "replication.initial_role word, pinned by control.h",
@@ -490,6 +508,41 @@ def check_closed_set_word_owners(root: Path) -> None:
                 fail(f"{path}: listed as spelling closed-set word \"{word}\" but no longer does; drop the entry")
 
 
+def check_health_words_complete(root: Path) -> None:
+    code = strip_comments((root / HEALTH_SURFACE).read_text(encoding="utf-8"))
+    constants = HEALTH_WORD_CONSTANT.findall(code)
+    body = re.search(r"\bkHealthWords\s*=\s*\{(.*?)\};", code, re.S)
+    if not constants or body is None:
+        fail(f"{HEALTH_SURFACE}: no kHealth constant or kHealthWords read")
+        return
+    listed = {element.strip() for element in body.group(1).split(",")}
+    for constant in constants:
+        if constant not in listed:
+            fail(f"{HEALTH_SURFACE}: {constant} is not an element of kHealthWords")
+
+
+def check_event_type_words(root: Path) -> None:
+    spelled: dict[Path, set[str]] = defaultdict(set)
+    for path in source_files(root):
+        relative = path.relative_to(root)
+        if relative == EVENT_TYPE_OWNER:
+            continue
+        code = strip_comments(path.read_text(encoding="utf-8"))
+        for pattern, allowed, kind in ((EVENT_TYPE_WORD, EVENT_TYPE_SPELLERS, "word"),
+                                       (EVENT_TYPE_LIST, EVENT_TYPE_LIST_SPELLERS, "list")):
+            for match in pattern.finditer(code):
+                if relative in allowed:
+                    spelled[relative].add(kind)
+                    continue
+                line = code.count("\n", 0, match.start()) + 1
+                fail(f"{relative}:{line}: EVENT type {kind} {match.group(0)} spelled outside {EVENT_TYPE_OWNER}; "
+                     "use events::kEventTypeWords")
+    for allowed, kind in ((EVENT_TYPE_SPELLERS, "word"), (EVENT_TYPE_LIST_SPELLERS, "list")):
+        for path in allowed:
+            if kind not in spelled[path]:
+                fail(f"{path}: listed as spelling an EVENT type {kind} but no longer does; drop the entry")
+
+
 def check_closed_value_spelling(root: Path) -> None:
     values = [(owner, word) for owner, array in CLOSED_SET_ARRAYS for word in closed_set_words(root, owner, array)]
     states = LINK_STATE.findall(strip_comments((root / REPLICA_LINK).read_text(encoding="utf-8")))
@@ -671,6 +724,8 @@ def main() -> int:
     check_http_status_word_owner(root)
     check_peer_placeholder_owners(root)
     check_closed_set_word_owners(root)
+    check_health_words_complete(root)
+    check_event_type_words(root)
     check_closed_value_spelling(root)
     check_refusal_types_logged_once(root)
     check_config_log_field_names(root)

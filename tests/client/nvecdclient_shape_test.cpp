@@ -37,6 +37,7 @@
 #include "client/reply_parsers.h"
 #include "client/server_info_fields.h"
 #include "config/config.h"
+#include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "server/command_parser.h"
 #include "server/error_reply.h"
@@ -232,6 +233,27 @@ TEST(NvecdClientShapeTest, EventArityTextsMatchTheServer) {
   // The matching overload is not refused locally.
   EXPECT_EQ(client.Event("ctx", EventType::kAdd, "item", 5).error().code(), ErrorCode::kNotConnected);
   EXPECT_EQ(client.Event("ctx", EventType::kDel, "item").error().code(), ErrorCode::kNotConnected);
+}
+
+TEST(NvecdClientShapeTest, EventTypeWordsAreTheServers) {
+  const std::array<std::pair<EventType, nvecd::events::EventType>, 3> types = {{
+      {EventType::kAdd, nvecd::events::EventType::ADD},
+      {EventType::kSet, nvecd::events::EventType::SET},
+      {EventType::kDel, nvecd::events::EventType::DEL},
+  }};
+  for (const auto& [client_type, server_type] : types) {
+    const std::string word(nvecd::events::EventTypeWord(server_type));
+    SCOPED_TRACE(word);
+    CannedResponseServer server({"OK EVENT\r\n"});
+    ASSERT_GT(server.Port(), 0);
+    NvecdClient client(CannedConfig(server));
+    ASSERT_TRUE(client.Connect());
+    const auto sent =
+        client_type == EventType::kDel ? client.Event("c", client_type, "i") : client.Event("c", client_type, "i", 1);
+    ASSERT_TRUE(sent) << sent.error().message();
+    ASSERT_EQ(server.Commands().size(), 1U);
+    EXPECT_EQ(server.Commands()[0].rfind("EVENT c " + word + " i", 0), 0U) << server.Commands()[0];
+  }
 }
 
 TEST(NvecdClientShapeTest, LocalRefusalTextsMatchTheServer) {

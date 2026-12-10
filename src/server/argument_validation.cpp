@@ -278,14 +278,10 @@ std::optional<events::EventType> ParseEventType(std::string_view text) {
   for (const char c : text) {
     upper.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
   }
-  if (upper == "ADD") {
-    return events::EventType::ADD;
-  }
-  if (upper == "SET") {
-    return events::EventType::SET;
-  }
-  if (upper == "DEL") {
-    return events::EventType::DEL;
+  for (size_t index = 0; index < events::kEventTypeWords.size(); ++index) {
+    if (upper == events::kEventTypeWords[index]) {
+      return static_cast<events::EventType>(index);
+    }
   }
   return std::nullopt;
 }

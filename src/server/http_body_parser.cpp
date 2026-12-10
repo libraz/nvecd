@@ -636,7 +636,7 @@ utils::Expected<Command, utils::Error> ParseEventObject(const json& body) {
 
   const auto parsed_type = ParseEventType(*type_str);
   if (!parsed_type) {
-    return utils::MakeUnexpected(FieldError(config::InvalidEnumText("type", *type_str, {"ADD", "SET", "DEL"})));
+    return utils::MakeUnexpected(FieldError(events::InvalidEventTypeText(*type_str)));
   }
   const events::EventType event_type = *parsed_type;
 

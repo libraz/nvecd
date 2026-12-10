@@ -9,6 +9,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -55,6 +57,25 @@ enum class EventType : std::uint8_t {
   SET,  ///< Overwrite
   DEL   ///< Retract
 };
+
+/// The EVENT type word of each EventType, indexed by the enumerator.
+inline constexpr std::array<std::string_view, 3> kEventTypeWords = {"ADD", "SET", "DEL"};
+static_assert(kEventTypeWords.size() == static_cast<size_t>(EventType::DEL) + 1, "every EventType has a word");
+static_assert(kEventTypeWords[static_cast<size_t>(EventType::ADD)] == "ADD" &&
+                  kEventTypeWords[static_cast<size_t>(EventType::SET)] == "SET" &&
+                  kEventTypeWords[static_cast<size_t>(EventType::DEL)] == "DEL",
+              "kEventTypeWords is indexed by EventType");
+
+/// The EVENT type word of @p type.
+inline std::string_view EventTypeWord(EventType type) {
+  return kEventTypeWords.at(static_cast<size_t>(type));
+}
+
+/// "Invalid type value: <given> (must be ADD, SET or DEL)": an EVENT type outside kEventTypeWords.
+inline std::string InvalidEventTypeText(std::string_view given) {
+  return config::InvalidEnumText("type", given,
+                                 std::vector<std::string_view>(kEventTypeWords.begin(), kEventTypeWords.end()));
+}
 
 /**
  * @brief Event data structure

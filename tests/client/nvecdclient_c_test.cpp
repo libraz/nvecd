@@ -34,6 +34,7 @@
 #include "client/nvecdclient.h"
 #include "client/server_info_fields.h"
 #include "config/config.h"
+#include "events/event_store.h"
 #include "server/argument_validation.h"
 #include "server/command_parser.h"
 #include "server/handlers/debug_handler.h"
@@ -306,6 +307,7 @@ TEST(NvecdClientCFailureTest, OutOfRangeEnumValuesAreRefusedLocally) {
   const auto bad_event_type = static_cast<NvecdEventType_C>(7);  // NOLINT
   EXPECT_EQ(nvecdclient_event(client.get(), "ctx", bad_event_type, "item", 1, nullptr), -1);
   EXPECT_EQ(nvecdclient_get_last_error_code(client.get()), NVECDCLIENT_ERR_INVALID_CLIENT_ARGUMENT);
+  EXPECT_EQ(std::string(nvecdclient_get_last_error(client.get())), nvecd::events::InvalidEventTypeText("7"));
 
   const auto bad_mode = static_cast<NvecdSearchMode_C>(9);  // NOLINT
   NvecdSearchResponse_C* raw = nullptr;

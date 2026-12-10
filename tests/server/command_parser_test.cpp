@@ -679,7 +679,7 @@ TEST(CommandParserTest, EventNamesAnUnknownOptionAndATypeOutsideTheSet) {
 
   auto type = ParseCommand("EVENT ctx1 Bogus item1 10");
   ASSERT_FALSE(type.has_value());
-  EXPECT_EQ(type.error().code(), ErrorCode::kCommandSyntaxError);
+  EXPECT_EQ(type.error().code(), ErrorCode::kCommandInvalidArgument);
   EXPECT_EQ(type.error().message(), "Invalid type value: Bogus (must be ADD, SET or DEL)");
 }
 

@@ -293,13 +293,13 @@ network:
 | Word | Level | Event | Meaning |
 |---|---|---|---|
 | `config_loaded` | info | — | `path` の設定ファイルを読み、検証を通した。`path` がなければ、サーバーは既定値で動いています |
-| `config_load_failed` | error | — | 設定ファイルを読めなかった、検証を通らなかった、適用できなかった、またはそのディレクトリを解決できなかった。サーバーは終了ステータス 1 で終了します |
+| `config_load_failed` | error | — | 設定ファイルを読めなかった、検証を通らなかった、適用できなかった、そのディレクトリを解決できなかった、または設定ファイルなしで起動して既定値と環境変数の秘密の値が検証を通らなかった。サーバーは終了ステータス 1 で終了します |
 | `config_secret_from_env` | info | — | 起動時に環境変数が秘密の値を与えた。行は設定の鍵と変数の名前を示し、値は書きません |
 | `server_starting` | info | — | 設定を適用し、サーバーの起動を始めた。`version` と `simd` がビルドと使っている距離計算の実装を示します |
 | `network_acl_empty` | warn | — | TCP、HTTP、レプリケーションのいずれかのリスナーが有効なのに `network.allow_cidrs` が空。起動時に 1 回だけ書きます |
 | `recovery_snapshot_loaded` | info | — | 起動時の復旧が `filepath` のスナップショットを読み込んだ |
 | `recovery_skipped` | warn | — | 起動時の復旧が、`reason` の理由で手元のデータを読み込まなかった |
-| `config_validation` | info | — | 設定が検証を通った（`status` が `passed`）か、通らなかった（`status` が `failed`。error のレベルで `error` を添えて書きます） |
+| `config_validated` | info | — | `path` の設定ファイルが検証を通った。読み込んだときと、`CONFIG VERIFY` のたびに書きます |
 | `listener_started` | info | — | リスナーが 1 つ開いた。`listener` は `tcp`、`unix_socket`、`http`、`replication` のどれかです |
 | `listener_start_failed` | error | — | 設定したリスナーを開けなかった。TCP とレプリケーションでは起動が止まり、Unix ソケットと HTTP では別のリスナーが開いていれば起動を続けます |
 | `server_started` | info | — | 開いたすべてのリスナーで要求を受け付けている |
@@ -318,47 +318,45 @@ network:
 | `connection_limit_reached` | warn | `server_warning` | リスナーの接続の枠が埋まっていたため、接続を受け付け時に断った。枠は TCP、Unix ソケット、HTTP では `performance.max_connections`、レプリケーションのリスナーでは 16 です |
 | `connection_rejected_acl` | warn | `server_warning` | `network.allow_cidrs` がアドレスを許さないため、TCP、HTTP、レプリケーションの接続を受け付け時に断った（HTTP では `network.allow_cidrs` も `network.monitoring_allow_cidrs` も許さないとき） |
 | `per_ip_limit_reached` | warn | `server_warning` | `performance.max_connections_per_ip` に達したため、接続を受け付け時に断った |
-| `request_rejected_acl` | warn | `server_warning` | ルートの許可リストがアドレスを許さないため、HTTP の要求を断った |
-| `request_rate_limited` | warn | `server_warning` | TCP か HTTP の要求で、レート制限のバケットが空だった |
-| `request_buffer_limit_reached` | warn | `server_warning` | 要求が `performance.max_query_bytes` より長かった（TCP と Unix ソケットでは、読んでいない要求の滞留がその 2 倍を超えたときも）か、HTTP のコマンドのルートで本文が `performance.max_query_bytes` を超えた。要求を断って `failed_commands` に数え、TCP と Unix ソケットでは応答を送ってから接続を閉じます |
+| `request_rejected_acl` | warn | `server_warning` | ルートの許可リストがアドレスを許さないため、HTTP の要求を断った。`requests_refused_acl` に数え、コマンドのルートでは `failed_commands` にも数えます |
+| `request_rate_limited` | warn | `server_warning` | TCP か HTTP の要求で、レート制限のバケットが空だった。`requests_refused_rate_limit` に数え、コマンドのルートでは `failed_commands` にも数えます |
+| `request_buffer_limit_reached` | warn | `server_warning` | 要求が `performance.max_query_bytes` より長かった（TCP と Unix ソケットでは、読んでいない要求の滞留がその 2 倍を超えたときも）か、HTTP の要求の本文が `performance.max_query_bytes` を超えた。要求を断って `requests_refused_buffer_limit` に数え、コマンドを名指す要求（TCP と Unix ソケットのすべての行と、HTTP のコマンドのルート）は `failed_commands` にも数えます。TCP と Unix ソケットでは応答を送ってから接続を閉じます |
 | `response_buffer_limit_reached` | warn | `server_warning` | TCP か Unix ソケットの接続で、応答が接続ごとの 16 MiB のレスポンスバッファか `performance.reactor_max_total_buffered_bytes` に収まらなかった。接続を閉じ、`connections_closed_response_buffer_limit` に数えます |
-| `request_rejected_busy` | warn | `server_warning` | ワーカープールが受け付けなかったため、TCP か Unix ソケットの要求を `SERVER_BUSY` で断った。`failed_commands` に数え、接続は先の応答を送り終えてから閉じます |
-| `request_rejected_auth` | warn | `server_warning` | `security.requirepass` が設定されていて、要求にパスワードが無いか違っていたため、TCP、Unix ソケットか HTTP の要求を断った。`code` は `NOAUTH` か `WRONGPASS` で、要求は `failed_commands` に数えます |
+| `request_rejected_busy` | warn | `server_warning` | ワーカープールが受け付けなかったため、TCP か Unix ソケットの要求を `SERVER_BUSY` で断った。`requests_refused_busy` と `failed_commands` に数え、接続は先の応答を送り終えてから閉じます |
+| `request_rejected_auth` | warn | `server_warning` | `security.requirepass` が設定されていて、要求にパスワードが無いか違っていたため、TCP、Unix ソケットか HTTP の要求を断った。`code` は `NOAUTH` か `WRONGPASS` で、要求は `requests_refused_auth` と `failed_commands` に数えます |
 | `replication_handshake_refused` | warn | `server_warning` | レプリケーションのリスナーがレプリカのハンドシェイクを断った。`refuse_code` が拒否の理由を示し（例: `auth`）、`replication_handshakes_refused` に数えます |
 
 `server_warning` の拒否の行はどれも `client_ip` と `suppressed_since_last_log` を持ち、`request_rejected_auth` はさらにエラーの分類を `code` に、`replication_handshake_refused` はレプリケーションの拒否の理由を `refuse_code` に持ちます。レプリカ側の `replication_link_refused` の行は `refuse_code` と `detail` を持ち、アドレスは持ちません。`network.allow_cidrs` が空のとき、`connection_rejected_acl` と `request_rejected_acl` の行はさらに `reason` 欄に `allow_cidrs_empty` を持ちます。拒否の行をどれだけの頻度で書くかは [performance.md](./performance.md#info) で説明しています。
 
 ### Log reasons
 
-`reason` と `status` は決まった語を持ちます。この表には、すべての語と、それを持つ欄と、それを書くイベントを載せています。
+`reason` は決まった語を持ちます。この表には、すべての語と、それを書くイベントを載せています。
 
-| Word | Field | Event | Meaning |
-|---|---|---|---|
-| `allow_cidrs_empty` | reason | `server_warning` | `connection_rejected_acl` か `request_rejected_acl` の拒否が、どのアドレスも断る空の許可リストによるものだった |
-| `background_save_in_progress` | reason | `snapshot_refused` | バックグラウンドの保存が動いていた。子プロセスがあるあいだは `child_pid` がそれを示します |
-| `checkpoint_not_durable` | reason | `replication_session_closed` | `replication.timeout_ms` のうちに、WAL がスナップショットのチェックポイントまで永続化されなかった |
-| `config_not_available` | reason | `server_warning` | `CONFIG SHOW` に示す設定が無かった（`operation` は `config_show`） |
-| `cooccurrence_index_not_available` | reason | `component_disabled` | 減衰のスケジューラーに、減衰させる共起インデックスが無い（`component` は `decay_scheduler`） |
-| `decay_interval_sec_zero` | reason | `component_disabled` | `events.decay_interval_sec` が 0 なので、定期的な減衰を行わない（`component` は `decay_scheduler`） |
-| `first_frame_not_hello` | reason | `replication_session_closed` | レプリカの最初のフレームが hello ではなかった。`frame_type` がそのフレームを示します |
-| `frame_type_unexpected` | reason | `replication_session_closed` | レプリカが、セッションの受け付けないフレームを送った。`frame_type` がそのフレームを示します |
-| `full_sync_interrupted` | reason | `recovery_skipped` | このレプリカの前回のフル同期が終わっていない。途中のデータを捨て、最初から同期し直します |
-| `hello_not_received` | reason | `replication_session_closed` | レプリカが `replication.timeout_ms` のうちに hello を送らなかった |
-| `interval_sec_zero` | reason | `component_disabled` | `snapshot.interval_sec` が 0 なので、自動のスナップショットを取らない（`component` は `snapshot_scheduler`） |
-| `load_in_progress` | reason | `snapshot_refused` | スナップショットの読み込みが動いていた |
-| `lock_mode_save_in_progress` | reason | `snapshot_refused` | `lock` モードの保存が動いていた |
-| `max_lag_exceeded` | reason | `replication_session_closed` | レプリカの遅れが `replication.max_lag_mb` を超えた |
-| `path_not_allowed` | reason | `server_warning` | `CONFIG VERIFY` が設定ディレクトリの外のファイルを指した。設定ファイルなしで動いているときは `snapshot.dir` の外です（`operation` は `config_verify`） |
-| `promotion_answer_unexpected` | reason | `replication_session_closed` | 昇格の依頼を送っていないのに、レプリカが昇格の応答を送った。`frame_type` がそのフレームを示します |
-| `receiver_thread_start_failed` | reason | `replication_session_closed` | レプリカの確認応答を読むスレッドを起動できなかった。`error` が原因を示します |
-| `records_sequence_mismatch` | reason | `replication_link_failed` | `records` フレームの最初のレコードが、フレームの示すシーケンスを持っていない |
-| `records_trailing_bytes` | reason | `replication_link_failed` | `records` フレームの最後のレコードの後ろにバイトが残っている |
-| `recovery_base_not_available` | reason | `replication_session_closed` | 新しく取り直しても、続きの WAL が残っているスナップショットをフル同期のために見つけられなかった |
-| `snapshot_read_failed` | reason | `replication_session_closed` | 送っているスナップショットを読めなかった。`filepath` がファイルを、`error` が原因を示します |
-| `snapshot_start_failed` | reason | `replication_session_closed` | フル同期のためのバックグラウンドの保存を始められなかった。`error` が原因を示します |
-| `wal_not_available` | reason | `replication_session_closed` | このノードに、送り出す WAL が無い |
-| `failed` | status | `config_validation` | 設定ファイルなしで起動し、既定値と環境変数の秘密の値が検証を通らなかった。`error` が原因を示し、サーバーは終了ステータス 1 で終了します |
-| `passed` | status | `config_validation` | 設定ファイルがスキーマの検証を通った |
+| Word | Event | Meaning |
+|---|---|---|
+| `allow_cidrs_empty` | `server_warning` | `connection_rejected_acl` か `request_rejected_acl` の拒否が、どのアドレスも断る空の許可リストによるものだった |
+| `background_save_in_progress` | `snapshot_refused` | バックグラウンドの保存が動いていた。子プロセスがあるあいだは `child_pid` がそれを示します |
+| `checkpoint_not_durable` | `replication_session_closed` | `replication.timeout_ms` のうちに、WAL がスナップショットのチェックポイントまで永続化されなかった |
+| `config_not_available` | `server_warning` | `CONFIG SHOW` に示す設定が無かった（`operation` は `config_show`） |
+| `cooccurrence_index_not_available` | `component_disabled` | 減衰のスケジューラーに、減衰させる共起インデックスが無い（`component` は `decay_scheduler`） |
+| `decay_interval_sec_zero` | `component_disabled` | `events.decay_interval_sec` が 0 なので、定期的な減衰を行わない（`component` は `decay_scheduler`） |
+| `first_frame_not_hello` | `replication_session_closed` | レプリカの最初のフレームが hello ではなかった。`frame_type` がそのフレームを示します |
+| `frame_type_unexpected` | `replication_session_closed` | レプリカが、セッションの受け付けないフレームを送った。`frame_type` がそのフレームを示します |
+| `full_sync_interrupted` | `recovery_skipped` | このレプリカの前回のフル同期が終わっていない。途中のデータを捨て、最初から同期し直します |
+| `hello_not_received` | `replication_session_closed` | レプリカが `replication.timeout_ms` のうちに hello を送らなかった |
+| `interval_sec_zero` | `component_disabled` | `snapshot.interval_sec` が 0 なので、自動のスナップショットを取らない（`component` は `snapshot_scheduler`） |
+| `load_in_progress` | `snapshot_refused` | スナップショットの読み込みが動いていた |
+| `lock_mode_save_in_progress` | `snapshot_refused` | `lock` モードの保存が動いていた |
+| `max_lag_exceeded` | `replication_session_closed` | レプリカの遅れが `replication.max_lag_mb` を超えた |
+| `path_not_allowed` | `server_warning` | `CONFIG VERIFY` が設定ディレクトリの外のファイルを指した。設定ファイルなしで動いているときは `snapshot.dir` の外です（`operation` は `config_verify`） |
+| `promotion_answer_unexpected` | `replication_session_closed` | 昇格の依頼を送っていないのに、レプリカが昇格の応答を送った。`frame_type` がそのフレームを示します |
+| `receiver_thread_start_failed` | `replication_session_closed` | レプリカの確認応答を読むスレッドを起動できなかった。`error` が原因を示します |
+| `records_sequence_mismatch` | `replication_link_failed` | `records` フレームの最初のレコードが、フレームの示すシーケンスを持っていない |
+| `records_trailing_bytes` | `replication_link_failed` | `records` フレームの最後のレコードの後ろにバイトが残っている |
+| `recovery_base_not_available` | `replication_session_closed` | 新しく取り直しても、続きの WAL が残っているスナップショットをフル同期のために見つけられなかった |
+| `snapshot_read_failed` | `replication_session_closed` | 送っているスナップショットを読めなかった。`filepath` がファイルを、`error` が原因を示します |
+| `snapshot_start_failed` | `replication_session_closed` | フル同期のためのバックグラウンドの保存を始められなかった。`error` が原因を示します |
+| `wal_not_available` | `replication_session_closed` | このノードに、送り出す WAL が無い |
 
 ## `cache`
 
@@ -555,10 +553,11 @@ logging:
   file: "/var/log/nvecd/nvecd.log"
 ```
 
-再起動する前に検証します。`--config-test` はファイルを読んで検証するだけで `logging.file` は開かないため、稼働中のサーバーの横で設定を検査してもそのサーバーのログには触れません。成功すると `config_loaded` のログ行、環境変数から読んだ秘密の値ごとに `config_secret_from_env` の行、続いて `Configuration file is valid`、空行、`CONFIG SHOW` が表示するテキスト（秘密の値は `***`）を出力し、終了ステータス 0 で終了します。
+再起動する前に検証します。`--config-test` はファイルを読んで検証するだけで `logging.file` は開かないため、稼働中のサーバーの横で設定を検査してもそのサーバーのログには触れません。成功すると `config_validated` と `config_loaded` のログ行、環境変数から読んだ秘密の値ごとに `config_secret_from_env` の行、続いて `Configuration file is valid`、空行、`CONFIG SHOW` が表示するテキスト（秘密の値は `***`）を出力し、終了ステータス 0 で終了します。
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
+{"time":"<time>","level":"info","event":"config_validated","path":"/etc/nvecd/config.yaml"}
 {"time":"<time>","level":"info","event":"config_loaded","path":"/etc/nvecd/config.yaml"}
 Configuration file is valid
 

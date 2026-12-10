@@ -112,9 +112,6 @@ class StructuredLog {
   /// Add the reason field; values are the Reason block of utils/log_words.h.
   StructuredLog& Reason(LogReason reason) { return Field(kLogFieldReason, reason.text); }
 
-  /// Add the status field; values are the Status block of utils/log_words.h.
-  StructuredLog& Status(LogStatus status) { return Field(kLogFieldStatus, status.text); }
-
   /// Add a string field; keys are the Field block of utils/log_words.h.
   StructuredLog& Field(LogField key, const char* value) { return AddString(key.text, value); }
   StructuredLog& Field(LogField key, const std::string& value) { return AddString(key.text, value); }

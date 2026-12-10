@@ -293,13 +293,13 @@ Each line names what happened in its `event` field; a line under `server_warning
 | Word | Level | Event | Meaning |
 |---|---|---|---|
 | `config_loaded` | info | — | the configuration file named in `path` was read and validated; without `path`, the server runs on its defaults |
-| `config_load_failed` | error | — | the configuration file could not be read, validated or applied, or its directory could not be resolved; the server exits with status 1 |
+| `config_load_failed` | error | — | the configuration file could not be read, validated or applied, its directory could not be resolved, or, started without a configuration file, the defaults and the environment's secrets did not validate; the server exits with status 1 |
 | `config_secret_from_env` | info | — | an environment variable supplied a secret key at startup; the line names the key and the variable, never the value |
 | `server_starting` | info | — | the configuration is applied and the server is starting; `version` and `simd` name the build and the distance implementation in use |
 | `network_acl_empty` | warn | — | `network.allow_cidrs` is empty while the TCP, HTTP or replication listener is enabled; written once at startup |
 | `recovery_snapshot_loaded` | info | — | startup recovery loaded the snapshot named in `filepath` |
 | `recovery_skipped` | warn | — | startup recovery did not load local data, for the `reason` given |
-| `config_validation` | info | — | the configuration passed (`status` `passed`) or failed (`status` `failed`, written at error with `error`) validation |
+| `config_validated` | info | — | the configuration file named in `path` passed validation; written when it is loaded and on every `CONFIG VERIFY` |
 | `listener_started` | info | — | one listener is bound; `listener` is `tcp`, `unix_socket`, `http` or `replication` |
 | `listener_start_failed` | error | — | a configured listener could not be opened; a TCP or replication failure ends the start, and a Unix-socket or HTTP failure is tolerated while another listener is up |
 | `server_started` | info | — | the server accepts requests on every listener that started |
@@ -318,47 +318,45 @@ Each line names what happened in its `event` field; a line under `server_warning
 | `connection_limit_reached` | warn | `server_warning` | a connection was refused at accept because the listener's connection budget was full: `performance.max_connections` for TCP, Unix socket and HTTP, 16 slots for the replication listener |
 | `connection_rejected_acl` | warn | `server_warning` | a TCP, HTTP or replication connection was refused at accept because `network.allow_cidrs` does not admit its address (on HTTP, neither `network.allow_cidrs` nor `network.monitoring_allow_cidrs`) |
 | `per_ip_limit_reached` | warn | `server_warning` | a connection was refused at accept because `performance.max_connections_per_ip` was reached |
-| `request_rejected_acl` | warn | `server_warning` | an HTTP request was refused because the allow-list of its route does not admit the address |
-| `request_rate_limited` | warn | `server_warning` | a TCP or HTTP request found its rate-limit bucket empty |
-| `request_buffer_limit_reached` | warn | `server_warning` | a request was longer than `performance.max_query_bytes` (on TCP and the Unix socket, also when the backlog of unread requests exceeds twice that), or on an HTTP command route its body exceeded `performance.max_query_bytes`; it is refused and counted in `failed_commands`, and a TCP or Unix-socket connection is closed after the reply |
+| `request_rejected_acl` | warn | `server_warning` | an HTTP request was refused because the allow-list of its route does not admit the address; counted in `requests_refused_acl`, and in `failed_commands` on a command route |
+| `request_rate_limited` | warn | `server_warning` | a TCP or HTTP request found its rate-limit bucket empty; counted in `requests_refused_rate_limit`, and in `failed_commands` on a command route |
+| `request_buffer_limit_reached` | warn | `server_warning` | a request was longer than `performance.max_query_bytes` (on TCP and the Unix socket, also when the backlog of unread requests exceeds twice that), or an HTTP request body exceeded `performance.max_query_bytes`; it is refused and counted in `requests_refused_buffer_limit`, and also in `failed_commands` when it names a command (any TCP or Unix-socket line, or an HTTP command route), and a TCP or Unix-socket connection is closed after the reply |
 | `response_buffer_limit_reached` | warn | `server_warning` | a reply on a TCP or Unix-socket connection did not fit the 16 MiB per-connection response buffer or `performance.reactor_max_total_buffered_bytes`; the connection is closed and counted in `connections_closed_response_buffer_limit` |
-| `request_rejected_busy` | warn | `server_warning` | a TCP or Unix-socket request was refused with `SERVER_BUSY` because the worker pool did not accept it; it is counted in `failed_commands`, and the connection is closed after its earlier replies are flushed |
-| `request_rejected_auth` | warn | `server_warning` | a TCP, Unix-socket or HTTP request was refused because `security.requirepass` is set and the request carried no password or a wrong one; `code` is `NOAUTH` or `WRONGPASS`, and the request is counted in `failed_commands` |
+| `request_rejected_busy` | warn | `server_warning` | a TCP or Unix-socket request was refused with `SERVER_BUSY` because the worker pool did not accept it; it is counted in `requests_refused_busy` and `failed_commands`, and the connection is closed after its earlier replies are flushed |
+| `request_rejected_auth` | warn | `server_warning` | a TCP, Unix-socket or HTTP request was refused because `security.requirepass` is set and the request carried no password or a wrong one; `code` is `NOAUTH` or `WRONGPASS`, and the request is counted in `requests_refused_auth` and `failed_commands` |
 | `replication_handshake_refused` | warn | `server_warning` | the replication listener refused a replica's handshake; `refuse_code` names the refusal (for example `auth`), and it is counted in `replication_handshakes_refused` |
 
 Every refusal line under `server_warning` carries `client_ip` and `suppressed_since_last_log`. `request_rejected_auth` also carries `code`, the error class, and `replication_handshake_refused` carries `refuse_code`, the replication refusal; the replica's `replication_link_refused` line carries `refuse_code` and `detail` and no address. When `network.allow_cidrs` is empty, a `connection_rejected_acl` or `request_rejected_acl` line also carries `reason` with the value `allow_cidrs_empty`. How often the refusal lines are written is described in [performance.md](./performance.md#info).
 
 ### Log reasons
 
-`reason` and `status` hold a closed word. The table lists every word, the field that carries it and the events that write it.
+`reason` holds a closed word. The table lists every word and the events that write it.
 
-| Word | Field | Event | Meaning |
-|---|---|---|---|
-| `allow_cidrs_empty` | reason | `server_warning` | a `connection_rejected_acl` or `request_rejected_acl` refusal came from an empty allow-list, which refuses every address |
-| `background_save_in_progress` | reason | `snapshot_refused` | a background save was running; `child_pid` names its child while one exists |
-| `checkpoint_not_durable` | reason | `replication_session_closed` | the WAL did not become durable up to the snapshot's checkpoint within `replication.timeout_ms` |
-| `config_not_available` | reason | `server_warning` | `CONFIG SHOW` found no configuration to show (`operation` `config_show`) |
-| `cooccurrence_index_not_available` | reason | `component_disabled` | the decay scheduler has no co-occurrence index to decay (`component` `decay_scheduler`) |
-| `decay_interval_sec_zero` | reason | `component_disabled` | `events.decay_interval_sec` is 0, so periodic decay does not run (`component` `decay_scheduler`) |
-| `first_frame_not_hello` | reason | `replication_session_closed` | the replica's first frame was not a hello; `frame_type` names it |
-| `frame_type_unexpected` | reason | `replication_session_closed` | the replica sent a frame the session does not accept; `frame_type` names it |
-| `full_sync_interrupted` | reason | `recovery_skipped` | this replica's last full sync did not finish; its partial data is dropped and it syncs again from scratch |
-| `hello_not_received` | reason | `replication_session_closed` | the replica sent no hello within `replication.timeout_ms` |
-| `interval_sec_zero` | reason | `component_disabled` | `snapshot.interval_sec` is 0, so no automatic snapshot is taken (`component` `snapshot_scheduler`) |
-| `load_in_progress` | reason | `snapshot_refused` | a snapshot load was running |
-| `lock_mode_save_in_progress` | reason | `snapshot_refused` | a `lock`-mode save was running |
-| `max_lag_exceeded` | reason | `replication_session_closed` | the replica fell further behind than `replication.max_lag_mb` |
-| `path_not_allowed` | reason | `server_warning` | `CONFIG VERIFY` named a file outside the configuration directory, or outside `snapshot.dir` when the server runs without a configuration file (`operation` `config_verify`) |
-| `promotion_answer_unexpected` | reason | `replication_session_closed` | the replica sent a promotion answer while no promotion request was outstanding; `frame_type` names it |
-| `receiver_thread_start_failed` | reason | `replication_session_closed` | the thread that reads the replica's acknowledgements could not be started; `error` gives the cause |
-| `records_sequence_mismatch` | reason | `replication_link_failed` | a `records` frame's first record does not carry the sequence the frame announced |
-| `records_trailing_bytes` | reason | `replication_link_failed` | a `records` frame holds bytes after its last record |
-| `recovery_base_not_available` | reason | `replication_session_closed` | no snapshot whose following WAL is still retained could be found for a full sync, even after taking a new one |
-| `snapshot_read_failed` | reason | `replication_session_closed` | reading the snapshot being sent failed; `filepath` names it and `error` gives the cause |
-| `snapshot_start_failed` | reason | `replication_session_closed` | the background save for a full sync could not be started; `error` gives the cause |
-| `wal_not_available` | reason | `replication_session_closed` | this node has no WAL to stream from |
-| `failed` | status | `config_validation` | started without a configuration file, the defaults and the environment's secrets did not validate; `error` gives the cause and the server exits with status 1 |
-| `passed` | status | `config_validation` | the configuration file passed schema validation |
+| Word | Event | Meaning |
+|---|---|---|
+| `allow_cidrs_empty` | `server_warning` | a `connection_rejected_acl` or `request_rejected_acl` refusal came from an empty allow-list, which refuses every address |
+| `background_save_in_progress` | `snapshot_refused` | a background save was running; `child_pid` names its child while one exists |
+| `checkpoint_not_durable` | `replication_session_closed` | the WAL did not become durable up to the snapshot's checkpoint within `replication.timeout_ms` |
+| `config_not_available` | `server_warning` | `CONFIG SHOW` found no configuration to show (`operation` `config_show`) |
+| `cooccurrence_index_not_available` | `component_disabled` | the decay scheduler has no co-occurrence index to decay (`component` `decay_scheduler`) |
+| `decay_interval_sec_zero` | `component_disabled` | `events.decay_interval_sec` is 0, so periodic decay does not run (`component` `decay_scheduler`) |
+| `first_frame_not_hello` | `replication_session_closed` | the replica's first frame was not a hello; `frame_type` names it |
+| `frame_type_unexpected` | `replication_session_closed` | the replica sent a frame the session does not accept; `frame_type` names it |
+| `full_sync_interrupted` | `recovery_skipped` | this replica's last full sync did not finish; its partial data is dropped and it syncs again from scratch |
+| `hello_not_received` | `replication_session_closed` | the replica sent no hello within `replication.timeout_ms` |
+| `interval_sec_zero` | `component_disabled` | `snapshot.interval_sec` is 0, so no automatic snapshot is taken (`component` `snapshot_scheduler`) |
+| `load_in_progress` | `snapshot_refused` | a snapshot load was running |
+| `lock_mode_save_in_progress` | `snapshot_refused` | a `lock`-mode save was running |
+| `max_lag_exceeded` | `replication_session_closed` | the replica fell further behind than `replication.max_lag_mb` |
+| `path_not_allowed` | `server_warning` | `CONFIG VERIFY` named a file outside the configuration directory, or outside `snapshot.dir` when the server runs without a configuration file (`operation` `config_verify`) |
+| `promotion_answer_unexpected` | `replication_session_closed` | the replica sent a promotion answer while no promotion request was outstanding; `frame_type` names it |
+| `receiver_thread_start_failed` | `replication_session_closed` | the thread that reads the replica's acknowledgements could not be started; `error` gives the cause |
+| `records_sequence_mismatch` | `replication_link_failed` | a `records` frame's first record does not carry the sequence the frame announced |
+| `records_trailing_bytes` | `replication_link_failed` | a `records` frame holds bytes after its last record |
+| `recovery_base_not_available` | `replication_session_closed` | no snapshot whose following WAL is still retained could be found for a full sync, even after taking a new one |
+| `snapshot_read_failed` | `replication_session_closed` | reading the snapshot being sent failed; `filepath` names it and `error` gives the cause |
+| `snapshot_start_failed` | `replication_session_closed` | the background save for a full sync could not be started; `error` gives the cause |
+| `wal_not_available` | `replication_session_closed` | this node has no WAL to stream from |
 
 ## `cache`
 
@@ -555,10 +553,11 @@ logging:
   file: "/var/log/nvecd/nvecd.log"
 ```
 
-Check it before restarting. `--config-test` reads and validates the file only; it does not open `logging.file`, so checking a configuration beside a running server leaves that server's log untouched. On success it prints the `config_loaded` log line, a `config_secret_from_env` line for each secret read from the environment, then `Configuration file is valid`, a blank line and the text `CONFIG SHOW` prints, with secrets shown as `***`, and exits with status 0:
+Check it before restarting. `--config-test` reads and validates the file only; it does not open `logging.file`, so checking a configuration beside a running server leaves that server's log untouched. On success it prints the `config_validated` and `config_loaded` log lines, a `config_secret_from_env` line for each secret read from the environment, then `Configuration file is valid`, a blank line and the text `CONFIG SHOW` prints, with secrets shown as `***`, and exits with status 0:
 
 ```bash
 $ nvecd -t -c /etc/nvecd/config.yaml
+{"time":"<time>","level":"info","event":"config_validated","path":"/etc/nvecd/config.yaml"}
 {"time":"<time>","level":"info","event":"config_loaded","path":"/etc/nvecd/config.yaml"}
 Configuration file is valid
 

@@ -32,7 +32,7 @@ inline constexpr std::string_view kHealthLoading = "loading";
 inline constexpr std::string_view kHealthRoleChangeInProgress = "role_change_in_progress";
 inline constexpr std::string_view kHealthDurabilityFailed = "durability_failed";
 /// Every /health word above, the closed set a probe reads.
-inline constexpr std::array<std::string_view, 9> kHealthWords = {
+inline constexpr std::array kHealthWords = {
     kHealthAlive,           kHealthReady,    kHealthNotReady, kHealthNotPrimary,
     kHealthHealthy,         kHealthDegraded, kHealthLoading,  kHealthRoleChangeInProgress,
     kHealthDurabilityFailed};

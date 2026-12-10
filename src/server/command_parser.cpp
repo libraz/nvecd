@@ -520,9 +520,9 @@ utils::Expected<void, utils::Error> ParseEvent(const std::vector<std::string>& t
   if (event_type == events::EventType::ADD || event_type == events::EventType::SET) {
     cmd.event_type = *event_type;
     if (tokens.size() < 5 || tokens.size() > 6) {
-      return SyntaxError(event_type == events::EventType::ADD
-                             ? "EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]"
-                             : "EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]");
+      const std::string word(events::EventTypeWord(*event_type));
+      return SyntaxError("EVENT " + word + " requires 4-5 arguments: <ctx> " + word +
+                         " <id> <score> [timestamp=<value>]");
     }
     cmd.id = tokens[3];
     auto score_result = ParseEventScore(tokens[4]);
@@ -537,7 +537,8 @@ utils::Expected<void, utils::Error> ParseEvent(const std::vector<std::string>& t
   } else if (event_type == events::EventType::DEL) {
     cmd.event_type = events::EventType::DEL;
     if (tokens.size() < 4 || tokens.size() > 5) {
-      return SyntaxError("EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]");
+      const std::string word(events::EventTypeWord(events::EventType::DEL));
+      return SyntaxError("EVENT " + word + " requires 3-4 arguments: <ctx> " + word + " <id> [timestamp=<value>]");
     }
     cmd.id = tokens[3];
     cmd.score = 0;  // DEL doesn't use score
@@ -546,7 +547,8 @@ utils::Expected<void, utils::Error> ParseEvent(const std::vector<std::string>& t
     }
 
   } else {
-    return SyntaxError("Invalid type value: " + tokens[2] + " (must be ADD, SET or DEL)");
+    return utils::MakeUnexpected(
+        utils::MakeError(utils::ErrorCode::kCommandInvalidArgument, events::InvalidEventTypeText(tokens[2])));
   }
   return {};
 }

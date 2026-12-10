@@ -543,7 +543,6 @@ utils::Expected<void, utils::Error> ValidateConfigSchema(const nlohmann::json& c
                                                   "Failed to load embedded JSON schema: " + std::string(e.what())));
   }
   if (!handler.failed()) {
-    utils::StructuredLog().Event(utils::kLogConfigValidation).Status(utils::kLogStatusPassed).Info();
     return {};
   }
   // A worded failure reads exactly as SET reports the same value.
@@ -652,6 +651,7 @@ utils::Expected<Config, utils::Error> LoadConfig(const std::string& path, const 
     if (!semantic_validation) {
       return utils::MakeUnexpected(semantic_validation.error());
     }
+    utils::StructuredLog().Event(utils::kLogConfigValidated).Field(utils::kLogFieldPath, path).Info();
 
     return config;
 

@@ -1121,7 +1121,7 @@ END
 | `EVENT ADD requires 4-5 arguments: <ctx> ADD <id> <score> [timestamp=<value>]` | `EVENT ADD` の引数個数 |
 | `EVENT SET requires 4-5 arguments: <ctx> SET <id> <score> [timestamp=<value>]` | `EVENT SET` の引数個数 |
 | `EVENT DEL requires 3-4 arguments: <ctx> DEL <id> [timestamp=<value>]` | `EVENT DEL` の引数個数 |
-| `Invalid type value: <T> (must be ADD, SET or DEL)` | `EVENT` のサブコマンドが未知（綴りはクライアントが書いたまま） |
+| `Invalid type value: <T> (must be ADD, SET or DEL)` | `EVENT` の type が、大文字小文字を問わず `ADD`、`SET`、`DEL` のどれでもない（綴りはクライアントが書いたまま） |
 | `Score must be in range [0, 100], got <n>` | イベントスコアが範囲外 |
 | `Invalid integer: <t>` | 10 進の整数として読めない整数トークン（小数のスコアや `top_k` など） |
 | `Invalid timestamp value: <v>` | `timestamp=` が 64 ビットに収まる符号なし 10 進数字でない |
