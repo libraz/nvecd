@@ -130,7 +130,7 @@ The mutation and its append run together under a serialization mutex shared by t
 
 ### fsync policy
 
-With `wal.sync_on_write: true`, every append is fsynced before the handler returns, so an acknowledged write is on the platter. Otherwise a background thread fsyncs at most every `wal.sync_interval_ms` milliseconds — cheaper, but up to one interval's worth of acknowledged writes is lost to a power failure. Setting `sync_interval_ms: 0` with `sync_on_write: false` would leave nobody to perform the fsync at all, so the server promotes that combination to per-append fsync when it opens the log.
+With `wal.sync_on_write: true`, every append is fsynced before the handler returns, so an acknowledged write has been handed to the storage device with a plain `fsync()`. What that survives depends on the platform: on Linux, `fsync()` also flushes the drive's volatile write cache where the filesystem and device support it; on macOS `fsync()` does not force the drive to flush that cache and nvecd asks for nothing stronger, so a power loss there can still lose writes the drive had cached. Otherwise a background thread fsyncs at most every `wal.sync_interval_ms` milliseconds — cheaper, but up to one interval's worth of acknowledged writes is lost to a power failure. Setting `sync_interval_ms: 0` with `sync_on_write: false` would leave nobody to perform the fsync at all, so the server promotes that combination to per-append fsync when it opens the log.
 
 A short or failed write closes the current segment and refuses further appends to it. Recovery repairs only a torn tail: a record header or body cut short by the end of the newest segment is cut off, the cut is fsynced, and replay continues. A torn record in any other segment, a length prefix outside the valid range, or a CRC mismatch anywhere stops startup, so a record appended after a short write would either be cut with the torn one or make the server fail to start.
 
@@ -167,7 +167,7 @@ A snapshot **without** a sidecar is not a candidate while any snapshot with a si
 
 With the WAL disabled, the same candidate scan runs without the sidecar requirement, the newest valid snapshot is loaded, and nothing is replayed.
 
-What a reader should conclude about the durability window: with the WAL enabled and `sync_on_write` set, everything acknowledged before the crash survives. With batched fsync, everything except the last `sync_interval_ms` survives. With the WAL disabled, the boundary is the last completed snapshot.
+What a reader should conclude about the durability window: with the WAL enabled and `sync_on_write` set, everything acknowledged before a process crash survives, and across a power loss everything the platform's `fsync()` made durable (see the fsync policy above). With batched fsync, a process crash loses nothing and a power loss loses at most the last `sync_interval_ms`. With the WAL disabled, the boundary is the last completed snapshot.
 
 ## The DUMP commands
 

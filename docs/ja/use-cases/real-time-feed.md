@@ -72,7 +72,7 @@ nvecd-cli -p 11017 EVENT u_carol SET topic_food 100 timestamp=1788000000
 | `events.max_contexts` | 保持するコンテキスト数。最後に書かれてから時間が経ったものから追い出されます。`0` は上限なしです。 |
 | `events.max_neighbors_per_item` | アイテムごとに残す隣接数。スコアの絶対値で順位づけます。`0` は上限なしです。 |
 | `events.min_support` | 辺を消す下限。スコアの絶対値で判定します。`0` で無効です。 |
-| `events.dedup_cache_size` | `ADD` の重複排除の LRU が持つエントリ数。 |
+| `events.dedup_cache_size` | `ADD` の重複除去の LRU が持つエントリ数。 |
 
 視聴者の数に比例して増えるのは `max_contexts` で、しかも既定では上限がありません。視聴者ごとに 1 コンテキストを持つフィードでは、一度でも観測された視聴者の分だけエントリが溜まります。開いたままにせず、そのプロセスが抱えるべき実働の視聴者数に設定してください。もう戻らない視聴者は `CTXDEL` で消します。グラフからその視聴者の寄与も取り除かれます。`max_contexts` で追い出された視聴者や、`context_buffer_size` で押し出された状態の寄与は、`events.retract_on_evict` が `true` でない限りグラフに残り、減衰で薄れます。`true` なら、それらを捨てる書き込みの中で引かれます。そのコストは [パフォーマンス](../performance.md#retract_on_evict-のコスト) に記載しています。
 
