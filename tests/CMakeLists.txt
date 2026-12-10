@@ -325,8 +325,11 @@ target_link_libraries(http_server_test
   gtest
   gtest_main
 )
+include(FetchContent)
+FetchContent_GetProperties(httplib)
 target_compile_definitions(http_server_test PRIVATE
   NVECD_HTTP_API_DOC="${CMAKE_SOURCE_DIR}/docs/en/http-api.md"
+  NVECD_HTTPLIB_HEADER="${httplib_SOURCE_DIR}/httplib.h"
 )
 gtest_discover_tests(http_server_test
   DISCOVERY_TIMEOUT 30

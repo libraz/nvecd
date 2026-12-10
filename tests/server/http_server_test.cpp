@@ -28,10 +28,12 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -4271,6 +4273,116 @@ TEST_F(HttpServerTest, DocumentedRepliesMatchTheServer) {
     if (sample.contains("mode")) {
       EXPECT_EQ(sample["mode"], reply.value("mode", json())) << res->body;
     }
+  }
+}
+
+/// Brace-balanced body of the definition whose signature starts at @p from, skipping string and char literals;
+/// empty for a declaration, whose ';' comes before any '{'.
+std::string DefinitionBody(const std::string& text, size_t from) {
+  const size_t open = text.find_first_of("{;", from);
+  if (open == std::string::npos || text[open] == ';') {
+    return "";
+  }
+  int depth = 0;
+  for (size_t i = open; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '"' || c == '\'') {
+      for (++i; i < text.size() && text[i] != c; ++i) {
+        if (text[i] == '\\') {
+          ++i;
+        }
+      }
+      continue;
+    }
+    if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+      i = text.find('\n', i);
+      if (i == std::string::npos) {
+        break;
+      }
+      continue;
+    }
+    if (c == '{') {
+      ++depth;
+    } else if (c == '}' && --depth == 0) {
+      return text.substr(open, i - open + 1);
+    }
+  }
+  return "";
+}
+
+/// Every status of 400 or more that httplib's server code can answer by itself: the StatusCode names in the bodies
+/// assigned to a status in the bodies of Server:: member definitions and of every free function they reach.
+std::set<int> HttplibServerStatuses(const std::string& header) {
+  // A function definition starts at column 0 in httplib.h, with or without `inline`; a declaration ends in ';'
+  // before any '{' and is skipped by DefinitionBody.
+  static const std::regex kDefinition(
+      R"(^(?!(?:return|class|struct|namespace|using|typedef|template|static_assert)\b)[A-Za-z_][^;=(]*?\b(?:(\w*Server)::)?(\w+)\()");
+  static const std::regex kCall(R"(\b(\w+)\()");
+  static const std::regex kAssignment(R"(status\s*=(?!=)([^;]*);)");
+  static const std::regex kStatus(R"(StatusCode::\w+_(\d{3}))");
+  std::map<std::string, std::string> free_functions;
+  std::vector<std::string> bodies;
+  std::istringstream lines(header);
+  std::string line;
+  size_t offset = 0;
+  while (std::getline(lines, line)) {
+    std::smatch match;
+    if (std::regex_search(line, match, kDefinition)) {
+      std::string body = DefinitionBody(header, offset);
+      if (match[1].matched) {
+        bodies.push_back(std::move(body));
+      } else {
+        free_functions[match[2]] += body;
+      }
+    }
+    offset += line.size() + 1;
+  }
+  // Follow calls from the server bodies into free functions, transitively.
+  std::set<std::string> reached;
+  for (size_t i = 0; i < bodies.size(); ++i) {
+    const std::string body = bodies[i];
+    for (std::sregex_iterator it(body.begin(), body.end(), kCall), end; it != end; ++it) {
+      const auto callee = free_functions.find((*it)[1]);
+      if (callee != free_functions.end() && reached.insert(callee->first).second) {
+        bodies.push_back(callee->second);
+      }
+    }
+  }
+  std::set<int> statuses;
+  for (const auto& body : bodies) {
+    for (std::sregex_iterator assigned(body.begin(), body.end(), kAssignment), end; assigned != end; ++assigned) {
+      const std::string value = (*assigned)[1];
+      for (std::sregex_iterator it(value.begin(), value.end(), kStatus); it != end; ++it) {
+        if (const int status = std::stoi((*it)[1]); status >= 400) {
+          statuses.insert(status);
+        }
+      }
+    }
+  }
+  return statuses;
+}
+
+TEST(HttplibStatusTest, HttplibAnswersOnlyStatusesTheDocsAndTransportErrorClassKnow) {
+  const std::string header = ReadDoc(NVECD_HTTPLIB_HEADER);
+  const std::string doc = ReadDoc(NVECD_HTTP_API_DOC);
+  ASSERT_FALSE(header.empty()) << NVECD_HTTPLIB_HEADER;
+  ASSERT_FALSE(doc.empty()) << NVECD_HTTP_API_DOC;
+  const std::set<int> statuses = HttplibServerStatuses(header);
+  ASSERT_TRUE(statuses.count(server::kHttpBadRequest) == 1 && statuses.count(server::kHttpPayloadTooLarge) == 1)
+      << "the header parser found too little";
+  // httplib answers 403 only from a static-file mount, and nvecd mounts none.
+  const std::map<int, std::string> exempt = {{server::kHttpForbidden, "handle_file_request only; no mount point"}};
+  for (const int status : statuses) {
+    SCOPED_TRACE(status);
+    if (exempt.count(status) == 1) {
+      continue;
+    }
+    const bool too_large = status == server::kHttpPayloadTooLarge || status == server::kHttpUriTooLong;
+    EXPECT_TRUE(server::TransportErrorClass(status) != utils::ErrorClass::kInternal || too_large ||
+                status == server::kHttpInternalServerError)
+        << "no class decides this status";
+    const int documented = status == server::kHttpUriTooLong ? server::kHttpPayloadTooLarge : status;
+    EXPECT_NE(doc.find("\n| `" + std::to_string(documented) + "` |"), std::string::npos) << "no status-table row";
   }
 }
 
