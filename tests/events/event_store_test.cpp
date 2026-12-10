@@ -419,7 +419,7 @@ TEST(EventStoreTest, FramingBreakingIdentifiersRejected) {
     EXPECT_FALSE(result.has_value()) << "accepted id: " << id;
     EXPECT_FALSE(store.RestoreState("user1", MakeState(id, 10, 1000)).has_value()) << "restored id: " << id;
   }
-  for (const std::string& ctx : {"user\n1", "user 1"}) {
+  for (const std::string& ctx : {std::string("user\n1"), std::string("user 1")}) {
     auto result = Apply(store, ctx, "item1", 10);
     EXPECT_FALSE(result.has_value()) << "accepted ctx: " << ctx;
     EXPECT_FALSE(store.RestoreState(ctx, MakeState("item1", 10, 1000)).has_value()) << "restored ctx: " << ctx;

@@ -14,36 +14,55 @@
 
 using namespace nvecd::cache;
 
+namespace {
+/// SIM key parameters with only the request fields set; every generation stays 0.
+SimCacheKeyParams SimKey(const std::string& id, int top_k, const std::string& mode) {
+  SimCacheKeyParams params;
+  params.id = id;
+  params.top_k = top_k;
+  params.mode = mode;
+  return params;
+}
+
+/// SIMV key parameters with only the request fields set; every generation stays 0.
+SimvCacheKeyParams SimvKey(std::vector<float> vector, int top_k) {
+  SimvCacheKeyParams params;
+  params.vector = std::move(vector);
+  params.top_k = top_k;
+  return params;
+}
+}  // namespace
+
 // ========== GenerateSimCacheKey tests ==========
 
 TEST(GenerateSimCacheKeyTest, Deterministic) {
-  CacheKey a = GenerateSimCacheKey({"item1", 10, "vectors"});
-  CacheKey b = GenerateSimCacheKey({"item1", 10, "vectors"});
+  CacheKey a = GenerateSimCacheKey(SimKey("item1", 10, "vectors"));
+  CacheKey b = GenerateSimCacheKey(SimKey("item1", 10, "vectors"));
   EXPECT_EQ(a, b);
 }
 
 TEST(GenerateSimCacheKeyTest, DifferentId) {
-  CacheKey a = GenerateSimCacheKey({"item1", 10, "vectors"});
-  CacheKey b = GenerateSimCacheKey({"item2", 10, "vectors"});
+  CacheKey a = GenerateSimCacheKey(SimKey("item1", 10, "vectors"));
+  CacheKey b = GenerateSimCacheKey(SimKey("item2", 10, "vectors"));
   EXPECT_NE(a, b);
 }
 
 TEST(GenerateSimCacheKeyTest, DifferentTopK) {
-  CacheKey a = GenerateSimCacheKey({"item1", 10, "vectors"});
-  CacheKey b = GenerateSimCacheKey({"item1", 20, "vectors"});
+  CacheKey a = GenerateSimCacheKey(SimKey("item1", 10, "vectors"));
+  CacheKey b = GenerateSimCacheKey(SimKey("item1", 20, "vectors"));
   EXPECT_NE(a, b);
 }
 
 TEST(GenerateSimCacheKeyTest, DifferentMode) {
-  CacheKey a = GenerateSimCacheKey({"item1", 10, "vectors"});
-  CacheKey b = GenerateSimCacheKey({"item1", 10, "events"});
+  CacheKey a = GenerateSimCacheKey(SimKey("item1", 10, "vectors"));
+  CacheKey b = GenerateSimCacheKey(SimKey("item1", 10, "events"));
   EXPECT_NE(a, b);
 }
 
 TEST(GenerateSimCacheKeyTest, AllModes) {
-  CacheKey vectors = GenerateSimCacheKey({"id", 5, "vectors"});
-  CacheKey events = GenerateSimCacheKey({"id", 5, "events"});
-  CacheKey fusion = GenerateSimCacheKey({"id", 5, "fusion"});
+  CacheKey vectors = GenerateSimCacheKey(SimKey("id", 5, "vectors"));
+  CacheKey events = GenerateSimCacheKey(SimKey("id", 5, "events"));
+  CacheKey fusion = GenerateSimCacheKey(SimKey("id", 5, "fusion"));
   EXPECT_NE(vectors, events);
   EXPECT_NE(vectors, fusion);
   EXPECT_NE(events, fusion);
@@ -98,30 +117,30 @@ TEST(GenerateSimCacheKeyTest, CanonicalKeyIncludesAllCrossSurfaceInvalidationFie
 
 TEST(GenerateSimvCacheKeyTest, Deterministic) {
   std::vector<float> vec = {1.0f, 2.0f, 3.0f};
-  CacheKey a = GenerateSimvCacheKey({vec, 10});
-  CacheKey b = GenerateSimvCacheKey({vec, 10});
+  CacheKey a = GenerateSimvCacheKey(SimvKey(vec, 10));
+  CacheKey b = GenerateSimvCacheKey(SimvKey(vec, 10));
   EXPECT_EQ(a, b);
 }
 
 TEST(GenerateSimvCacheKeyTest, DifferentVector) {
   std::vector<float> vec1 = {1.0f, 2.0f, 3.0f};
   std::vector<float> vec2 = {4.0f, 5.0f, 6.0f};
-  CacheKey a = GenerateSimvCacheKey({vec1, 10});
-  CacheKey b = GenerateSimvCacheKey({vec2, 10});
+  CacheKey a = GenerateSimvCacheKey(SimvKey(vec1, 10));
+  CacheKey b = GenerateSimvCacheKey(SimvKey(vec2, 10));
   EXPECT_NE(a, b);
 }
 
 TEST(GenerateSimvCacheKeyTest, DifferentTopK) {
   std::vector<float> vec = {1.0f, 2.0f, 3.0f};
-  CacheKey a = GenerateSimvCacheKey({vec, 10});
-  CacheKey b = GenerateSimvCacheKey({vec, 20});
+  CacheKey a = GenerateSimvCacheKey(SimvKey(vec, 10));
+  CacheKey b = GenerateSimvCacheKey(SimvKey(vec, 20));
   EXPECT_NE(a, b);
 }
 
 TEST(GenerateSimvCacheKeyTest, EmptyVector) {
   std::vector<float> empty_vec;
-  CacheKey a = GenerateSimvCacheKey({empty_vec, 10});
-  CacheKey b = GenerateSimvCacheKey({empty_vec, 10});
+  CacheKey a = GenerateSimvCacheKey(SimvKey(empty_vec, 10));
+  CacheKey b = GenerateSimvCacheKey(SimvKey(empty_vec, 10));
   EXPECT_EQ(a, b);
 }
 
@@ -221,8 +240,8 @@ nvecd::vectors::FieldCap Cap(const std::string& field, int limit) {
 
 TEST(DiversifyKeyTest, DiversifyIsALengthPrefixedKeyField) {
   // Absent diversify leaves the key exactly as it was.
-  EXPECT_EQ(GenerateSimCacheKey(SimParams(std::nullopt)), GenerateSimCacheKey({"item", 10, "fusion"}));
-  EXPECT_EQ(GenerateSimvCacheKey(SimvParams(std::nullopt)), GenerateSimvCacheKey({{1.0F, 2.0F}, 10}));
+  EXPECT_EQ(GenerateSimCacheKey(SimParams(std::nullopt)), GenerateSimCacheKey(SimKey("item", 10, "fusion")));
+  EXPECT_EQ(GenerateSimvCacheKey(SimvParams(std::nullopt)), GenerateSimvCacheKey(SimvKey({1.0F, 2.0F}, 10)));
 
   // A cap changes the key, and so does either of its parts.
   EXPECT_NE(GenerateSimCacheKey(SimParams(Cap("brand", 2))), GenerateSimCacheKey(SimParams(std::nullopt)));

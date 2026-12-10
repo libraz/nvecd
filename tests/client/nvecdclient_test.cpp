@@ -1874,7 +1874,7 @@ TEST_F(NvecdClientTest, CacheCommands) {
 }
 
 TEST(NvecdClientSimpleResponseTest, AuthAcceptsOkAuthReplies) {
-  for (const std::string& reply : {"OK AUTH\r\n", "OK AUTH no_password_required\r\n"}) {
+  for (const std::string& reply : {std::string("OK AUTH\r\n"), std::string("OK AUTH no_password_required\r\n")}) {
     nvecd::testing::CannedResponseServer server({reply});
     ASSERT_GT(server.Port(), 0);
 
@@ -1904,7 +1904,7 @@ TEST(NvecdClientSimpleResponseTest, PlusOkIsNotASuccessStatus) {
 }
 
 TEST(NvecdClientSimpleResponseTest, SuccessStatusRequiresATokenBoundary) {
-  for (const std::string& reply : {"OKAY\r\n", "OKsuffix\r\n", "+OKAY\r\n"}) {
+  for (const std::string& reply : {std::string("OKAY\r\n"), std::string("OKsuffix\r\n"), std::string("+OKAY\r\n")}) {
     nvecd::testing::CannedResponseServer server({reply});
     ASSERT_GT(server.Port(), 0);
 

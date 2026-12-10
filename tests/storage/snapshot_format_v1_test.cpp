@@ -114,8 +114,7 @@ TEST_F(SnapshotFormatV1Test, LoadsASnapshotWrittenByAnEarlierBuild) {
 // takes tens of seconds and about a gigabyte of memory — too heavy for every
 // run, but this is the scenario the cap made impossible, so it is worth being
 // able to reproduce on demand:
-//   ./bin/snapshot_format_v1_test --gtest_also_run_disabled_tests \
-//       --gtest_filter='*SectionAboveTheOldPerSectionCap'
+//   ./bin/snapshot_format_v1_test --gtest_also_run_disabled_tests --gtest_filter='*SectionAboveTheOldPerSectionCap'
 // ---------------------------------------------------------------------------
 TEST_F(SnapshotFormatV1Test, DISABLED_WritesAndReadsASectionAboveTheOldPerSectionCap) {
   constexpr size_t kDimension = 384;
