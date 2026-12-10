@@ -124,7 +124,7 @@ std::vector<float> RandomUnitVector(std::mt19937& rng, uint32_t dim) {
 /// Corpus shapes worth measuring separately.
 enum class Corpus : uint8_t {
   kUniform,   ///< Independent Gaussian directions: no structure to exploit.
-  kClustered  ///< Points drawn around centroids: the shape real embeddings have.
+  kClustered  ///< Points drawn around centroids: a synthetic stand-in for clustered data.
 };
 
 /// Number of latent clusters in the clustered corpus.

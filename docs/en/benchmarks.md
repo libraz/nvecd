@@ -102,7 +102,7 @@ The mutation benchmark measures what the cache costs a writer rather than a read
 
 ## Approximate index recall
 
-Recall at `top_k` 10 against an exhaustive scan of the same corpus, 50,000 vectors, cosine, 200 queries per point, dimensions 128 and 768. Two corpus shapes are measured. A uniform corpus draws independent random directions, which are near-orthogonal in high dimensions and leave neighbours separated by almost nothing — the pathological case for any graph or partition index. A clustered corpus draws points around 200 latent centroids, which is the shape real embeddings have.
+Recall at `top_k` 10 against an exhaustive scan of the same corpus, 50,000 vectors, cosine, 200 queries per point, dimensions 128 and 768. Two corpus shapes are measured. A uniform corpus draws independent random directions, which are near-orthogonal in high dimensions and leave neighbours separated by almost nothing — the pathological case for any graph or partition index. A clustered corpus draws points around 200 latent centroids. Both corpora are synthetic; nothing here was measured on embeddings from a model.
 
 The recall floors the benchmark asserts on the clustered corpus:
 
