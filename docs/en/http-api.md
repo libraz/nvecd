@@ -151,7 +151,7 @@ Arguments of a `GET` command route travel in the query string; a `POST` route ta
 |---|---|
 | `200` | success |
 | `204` | CORS preflight (`OPTIONS`) |
-| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, an unknown, repeated or missing query parameter, a malformed query string, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, an `events` batch that is empty or longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects; a message the HTTP layer cannot read (a malformed request line or header, an invalid `Content-Length`, a `Transfer-Encoding` alongside a non-zero `Content-Length` or whose last coding is not `chunked`, a missing, repeated or invalid `Host`, an unparsable `Accept`, a body that ends early or whose chunked framing does not parse), answered `{"code":"SYNTAX","error":"Bad Request"}` after the address check and the rate limit, before authentication, and on a command route counted as one failed command |
+| `400` | malformed JSON, a body that is not a JSON object, an unknown field, missing or mistyped field, an unknown, repeated or missing query parameter, a malformed query string, `top_k` outside 1–`similarity.max_top_k` (however large), `min_score` or a vector component beyond the float range, dimension mismatch, invalid filter, invalid event score, an item or context ID that is empty or carries whitespace or a control character, snapshot path traversal, an `events` batch longer than 1000 items, an `exclude`, `diversify`, `max_seeds`, `explain`, `events_norm`, `fusion_method` or `explore` value the matching TCP option rejects; a message the HTTP layer cannot read (a malformed request line or header, an invalid `Content-Length`, a `Transfer-Encoding` alongside a non-zero `Content-Length` or whose last coding is not `chunked`, a missing, repeated or invalid `Host`, an unparsable `Accept`, a body that ends early or whose chunked framing does not parse), answered `{"code":"SYNTAX","error":"Bad Request"}` after the address check and the rate limit, before authentication, and on a command route counted as one failed command |
 | `401` | credentials missing (`NOAUTH`) or wrong (`WRONGPASS`) on a gated route, with `WWW-Authenticate: Bearer realm="nvecd"` |
 | `403` | source address outside `network.allow_cidrs` and `network.monitoring_allow_cidrs` (answered on connect), source address only in `network.monitoring_allow_cidrs` on a route other than `GET /health`, `/health/live`, `/health/ready`, `/health/detail`, `/health/primary` and `/metrics`, or a permission-denied error from a handler |
 | `404` | unknown route; a snapshot or configuration file not found. A search for an unknown item or context answers `200` with no results |
@@ -631,7 +631,7 @@ The HTTP form of `TOP`. Results are ordered by score descending, a tie going to 
   },
   "server": {
     "uptime_seconds": 0,
-    "version": "0.8.1"
+    "version": "0.9.0"
   },
   "stats": {
     "active_connections": 0,
@@ -732,7 +732,7 @@ Neither takes a field: send an empty body or `{}`. Any field is `Unknown field: 
 {"enabled":false,"status":"ok"}
 ```
 
-`enabled` replies `"enabled":true` and `disable` replies `"enabled":false`. Both set the `cache.enabled` runtime variable, so the change survives until it is set again or the server restarts.
+`enable` replies `"enabled":true` and `disable` replies `"enabled":false`. Both set the `cache.enabled` runtime variable, so the change survives until it is set again or the server restarts.
 
 ## Snapshot management
 
@@ -1202,7 +1202,7 @@ A metric is `nvecd_` plus its INFO key. A counter ends in `_total`, and a leadin
 | `nvecd_queued_connections` | gauge | `queued_connections` | TCP and Unix-socket connections with requests waiting for a worker thread |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP worker threads serving a request, the one reading `/metrics` included; HTTP requests do not wait in a queue, so this is the figure that shows HTTP saturation |
 | `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | WAL records that startup replay skipped as an intended gap |
-| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | event store, vector store and co-occurrence index combined, the same figure as `used_memory_bytes`; the cache and the ANN index are not in it |
+| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | event store, vector store and co-occurrence index combined, the same figure as `used_memory_bytes`; the cache, the ANN index and the metadata store are not in it |
 | `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | memory of the ANN index, 0 without one |
 | `nvecd_ann_stash_bytes` | gauge | `ann_stash_bytes` | the part of it holding old rows of replaced vectors until the next rebuild |
 | `nvecd_memory_limit_bytes` | gauge | `memory_limit_bytes` | `memory.limit_mb` in bytes, 0 without a limit |

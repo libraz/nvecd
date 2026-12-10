@@ -58,7 +58,7 @@ The union matters: the vector search runs over the whole store rather than over 
 
 A fixed blend serves a mature catalogue and fails a new listing. A product stored yesterday has little purchase history. With none at all the vector side is used alone, but once a few co-purchases exist, a fixed `event_weight` gives those sparse event scores the same share of the blend as a mature product's.
 
-`similarity.adaptive_fusion` makes the blend follow how much event data the query item actually has. The weight is interpolated from the item's co-occurrence neighbour count:
+`similarity.adaptive_fusion` makes the blend follow how much event data the query item actually has. The weight is interpolated from the item's count of co-occurrence neighbours with a positive score:
 
 ```text
 ratio = min(1, neighbour_count / adaptive_maturity_threshold)

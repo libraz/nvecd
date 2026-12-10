@@ -22,7 +22,7 @@
 
 ヘッダ同士は `<prefix>/include/nvecd` からの相対で互いを取り込むため、追加すべきインクルードディレクトリは `<prefix>/include` だけで、プログラムは `<nvecd/nvecdclient.h>` または `<nvecd/nvecdclient_c.h>` をインクルードします。
 
-ライブラリはシンボルの可視性を hidden にしてビルドされており、エクスポートされるのは宣言された API、つまり C の関数、`nvecd::client::NvecdClient`、ヘッダのインライン型だけです。マクロ `NVECDCLIENT_VERSION_NUMBER`（`0xMMmmpp` 形式で、`0x000801` は 0.8.1 です）と `NVECDCLIENT_VERSION_STRING` は `nvecd/client/export.h` で定義されます。`nvecdclient_version()` はロードされたライブラリ自身のバージョン文字列を返すため、コンパイル時のヘッダの値と比べられます。
+ライブラリはシンボルの可視性を hidden にしてビルドされており、エクスポートされるのは宣言された API、つまり C の関数、`nvecd::client::NvecdClient`、ヘッダのインライン型だけです。マクロ `NVECDCLIENT_VERSION_NUMBER`（`0xMMmmpp` 形式で、`0x000900` は 0.9.0 です）と `NVECDCLIENT_VERSION_STRING` は `nvecd/client/export.h` で定義されます。`nvecdclient_version()` はロードされたライブラリ自身のバージョン文字列を返すため、コンパイル時のヘッダの値と比べられます。
 
 ## ライブラリに対してビルドする
 
@@ -97,7 +97,7 @@ config.unix_socket_path = "/var/run/nvecd.sock";
 
 サーバが `security.requirepass` を設定している場合は、接続後、最初の書き込みコマンドか管理コマンドの前に `Auth`（または `nvecdclient_auth()`）を一度呼びます。認証は接続に属するため、再接続したときは改めて行う必要があります。
 
-`readonly_retry_ms` は、プライマリが移る場面に備えるものです。詳細は[レプリケーション](./replication.md#clients-during-a-role-change)を参照してください。この値は `ClientConfig` または `NvecdClientConfig_C` でだけ、クライアントを作る前に設定し、動作中のクライアントは値を保持し続けます。`READONLY` クラスで拒否されたコマンド（`Replica; writes go to the primary`、`Role change in progress`、`Snapshot in progress`）に対して、クライアントは接続を閉じ、待ち（50 ms から始めて 500 ms まで倍にします）、再接続し、直前に成功した `Auth` と、有効だった場合は `DEBUG ON` を繰り返してから、コマンドを再送します。拒否は何かが適用される前に返るため、再送で書き込みが二重に適用されることはありません。期限を過ぎるとコマンドは `ErrorCode::kReadOnly` で失敗し、クライアントは切断されたままになります。メッセージは、サーバの文面に ` (retried for <n> ms)` を続けたもので、`<n>` は経過時間をミリ秒の整数で表した値です。
+`readonly_retry_ms` は、プライマリが移る場面に備えるものです。詳細は[レプリケーション](./replication.md#役割の切り替え中のクライアント)を参照してください。この値は `ClientConfig` または `NvecdClientConfig_C` でだけ、クライアントを作る前に設定し、動作中のクライアントは値を保持し続けます。`READONLY` クラスで拒否されたコマンド（`Replica; writes go to the primary`、`Role change in progress`、`Snapshot in progress`）に対して、クライアントは接続を閉じ、待ち（50 ms から始めて 500 ms まで倍にします）、再接続し、直前に成功した `Auth` と、有効だった場合は `DEBUG ON` を繰り返してから、コマンドを再送します。拒否は何かが適用される前に返るため、再送で書き込みが二重に適用されることはありません。期限を過ぎるとコマンドは `ErrorCode::kReadOnly` で失敗し、クライアントは切断されたままになります。メッセージは、サーバの文面に ` (retried for <n> ms)` を続けたもので、`<n>` は経過時間をミリ秒の整数で表した値です。
 
 ```text
 Replica; writes go to the primary (retried for 2000 ms)

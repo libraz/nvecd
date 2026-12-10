@@ -2,7 +2,7 @@
 
 Terms as nvecd uses them. Where general machine-learning usage is broader, the definition here is the one the code implements.
 
-**adaptive fusion** — A fusion search whose blend weight is derived from co-occurrence neighbour counts instead of the configured constants: the query item's for `SIM`, the seed-weighted sum over the context's seeds for `REC`. The vector weight runs from `adaptive_max_vector_weight` for an item with no neighbours down to `adaptive_min_vector_weight` at `adaptive_maturity_threshold` neighbours. Enabled per query with `adaptive=on` or globally with `similarity.adaptive_fusion`. See [Fusion](./fusion.md).
+**adaptive fusion** — A fusion search whose blend weight is derived from positive co-occurrence neighbour counts instead of the configured constants: the query item's for `SIM`, the seed-weighted sum over the context's seeds for `REC`. The vector weight runs from `adaptive_max_vector_weight` for an item with no neighbours down to `adaptive_min_vector_weight` at `adaptive_maturity_threshold` neighbours. Enabled per query with `adaptive=on` or globally with `similarity.adaptive_fusion`. See [Fusion](./fusion.md).
 
 **ANN index** — The approximate-nearest-neighbour structure a vector search runs against, owned by the similarity engine and selected by `similarity.index_type`: `hnsw` or `ivf`. The default `flat` builds none and scans the stored vectors. See [Vector search](./vector-search.md).
 

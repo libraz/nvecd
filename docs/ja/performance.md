@@ -175,7 +175,7 @@ bytes ≈ vectors × dimension × 4      （行列。float32）
 
 キャッシュのメモリは `max_memory_mb` で上限が決まり、`CACHE STATS` が正確に報告します。
 
-合計を見積もるのではなく読んでください。`INFO` は `used_memory_bytes` を報告します。これは `events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計で、`vector_matrix_bytes`（ベクトル数と次元と 4 の積）はベクトル行列だけの大きさです。HTTP のメトリクスエンドポイントは同じ合計を `nvecd_memory_bytes` として報告します。どちらもキャッシュと ANN 索引を含まず、それらは `cache_memory_bytes` と `ann_index_bytes` が報告します。`process_rss_bytes` は、プラットフォームが答えられる場合に、オペレーティングシステムがプロセスに割り当てている量を示します。これらのどれもアロケーターのオーバーヘッドを含まないため、マシンのサイジングはオペレーティングシステムが報告するプロセスの値に対して行い、これらは内訳の把握に使ってください。
+合計を見積もるのではなく読んでください。`INFO` は `used_memory_bytes` を報告します。これは `events_bytes`、`vectors_bytes`、`cooccurrence_bytes` の合計で、`vector_matrix_bytes`（ベクトル数と次元と 4 の積）はベクトル行列だけの大きさです。HTTP のメトリクスエンドポイントは同じ合計を `nvecd_memory_bytes` として報告します。どちらもキャッシュと ANN 索引を含まず、それらは `cache_memory_bytes` と `ann_index_bytes` が報告します。メタデータストアも含まず、これを報告する行はありません。`process_rss_bytes` は、プラットフォームが答えられる場合に、オペレーティングシステムがプロセスに割り当てている量を示します。これらのどれもアロケーターのオーバーヘッドを含まないため、マシンのサイジングはオペレーティングシステムが報告するプロセスの値に対して行い、これらは内訳の把握に使ってください。
 
 ### メモリの上限
 

@@ -22,7 +22,7 @@ The shared library's ABI version (`SOVERSION`) is 3: the linker records `libnvec
 
 The headers include each other relative to `<prefix>/include/nvecd`, so the only directory to add is `<prefix>/include`, and a program includes `<nvecd/nvecdclient.h>` or `<nvecd/nvecdclient_c.h>`.
 
-The library is built with hidden symbol visibility: only the declared API is exported, namely the C functions, `nvecd::client::NvecdClient` and the headers' inline types. The macros `NVECDCLIENT_VERSION_NUMBER` (`0xMMmmpp`, so `0x000801` is 0.8.1) and `NVECDCLIENT_VERSION_STRING` come from `nvecd/client/export.h`; `nvecdclient_version()` returns the version text of the loaded library, so a program can compare it with the header it was compiled against.
+The library is built with hidden symbol visibility: only the declared API is exported, namely the C functions, `nvecd::client::NvecdClient` and the headers' inline types. The macros `NVECDCLIENT_VERSION_NUMBER` (`0xMMmmpp`, so `0x000900` is 0.9.0) and `NVECDCLIENT_VERSION_STRING` come from `nvecd/client/export.h`; `nvecdclient_version()` returns the version text of the loaded library, so a program can compare it with the header it was compiled against.
 
 ## Building against it
 

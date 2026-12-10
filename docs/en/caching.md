@@ -151,7 +151,7 @@ until LRU pressure evicts it.
 
 ## Invalidation
 
-Two mechanisms work together, and neither is a full clear.
+Two mechanisms work together, and neither is a full clear; the writes that do clear the cache are listed below.
 
 The generation counters in the key make stale entries unreachable. Any `VECSET`
 advances `vector_gen`, which every `SIMV` key and every vectors or fusion `SIM`
@@ -171,8 +171,10 @@ popularity falls, and can enter the top `top_k`. The same query without
 The reverse index reclaims the memory. Each entry records the item IDs it
 involves — the query ID plus the result IDs, up to 50 per entry — and a write to
 any of them erases the entries referencing it immediately, rather than leaving
-them to age out. `EVENT`, `VECSET` and `VECDEL` all invalidate this way, on the
-mutated ID only, and `CTXDEL` does so for every item the removed context held.
+them to age out. `VECSET` and `VECDEL` invalidate this way on the mutated ID. `EVENT`
+does so on its own item and on every item whose state it evicted to make room, from its
+context or with a whole context it evicted, and `CTXDEL` does so for every item the removed
+context held.
 An event for the query item or for any item in a cached list therefore misses
 under every mode and every `events_norm=` value. The popularity generation is
 what covers item `X` above: it is not in the cached list, so the reverse index
@@ -186,11 +188,12 @@ fusion `SIM` entries through the vector generation. What a workload that writes
 continuously can still hit is limited to repeats of a query issued between two
 such writes.
 
-Two writes are broader. `METASET`, and a `VECSET` that carries metadata, clear
+Some writes are broader. `METASET`, and a `VECSET` that carries metadata, clear
 the cache outright: a metadata change alters which items *any* filtered query
 returns, and metadata is not what the reverse index tracks, so there is no
 narrower set of entries to erase. An `ITEMDEL` that removed anything clears the
-cache as well, because the deleted item can sit anywhere in a cached list.
+cache as well, because the deleted item can sit anywhere in a cached list. A `DUMP LOAD`,
+and a full sync installed on a replica, replace the whole dataset and clear the cache.
 
 The insert side is guarded to match. A result is stored only if the cache is
 still the same published instance it was looked up in, still enabled, and all

@@ -61,7 +61,7 @@ nvecd-cli -h 10.0.0.12 REPLICATION FOLLOW 10.0.0.11 11019
 OK REPLICATION_FOLLOWING source=10.0.0.11:11019 sync=fullsync
 ```
 
-`mode` is the primary's answer to a probe sent before the role changes: `fullsync` for an empty replica, `continue` for one already on the primary's history. An empty replica needs no `DISCARD`. The source is saved in the state file, so a restarted replica reconnects by itself. When the probe fails, nothing changes and the command returns the reason:
+`sync` is the primary's answer to a probe sent before the role changes: `fullsync` for an empty replica, `continue` for one already on the primary's history. An empty replica needs no `DISCARD`. The source is saved in the state file, so a restarted replica reconnects by itself. When the probe fails, nothing changes and the command returns the reason:
 
 | Reply | Meaning |
 |---|---|

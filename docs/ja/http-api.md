@@ -153,7 +153,7 @@ curl -X POST http://127.0.0.1:8080/vecset \
 |---|---|
 | `200` | 成功 |
 | `204` | CORS プリフライト（`OPTIONS`） |
-| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、未知・重複・欠落したクエリパラメータ、クエリ文字列の不正、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、空または 1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値。HTTP 層が読めないメッセージ（不正なリクエスト行やヘッダ、不正な `Content-Length`、0 でない `Content-Length` と同時の、または最後のコーディングが `chunked` でない `Transfer-Encoding`、欠落・重複・不正な `Host`、解釈できない `Accept`、途中で終わるボディや chunked の区切りを解釈できないボディ）。後者の本文は `{"code":"SYNTAX","error":"Bad Request"}` で、アドレスの検査とレート制限のあと、認証の前に返され、コマンドルートでは失敗したコマンド 1 件として計上される |
+| `400` | JSON の不正、JSON オブジェクトでないボディ、未知のフィールド、フィールドの欠落や型違い、未知・重複・欠落したクエリパラメータ、クエリ文字列の不正、1〜`similarity.max_top_k` の外にある `top_k`（値の大きさを問わない）、浮動小数点の範囲を超える `min_score` やベクトル成分、次元不一致、フィルタの不正、イベントスコアの不正、空または空白や制御文字を含むアイテム ID やコンテキスト ID、スナップショットパスのトラバーサル、1000 要素を超える `events` のバッチ、対応する TCP オプションが拒否する `exclude`・`diversify`・`max_seeds`・`explain`・`events_norm`・`fusion_method`・`explore` の値。HTTP 層が読めないメッセージ（不正なリクエスト行やヘッダ、不正な `Content-Length`、0 でない `Content-Length` と同時の、または最後のコーディングが `chunked` でない `Transfer-Encoding`、欠落・重複・不正な `Host`、解釈できない `Accept`、途中で終わるボディや chunked の区切りを解釈できないボディ）。後者の本文は `{"code":"SYNTAX","error":"Bad Request"}` で、アドレスの検査とレート制限のあと、認証の前に返され、コマンドルートでは失敗したコマンド 1 件として計上される |
 | `401` | 対象ルートで資格情報がない（`NOAUTH`）、または誤っている（`WRONGPASS`）。`WWW-Authenticate: Bearer realm="nvecd"` が付く |
 | `403` | 送信元アドレスが `network.allow_cidrs` と `network.monitoring_allow_cidrs` のどちらにも入っていない場合（接続の時点で返す）、`network.monitoring_allow_cidrs` にだけ入っているアドレスから `GET /health`、`/health/live`、`/health/ready`、`/health/detail`、`/health/primary`、`/metrics` 以外のルートへのリクエスト、またはハンドラからの権限エラー |
 | `404` | 未知のルート、スナップショットや設定ファイルが見つからない。未知のアイテムやコンテキストの検索は `200` と空の結果を返します |
@@ -633,7 +633,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
   },
   "server": {
     "uptime_seconds": 0,
-    "version": "0.8.1"
+    "version": "0.9.0"
   },
   "stats": {
     "active_connections": 0,
@@ -734,7 +734,7 @@ curl 'http://127.0.0.1:8080/ctxget?ctx=user_alice'
 {"enabled":false,"status":"ok"}
 ```
 
-`enabled` は `"enabled":true`、`disable` は `"enabled":false` を返します。どちらも実行時変数 `cache.enabled` を設定するため、変更は再度設定するかサーバーを再起動するまで続きます。
+`enable` は `"enabled":true`、`disable` は `"enabled":false` を返します。どちらも実行時変数 `cache.enabled` を設定するため、変更は再度設定するかサーバーを再起動するまで続きます。
 
 ## スナップショット管理
 
@@ -1204,7 +1204,7 @@ nvecd_replication_handover_unresolved 0
 | `nvecd_queued_connections` | gauge | `queued_connections` | リクエストがワーカースレッドを待っている TCP と Unix ソケットの接続の数 |
 | `nvecd_http_busy_workers` | gauge | `http_busy_workers` | HTTP のリクエストを処理中のワーカースレッドの数。`/metrics` を読んでいるリクエスト自身も含みます。HTTP のリクエストは待ち行列で待たないので、HTTP の飽和はこの数で見ます |
 | `nvecd_wal_replay_records_skipped_total` | counter | `wal_replay_records_skipped` | 起動時のリプレイが想定された欠落として読み飛ばした WAL レコードの数 |
-| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | イベントストア、ベクトルストア、共起索引の合計で、`used_memory_bytes` と同じ値です。キャッシュと ANN 索引は含みません |
+| `nvecd_memory_bytes` | gauge | `used_memory_bytes` | イベントストア、ベクトルストア、共起索引の合計で、`used_memory_bytes` と同じ値です。キャッシュ、ANN 索引、メタデータストアは含みません |
 | `nvecd_ann_index_bytes` | gauge | `ann_index_bytes` | ANN 索引のメモリ。索引が無ければ 0 |
 | `nvecd_ann_stash_bytes` | gauge | `ann_stash_bytes` | そのうち、置き換えられたベクトルの古い行を次の再構築まで持っている部分 |
 | `nvecd_memory_limit_bytes` | gauge | `memory_limit_bytes` | `memory.limit_mb` をバイトにした値。上限が無ければ 0 |

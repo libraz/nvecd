@@ -427,9 +427,9 @@ item to 0 and setting it back to its value in a loop leaves no trace in the inde
 
 `CTXDEL <ctx>` takes back an entire context: it subtracts the contribution of every
 state the context holds, then removes the context and its states. The HTTP form
-is `POST /ctxdel` with `{"ctx": "<ctx>"}`. Both forms are written to the write-ahead
-log and answer success, `OK CTXDEL` over TCP, whether or not the context
-existed, so a repeated `CTXDEL` does nothing. Cached search results that involve
+is `POST /ctxdel` with `{"ctx": "<ctx>"}`. A known context is written to the write-ahead
+log before it is removed, and an unknown one writes nothing. Both forms answer success,
+`OK CTXDEL` over TCP, whether or not the context existed, so a repeated `CTXDEL` does nothing. Cached search results that involve
 the context's items are invalidated.
 
 The cost of `CTXDEL` grows with the square of the number of states in the context,

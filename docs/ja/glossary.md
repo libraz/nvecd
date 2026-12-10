@@ -2,7 +2,7 @@
 
 nvecd での用語の意味です。一般的な機械学習の用法より狭い場合は、ここではコードが実装しているほうの意味を採ります。
 
-**適応的な統合 (adaptive fusion)** — 配分を設定値の定数ではなく、共起の隣接数から導く統合検索です。`SIM` ではクエリアイテムの隣接数、`REC` ではコンテキストのシードの隣接数をシードの重みで合計した値を使います。ベクトル側の重みは、隣接が 0 件のときの `adaptive_max_vector_weight` から、`adaptive_maturity_threshold` 件に達したときの `adaptive_min_vector_weight` まで動きます。クエリごとに `adaptive=on` で、全体には `similarity.adaptive_fusion` で有効にします。[統合検索](./fusion.md) を参照してください。
+**適応的な統合 (adaptive fusion)** — 配分を設定値の定数ではなく、正のスコアを持つ共起の隣接数から導く統合検索です。`SIM` ではクエリアイテムの隣接数、`REC` ではコンテキストのシードの隣接数をシードの重みで合計した値を使います。ベクトル側の重みは、隣接が 0 件のときの `adaptive_max_vector_weight` から、`adaptive_maturity_threshold` 件に達したときの `adaptive_min_vector_weight` まで動きます。クエリごとに `adaptive=on` で、全体には `similarity.adaptive_fusion` で有効にします。[統合検索](./fusion.md) を参照してください。
 
 **ANN 索引 (ANN index)** — ベクトル検索が使う近似最近傍の構造です。類似検索エンジンが所有し、`similarity.index_type` で `hnsw` か `ivf` を選びます。既定の `flat` は索引を作らず、保存されたベクトルを走査します。[ベクトル検索](./vector-search.md) を参照してください。
 

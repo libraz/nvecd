@@ -453,7 +453,7 @@ Each mode then scores candidates as follows:
 
 - **events**: a candidate's score is the sum, over every seed, of the seed's weight times its co-occurrence score with the candidate. The sum covers each seed's whole neighbour list, so a candidate's score does not depend on `top_k`.
 - **vectors**: one seed with a vector is used exactly as `SIM` would use it. With several, the query is the weighted mean of their vectors (unit-normalized first when the metric is cosine), searched like `SIMV`.
-- **fusion**: both lists are cut to the same per-source depth `SIM` uses and blended the same way. `adaptive=on` takes its maturity from the seeds' neighbour counts, weighted the same way.
+- **fusion**: both lists are cut to the same per-source depth `SIM` uses and blended the same way. `adaptive=on` takes its maturity from the seeds' positive neighbour counts, weighted the same way.
 
 With `exclude_seen=on`, every item the context holds a state for is excluded from the results, one at score 0 included. With `off`, those items can be returned, and a seed can come back as the neighbour of another seed.
 
@@ -639,7 +639,7 @@ Reports server, traffic, memory, cache and data counters as an `END`-terminated 
 OK INFO
 
 # Server
-version: 0.8.1
+version: 0.9.0
 uptime_seconds: 0
 
 # Stats
@@ -1352,7 +1352,7 @@ $ nvecd-cli -p 11017 INFO
 INFO
 
 # Server
-version: 0.8.1
+version: 0.9.0
 ...
 
 $ nvecd-cli -p 11017 BOGUS; echo "exit=$?"

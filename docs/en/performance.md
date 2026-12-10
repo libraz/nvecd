@@ -175,7 +175,7 @@ Event memory has no comparable formula, because the co-occurrence index is a map
 
 Cache memory is bounded by `max_memory_mb` and reported exactly by `CACHE STATS`.
 
-Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, with `vector_matrix_bytes` (vectors times dimension times four) as the vector matrix alone; the HTTP metrics endpoint reports the same total as `nvecd_memory_bytes`. Both exclude the cache and the ANN index, which `cache_memory_bytes` and `ann_index_bytes` report. `process_rss_bytes` is what the operating system holds for the process, where the platform can tell. None of these includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
+Rather than estimating the total, read it. `INFO` reports `used_memory_bytes`, the sum of `events_bytes`, `vectors_bytes` and `cooccurrence_bytes`, with `vector_matrix_bytes` (vectors times dimension times four) as the vector matrix alone; the HTTP metrics endpoint reports the same total as `nvecd_memory_bytes`. Both exclude the cache and the ANN index, which `cache_memory_bytes` and `ann_index_bytes` report, and the metadata store, which no row reports. `process_rss_bytes` is what the operating system holds for the process, where the platform can tell. None of these includes allocator overhead, so size the machine against what the operating system reports for the process, using these to attribute it.
 
 ### Memory limit
 
