@@ -190,22 +190,24 @@ jobs:
           cat > notes.md <<EOF
           ## Install
 
-          Download the package for your distribution and architecture from the assets below and check it against \`SHA256SUMS\`:
-
-          \`\`\`bash
-          sha256sum --ignore-missing -c SHA256SUMS
-          \`\`\`
+          Each command picks the package for the host's distribution and architecture from the assets below.
 
           ### RHEL, AlmaLinux and Rocky Linux 9 and 10
 
           \`\`\`bash
-          sudo dnf install -y ./nvecd-${VERSION}-1.el\$(rpm -E %rhel).\$(uname -m).rpm
+          sudo dnf install -y https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/nvecd-${VERSION}-1.el\$(rpm -E %rhel).\$(uname -m).rpm
           \`\`\`
+
+          To check the RPM against \`SHA256SUMS\` first, download it with \`curl -fLO\` as below and install the local file with \`sudo dnf install ./<file name>\`.
 
           ### Ubuntu 22.04 and 24.04
 
           \`\`\`bash
-          sudo apt-get install -y ./nvecd_${VERSION}-1.\$(. /etc/os-release && echo "\$VERSION_CODENAME")_\$(dpkg --print-architecture).deb
+          deb=nvecd_${VERSION}-1.\$(. /etc/os-release && echo "\$VERSION_CODENAME")_\$(dpkg --print-architecture).deb
+          curl -fLO https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/\$deb
+          curl -fLO https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/SHA256SUMS
+          sha256sum --check --ignore-missing SHA256SUMS
+          sudo apt-get install -y ./\$deb
           \`\`\`
 
           The package installs a systemd unit but neither enables nor starts it:
